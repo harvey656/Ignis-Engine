@@ -111,18 +111,19 @@ float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
 }
 float sunShadow(float3 P, float3 N, float ndl, uint slot) {
   float vd = dot(P - S(kCamera).xyz, S(kCameraFwd).xyz);
-  float4 splits = S(kSplits);
+  float4 sp = S(kSplits);
+  float sv[4] = {sp.x, sp.y, sp.z, 1e30};
   uint count = uint(S(kShadowParams).x + 0.5);
-  for (uint ci = 0; ci < count; ++ci)
-    if (vd < splits[ci]) {
-      float sh = shadowTile(ci, P, N, ndl, slot);
-      float begin = ci == 0 ? 0.0 : splits[ci - 1];
-      float fstart = lerp(begin, splits[ci], 0.9);
-      float fade = (vd - fstart) / max(splits[ci] - fstart, 1e-4);
-      if (ci + 1 < count && fade > 0.0) sh = lerp(sh, shadowTile(ci + 1, P, N, ndl, slot), saturate(fade));
-      return sh;
-    }
-  return 1.0;
+  uint ci = 0;
+  [unroll] for (uint k = 0; k < 3; ++k) ci += (k < count && vd >= sv[k]) ? 1u : 0u;
+  if (ci >= count) return 1.0;
+  float fend = sv[ci];
+  float begin = ci == 0 ? 0.0 : sv[ci - 1];
+  float sh = shadowTile(ci, P, N, ndl, slot);
+  float fstart = lerp(begin, fend, 0.9);
+  float fade = (vd - fstart) / max(fend - fstart, 1e-4);
+  if (ci + 1 < count && fade > 0.0) sh = lerp(sh, shadowTile(ci + 1, P, N, ndl, slot), saturate(fade));
+  return sh;
 }
 float pointShadow(uint first, float3 lightPos, float3 P, float3 N, float ndl, uint slot) {
   float3 d = P - lightPos, a = abs(d);
