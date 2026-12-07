@@ -171,6 +171,53 @@ int main() {
       CHECK(off.empty());
     }
   }
+  // ---- point light shadow cube: six face tiles with the right orientation, depth range and atlas rects ----
+  {
+    SceneAssets assets;
+    assets.materials.resize(1);
+    assets.meshes.push_back(make_box_mesh(1.f, 1.f, 1.f, 0));
+    World w;
+    Light pl; pl.type = uint32_t(LightType::Point); pl.range = 30.f;
+    Transform lt; lt.position[0] = 1; lt.position[1] = 2; lt.position[2] = 3;
+    w.create(lt, pl);
+    w.create(Transform{}, MeshRenderer{0, kNoAsset});
+    Transform ct; ct.position[2] = 10;
+    Entity camera = w.create(ct, Camera{});
+    propagate_transforms(w);
+    ViewSpec vs;
+    CHECK(view_from_camera(w, camera, 1.f, &vs));
+    Environment env;
+    env.implicit_sun = false;
+    auto ls = gather_lights(w, env, true);
+    CHECK(ls.size() == 1 && ls[0].shadow);
+    auto casters = build_shadow_casters(w, assets);
+    ShadowSetup ss = build_shadow_setup(w, assets, ls, vs, casters, true);
+    CHECK(ss.sun_light < 0 && ss.spot_light < 0 && ss.point_light == 0 && ss.point_tile == 0 && ss.tiles.size() == 6);
+    static const float dirs[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int f = 0; f < 6; ++f) {
+      const ShadowTile& t = ss.tiles[size_t(f)];
+      CHECK(t.rect[2] == sceneblock::kPointTileSize && t.rect[0] == uint32_t(f) * sceneblock::kPointTileSize && t.rect[1] == sceneblock::kShadowTileSize);
+      // a point 5 m from the light along the face axis lands in the middle of the face with a linear depth of 5
+      const float p[4] = {1 + dirs[f][0] * 5.f, 2 + dirs[f][1] * 5.f, 3 + dirs[f][2] * 5.f, 1};
+      float clip[4] = {0, 0, 0, 0};
+      for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += t.view_proj.at(r, c) * p[c];
+      const float z = clip[2] / clip[3];
+      CHECK(std::fabs(clip[0] / clip[3]) < 1e-3f && std::fabs(clip[1] / clip[3]) < 1e-3f && z > 0 && z < 1);
+      CHECK(near(t.near_plane * t.far_plane / (t.far_plane - z * (t.far_plane - t.near_plane)), 5.f, 1e-2f));
+    }
+    // the atlas fits every tile
+    for (const ShadowTile& t : ss.tiles) CHECK(t.rect[0] + t.rect[2] <= sceneblock::kShadowAtlasW && t.rect[1] + t.rect[2] <= sceneblock::kShadowAtlasH);
+    // packing: the light carries its first tile and the block names the point light
+    SceneBlockInputs in;
+    DrawList dl;
+    in.list = &dl; in.assets = &assets; in.lights = &ls; in.env = &env; in.shadow = &ss; in.shadow_slot = 9;
+    std::vector<float> block;
+    pack_scene_block(in, [](const MaterialData&, int) { return 0u; }, &block);
+    uint32_t pl_idx, slot;
+    std::memcpy(&pl_idx, &block[(sceneblock::kCascadeSplits) * 4 + 3], 4);
+    std::memcpy(&slot, &block[sceneblock::kCounts * 4 + 1], 4);
+    CHECK(pl_idx == 0 && slot == 9 && near(block[(sceneblock::kLights) * 4 + 14], 0.f) && near(block[(sceneblock::kTileRects + 5) * 4], 5.f * 512));
+  }
   // ---- environment map: prefilter, SH, half floats ----
   {
     CHECK(half_to_float(float_to_half(1.f)) == 1.f && half_to_float(float_to_half(-2.5f)) == -2.5f && half_to_float(float_to_half(0.f)) == 0.f);

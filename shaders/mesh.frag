@@ -17,7 +17,7 @@ layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 40u, kLights = 44u, kLightStride = 4u, kMaterials = 108u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kMaterials = 148u,
            kMaterialStride = 5u;
 
 vec3 envRotate(vec3 d) {
@@ -46,10 +46,11 @@ vec3 envSpecular(vec3 r, float rough) {
   return textureLod(textures[nonuniformEXT(slot)], equirect(envRotate(r)), rough * S[kEnvParams].y).rgb * S[kCameraFwd].w;
 }
 
-// ---- shadows: atlas of 2x2 tiles (sun cascades, then one spot) ------------------------------------------------------------------------
+// ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block -----------------------------------
 float linearDepth(vec4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
 float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   vec4 tp = S[kTileParams + tile];
+  vec4 rect = S[kTileRects + tile];
   uint vb = kShadowVP + tile * 4u;
   mat4 M = mat4(S[vb], S[vb + 1u], S[vb + 2u], S[vb + 3u]);
   float texel = tp.z > 0.5 ? tp.w * (M * vec4(P, 1.0)).w : tp.w;
@@ -58,9 +59,8 @@ float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   vec3 ndc = c.xyz / c.w;
   vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0) return 1.0;
-  vec4 sp = S[kShadowParams];
-  int tsz = int(sp.y);
-  ivec2 origin = ivec2(int(tile & 1u) * tsz, int(tile >> 1) * tsz);
+  int tsz = int(rect.z);
+  ivec2 origin = ivec2(int(rect.x), int(rect.y));
   ivec2 base = ivec2(uv * float(tsz));
   float recv = linearDepth(tp, ndc.z) - texel * 1.5;
   float lit = 0.0;
@@ -73,13 +73,24 @@ float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   return lit / 9.0;
 }
 float sunShadow(vec3 P, vec3 N, float ndl, uint slot) {
-  vec4 sp = S[kShadowParams];
   float vd = dot(P - S[kCamera].xyz, S[kCameraFwd].xyz);
   vec4 splits = S[kSplits];
-  uint count = uint(sp.x + 0.5);
+  uint count = uint(S[kShadowParams].x + 0.5);
   for (uint ci = 0u; ci < count; ++ci)
-    if (vd < splits[ci]) return shadowTile(ci, P, N, ndl, slot);
+    if (vd < splits[ci]) {
+      float sh = shadowTile(ci, P, N, ndl, slot);
+      // blend into the next (coarser) cascade over the last 10% of this slice
+      float begin = ci == 0u ? 0.0 : splits[ci - 1u];
+      float fade = (vd - mix(begin, splits[ci], 0.9)) / max(splits[ci] - mix(begin, splits[ci], 0.9), 1e-4);
+      if (ci + 1u < count && fade > 0.0) sh = mix(sh, shadowTile(ci + 1u, P, N, ndl, slot), clamp(fade, 0.0, 1.0));
+      return sh;
+    }
   return 1.0;
+}
+float pointShadow(uint first, vec3 lightPos, vec3 P, vec3 N, float ndl, uint slot) {
+  vec3 d = P - lightPos, a = abs(d);
+  uint face = a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0u : 1u) : (a.y >= a.z ? (d.y > 0.0 ? 2u : 3u) : (d.z > 0.0 ? 4u : 5u));
+  return shadowTile(first + face, P, N, ndl, slot);
 }
 
 float distGGX(float nh, float a) { float a2 = a * a; float d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d); }
@@ -163,7 +174,7 @@ void main() {
     float sh = 1.0;
     if (haveShadow) {
       if (i == sunLight) sh = sunShadow(vWorld, N, nl, shadowSlot);
-      else if (l3.z >= 0.0) sh = shadowTile(uint(l3.z + 0.5), vWorld, N, nl, shadowSlot);
+      else if (l3.z >= 0.0) sh = type == 1u ? pointShadow(uint(l3.z + 0.5), l0.xyz, vWorld, N, nl, shadowSlot) : shadowTile(uint(l3.z + 0.5), vWorld, N, nl, shadowSlot);
     }
     Lo += (diff + spec) * l2.rgb * (att * nl * sh);
   }

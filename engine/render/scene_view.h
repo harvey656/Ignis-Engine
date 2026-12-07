@@ -95,24 +95,28 @@ constexpr uint32_t kEnvHorizon = 7;
 constexpr uint32_t kEnvGround = 8;
 constexpr uint32_t kCounts = 9;          // uint: light_count, shadow atlas bindless slot (~0 = none), sun light index, spot light index
 constexpr uint32_t kShadowParams = 10;   // cascade_count, tile size, atlas width, atlas height
-constexpr uint32_t kCascadeSplits = 11;  // xyz: far view-distance of cascade 0..2
+constexpr uint32_t kCascadeSplits = 11;  // xyz: far view-distance of cascade 0..2; w (uint): shadowing point light index (~0 none)
 constexpr uint32_t kEnvParams = 12;      // uint env slot (~0 = gradient), float max mip, float rotation, uint flags (bit0 map, bit1 background)
 constexpr uint32_t kEnvSH = 13;          // 7 float4 = 27 floats: 9 rgb SH coefficients (irradiance / pi, * intensity)
 constexpr uint32_t kSkyInv = 20;         // 4 float4: world-from-clip (background rays)
 constexpr uint32_t kShadowVP = 24;       // kMaxShadowTiles x 4 float4: light clip-from-world per atlas tile
-constexpr uint32_t kTileParams = 40;     // kMaxShadowTiles float4: near, far, perspective (0/1), texel size (m, or m per metre if perspective)
-constexpr uint32_t kLights = 44;         // kMaxLights x kLightStride float4
+constexpr uint32_t kTileParams = 64;     // kMaxShadowTiles float4: near, far, perspective (0/1), texel size (m, or m per metre if perspective)
+constexpr uint32_t kTileRects = 74;      // kMaxShadowTiles float4: x, y, size (atlas pixels)
+constexpr uint32_t kLights = 84;         // kMaxLights x kLightStride float4
 constexpr uint32_t kMaxLights = 16;
 constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] direction.xyz (travel) type | [2] colour*intensity | [3] spot scale, spot offset, shadow tile (-1 none)
-constexpr uint32_t kMaterials = 108;
+constexpr uint32_t kMaterials = 148;
 constexpr uint32_t kMaterialStride = 5;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, 0, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagWrapShift = 4;  // bits 4..5: WrapMode
 constexpr uint32_t kMaxBlockMaterials = 12000;
-// Shadow atlas: 2x2 tiles. Tiles 0..cascades-1 are the sun's cascades, the last used tile is the first shadowing spot light.
+// Shadow atlas (4096 x 1536): row 0 holds 1024^2 tiles (sun cascades 0..2, spot at slot 3); row 1 holds the six 512^2 faces of
+// the shadowing point light's cube (+X, -X, +Y, -Y, +Z, -Z).
 constexpr uint32_t kShadowTileSize = 1024;
-constexpr uint32_t kShadowAtlasSize = 2048;
-constexpr uint32_t kMaxShadowTiles = 4;
+constexpr uint32_t kPointTileSize = 512;
+constexpr uint32_t kShadowAtlasW = 4096;
+constexpr uint32_t kShadowAtlasH = 1536;
+constexpr uint32_t kMaxShadowTiles = 10;
 constexpr uint32_t kMaxCascades = 3;
 }  // namespace sceneblock
 
@@ -121,21 +125,22 @@ struct SceneLight {
   float position[3] = {0, 0, 0}, direction[3] = {0, 0, -1};  // direction = way the light travels
   float radiance[3] = {1, 1, 1};                              // colour * intensity
   float range = 0, spot_scale = 0, spot_offset = 1, outer_cone = 0;
-  bool shadow = false;  // wants a shadow map (directional and spot only)
+  bool shadow = false;  // wants a shadow map
 };
 // Lights in the world (at most kMaxLights, entity order). Zero lights + env.implicit_sun yields one default sun.
 std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool want_shadows);
 
 struct ShadowTile {
   Mat4 view_proj;
+  uint32_t rect[3] = {0, 0, 0};  // atlas x, y, size in pixels
   float near_plane = 0, far_plane = 1, perspective = 0, texel = 0.01f;
 };
 struct ShadowSetup {
   std::vector<ShadowTile> tiles;  // directional cascades first, then at most one spot tile
   uint32_t cascades = 0;
   float splits[3] = {1e30f, 1e30f, 1e30f};  // far view-distance of each cascade
-  int sun_light = -1, spot_light = -1;      // indices into the light list
-  int spot_tile = -1;
+  int sun_light = -1, spot_light = -1, point_light = -1;  // indices into the light list
+  int spot_tile = -1, point_tile = -1;                    // tile index (point: first of six faces)
   bool empty() const { return tiles.empty(); }
 };
 // Cascaded shadow matrices for a directional light travelling along `travel_dir`: the camera frustum up to
@@ -145,7 +150,9 @@ bool compute_cascades(World& world, const SceneAssets& assets, const float trave
                       float max_distance, ShadowSetup* out);
 // Perspective shadow matrix for a spot light.
 ShadowTile compute_spot_tile(const SceneLight& light);
-// Picks the first shadowing directional and spot lights and builds their tiles (empty if nothing casts shadows).
+// The six cube-face tiles of a point light (+X, -X, +Y, -Y, +Z, -Z), 94 degrees wide so PCF never leaves a face.
+void compute_point_tiles(const SceneLight& light, ShadowTile out[6]);
+// Picks the first shadowing directional, spot and point lights and builds their tiles (empty if nothing casts shadows).
 ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const std::vector<SceneLight>& lights, const ViewSpec& view,
                                const std::vector<DrawItem>& casters, bool want);
 // Every mesh instance that casts a shadow (opaque and alpha-masked materials), unculled.

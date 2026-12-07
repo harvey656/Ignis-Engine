@@ -525,8 +525,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
   if (use_shadow) {
-    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::R32_FLOAT});
-    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::D32_FLOAT});
+    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::R32_FLOAT});
+    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::D32_FLOAT});
   }
 
   // Packs + uploads the scene block once per frame (the shadow pass needs it before the forward pass does).
@@ -604,9 +604,9 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
                  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
                  VkPipeline bound = VK_NULL_HANDLE;
-                 const uint32_t ts = sceneblock::kShadowTileSize;
                  for (uint32_t t = 0; t < st->tile_casters.size(); ++t) {
-                   set_viewport(cb, int32_t((t & 1) * ts), int32_t((t >> 1) * ts), ts, ts);
+                   const uint32_t* r = st->shadow.tiles[t].rect;
+                   set_viewport(cb, int32_t(r[0]), int32_t(r[1]), r[2], r[2]);
                    draw_items(cb, st->tile_casters[t], 0, true, t, &bound);
                  }
                  vkCmdEndRendering(cb);

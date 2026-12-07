@@ -751,7 +751,7 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
       l->outer_cone = outer / 57.29578f;
       l->inner_cone = std::min(inner, outer) / 57.29578f;
     }
-    if (l->type != uint32_t(LightType::Point)) {
+    {
       bool sh = l->cast_shadows != 0;
       if (ImGui::Checkbox("Cast shadows", &sh)) { l->cast_shadows = sh ? 1u : 0u; tr.changed = true; tr.begin = tr.end = true; }
     }

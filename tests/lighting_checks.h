@@ -105,6 +105,36 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     propagate_transforms(world);
   }
 
+  // ---- point light shadows: a cube of six faces; probes behind the box as seen from the light, straight down and sideways ----
+  {
+    SceneRenderOptions on, off;
+    on.env.implicit_sun = off.env.implicit_sun = false;
+    off.shadows = false;
+    for (int variant = 0; variant < 2; ++variant) {
+      Light pt; pt.type = uint32_t(LightType::Point); pt.intensity = variant == 0 ? 400.f : 90.f;
+      Transform pt_t;
+      pt_t.position[0] = variant == 0 ? 0.f : 3.f;
+      pt_t.position[1] = variant == 0 ? 4.f : 1.f;
+      Entity pe = world.create(pt_t, pt);
+      propagate_transforms(world);
+      SceneRenderStats son, soff;
+      auto a = frame(cam_top, on, &son, variant == 0 ? "point_shadow_down" : "point_shadow_side");
+      auto b = frame(cam_top, off, &soff);
+      std::printf("point %d: %u tiles, %u caster draws\n", variant, son.shadow_tiles, son.shadow_draws);
+      CHECK(son.shadow && son.shadow_tiles == 6 && son.lights == 1 && soff.shadow_tiles == 0);
+      // variant 0: light 4 m above the box, the floor just outside the footprint is covered; variant 1: light beside the box
+      // at x = 3, the floor on the far (-x) side is in its shadow
+      const float sx = variant == 0 ? 0.85f : -1.0f, lx = variant == 0 ? 1.7f : 2.0f, lz = variant == 0 ? 0.f : 1.0f;
+      const float in_on = pixel_at(a, cam_top, sx, 0.f, 0.f), in_off = pixel_at(b, cam_top, sx, 0.f, 0.f);
+      const float out_on = pixel_at(a, cam_top, lx, 0.f, lz), out_off = pixel_at(b, cam_top, lx, 0.f, lz);
+      std::printf("point probe %d: shadowed %.0f/%.0f, lit %.0f/%.0f\n", variant, in_on, in_off, out_on, out_off);
+      CHECK(in_off > 90 && in_on < 0.85f * in_off);
+      CHECK(out_on > 0.9f * out_off && out_on > 60);
+      world.destroy(pe);
+      propagate_transforms(world);
+    }
+  }
+
   // ---- image-based lighting: a red environment tints the floor and fills the background; a black one does not ----
   {
     const float red[3] = {1.2f, 0.1f, 0.1f}, black[3] = {0, 0, 0};

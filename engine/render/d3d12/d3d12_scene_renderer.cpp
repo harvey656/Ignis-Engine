@@ -25,8 +25,8 @@ cbuffer PC : register(b0) { uint4 c[6]; };
 
 static const float PI = 3.14159265359;
 static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
-                  kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 40, kLights = 44, kLightStride = 4,
-                  kMaterials = 108, kMaterialStride = 5;
+                  kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 64, kTileRects = 74, kLights = 84, kLightStride = 4,
+                  kMaterials = 148, kMaterialStride = 5;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -84,10 +84,11 @@ float3 envSpecular(float3 r, float rough) {
   return gTextures[NonUniformResourceIndex(slot)].SampleLevel(sRepeat, equirect(envRotate(r)), rough * S(kEnvParams).y).rgb * S(kCameraFwd).w;
 }
 
-// ---- shadows: atlas of 2x2 tiles (sun cascades, then one spot) ---------------------------------------------------------------------
+// ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block ---------------------------------
 float linearDepth(float4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
 float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
   float4 tp = S(kTileParams + tile);
+  float4 rect = S(kTileRects + tile);
   uint vb = kShadowVP + tile * 4;
   float texel = tp.z > 0.5 ? tp.w * transform(vb, P).w : tp.w;
   float3 Po = P + N * (texel * (1.5 * (1.0 - saturate(ndl)) + 0.75));
@@ -95,9 +96,8 @@ float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
   float3 ndc = cl.xyz / cl.w;
   float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0) return 1.0;
-  float4 sp = S(kShadowParams);
-  int tsz = int(sp.y);
-  int2 origin = int2(int(tile & 1) * tsz, int(tile >> 1) * tsz);
+  int tsz = int(rect.z);
+  int2 origin = int2(int(rect.x), int(rect.y));
   int2 base = int2(uv * float(tsz));
   float recv = linearDepth(tp, ndc.z) - texel * 1.5;
   float lit = 0.0;
@@ -110,13 +110,24 @@ float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
   return lit / 9.0;
 }
 float sunShadow(float3 P, float3 N, float ndl, uint slot) {
-  float4 sp = S(kShadowParams);
   float vd = dot(P - S(kCamera).xyz, S(kCameraFwd).xyz);
   float4 splits = S(kSplits);
-  uint count = uint(sp.x + 0.5);
+  uint count = uint(S(kShadowParams).x + 0.5);
   for (uint ci = 0; ci < count; ++ci)
-    if (vd < splits[ci]) return shadowTile(ci, P, N, ndl, slot);
+    if (vd < splits[ci]) {
+      float sh = shadowTile(ci, P, N, ndl, slot);
+      float begin = ci == 0 ? 0.0 : splits[ci - 1];
+      float fstart = lerp(begin, splits[ci], 0.9);
+      float fade = (vd - fstart) / max(splits[ci] - fstart, 1e-4);
+      if (ci + 1 < count && fade > 0.0) sh = lerp(sh, shadowTile(ci + 1, P, N, ndl, slot), saturate(fade));
+      return sh;
+    }
   return 1.0;
+}
+float pointShadow(uint first, float3 lightPos, float3 P, float3 N, float ndl, uint slot) {
+  float3 d = P - lightPos, a = abs(d);
+  uint face = (a.x >= a.y && a.x >= a.z) ? (d.x > 0.0 ? 0u : 1u) : ((a.y >= a.z) ? (d.y > 0.0 ? 2u : 3u) : (d.z > 0.0 ? 4u : 5u));
+  return shadowTile(first + face, P, N, ndl, slot);
 }
 
 float distGGX(float nh, float a) { float a2 = a * a; float d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d); }
@@ -198,7 +209,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
     float sh = 1.0;
     if (haveShadow) {
       if (li == sunLight) sh = sunShadow(i.world, N, nl, shadowSlot);
-      else if (l3.z >= 0.0) sh = shadowTile(uint(l3.z + 0.5), i.world, N, nl, shadowSlot);
+      else if (l3.z >= 0.0) sh = (type == 1) ? pointShadow(uint(l3.z + 0.5), l0.xyz, i.world, N, nl, shadowSlot) : shadowTile(uint(l3.z + 0.5), i.world, N, nl, shadowSlot);
     }
     Lo += (diff + spec) * l2.rgb * (att * nl * sh);
   }
@@ -633,8 +644,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
   if (use_shadow) {
-    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::R32_FLOAT});
-    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::D32_FLOAT});
+    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::R32_FLOAT});
+    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::D32_FLOAT});
   }
 
   auto ensure_block = [this, st](uint32_t shadow_slot) {
@@ -698,10 +709,10 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  bool bound = false;
                  uint32_t bound_mesh = kNone;
                  ID3D12PipelineState* bound_pso = nullptr;
-                 const uint32_t ts = sceneblock::kShadowTileSize;
                  for (uint32_t t = 0; t < st->tile_casters.size(); ++t) {
-                   D3D12_VIEWPORT vp{float((t & 1) * ts), float((t >> 1) * ts), float(ts), float(ts), 0, 1};
-                   D3D12_RECT sc{LONG((t & 1) * ts), LONG((t >> 1) * ts), LONG((t & 1) * ts + ts), LONG((t >> 1) * ts + ts)};
+                   const uint32_t* r = st->shadow.tiles[t].rect;
+                   D3D12_VIEWPORT vp{float(r[0]), float(r[1]), float(r[2]), float(r[2]), 0, 1};
+                   D3D12_RECT sc{LONG(r[0]), LONG(r[1]), LONG(r[0] + r[2]), LONG(r[1] + r[2])};
                    cl->RSSetViewports(1, &vp);
                    cl->RSSetScissorRects(1, &sc);
                    draw_items(d, cl, st->tile_casters[t], 0, true, t, &bound, &bound_mesh, &bound_pso, st->block);

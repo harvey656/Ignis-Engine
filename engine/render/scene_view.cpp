@@ -151,7 +151,7 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
       s.spot_scale = 1.f / std::max(ci - co, 1e-4f);
       s.spot_offset = -co * s.spot_scale;
     }
-    s.shadow = want_shadows && l.cast_shadows && s.type != uint32_t(LightType::Point);
+    s.shadow = want_shadows && l.cast_shadows;
     out.push_back(s);
   });
   if (out.empty() && env.implicit_sun) {
@@ -320,6 +320,9 @@ bool compute_cascades(World& world, const SceneAssets& assets, const float trave
     tile.far_plane = fa;
     tile.perspective = 0;
     tile.texel = texel;
+    tile.rect[0] = ci * sceneblock::kShadowTileSize;
+    tile.rect[1] = 0;
+    tile.rect[2] = sceneblock::kShadowTileSize;
     out->tiles.push_back(tile);
   }
   return true;
@@ -338,7 +341,29 @@ ShadowTile compute_spot_tile(const SceneLight& l) {
   t.far_plane = fa;
   t.perspective = 1;
   t.texel = 2.f * std::tan(fov * 0.5f) / float(sceneblock::kShadowTileSize);
+  t.rect[0] = 3 * sceneblock::kShadowTileSize;
+  t.rect[1] = 0;
+  t.rect[2] = sceneblock::kShadowTileSize;
   return t;
+}
+
+void compute_point_tiles(const SceneLight& l, ShadowTile out[6]) {
+  static const float dirs[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  const float fov = 1.5707963f + 0.0698f;  // 90 + 4 degrees
+  const float n = 0.1f, fa = l.range > 0 ? std::max(l.range, 1.f) : 50.f;
+  for (int f = 0; f < 6; ++f) {
+    Mat4 view = light_rotation(dirs[f]);
+    for (int a = 0; a < 3; ++a) view.at(a, 3) = -(view.at(a, 0) * l.position[0] + view.at(a, 1) * l.position[1] + view.at(a, 2) * l.position[2]);
+    ShadowTile& t = out[f];
+    t.view_proj = perspective(fov, 1.f, n, fa) * view;
+    t.near_plane = n;
+    t.far_plane = fa;
+    t.perspective = 1;
+    t.texel = 2.f * std::tan(fov * 0.5f) / float(sceneblock::kPointTileSize);
+    t.rect[0] = uint32_t(f) * sceneblock::kPointTileSize;
+    t.rect[1] = sceneblock::kShadowTileSize;
+    t.rect[2] = sceneblock::kPointTileSize;
+  }
 }
 
 ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const std::vector<SceneLight>& lights, const ViewSpec& view,
@@ -357,6 +382,8 @@ ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const st
       }
     } else if (lights[i].type == uint32_t(LightType::Spot) && s.spot_light < 0) {
       s.spot_light = int(i);
+    } else if (lights[i].type == uint32_t(LightType::Point) && s.point_light < 0) {
+      s.point_light = int(i);
     }
   }
   if (s.spot_light >= 0) {
@@ -365,6 +392,16 @@ ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const st
     } else {
       s.spot_tile = int(s.tiles.size());
       s.tiles.push_back(compute_spot_tile(lights[size_t(s.spot_light)]));
+    }
+  }
+  if (s.point_light >= 0) {
+    if (s.tiles.size() + 6 > sceneblock::kMaxShadowTiles) {
+      s.point_light = -1;
+    } else {
+      s.point_tile = int(s.tiles.size());
+      ShadowTile faces[6];
+      compute_point_tiles(lights[size_t(s.point_light)], faces);
+      for (const ShadowTile& f : faces) s.tiles.push_back(f);
     }
   }
   return s;
@@ -392,10 +429,11 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     v4(kEnvGround)[i] = e.ground[i] * e.intensity;
   }
   const ShadowSetup* sh = in.shadow && !in.shadow->empty() ? in.shadow : nullptr;
-  int spot_light = -1, sun_light = -1;
+  int spot_light = -1, sun_light = -1, point_light = -1;
   if (sh) {
     sun_light = sh->sun_light;
     spot_light = sh->spot_light;
+    point_light = sh->point_light;
     for (size_t t = 0; t < sh->tiles.size() && t < kMaxShadowTiles; ++t) {
       std::memcpy(v4(kShadowVP + uint32_t(t) * 4), sh->tiles[t].view_proj.m, 64);
       float* tp = v4(kTileParams + uint32_t(t));
@@ -403,17 +441,21 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
       tp[1] = sh->tiles[t].far_plane;
       tp[2] = sh->tiles[t].perspective;
       tp[3] = sh->tiles[t].texel;
+      float* rp = v4(kTileRects + uint32_t(t));
+      for (int k = 0; k < 3; ++k) rp[k] = float(sh->tiles[t].rect[k]);
     }
     float* sp = v4(kShadowParams);
     sp[0] = float(sh->cascades);
     sp[1] = float(kShadowTileSize);
-    sp[2] = sp[3] = float(kShadowAtlasSize);
+    sp[2] = float(kShadowAtlasW);
+    sp[3] = float(kShadowAtlasH);
     for (int k = 0; k < 3; ++k) v4(kCascadeSplits)[k] = sh->splits[k];
   }
   put_u32(v4(kCounts) + 0, uint32_t(in.lights->size()));
   put_u32(v4(kCounts) + 1, sh ? in.shadow_slot : ~0u);
   put_u32(v4(kCounts) + 2, sun_light >= 0 ? uint32_t(sun_light) : ~0u);
   put_u32(v4(kCounts) + 3, spot_light >= 0 ? uint32_t(spot_light) : ~0u);
+  put_u32(v4(kCascadeSplits) + 3, point_light >= 0 ? uint32_t(point_light) : ~0u);
   // environment
   {
     float* ep = v4(kEnvParams);
@@ -439,7 +481,7 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     p[7] = float(l.type);
     p[12] = l.spot_scale;
     p[13] = l.spot_offset;
-    p[14] = (sh && int(i) == spot_light) ? float(sh->spot_tile) : -1.f;
+    p[14] = !sh ? -1.f : (int(i) == spot_light ? float(sh->spot_tile) : (int(i) == point_light ? float(sh->point_tile) : -1.f));
   }
   for (size_t i = 0; i < nmat; ++i) {
     const MaterialData& m = in.assets->materials[i];

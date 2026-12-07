@@ -213,14 +213,18 @@ metal/rough, normal (derivative tangent frame, so no tangents are stored), occlu
 and spot use inverse-square with a smooth range window, spot cone from inner/outer angle) are gathered from the world;
 a scene without lights gets an implicit sun unless `Environment::implicit_sun` is off.
 
-**Shadows.** All shadow maps share one 2048^2 R32F atlas (+ a D32 depth buffer) of 2x2 tiles of 1024^2, rendered by one
-`shadow` pass that loops over the tiles (viewport per tile, casters frustum-culled per tile on the CPU):
+**Shadows.** All shadow maps share one 4096x1536 R32F atlas (+ a D32 depth buffer): row 0 holds 1024^2 tiles, row 1 the six
+512^2 faces of a point-light cube. One `shadow` pass loops over the tiles (viewport = the tile's rect from the block,
+casters frustum-culled per tile on the CPU):
 * the first shadow-casting directional light gets **3 cascades** (practical log/uniform split up to 120 m or the camera far
   plane; each slice is a bounding sphere fitted with a texel-snapped orthographic box reaching back to the nearest caster,
   so maps do not shimmer when the camera moves); the receiver picks the cascade from its view depth;
-* the first shadow-casting **spot** light gets a perspective tile (fov from its outer cone, far = range or 60 m).
+* the first shadow-casting **spot** light gets a perspective tile (fov from its outer cone, far = range or 60 m);
+* the first shadow-casting **point** light gets a cube of six 94-degree perspective faces (+X, -X, +Y, -Y, +Z, -Z); the
+  receiver picks the face from the dominant axis of the light-to-surface vector.
 Maps store clip depth; receivers convert both depths to linear units (per-tile near/far/perspective in the block) and compare
-with a texel-scaled bias plus a normal offset, 3x3 PCF with `texelFetch`. Point lights do not cast shadows.
+with a texel-scaled bias plus a normal offset, 3x3 PCF with `texelFetch`. The sun's cascades cross-fade over the last 10% of
+each slice. At most one shadowing light of each type.
 
 **Image-based lighting.** `Environment::map` (an `EnvironmentMap`, `render/env_map.h`) replaces the sky gradient: an HDR
 equirectangular image (Radiance `.hdr` via stb_image, `load_environment_file`) is prefiltered on the CPU once into an RGBA16F
@@ -233,8 +237,7 @@ triangle drawn after the opaque geometry. GPU copies are cached by `EnvironmentM
 The graph per frame is `shadow` (optional) -> `forward` (RGBA16F colour + D32 depth) -> `tonemap` (ACES) into the target.
 Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
 
-Deliberate limits: no point-light shadows, one shadowing sun and one shadowing spot, no cascade blending or contact
-shadows; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,
+Deliberate limits: one shadowing light per type, no contact shadows or soft (PCSS) penumbrae; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,
 KHR_texture_transform and the other KHR_materials_* extensions are parsed but ignored; sampler filters other than
 trilinear are ignored (wrap mode follows `wrapS`); no instancing, no GPU-driven culling; no MSAA. The mesh vertex layout is
 fixed. The editor shows lights (create menu, inspector, viewport gizmos), a Shadows toggle, and View -> Environment (sky
