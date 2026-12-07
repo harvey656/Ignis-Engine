@@ -78,11 +78,29 @@ VOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 float4 PSMain(VOut i) : SV_Target { return float4(i.col, 1.0); }
 )";
 
+// Bindless: matches the backend's bindless root signature (tables at t0/space0 and u0/space1, 8 root constants at b0).
+// Buffers are UAV views, so passes using them declare StorageWrite. SM 5.1 is required for register spaces.
+inline const char* kBindless = R"(
+Texture2D<float4> gTextures[4096] : register(t0, space0);
+RWByteAddressBuffer gBufs[4096] : register(u0, space1);
+cbuffer PC : register(b0) { uint pcA; uint pcB; uint pcDst; uint pcTex; uint pcCount; };
+[numthreads(64, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) {
+  uint i = id.x;
+  if (i < pcCount)
+    gBufs[NonUniformResourceIndex(pcDst)].Store(i * 4, gBufs[NonUniformResourceIndex(pcA)].Load(i * 4) + gBufs[NonUniformResourceIndex(pcB)].Load(i * 4));
+  if (i == 0) {
+    float4 t = gTextures[NonUniformResourceIndex(pcTex)].Load(int3(0, 0, 0));
+    gBufs[NonUniformResourceIndex(pcDst)].Store4(pcCount * 4, asuint(t));
+  }
+}
+)";
+
 }  // namespace hlsl
 
 class D3D12Pipelines {
 public:
-  static ComPtr<ID3D12PipelineState> graphics(D3D12Backend& be, const char* src, DXGI_FORMAT rtv, bool additive = false) {
+  static ComPtr<ID3D12PipelineState> graphics(D3D12Backend& be, const wchar_t* name, const char* src, DXGI_FORMAT rtv, bool additive = false) {
     std::string full = std::string(hlsl::kCommon) + src;
     auto vs = D3D12Backend::compile_hlsl(full.c_str(), "VSMain", "vs_5_1");
     auto ps = D3D12Backend::compile_hlsl(full.c_str(), "PSMain", "ps_5_1");
@@ -110,27 +128,22 @@ public:
     d.RTVFormats[0] = rtv;
     d.SampleDesc = {1, 0};
     ComPtr<ID3D12PipelineState> pso;
-    auto hr = be.device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
-    if (FAILED(hr)) throw std::runtime_error("CreateGraphicsPipelineState failed");
-    return pso;
+    return be.create_graphics_pso(name, d);  // goes through the pipeline library when available
   }
-  static ComPtr<ID3D12PipelineState> compute(D3D12Backend& be, const char* src) {
+  static ComPtr<ID3D12PipelineState> compute(D3D12Backend& be, const wchar_t* name, const char* src, ID3D12RootSignature* root = nullptr) {
     std::string full = std::string(hlsl::kCommon) + src;
     auto cs = D3D12Backend::compile_hlsl(full.c_str(), "CSMain", "cs_5_1");
     D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-    d.pRootSignature = be.root_signature();
+    d.pRootSignature = root ? root : be.root_signature();
     d.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
-    ComPtr<ID3D12PipelineState> pso;
-    auto hr = be.device()->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso));
-    if (FAILED(hr)) throw std::runtime_error("CreateComputePipelineState failed");
-    return pso;
+    return be.create_compute_pso(name, d);
   }
 };
 
 // Compute helper for tests: ops (generate / double / increment) over raw buffers.
 class D3D12ComputeOps {
 public:
-  explicit D3D12ComputeOps(D3D12Backend& be) : pso_(D3D12Pipelines::compute(be, hlsl::kOps)), probe_(D3D12Pipelines::compute(be, hlsl::kProbe)) {}
+  explicit D3D12ComputeOps(D3D12Backend& be) : pso_(D3D12Pipelines::compute(be, L"ops", hlsl::kOps)), probe_(D3D12Pipelines::compute(be, L"probe", hlsl::kProbe)) {}
   // mode 0: out[i] = i*3+7   1: out = in*2   2: out = in+1
   void dispatch(D3D12Backend& be, uint32_t mode, D3D12BufferRef in, D3D12BufferRef out, uint32_t count) {
     BindTable t = be.new_bind_table();
@@ -158,6 +171,23 @@ private:
   ComPtr<ID3D12PipelineState> pso_, probe_;
 };
 
+// Bindless demo: dst[i] = a[i] + b[i]; then dst[count..count+3] = texel (0,0) of the indexed texture.
+class D3D12BindlessOps {
+public:
+  explicit D3D12BindlessOps(D3D12Backend& be)
+      : pso_(D3D12Pipelines::compute(be, L"bindless", hlsl::kBindless, be.bindless_root_signature())) {}
+  void dispatch(D3D12Backend& be, uint32_t a, uint32_t b, uint32_t dst, uint32_t tex, uint32_t count) {
+    uint32_t k[5] = {a, b, dst, tex, count};
+    be.bind_bindless_compute(k, 5);
+    auto* c = be.cmd();
+    c->SetPipelineState(pso_.Get());
+    c->Dispatch((count + 63) / 64, 1, 1);
+  }
+
+private:
+  ComPtr<ID3D12PipelineState> pso_;
+};
+
 struct D3D12DemoOptions {
   bool particles = false;
   bool async_compute = true;
@@ -168,11 +198,11 @@ public:
   static constexpr uint32_t kParticles = 4096;
 
   explicit D3D12Demo(D3D12Backend& be, D3D12DemoOptions opts = {}) : opts_(opts) {
-    scene_ = D3D12Pipelines::graphics(be, hlsl::kTriangle, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    tone_ = D3D12Pipelines::graphics(be, hlsl::kTonemap, D3D12Backend::kBackbufferFormat);
+    scene_ = D3D12Pipelines::graphics(be, L"triangle", hlsl::kTriangle, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    tone_ = D3D12Pipelines::graphics(be, L"tonemap", hlsl::kTonemap, D3D12Backend::kBackbufferFormat);
     if (opts_.particles) {
-      sim_ = D3D12Pipelines::compute(be, hlsl::kParticlesSim);
-      draw_ = D3D12Pipelines::graphics(be, hlsl::kParticlesDraw, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+      sim_ = D3D12Pipelines::compute(be, L"particles_sim", hlsl::kParticlesSim);
+      draw_ = D3D12Pipelines::graphics(be, L"particles_draw", hlsl::kParticlesDraw, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
     }
   }
 

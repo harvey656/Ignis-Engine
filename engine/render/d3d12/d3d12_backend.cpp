@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace ignis {
@@ -142,7 +144,33 @@ void D3D12Backend::init(const D3D12BackendDesc& desc) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
     if (SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o))) heap_tier_ = o.ResourceHeapTier;
   }
+  {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
+    if (SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o)))
+      bindless_supported_ = o.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+  }
   if (validation_active_) device_.As(&info_queue_);
+
+  // Pipeline library: seeded from disk; the runtime validates the blob against this driver/adapter and rejects
+  // foreign or corrupt data, in which case we fall back to an empty library.
+  pipeline_cache_path_ = desc.pipeline_cache_path;
+  if (ComPtr<ID3D12Device1> dev1; SUCCEEDED(device_.As(&dev1))) {
+    static const IID kLibIid = {0xc64226a8, 0x9201, 0x46af, {0xb4, 0xcc, 0x53, 0xfb, 0x9f, 0xf7, 0x41, 0x4f}};
+    std::vector<char> blob;
+    if (!pipeline_cache_path_.empty()) {
+      std::ifstream f(pipeline_cache_path_, std::ios::binary);
+      if (f) blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    void* lib = nullptr;
+    if (!blob.empty() && SUCCEEDED(dev1->CreatePipelineLibrary(blob.data(), blob.size(), kLibIid, &lib))) {
+      library_loaded_bytes_ = blob.size();
+    } else if (SUCCEEDED(dev1->CreatePipelineLibrary(nullptr, 0, kLibIid, &lib))) {
+      library_loaded_bytes_ = 0;
+    } else {
+      lib = nullptr;
+    }
+    library_.Attach(static_cast<ID3D12PipelineLibrary*>(lib));
+  }
 
   // ---- queues + fences (graphics + a real second COMPUTE queue) ----
   for (uint32_t q = 0; q < 2; ++q) {
@@ -252,6 +280,7 @@ D3D12Backend::~D3D12Backend() {
   if (device_) {
     try { wait_idle(); } catch (...) {}
   }
+  if (library_ && !pipeline_cache_path_.empty()) save_pipeline_cache(pipeline_cache_path_);
   if (event_) CloseHandle(event_);
   if (readback_buf_ && readback_ptr_) readback_buf_->Unmap(0, nullptr);
   for (auto& h : host_buffers_) h.resource->Unmap(0, nullptr);
@@ -437,14 +466,191 @@ void D3D12Backend::set_uav(const BindTable& t, uint32_t slot, const D3D12BufferR
 
 void D3D12Backend::bind_graphics(const BindTable& t) {
   auto* c = cmd();
+  ID3D12DescriptorHeap* heaps[] = {srv_heap_[frame_].Get()};  // a bindless bind may have switched heaps
+  c->SetDescriptorHeaps(1, heaps);
   c->SetGraphicsRootSignature(root_sig_.Get());
   c->SetGraphicsRootDescriptorTable(0, t.gpu);
 }
 void D3D12Backend::bind_compute(const BindTable& t) {
   auto* c = cmd();
+  ID3D12DescriptorHeap* heaps[] = {srv_heap_[frame_].Get()};
+  c->SetDescriptorHeaps(1, heaps);
   c->SetComputeRootSignature(root_sig_.Get());
   c->SetComputeRootDescriptorTable(0, t.gpu);
 }
+
+// ---- imported buffers --------------------------------------------------------------------------------------------------------
+
+D3D12BufferRef D3D12Backend::create_device_buffer(uint64_t size) {
+  size = (std::max<uint64_t>(size, 4) + 3) & ~uint64_t(3);
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC bd{};
+  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  bd.Width = size;
+  bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+  bd.SampleDesc = {1, 0};
+  bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  ComPtr<ID3D12Resource> r;
+  IGNIS_DX(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r)));
+  device_bufs_.push_back(r);
+  state_[r.Get()] = D3D12_RESOURCE_STATE_COMMON;
+  return {r.Get(), size};
+}
+
+// ---- pipeline library ----------------------------------------------------------------------------------------------------------
+
+ComPtr<ID3D12PipelineState> D3D12Backend::create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {
+  ComPtr<ID3D12PipelineState> pso;
+  if (library_ && SUCCEEDED(library_->LoadGraphicsPipeline(name, &d, IID_PPV_ARGS(&pso)))) {
+    ++pso_hits_;
+    return pso;
+  }
+  IGNIS_DX(device_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
+  if (library_) library_->StorePipeline(name, pso.Get());  // E_INVALIDARG if the name exists: harmless
+  return pso;
+}
+
+ComPtr<ID3D12PipelineState> D3D12Backend::create_compute_pso(const wchar_t* name, const D3D12_COMPUTE_PIPELINE_STATE_DESC& d) {
+  ComPtr<ID3D12PipelineState> pso;
+  if (library_ && SUCCEEDED(library_->LoadComputePipeline(name, &d, IID_PPV_ARGS(&pso)))) {
+    ++pso_hits_;
+    return pso;
+  }
+  IGNIS_DX(device_->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso)));
+  if (library_) library_->StorePipeline(name, pso.Get());
+  return pso;
+}
+
+bool D3D12Backend::save_pipeline_cache(const std::string& path) const {
+  if (!library_) return false;
+  const size_t n = library_->GetSerializedSize();
+  if (n == 0) return false;
+  std::vector<char> data(n);
+  if (FAILED(library_->Serialize(data.data(), n))) return false;
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), std::streamsize(n));
+    if (!f) return false;
+  }
+  std::remove(path.c_str());
+  return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// ---- bindless ------------------------------------------------------------------------------------------------------------------
+
+void D3D12Backend::bindless_init() {
+  if (bindless_heap_) return;
+  if (!bindless_supported_) throw std::runtime_error("bindless needs D3D12 resource binding tier 3, which this device lacks");
+  D3D12_DESCRIPTOR_HEAP_DESC hd{};
+  hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+  hd.NumDescriptors = kBindlessImages + kBindlessBuffers;
+  hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+  IGNIS_DX(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&bindless_heap_)));
+
+  D3D12_DESCRIPTOR_RANGE r0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kBindlessImages, 0, 0, 0};
+  D3D12_DESCRIPTOR_RANGE r1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kBindlessBuffers, 0, 1, 0};
+  D3D12_ROOT_PARAMETER params[3]{};
+  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  params[0].DescriptorTable = {1, &r0};
+  params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  params[1].DescriptorTable = {1, &r1};
+  params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  params[2].Constants = {0, 0, 8};
+  for (auto& p : params) p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_STATIC_SAMPLER_DESC ss{};
+  ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+  ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  ss.MaxLOD = D3D12_FLOAT32_MAX;
+  ss.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_ROOT_SIGNATURE_DESC rd{3, params, 1, &ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+  ComPtr<ID3DBlob> blob, err;
+  HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err);
+  if (FAILED(hr)) throw std::runtime_error(std::string("bindless root signature: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));
+  IGNIS_DX(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&bindless_root_)));
+}
+
+ID3D12RootSignature* D3D12Backend::bindless_root_signature() {
+  bindless_init();
+  return bindless_root_.Get();
+}
+
+void D3D12Backend::bindless_retire() {
+  for (size_t i = 0; i < bindless_pending_.size();) {
+    if (stats_.frames >= bindless_pending_[i].retire_frame) {
+      auto& p = bindless_pending_[i];
+      (p.image ? bindless_img_free_ : bindless_buf_free_).push_back(p.slot);
+      bindless_pending_[i] = bindless_pending_.back();
+      bindless_pending_.pop_back();
+    } else {
+      ++i;
+    }
+  }
+}
+
+uint32_t D3D12Backend::bindless_add_image(ID3D12Resource* tex, DXGI_FORMAT fmt) {
+  bindless_init();
+  uint32_t slot;
+  if (!bindless_img_free_.empty()) { slot = bindless_img_free_.back(); bindless_img_free_.pop_back(); }
+  else if (bindless_img_next_ < kBindlessImages) slot = bindless_img_next_++;
+  else throw std::runtime_error("bindless image table is full");
+  D3D12_RESOURCE_DESC rd = tex->GetDesc();
+  D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+  sv.Format = fmt == DXGI_FORMAT_UNKNOWN ? rd.Format : fmt;
+  sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  sv.Texture2D.MipLevels = rd.MipLevels;
+  D3D12_CPU_DESCRIPTOR_HANDLE h = bindless_heap_->GetCPUDescriptorHandleForHeapStart();
+  h.ptr += size_t(slot) * srv_inc_;
+  device_->CreateShaderResourceView(tex, &sv, h);
+  return slot;
+}
+
+uint32_t D3D12Backend::bindless_add_buffer(ID3D12Resource* buf, uint64_t size) {
+  bindless_init();
+  uint32_t slot;
+  if (!bindless_buf_free_.empty()) { slot = bindless_buf_free_.back(); bindless_buf_free_.pop_back(); }
+  else if (bindless_buf_next_ < kBindlessBuffers) slot = bindless_buf_next_++;
+  else throw std::runtime_error("bindless buffer table is full");
+  D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};
+  uv.Format = DXGI_FORMAT_R32_TYPELESS;
+  uv.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+  uv.Buffer.NumElements = static_cast<UINT>(size / 4);
+  uv.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+  D3D12_CPU_DESCRIPTOR_HANDLE h = bindless_heap_->GetCPUDescriptorHandleForHeapStart();
+  h.ptr += size_t(kBindlessImages + slot) * srv_inc_;
+  device_->CreateUnorderedAccessView(buf, nullptr, &uv, h);
+  return slot;
+}
+
+void D3D12Backend::bindless_remove_image(uint32_t slot) { bindless_pending_.push_back({true, slot, stats_.frames + kFramesInFlight}); }
+void D3D12Backend::bindless_remove_buffer(uint32_t slot) { bindless_pending_.push_back({false, slot, stats_.frames + kFramesInFlight}); }
+
+void D3D12Backend::bindless_set_heap_and_tables(bool compute, const uint32_t* constants, uint32_t count) {
+  bindless_init();
+  if (count > 8) throw std::runtime_error("bindless root constants: at most 8 dwords");
+  auto* c = cmd();
+  ID3D12DescriptorHeap* heaps[] = {bindless_heap_.Get()};
+  c->SetDescriptorHeaps(1, heaps);
+  D3D12_GPU_DESCRIPTOR_HANDLE imgs = bindless_heap_->GetGPUDescriptorHandleForHeapStart();
+  D3D12_GPU_DESCRIPTOR_HANDLE bufs = imgs;
+  bufs.ptr += uint64_t(kBindlessImages) * srv_inc_;
+  if (compute) {
+    c->SetComputeRootSignature(bindless_root_.Get());
+    c->SetComputeRootDescriptorTable(0, imgs);
+    c->SetComputeRootDescriptorTable(1, bufs);
+    if (count) c->SetComputeRoot32BitConstants(2, count, constants, 0);
+  } else {
+    c->SetGraphicsRootSignature(bindless_root_.Get());
+    c->SetGraphicsRootDescriptorTable(0, imgs);
+    c->SetGraphicsRootDescriptorTable(1, bufs);
+    if (count) c->SetGraphicsRoot32BitConstants(2, count, constants, 0);
+  }
+}
+void D3D12Backend::bind_bindless_compute(const uint32_t* constants, uint32_t count) { bindless_set_heap_and_tables(true, constants, count); }
+void D3D12Backend::bind_bindless_graphics(const uint32_t* constants, uint32_t count) { bindless_set_heap_and_tables(false, constants, count); }
 
 // ---- frame driver -------------------------------------------------------------------------------------------------------------
 
@@ -473,6 +679,7 @@ bool D3D12Backend::acquire() {
     q.used = 0;
   }
   srv_next_ = 0;
+  bindless_retire();
   acquired_ = true;
   return true;
 }
@@ -486,6 +693,7 @@ D3D12ImageRef D3D12Backend::image(ResourceHandle h) const {
 }
 
 D3D12BufferRef D3D12Backend::buffer(ResourceHandle h) const {
+  if (auto it = imported_buffers_.find(h.id); it != imported_buffers_.end()) return it->second;
   if (h.id < res_.size() && res_[h.id].is_buffer) return {res_[h.id].res.Get(), res_[h.id].size};
   throw std::runtime_error("D3D12Backend::buffer: resource has no GPU buffer bound");
 }
@@ -745,6 +953,7 @@ void D3D12Backend::transition(uint32_t resource, Usage from, Usage to) {
   ID3D12Resource* res = nullptr;
   bool aliased = false, rt_or_ds = false;
   if (auto it = imports_.find(resource); it != imports_.end()) res = it->second.resource;
+  else if (auto ib = imported_buffers_.find(resource); ib != imported_buffers_.end()) res = ib->second.resource;
   else if (resource < res_.size() && res_[resource].res) {
     res = res_[resource].res.Get();
     aliased = res_[resource].aliased;
@@ -830,6 +1039,7 @@ void D3D12Backend::end_frame() {
   }
   acquired_ = false;
   imports_.clear();
+  imported_buffers_.clear();
   frame_ = (frame_ + 1) % kFramesInFlight;
   ++stats_.frames;
 }

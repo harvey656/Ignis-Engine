@@ -8,11 +8,14 @@
 
 namespace ignis {
 
+// Which graphics API the window will be used with (SDL needs to know at creation time for some APIs).
+enum class WindowApi { Vulkan, None /* D3D12 / CPU: plain native window */ };
+
 class Window {
 public:
   // Returns nullptr (and sets *error) when no display / SDL failure.
   static std::unique_ptr<Window> create(const std::string& title, uint32_t width, uint32_t height,
-                                        std::string* error = nullptr);
+                                        std::string* error = nullptr, WindowApi api = WindowApi::Vulkan);
   ~Window();
   Window(const Window&) = delete;
   Window& operator=(const Window&) = delete;
@@ -22,9 +25,14 @@ public:
   void resize(uint32_t w, uint32_t h);              // request a new client size
   void pixel_size(uint32_t& w, uint32_t& h) const;  // drawable size in pixels (HiDPI aware)
 
+  // Native window handle: the Win32 HWND on Windows (for D3D12 swapchains), nullptr elsewhere.
+  void* native_handle() const;
+
+#ifdef IGNIS_WITH_VULKAN
   std::vector<std::string> vulkan_instance_extensions() const;
   // VkInstance in, VkSurfaceKHR out (as raw handles). Returns 0 on failure.
   uint64_t create_vulkan_surface(void* vk_instance) const;
+#endif
   const char* video_driver() const;
 
 private:

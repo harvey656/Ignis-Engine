@@ -1,4 +1,4 @@
-# Third-party dependencies for the Vulkan backend and SDL3 platform layer.
+# Third-party dependencies for the Vulkan backend (SDL3 lives in IgnisPlatformDeps.cmake).
 # All fetched at configure time and pinned. Use -DIGNIS_VULKAN=OFF to skip.
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
@@ -23,17 +23,6 @@ if(NOT vma_POPULATED)
 endif()
 add_library(ignis_vma INTERFACE)
 target_include_directories(ignis_vma SYSTEM INTERFACE ${vma_SOURCE_DIR}/include)
-
-# --- SDL3 (static) ---
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-                     GIT_TAG release-3.4.20 GIT_SHALLOW ON)
-FetchContent_MakeAvailable(SDL3)
 
 # --- GLSL -> SPIR-V (embedded as C arrays). Slang is the long-term plan. ---
 find_program(IGNIS_GLSLANG glslangValidator HINTS $ENV{VULKAN_SDK}/bin)

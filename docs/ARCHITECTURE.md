@@ -116,3 +116,26 @@ Not done: D3D12 equivalents (imported buffers, root-signature-free bindless via 
 storage images / samplers-as-separate-array, freeing `create_device_buffer` buffers before shutdown, and a Vulkan
 pipeline-cache test that proves a *non-empty* cache is reused (llvmpipe stores only the 32-byte header, so only the
 load/validate/reject paths are exercised).
+
+## D3D12: windowed path and the Vulkan-parity features
+
+- **Windowed:** `Window::create(..., WindowApi::None)` makes a plain SDL3 window (no Vulkan flag) and `native_handle()`
+  returns its `HWND`; pass it as `D3D12BackendDesc::hwnd` with `drawable_size` for a flip-model swapchain that follows
+  window resizes. SDL3 now builds independently of Vulkan (`IGNIS_PLATFORM`, `cmake/IgnisPlatformDeps.cmake`).
+  `samples/d3d12_triangle` is the windowed demo. `test_d3d12_window` presents 90 frames with two live resizes.
+- **Imported buffers:** `create_device_buffer` + `bind_buffer`, same graph semantics as Vulkan, including final transitions
+  on the compute queue. Resource state is CPU-tracked per resource across frames.
+- **Pipeline cache:** `create_graphics_pso` / `create_compute_pso` go through an `ID3D12PipelineLibrary` that is loaded
+  from and saved to `pipeline_cache_path`; the runtime rejects foreign/corrupt blobs. (mingw-w64's headers lack the
+  interface, so `d3d12_backend.h` declares it from Microsoft's published layout/IID.)
+- **Bindless:** one persistent shader-visible heap with an unbounded `Texture2D t[] : register(t0, space0)` table and an
+  unbounded `RWByteAddressBuffer b[] : register(u0, space1)` table plus 8 root constants. Needs resource binding tier 3
+  (`bindless_supported()`). D3D12 differs from Vulkan here: buffers are UAV views, so passes touching them declare
+  `StorageWrite` (UNORDERED_ACCESS state) even when only reading.
+
+**What actually ran (Wine/vkd3d on lavapipe):** windowed swapchain + resize, imported buffers across frames and queues, and
+bindless heap/root-signature/descriptor/slot-lifetime plumbing, including recording the bindless bind into compute and
+graphics lists. **Not run:** every HLSL path (Wine's d3dcompiler cannot compile SM 5.1 / `RWByteAddressBuffer`), so the
+bindless dispatch, the pipeline library (Wine lacks `ID3D12PipelineLibrary`; the test skips itself), the demo, and the
+Microsoft debug layer. `samples/d3d12_triangle` and these paths need a real Windows D3D12 driver to verify. The Windows CI
+job still builds core only (`-DIGNIS_PLATFORM=OFF`).

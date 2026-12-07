@@ -23,6 +23,21 @@
 #include "render/backend.h"
 #include "render/render_graph.h"
 
+#if defined(__MINGW32__) && !defined(__ID3D12PipelineLibrary_INTERFACE_DEFINED__)
+// mingw-w64's d3d12.h declares ID3D12Device1::CreatePipelineLibrary but not the interface it returns.
+// Layout and IID taken from Microsoft's published d3d12.h.
+#define __ID3D12PipelineLibrary_INTERFACE_DEFINED__
+MIDL_INTERFACE("c64226a8-9201-46af-b4cc-53fb9ff7414f")
+ID3D12PipelineLibrary : public ID3D12DeviceChild {
+public:
+  virtual HRESULT STDMETHODCALLTYPE StorePipeline(LPCWSTR pName, ID3D12PipelineState* pPipeline) = 0;
+  virtual HRESULT STDMETHODCALLTYPE LoadGraphicsPipeline(LPCWSTR pName, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState) = 0;
+  virtual HRESULT STDMETHODCALLTYPE LoadComputePipeline(LPCWSTR pName, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState) = 0;
+  virtual SIZE_T STDMETHODCALLTYPE GetSerializedSize() = 0;
+  virtual HRESULT STDMETHODCALLTYPE Serialize(void* pData, SIZE_T DataSizeInBytes) = 0;
+};
+#endif
+
 namespace ignis {
 
 using Microsoft::WRL::ComPtr;
@@ -35,6 +50,9 @@ struct D3D12BackendDesc {
   uint32_t width = 1280;                                         // headless target / initial size
   uint32_t height = 720;
   bool prefer_warp = false;                                      // force the WARP software rasterizer
+  // Pipeline-state library persisted across runs (ID3D12PipelineLibrary): loaded at startup, saved at shutdown.
+  // The runtime itself rejects blobs from another driver/adapter, in which case an empty library is used.
+  std::string pipeline_cache_path;
 };
 
 struct D3D12ImageRef {
@@ -96,6 +114,41 @@ public:
   ID3D12RootSignature* root_signature() const { return root_sig_.Get(); }
   D3D12ImageRef image(ResourceHandle h) const;
   D3D12BufferRef buffer(ResourceHandle h) const;
+
+  // ---- imported buffers --------------------------------------------------------------------------------------------
+  // Persistent DEFAULT-heap buffer (UAV-capable, starts in COMMON), freed with the backend. Its state is tracked
+  // on the CPU across frames, so a graph's declared initial/final usages just have to be consistent.
+  D3D12BufferRef create_device_buffer(uint64_t size);
+  // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute.
+  void bind_buffer(ResourceHandle h, D3D12BufferRef b) { imported_buffers_[h.id] = b; }
+
+  // ---- pipeline cache ----------------------------------------------------------------------------------------------
+  // Create PSOs through these so they are looked up in / stored to the pipeline library. `name` must be unique
+  // per pipeline. Without library support (older runtimes, Wine/vkd3d) they simply create the PSO.
+  ComPtr<ID3D12PipelineState> create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d);
+  ComPtr<ID3D12PipelineState> create_compute_pso(const wchar_t* name, const D3D12_COMPUTE_PIPELINE_STATE_DESC& d);
+  bool pipeline_cache_supported() const { return library_ != nullptr; }
+  size_t pipeline_cache_loaded_bytes() const { return library_loaded_bytes_; }  // bytes accepted from disk (0 = none/rejected)
+  size_t pipeline_cache_size() const { return library_ ? library_->GetSerializedSize() : 0; }
+  uint32_t pipeline_cache_hits() const { return pso_hits_; }  // PSOs served from the library instead of compiled
+  bool save_pipeline_cache(const std::string& path) const;
+
+  // ---- bindless ----------------------------------------------------------------------------------------------------
+  // A persistent shader-visible heap with two unbounded tables: textures (SRV, HLSL `Texture2D t[] : register(t0, space0)`)
+  // and raw buffers (UAV, `RWByteAddressBuffer b[] : register(u0, space1)`), plus up to 8 root constants (b0) and the
+  // linear-clamp static sampler s0. Needs resource binding tier 3. Buffers are UAV views, so a pass that touches a
+  // bindless buffer must declare it with Usage::StorageWrite (UNORDERED_ACCESS state), even if it only reads.
+  // Slot reuse after remove_*() is deferred until frames in flight have retired.
+  bool bindless_supported() const { return bindless_supported_; }
+  uint32_t bindless_add_image(ID3D12Resource* tex, DXGI_FORMAT srv_format = DXGI_FORMAT_UNKNOWN);  // UNKNOWN = resource format
+  uint32_t bindless_add_buffer(ID3D12Resource* buf, uint64_t size_bytes);
+  void bindless_remove_image(uint32_t slot);
+  void bindless_remove_buffer(uint32_t slot);
+  ID3D12RootSignature* bindless_root_signature();
+  void bind_bindless_compute(const uint32_t* constants, uint32_t count);  // heap + root signature + tables + constants
+  void bind_bindless_graphics(const uint32_t* constants, uint32_t count);
+  static constexpr uint32_t kBindlessImages = 4096, kBindlessBuffers = 4096;
+
   D3D12ImageRef backbuffer() const { return backbuffer_; }
   uint32_t width() const { return backbuffer_.width; }
   uint32_t height() const { return backbuffer_.height; }
@@ -149,6 +202,9 @@ private:
   void create_swapchain_targets();
   void release_swapchain_targets();
   void destroy_transients();
+  void bindless_init();
+  void bindless_retire();
+  void bindless_set_heap_and_tables(bool compute, const uint32_t* constants, uint32_t count);
   ID3D12GraphicsCommandList* open_batch(uint32_t q);
   void close_batch(uint32_t q, bool signal, uint64_t* value = nullptr);
   void begin_pass_batch();
@@ -203,6 +259,21 @@ private:
   std::vector<Res> res_;                                   // by graph resource id
   std::vector<ComPtr<ID3D12Heap>> heaps_;
   std::unordered_map<uint32_t, D3D12ImageRef> imports_;
+  std::unordered_map<uint32_t, D3D12BufferRef> imported_buffers_;
+  std::vector<ComPtr<ID3D12Resource>> device_bufs_;
+  // pipeline library
+  ComPtr<ID3D12PipelineLibrary> library_;
+  size_t library_loaded_bytes_ = 0;
+  uint32_t pso_hits_ = 0;
+  std::string pipeline_cache_path_;
+  // bindless
+  bool bindless_supported_ = false;
+  ComPtr<ID3D12RootSignature> bindless_root_;
+  ComPtr<ID3D12DescriptorHeap> bindless_heap_;
+  uint32_t bindless_img_next_ = 0, bindless_buf_next_ = 0;
+  std::vector<uint32_t> bindless_img_free_, bindless_buf_free_;
+  struct PendingFree { bool image; uint32_t slot; uint32_t retire_frame; };
+  std::vector<PendingFree> bindless_pending_;
   std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> state_;  // tracked state of every resource we touch
 
   // recording state

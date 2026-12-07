@@ -1,8 +1,12 @@
 // D3D12 backend: headless render with pixel checks, compute chain with transient-buffer aliasing and async
 // compute, graphics->compute image handoff (barrier bounce), and async-vs-sync image equality.
 // Exit 77 = SKIP (no D3D12 device).
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <vector>
 
 #include "check.h"
@@ -10,6 +14,173 @@
 using namespace ignis;
 
 static const uint32_t N = 4096;
+
+static std::unique_ptr<D3D12Backend> make(const std::string& cache = {}) {
+  D3D12BackendDesc d;
+  d.validation = true;
+  d.width = d.height = 64;
+  d.pipeline_cache_path = cache;
+  std::string err;
+  auto be = D3D12Backend::create(d, &err);
+  if (!be) std::printf("SKIP: %s\n", err.c_str());
+  return be;
+}
+
+static D3D12HostBuffer make_upload(D3D12Backend& be, uint64_t size, ComPtr<ID3D12Resource>& keep) {
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_UPLOAD};
+  D3D12_RESOURCE_DESC bd{};
+  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  bd.Width = size;
+  bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+  bd.SampleDesc = {1, 0};
+  bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  CHECK(SUCCEEDED(be.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&keep))));
+  D3D12HostBuffer u;
+  u.resource = keep.Get();
+  u.size = size;
+  CHECK(SUCCEEDED(keep->Map(0, nullptr, &u.ptr)));
+  return u;
+}
+
+static void run(D3D12Backend& be, RenderGraph& g, const CompiledGraph& plan, const std::function<void()>& bind) {
+  CHECK(be.acquire());
+  bind();
+  g.execute(plan, be);
+}
+
+// Shader-free: upload -> X (graphics, imported) -> Y (async compute copy, imported; its final transition runs on the
+// compute queue) -> host (graphics). State must carry across frames and queues.
+static void test_imported(D3D12Backend& be) {
+  const uint32_t K = 256;
+  ComPtr<ID3D12Resource> up_keep;
+  D3D12HostBuffer up = make_upload(be, K * 4, up_keep);
+  D3D12HostBuffer host = be.create_host_buffer(K * 4);
+  D3D12BufferRef X = be.create_device_buffer(K * 4), Y = be.create_device_buffer(K * 4);
+
+  RenderGraph g1;
+  auto x1 = g1.import_buffer("X", K * 4, Usage::StorageRead, Usage::StorageRead);
+  g1.add_pass("upload", QueueType::Graphics, [&](PassBuilder& b) { b.write(x1, Usage::TransferDst); },
+              [&](PassContext& c) { auto& d = static_cast<D3D12Backend&>(c.backend); d.cmd()->CopyBufferRegion(d.buffer(x1).resource, 0, up.resource, 0, K * 4); });
+  RenderGraph g2;
+  auto x2 = g2.import_buffer("X", K * 4, Usage::StorageRead, Usage::StorageRead);
+  auto y2 = g2.import_buffer("Y", K * 4, Usage::StorageRead, Usage::StorageRead);
+  g2.add_pass("compute_copy", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(x2, Usage::TransferSrc); b.write(y2, Usage::TransferDst); },
+              [&](PassContext& c) { auto& d = static_cast<D3D12Backend&>(c.backend); d.cmd()->CopyBufferRegion(d.buffer(y2).resource, 0, d.buffer(x2).resource, 0, K * 4); });
+  RenderGraph g3;
+  auto y3 = g3.import_buffer("Y", K * 4, Usage::StorageRead, Usage::StorageRead);
+  g3.add_pass("readback", QueueType::Graphics, [&](PassBuilder& b) { b.read(y3, Usage::TransferSrc); b.side_effect(); },
+              [&](PassContext& c) { auto& d = static_cast<D3D12Backend&>(c.backend); d.cmd()->CopyBufferRegion(host.resource, 0, d.buffer(y3).resource, 0, K * 4); });
+  auto p1 = g1.compile(), p2 = g2.compile(), p3 = g3.compile();
+  bool compute_final = false;
+  for (auto& t : p2.transitions) compute_final |= t.pass == kFinalPass && t.queue == QueueType::AsyncCompute;
+  CHECK(compute_final);
+
+  for (uint32_t f = 1; f <= 6; ++f) {
+    uint32_t* u = static_cast<uint32_t*>(up.ptr);
+    for (uint32_t k = 0; k < K; ++k) u[k] = k * 7 + f;
+    run(be, g1, p1, [&] { be.bind_buffer(x1, X); });
+    run(be, g2, p2, [&] { be.bind_buffer(x2, X); be.bind_buffer(y2, Y); });
+    run(be, g3, p3, [&] { be.bind_buffer(y3, Y); });
+    be.wait_idle();
+    const uint32_t* out = static_cast<const uint32_t*>(host.ptr);
+    for (uint32_t k = 0; k < K; ++k)
+      if (out[k] != k * 7 + f) {
+        std::fprintf(stderr, "frame %u: Y[%u] = %u, expected %u\n", f, k, out[k], k * 7 + f);
+        std::exit(1);
+      }
+  }
+  // async compute may use imported buffers but not imported images
+  RenderGraph bad;
+  auto img = bad.import_resource("img", Usage::Undefined, Usage::Present);
+  bad.add_pass("c", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(img, Usage::StorageWrite); }, {});
+  bool threw = false;
+  try { bad.compile(); } catch (const std::runtime_error&) { threw = true; }
+  CHECK(threw);
+  CHECK(be.validation_messages() == 0);
+  std::puts("imported buffers OK");
+}
+
+static void test_pipeline_cache() {
+  const std::string path = "ignis_test_d3d12_pso.cache";
+  std::remove(path.c_str());
+  {
+    auto be = make(path);
+    if (!be) return;
+    if (!be->pipeline_cache_supported()) {
+      std::puts("pipeline cache: ID3D12PipelineLibrary unavailable on this runtime, skipped");
+      return;
+    }
+    CHECK(be->pipeline_cache_loaded_bytes() == 0);
+    CHECK(be->pipeline_cache_size() > 0);
+  }  // shutdown writes the library
+  std::vector<char> blob;
+  {
+    std::ifstream f(path, std::ios::binary);
+    CHECK(bool(f));
+    blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  }
+  CHECK(!blob.empty());
+  {
+    auto be = make(path);
+    CHECK(be->pipeline_cache_loaded_bytes() == blob.size());
+  }
+  auto write = [&](const std::vector<char>& d) { std::ofstream f(path, std::ios::binary | std::ios::trunc); f.write(d.data(), std::streamsize(d.size())); };
+  write(std::vector<char>(300, 'x'));  // garbage must be rejected by the runtime, leaving a working empty library
+  {
+    auto be = make(path);
+    CHECK(be->pipeline_cache_supported() && be->pipeline_cache_loaded_bytes() == 0);
+  }
+  std::remove(path.c_str());
+  std::puts("pipeline cache OK");
+}
+
+static void test_bindless(D3D12Backend& be) {
+  if (!be.bindless_supported()) {
+    std::puts("bindless: resource binding tier 3 unavailable, skipped");
+    return;
+  }
+  CHECK(be.bindless_root_signature() != nullptr);
+  D3D12BufferRef A = be.create_device_buffer(1024), B = be.create_device_buffer(1024);
+  uint32_t a = be.bindless_add_buffer(A.resource, A.size), b = be.bindless_add_buffer(B.resource, B.size);
+  CHECK(a != b);
+
+  RenderGraph g;
+  auto ga = g.import_buffer("A", A.size, Usage::StorageRead, Usage::StorageRead);
+  auto hdr = g.create_image("hdr", {16, 16, Format::RGBA8_UNORM});
+  g.add_pass("clear", QueueType::Graphics, [&](PassBuilder& p) { p.write(hdr, Usage::ColorTarget); },
+             [&](PassContext& c) {
+               auto& d = static_cast<D3D12Backend&>(c.backend);
+               const float col[4] = {1, 0, 0, 1};
+               d.cmd()->ClearRenderTargetView(d.image(hdr).rtv, col, 0, nullptr);
+             });
+  // Records the bindless bind (heap switch, root signature, both tables, constants) into compute and graphics lists
+  // without dispatching: no shader compiler is needed, and the runtime still validates the commands.
+  g.add_pass("bind_compute", QueueType::AsyncCompute, [&](PassBuilder& p) { p.write(ga, Usage::StorageWrite); },
+             [&](PassContext& c) {
+               auto& d = static_cast<D3D12Backend&>(c.backend);
+               uint32_t k[5] = {a, b, a, 0, 256};
+               d.bind_bindless_compute(k, 5);
+             });
+  g.add_pass("bind_gfx", QueueType::Graphics, [&](PassBuilder& p) { p.read(hdr, Usage::ShaderRead); p.side_effect(); },
+             [&](PassContext& c) {
+               auto& d = static_cast<D3D12Backend&>(c.backend);
+               uint32_t k[2] = {1, 2};
+               d.bind_bindless_graphics(k, 2);
+             });
+  auto plan = g.compile();
+  be.realize(g, plan);
+  uint32_t tex = be.bindless_add_image(be.image(hdr).resource);
+  CHECK(tex == 0);
+  for (int f = 0; f < 4; ++f) run(be, g, plan, [&] { be.bind_buffer(ga, A); });
+  be.wait_idle();
+
+  be.bindless_remove_buffer(b);  // deferred: not reusable until frames in flight retire
+  CHECK(be.bindless_add_buffer(B.resource, B.size) != b);
+  for (int f = 0; f < 3; ++f) run(be, g, plan, [&] { be.bind_buffer(ga, A); });
+  CHECK(be.bindless_add_buffer(B.resource, B.size) == b);
+  CHECK(be.validation_messages() == 0);
+  std::puts("bindless resources OK (dispatch needs HLSL: see have_shaders)");
+}
 
 int main() {
   D3D12BackendDesc desc;
@@ -23,6 +194,10 @@ int main() {
     return 77;
   }
   std::printf("adapter: %s, debug layer: %s\n", be->adapter_name(), be->validation_active() ? "active" : "not available");
+
+  test_pipeline_cache();
+  test_imported(*be);
+  test_bindless(*be);
 
   // Wine's d3dcompiler_47 (vkd3d-shader) cannot compile these shaders (E_NOTIMPL), so under Wine the HLSL-dependent sections are skipped
   // and only shader-free paths (clears, copies, barriers, aliasing, queue sync) are exercised.
