@@ -32,6 +32,8 @@ jobs:
           build/ignis_run --api vulkan --script bindings/rust/examples/spinner/target/release/libspinner.so --headless spinner.png --frames 20 --validation
           IGNIS_GLTF=samples/assets/wave_column.gltf build/ignis_run --api vulkan --script bindings/rust/examples/spinner/target/release/libspinner.so --headless spinner_anim.png --frames 30 --validation
           IGNIS_GLTF=samples/assets/wave_column.gltf IGNIS_GRAPH=samples/assets/wave_column.graph.json build/ignis_run --api vulkan --script bindings/rust/examples/spinner/target/release/libspinner.so --headless spinner_graph.png --frames 30 --validation
+          cargo build --release --manifest-path bindings/rust/examples/toss/Cargo.toml
+          build/ignis_run --api vulkan --script bindings/rust/examples/toss/target/release/libtoss.so --headless toss.png --frames 90 --validation
   windows-core:
     # Core only (no GPU backends, no SDL3): fastest signal that the engine core builds with MSVC.
     runs-on: windows-latest

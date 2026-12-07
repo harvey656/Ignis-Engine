@@ -294,6 +294,11 @@ compiled under Wine, so it is only exercised in the `windows-d3d12` CI job (WARP
 interactive sample (`FlyCamera` in `engine/scene/fly_camera.h` is the input-agnostic controller).
 
 
+## Physics (`engine/physics`)
+
+`Collider` + `RigidBody` components and `PhysicsWorld` (fixed-step sequential-impulse solver, box/sphere, raycasts); lives in `ignis_core`, runs
+from `ignis_run` between the animation systems and transform propagation. Details and limits: [PHYSICS.md](PHYSICS.md).
+
 ## Editor
 
 `ignis_editor` (target `ignis_editor_app`, option `IGNIS_EDITOR`; Vulkan, and D3D12 on Windows via `--api d3d12`) edits a live `World` in-process.

@@ -1,5 +1,7 @@
 #include "scene/transform.h"
 
+#include "physics/physics.h"
+
 #include <algorithm>
 #include <vector>
 
@@ -285,6 +287,19 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                                {"inner_cone", FieldType::F32, offsetof(Light, inner_cone)},
                                {"outer_cone", FieldType::F32, offsetof(Light, outer_cone)},
                                {"cast_shadows", FieldType::U32, offsetof(Light, cast_shadows)}});
+  schema.add<RigidBody>(world, "RigidBody",
+                        {{"type", FieldType::U32, offsetof(RigidBody, type)},
+                         {"mass", FieldType::F32, offsetof(RigidBody, mass)},
+                         {"restitution", FieldType::F32, offsetof(RigidBody, restitution)},
+                         {"friction", FieldType::F32, offsetof(RigidBody, friction)},
+                         {"linear_damping", FieldType::F32, offsetof(RigidBody, linear_damping)},
+                         {"angular_damping", FieldType::F32, offsetof(RigidBody, angular_damping)},
+                         {"linear_velocity", FieldType::F32, offsetof(RigidBody, linear_velocity), 3},
+                         {"angular_velocity", FieldType::F32, offsetof(RigidBody, angular_velocity), 3}});
+  schema.add<Collider>(world, "Collider",
+                       {{"shape", FieldType::U32, offsetof(Collider, shape)},
+                        {"size", FieldType::F32, offsetof(Collider, size), 3},
+                        {"offset", FieldType::F32, offsetof(Collider, offset), 3}});
   return c;
 }
 

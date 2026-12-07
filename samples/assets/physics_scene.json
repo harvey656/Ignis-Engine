@@ -1,0 +1,8 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "entities": [
+    {"components": {"Transform": {"position": [0, -0.5, 0], "scale": [40, 1, 40]}, "Collider": {"shape": 0, "size": [0.5, 0.5, 0.5]}}},
+    {"components": {"Transform": {"position": [0, 3, 0]}, "Collider": {"shape": 0, "size": [0.5, 0.5, 0.5]}, "RigidBody": {"type": 1, "mass": 1, "friction": 0.5, "restitution": 0.1}}},
+    {"components": {"Transform": {"position": [0.2, 5, 0], "scale": [0.8, 0.8, 0.8]}, "Collider": {"shape": 1, "size": [0.5, 0, 0]}, "RigidBody": {"type": 1, "mass": 2, "friction": 0.4, "restitution": 0.5}}}
+  ]
+}

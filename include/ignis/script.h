@@ -82,6 +82,23 @@ typedef struct IgnisMaterialDesc {
 } IgnisMaterialDesc;
 enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ */
 
+/* Rigid bodies (see docs/PHYSICS.md): boxes and spheres. Sizes are in the entity's local units, multiplied by its Transform scale (box:
+ * half extents, so the unit cube primitive is {0.5,0.5,0.5}; sphere: radius in size[0]). The Transform is the source of truth; the host
+ * steps the simulation after the script's update and writes the Transform of dynamic and kinematic bodies. */
+enum { IGNIS_BODY_STATIC = 0, IGNIS_BODY_DYNAMIC = 1, IGNIS_BODY_KINEMATIC = 2 };
+enum { IGNIS_SHAPE_BOX = 0, IGNIS_SHAPE_SPHERE = 1 };
+typedef struct IgnisBodyDesc {
+  uint32_t type, shape;
+  float mass, restitution, friction;
+  float size[3];
+  float offset[3];  /* local, before scale; also the centre of mass */
+} IgnisBodyDesc;
+typedef struct IgnisRayHit {
+  IgnisEntity entity;
+  float distance;
+  float point[3], normal[3];
+} IgnisRayHit;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -111,6 +128,13 @@ typedef struct IgnisHost {
   IgnisResult (*graph_trigger)(void* user, uint32_t model, const char* name);
   IgnisResult (*graph_crossfade)(void* user, uint32_t model, const char* state, float seconds);  /* forced transition to a named state */
   const char* (*graph_state)(void* user, uint32_t model);  /* current state's name, or NULL (valid until the next graph call) */
+  /* Physics; members below exist only if `size` covers them (check against offsetof(IgnisHost, physics_raycast) + sizeof(void*)). */
+  IgnisResult (*physics_add_body)(void* user, IgnisEntity e, const IgnisBodyDesc* desc);  /* the entity needs a Transform */
+  void (*physics_set_gravity)(void* user, float x, float y, float z);
+  IgnisResult (*physics_impulse)(void* user, IgnisEntity e, const float impulse[3]);       /* instant velocity change impulse / mass */
+  IgnisResult (*physics_set_velocity)(void* user, IgnisEntity e, const float velocity[3]);
+  IgnisResult (*physics_velocity)(void* user, IgnisEntity e, float out[3]);
+  uint32_t (*physics_raycast)(void* user, const float origin[3], const float dir[3], float max_distance, IgnisRayHit* out); /* 1 = hit */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

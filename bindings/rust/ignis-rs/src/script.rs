@@ -62,7 +62,32 @@ struct RawHost {
     graph_trigger: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char) -> i32>,
     graph_crossfade: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, f32) -> i32>,
     graph_state: Option<unsafe extern "C" fn(*mut c_void, u32) -> *const c_char>,
+    // physics: present only if `size` covers them
+    physics_add_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const BodyDesc) -> i32>,
+    physics_set_gravity: Option<unsafe extern "C" fn(*mut c_void, f32, f32, f32)>,
+    physics_impulse: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
+    physics_set_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
+    physics_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut f32) -> i32>,
+    physics_raycast: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, f32, *mut RayHitRaw) -> u32>,
 }
+/// Body kinds and shapes of a [`BodyDesc`].
+pub struct BodyType; impl BodyType { pub const STATIC: u32 = 0; pub const DYNAMIC: u32 = 1; pub const KINEMATIC: u32 = 2; }
+pub struct Shape; impl Shape { pub const BOX: u32 = 0; pub const SPHERE: u32 = 1; }
+/// A rigid body + collider. Sizes are in local units times the entity's scale (box: half extents, so the unit cube is 0.5; sphere: radius in `size[0]`).
+#[derive(Clone, Copy, Debug)] #[repr(C)]
+pub struct BodyDesc { pub kind: u32, pub shape: u32, pub mass: f32, pub restitution: f32, pub friction: f32, pub size: [f32; 3], pub offset: [f32; 3] }
+impl BodyDesc {
+    pub fn cube(half: f32) -> Self { Self { kind: BodyType::DYNAMIC, shape: Shape::BOX, mass: 1.0, restitution: 0.2, friction: 0.5, size: [half; 3], offset: [0.0; 3] } }
+    pub fn sphere(radius: f32) -> Self { Self { shape: Shape::SPHERE, size: [radius, 0.0, 0.0], ..Self::cube(0.5) } }
+    pub fn fixed(self) -> Self { Self { kind: BodyType::STATIC, ..self } }
+    pub fn kinematic(self) -> Self { Self { kind: BodyType::KINEMATIC, ..self } }
+    pub fn mass(self, mass: f32) -> Self { Self { mass, ..self } }
+    pub fn material(self, restitution: f32, friction: f32) -> Self { Self { restitution, friction, ..self } }
+}
+#[repr(C)] struct RayHitRaw { entity: ffi::IgnisEntity, distance: f32, point: [f32; 3], normal: [f32; 3] }
+/// Result of [`Context::raycast`].
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit { pub entity: Entity, pub distance: f32, pub point: [f32; 3], pub normal: [f32; 3] }
 #[repr(C)]
 struct RawContext {
     abi_version: u32, size: u32, api: *const ffi::Api, host: *const RawHost, world: *mut c_void, core: ffi::IgnisCore, camera: ffi::IgnisEntity,
@@ -146,6 +171,39 @@ impl Context<'_> {
         let f = h.graph_state.filter(|_| self.has_graph_api())?;
         let p = unsafe { f(h.user, model) };
         if p.is_null() { None } else { Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()) }
+    }
+    fn has_physics_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Makes `e` (which needs a `Transform`) a collider / rigid body. The host simulates it from then on and writes its `Transform`.
+    pub fn add_body(&mut self, e: Entity, d: &BodyDesc) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_add_body { Some(f) if self.has_physics_api() => check(unsafe { f(h.user, e.into(), d) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn set_gravity(&mut self, g: [f32; 3]) {
+        let h = self.host();
+        if let Some(f) = h.physics_set_gravity { if self.has_physics_api() { unsafe { f(h.user, g[0], g[1], g[2]) } } }
+    }
+    /// Instant velocity change of `impulse / mass` (dynamic bodies only).
+    pub fn apply_impulse(&mut self, e: Entity, impulse: [f32; 3]) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_impulse { Some(f) if self.has_physics_api() => check(unsafe { f(h.user, e.into(), impulse.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn set_velocity(&mut self, e: Entity, v: [f32; 3]) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_velocity { Some(f) if self.has_physics_api() => check(unsafe { f(h.user, e.into(), v.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn velocity(&self, e: Entity) -> Option<[f32; 3]> {
+        let h = self.host();
+        let f = h.physics_velocity.filter(|_| self.has_physics_api())?;
+        let mut v = [0.0f32; 3];
+        if unsafe { f(h.user, e.into(), v.as_mut_ptr()) } == 0 { Some(v) } else { None }
+    }
+    /// Closest collider hit by the ray (`dir` need not be normalised).
+    pub fn raycast(&self, origin: [f32; 3], dir: [f32; 3], max_distance: f32) -> Option<RayHit> {
+        let h = self.host();
+        let f = h.physics_raycast.filter(|_| self.has_physics_api())?;
+        let mut r = RayHitRaw { entity: ffi::IgnisEntity { index: 0, generation: 0 }, distance: 0.0, point: [0.0; 3], normal: [0.0; 3] };
+        if unsafe { f(h.user, origin.as_ptr(), dir.as_ptr(), max_distance, &mut r) } == 0 { return None; }
+        Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
     }
     pub fn primitive(&self, p: Primitive) -> u32 { let h = self.host(); unsafe { (h.mesh_primitive)(h.user, p as u32) } }
     pub fn create_material(&self, m: &MaterialDesc) -> u32 { let h = self.host(); unsafe { (h.create_material)(h.user, m) } }

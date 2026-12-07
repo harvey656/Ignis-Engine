@@ -1,0 +1,14 @@
+[package]
+name = "toss"
+version = "0.1.0"
+edition = "2021"
+description = "Example Ignis script plugin: a pyramid of crates and a ball to knock it over, simulated by the host's rigid-body physics"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ignis-rs = { path = "../../ignis-rs", features = ["plugin"] }
+
+[workspace]

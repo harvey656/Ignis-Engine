@@ -26,6 +26,7 @@
 #include "abi/abi_internal.h"
 #include "png_write.h"
 #include "scene/fly_camera.h"
+#include "physics/physics.h"
 #include "scene/transform.h"
 #include "scene_app.h"
 #include "script/script_runtime.h"
@@ -65,6 +66,7 @@ struct HostState {
   bool autoplay = false;
 #endif
   IgnisWorld* cworld = nullptr;
+  PhysicsWorld physics;
   bool quit = false;
   uint32_t primitive[3] = {kNoAsset, kNoAsset, kNoAsset};
 };
@@ -200,6 +202,61 @@ IgnisResult host_anim_stop(void* user, uint32_t i) {
 }
 #endif
 
+IgnisResult host_phys_add(void* user, IgnisEntity ie, const IgnisBodyDesc* d) {
+  World& w = cpp_world(static_cast<HostState*>(user)->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!d || !w.alive(e) || !w.has<Transform>(e)) return IGNIS_ERR_INVALID_ARG;
+  Collider c;
+  c.shape = d->shape == IGNIS_SHAPE_SPHERE ? uint32_t(ColliderShape::Sphere) : uint32_t(ColliderShape::Box);
+  for (int i = 0; i < 3; ++i) { c.size[i] = d->size[i]; c.offset[i] = d->offset[i]; }
+  w.add(e, c);
+  if (d->type != IGNIS_BODY_STATIC) {
+    RigidBody rb;
+    rb.type = d->type == IGNIS_BODY_KINEMATIC ? uint32_t(BodyType::Kinematic) : uint32_t(BodyType::Dynamic);
+    rb.mass = d->mass;
+    rb.restitution = d->restitution;
+    rb.friction = d->friction;
+    w.add(e, rb);
+  }
+  return IGNIS_OK;
+}
+void host_phys_gravity(void* user, float x, float y, float z) {
+  float* g = static_cast<HostState*>(user)->physics.settings.gravity;
+  g[0] = x; g[1] = y; g[2] = z;
+}
+RigidBody* host_body(void* user, IgnisEntity ie) {
+  World& w = cpp_world(static_cast<HostState*>(user)->cworld);
+  const Entity e{ie.index, ie.generation};
+  return w.alive(e) && w.has<RigidBody>(e) ? w.get<RigidBody>(e) : nullptr;
+}
+IgnisResult host_phys_impulse(void* user, IgnisEntity e, const float impulse[3]) {
+  if (!host_body(user, e)) return IGNIS_ERR_INVALID_ARG;
+  apply_impulse(cpp_world(static_cast<HostState*>(user)->cworld), Entity{e.index, e.generation}, impulse);
+  return IGNIS_OK;
+}
+IgnisResult host_phys_set_velocity(void* user, IgnisEntity e, const float v[3]) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb) return IGNIS_ERR_INVALID_ARG;
+  for (int i = 0; i < 3; ++i) rb->linear_velocity[i] = v[i];
+  return IGNIS_OK;
+}
+IgnisResult host_phys_velocity(void* user, IgnisEntity e, float out[3]) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb) return IGNIS_ERR_INVALID_ARG;
+  for (int i = 0; i < 3; ++i) out[i] = rb->linear_velocity[i];
+  return IGNIS_OK;
+}
+uint32_t host_phys_raycast(void* user, const float o[3], const float d[3], float max_distance, IgnisRayHit* out) {
+  auto* h = static_cast<HostState*>(user);
+  RayHit hit;
+  if (!h->physics.raycast(cpp_world(h->cworld), o, d, max_distance, &hit)) return 0;
+  if (out) {
+    out->entity = {hit.entity.index, hit.entity.generation};
+    out->distance = hit.distance;
+    for (int i = 0; i < 3; ++i) { out->point[i] = hit.point[i]; out->normal[i] = hit.normal[i]; }
+  }
+  return 1;
+}
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
 
@@ -277,6 +334,12 @@ int run(const Options& opt) {
   host.mesh_primitive = host_primitive;
   host.create_material = host_material;
   host.load_gltf = host_gltf;
+  host.physics_add_body = host_phys_add;
+  host.physics_set_gravity = host_phys_gravity;
+  host.physics_impulse = host_phys_impulse;
+  host.physics_set_velocity = host_phys_set_velocity;
+  host.physics_velocity = host_phys_velocity;
+  host.physics_raycast = host_phys_raycast;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);
@@ -356,6 +419,7 @@ int run(const Options& opt) {
     hs.anims.update(world, dt);
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
+    hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
     if (assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {

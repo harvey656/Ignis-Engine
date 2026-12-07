@@ -127,6 +127,8 @@ impl Entity {
     /// An invalid entity (never alive). Use for "no reference" in components.
     pub const NONE: Entity = Entity(ffi::IgnisEntity { index: u32::MAX, generation: 0 });
 }
+impl From<Entity> for ffi::IgnisEntity { fn from(e: Entity) -> Self { e.0 } }
+impl From<ffi::IgnisEntity> for Entity { fn from(e: ffi::IgnisEntity) -> Self { Entity(e) } }
 // Entity is `#[repr(transparent)]` over the 8-byte C struct, so it can be stored inside components
 // (declare such a field as `FieldType::Entity` in the scene schema).
 
