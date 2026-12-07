@@ -31,6 +31,8 @@ struct Options {
   int frames = 12;
   bool validation = false;
   std::vector<std::pair<float, float>> clicks;
+  float drag[4] = {0, 0, 0, 0};
+  bool has_drag = false;
 };
 
 bool parse_args(int argc, char** argv, Options* o) {
@@ -51,6 +53,10 @@ bool parse_args(int argc, char** argv, Options* o) {
       float x, y;
       if (!v || std::sscanf(v, "%f,%f", &x, &y) != 2) return false;
       o->clicks.emplace_back(x, y);
+    } else if (!std::strcmp(argv[i], "--drag")) {
+      const char* v = next();
+      if (!v || std::sscanf(v, "%f,%f,%f,%f", &o->drag[0], &o->drag[1], &o->drag[2], &o->drag[3]) != 4) return false;
+      o->has_drag = true;
     } else if (!std::strcmp(argv[i], "--validation")) o->validation = true;
     else return false;
   }
@@ -66,7 +72,7 @@ int main(int argc, char** argv) {
   Options opt;
   if (!parse_args(argc, argv, &opt)) {
     std::fprintf(stderr, "usage: ignis_editor [--project FILE.ignis] [--validation]\n"
-                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME] [--click X,Y]\n");
+                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
     return 1;
   }
   const bool headless = !opt.headless_png.empty();
@@ -226,6 +232,16 @@ int main(int argc, char** argv) {
         if (frame == f0) io.AddMousePosEvent(opt.clicks[k].first, opt.clicks[k].second);
         if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
         if (frame == f0 + 2) io.AddMouseButtonEvent(0, false);
+      }
+      if (opt.has_drag) {  // left-drag from (x0,y0) to (x1,y1) over 6 frames, starting at frame 4
+        const int f0 = 4;
+        if (frame == f0) io.AddMousePosEvent(opt.drag[0], opt.drag[1]);
+        if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
+        if (frame > f0 + 1 && frame <= f0 + 6) {
+          const float t = float(frame - f0 - 1) / 5.f;
+          io.AddMousePosEvent(opt.drag[0] + (opt.drag[2] - opt.drag[0]) * t, opt.drag[1] + (opt.drag[3] - opt.drag[1]) * t);
+        }
+        if (frame == f0 + 8) io.AddMouseButtonEvent(0, false);
       }
     }
     ImGui::NewFrame();
