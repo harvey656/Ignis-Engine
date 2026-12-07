@@ -1,0 +1,40 @@
+# Editor guide
+
+`ignis_editor` edits a *project* (`.ignis`, JSON): a scene plus the glTF files it uses and the environment. Everything you change goes through
+the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/editor_ui.cpp`) only calls into the document.
+
+## Everyday editing
+
+* Hierarchy: click to select, Ctrl+click toggles, drag to reparent, double-click renames, the filter box searches by name.
+* Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
+* Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
+
+## Prefabs
+
+A prefab is a subtree stored in its own file (`*.prefab`, JSON). An *instance* in a scene stays linked to the file.
+
+* **Make Prefab...** (Prefab menu, or right-click in the hierarchy) saves the selected entity and its descendants and turns the selection into an instance.
+  The prefab's root is stored at the identity transform; where an instance sits is the instance's own business and never an override.
+* **Instantiate Prefab...** places a new instance in front of the camera.
+* Instance entities are drawn blue in the hierarchy; the root says `[prefab]`.
+* **Per-field overrides.** Change any field of an instance and it becomes an *override*: the inspector marks the component `(overridden)` and lists
+  `Component.field` with a Revert button. Fields you did not touch follow the prefab. Nothing about overrides is stored besides the values:
+  a field is overridden exactly when it differs from the prefab, so overrides follow undo and redo.
+* **Structural changes.** You can add or remove components on an instance entity and add child entities under it. Removed components are listed
+  with a Restore button. Prefab-owned entities cannot be deleted or reparented from an instance (Unpack first, or edit the prefab); entities you added can.
+* **Apply** (inspector or Prefab menu) writes the instance into the prefab file, including its overrides, added components and added children;
+  every other instance updates, keeping what *it* overrides. **Revert all** restores the instance to the prefab (the added children are deleted). **Unpack** cuts the links.
+* **Nesting.** A prefab can contain instances of other prefabs. Entities belong to the innermost instance; the nested instance's root is also a member of the outer one.
+  The outer prefab remembers the nested instance's overrides.
+* **Editing a prefab** means editing one of its instances and pressing Apply. If the file changes on disk (another tool, version control) use
+  **Reload Prefab Files**; a project load also re-reads them: instances take the prefab's values for everything they do not override.
+* Undo reverts the instances after an Apply but not the prefab file.
+
+Project files store each instance's overrides (`"prefab_overrides"`) so a prefab that changed while the project was closed updates the right fields.
+Prefab paths are stored relative to the project file (absolute when the project was never saved): keep them together when moving a project.
+
+### Headless checks
+
+`ignis_editor --headless-ui out.png --prefab-demo` builds a lamp prefab with three instances (one overridden) and renders the editor with the overridden
+light selected; the `editor_prefab_*` CTest does that. `test_editor` covers the document logic (make, instantiate, overrides, apply, revert,
+structure, duplicate/paste, project round trip, reload, nesting).

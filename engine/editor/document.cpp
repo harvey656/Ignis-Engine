@@ -66,6 +66,10 @@ Document::Document() {
   token_ = next_doc_token();
   core = register_core_components(world, schema);
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
+  prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});
+  prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",
+      {{"root", FieldType::Entity, offsetof(PrefabLink, root)}, {"pid", FieldType::U64, offsetof(PrefabLink, pid)},
+       {"removed", FieldType::U32, offsetof(PrefabLink, removed), 4}, {"added", FieldType::U32, offsetof(PrefabLink, added), 4}});
   make_builtin(assets, mesh_names);
 }
 
@@ -132,7 +136,7 @@ std::vector<ComponentId> Document::components_of(uint64_t uid) const {
   Entity e = find(uid);
   if (!e.valid()) return out;
   for (ComponentId c : world.components_of(e))
-    if (c != uid_comp && c != core.world_matrix && schema.fields(c)) out.push_back(c);
+    if (c != uid_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.world_matrix && schema.fields(c)) out.push_back(c);
   std::sort(out.begin(), out.end());
   return out;
 }
@@ -142,7 +146,7 @@ std::vector<ComponentId> Document::addable_components(uint64_t uid) const {
   Entity e = find(uid);
   if (!e.valid()) return out;
   for (ComponentId c = 0; c < world.component_count(); ++c)
-    if (c != uid_comp && c != core.parent && c != core.world_matrix && schema.fields(c) && !world.has_raw(e, c)) out.push_back(c);
+    if (c != uid_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.parent && c != core.world_matrix && schema.fields(c) && !world.has_raw(e, c)) out.push_back(c);
   return out;
 }
 
@@ -497,7 +501,7 @@ void Document::destroy(const std::vector<uint64_t>& uids) {
   std::vector<uint64_t> dead;
   std::set<uint64_t> seen;
   for (uint64_t u : uids) {
-    if (!exists(u) || seen.count(u)) continue;
+    if (!exists(u) || seen.count(u) || !can_modify_structure(u)) continue;
     std::vector<uint64_t> sub;
     collect(u, h, sub);
     for (uint64_t d : sub)
@@ -538,6 +542,12 @@ std::vector<uint64_t> Document::duplicate(const std::vector<uint64_t>& uids) {
     EntitySnapshot s = snapshot(find(u));
     s.uid = remap[u];
     for (auto& b : s.comps) {
+      if (b.id == prefab_link_comp) {  // a link survives only when its instance root is copied along
+        uint64_t r;
+        std::memcpy(&r, b.bytes.data() + offsetof(PrefabLink, root), 8);
+        if (!remap.count(r)) b.id = kInvalidComponent;
+      }
+      if (b.id == kInvalidComponent) continue;
       const auto* fields = schema.fields(b.id);
       if (fields)
         for (const FieldDesc& f : *fields) {
@@ -556,6 +566,7 @@ std::vector<uint64_t> Document::duplicate(const std::vector<uint64_t>& uids) {
         std::memcpy(b.bytes.data(), &n, sizeof n);
       }
     }
+    s.comps.erase(std::remove_if(s.comps.begin(), s.comps.end(), [](const ComponentBlob& b) { return b.id == kInvalidComponent; }), s.comps.end());
     op.snaps.push_back(std::move(s));
   }
   Transaction tx;
@@ -666,6 +677,11 @@ std::vector<uint64_t> Document::paste_text(const std::string& text, uint64_t par
         const ComponentId c = schema.find(name);
         std::vector<std::byte> bytes;
         if (c == kInvalidComponent || !hex.is_string() || !from_hex(hex.as_string(), &bytes) || bytes.size() != world.info(c).size) { ++skipped; continue; }
+        if (c == prefab_link_comp) {  // only meaningful when the instance root is pasted along
+          uint64_t r;
+          std::memcpy(&r, bytes.data() + offsetof(PrefabLink, root), 8);
+          if (!remap.count(r)) continue;
+        }
         if (const auto* fields = schema.fields(c))
           for (const FieldDesc& f : *fields) {
             if (f.type != FieldType::Entity) continue;
@@ -725,6 +741,7 @@ bool Document::reparent(uint64_t uid, uint64_t new_parent, bool keep_world, std:
   if (new_parent != 0 && !exists(new_parent)) return fail("no such parent");
   if (new_parent == uid || is_descendant(new_parent, uid)) return fail("cannot parent an entity under itself or its descendants");
   if (parent_of(uid) == new_parent) return true;
+  if (!can_modify_structure(uid, why)) return false;
 
   Transaction tx;
   tx.label = "Reparent";
@@ -809,7 +826,11 @@ bool Document::add_component(uint64_t uid, ComponentId comp) {
   op.comp = comp;
   op.after = default_component(comp);
   tx.ops.push_back(std::move(op));
+  const bool own = !session_active_;
+  if (own) begin_edit(tx.label);
   exec(std::move(tx));
+  sync_link_hashes(uid);
+  if (own) end_edit();
   return true;
 }
 
@@ -826,7 +847,11 @@ bool Document::remove_component(uint64_t uid, ComponentId comp) {
   op.comp = comp;
   op.before = portable_bytes(e, comp);
   tx.ops.push_back(std::move(op));
+  const bool own = !session_active_;
+  if (own) begin_edit(tx.label);
   exec(std::move(tx));
+  sync_link_hashes(uid);
+  if (own) end_edit();
   return true;
 }
 
@@ -875,6 +900,7 @@ void Document::new_project() {
   make_builtin(assets, mesh_names);
   imported_.clear();
   clear_history();
+  prefab_cache_.clear();
   project_path_.clear();
   warnings_.clear();
   environment = Environment{};
@@ -930,6 +956,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   std::shared_ptr<EnvironmentMap> staged_map;
   std::string staged_map_path;
   std::vector<ImportedAsset> staged_imported;
+  std::map<uint64_t, std::vector<PrefabFieldKey>> staged_over;
   std::vector<Entity> fresh;
   try {
     std::ifstream in(path, std::ios::binary);
@@ -994,6 +1021,12 @@ bool Document::load_project(const std::string& path, std::string* error) {
     }
     json::Value scene = json::Value::object();
     if (const json::Value* s = doc.find("scene")) scene = *s;
+    if (const json::Value* po = doc.find("prefab_overrides"); po && po->is_array())
+      for (const json::Value& o : po->as_array()) {
+        const json::Value *r = o.is_object() ? o.find("root") : nullptr, *pid = o.find("pid"), *c = o.find("comp"), *f = o.find("field");
+        if (r && pid && c && f && r->is_number() && pid->is_number() && c->is_string() && f->is_string())
+          staged_over[uint64_t(r->as_number())].push_back({uint64_t(pid->as_number()), c->as_string(), f->as_string()});
+      }
     fresh = scene_from_json(world, schema, scene);  // additive; leaves nothing behind on error
   } catch (const std::exception& e) {
     return fail(std::string("load failed: ") + e.what());
@@ -1015,6 +1048,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   warnings_ = std::move(staged_warnings);
   selection_.clear();
   clear_history();
+  prefab_cache_.clear();
   finish_loaded(fresh);
   environment = staged_env;
   env_map_ = std::move(staged_map);
@@ -1023,6 +1057,9 @@ bool Document::load_project(const std::string& path, std::string* error) {
   env_dirty_ = false;
   project_path_ = path;
   ++assets_revision_;
+  loaded_overrides_ = std::move(staged_over);
+  resolve_loaded_prefabs();
+  clear_history();
   return true;
 }
 
@@ -1078,6 +1115,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
     SaveOptions so;
     so.allow_unschematized = true;
     doc.set("scene", scene_to_json(world, schema, so));
+    if (json::Value ov = prefab_overrides_json(); !ov.as_array().empty()) doc.set("prefab_overrides", std::move(ov));
     const std::string text = doc.dump(2);
     const std::string tmp = path + ".tmp";
     {

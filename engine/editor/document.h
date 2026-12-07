@@ -11,11 +11,14 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
 #include "render/scene_assets.h"
+#include "scene/json.h"
 #include "render/scene_view.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
@@ -30,6 +33,33 @@ struct ComponentBlob {
   ComponentId id = kInvalidComponent;
   std::vector<std::byte> bytes;  // portable form
 };
+// Prefab bookkeeping components (registered by the Document; see docs/EDITOR.md). PrefabInstance marks the root of an instance; PrefabLink marks
+// every entity that belongs to an instance: `root` is the instance it is a member of (an instance root nested in a prefab is a member of the
+// outer one), `pid` its id inside the prefab file, `removed` / `added` hold name hashes of components this instance removed from / added to it.
+struct PrefabInstance { char path[200] = {}; };
+struct PrefabLink {
+  Entity root;
+  uint64_t pid = 0;
+  uint32_t removed[4] = {0, 0, 0, 0};
+  uint32_t added[4] = {0, 0, 0, 0};
+};
+struct PrefabFieldKey {
+  uint64_t pid = 0;
+  std::string comp, field;
+  bool operator<(const PrefabFieldKey& o) const { return std::tie(pid, comp, field) < std::tie(o.pid, o.comp, o.field); }
+  bool operator==(const PrefabFieldKey& o) const { return pid == o.pid && comp == o.comp && field == o.field; }
+};
+struct PrefabEntity {
+  uint64_t pid = 0, parent = 0;  // parent pid, 0 = none
+  uint64_t owner = 0, xpid = 0;  // members of a nested instance: pid of that instance's root in this file, and their own pid in its prefab
+  std::vector<ComponentBlob> comps;  // portable bytes; Entity fields hold pids
+};
+struct PrefabTree {
+  std::vector<PrefabEntity> ents;  // parents before children; ents[0] is the root
+  std::map<uint64_t, std::vector<PrefabFieldKey>> inner_overrides;  // nested instance root pid -> its overrides
+  std::string text;                // the file's content (change detection)
+};
+
 struct EntitySnapshot {
   uint64_t uid = 0;
   std::vector<ComponentBlob> comps;
@@ -69,6 +99,7 @@ public:
   SceneSchema schema;
   CoreComponents core{};
   ComponentId uid_comp = kInvalidComponent;
+  ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;
 
   // ---- assets ------------------------------------------------------------------------------------------------------------
   // Meshes/materials/textures every entity can reference by index: the built-ins first (see kBuiltin*), then glTF files
@@ -123,6 +154,32 @@ public:
   // returns {} and sets *error.
   std::string copy_text(const std::vector<uint64_t>& uids) const;
   std::vector<uint64_t> paste_text(const std::string& text, uint64_t parent = 0, std::string* error = nullptr);
+  // ---- prefabs ----------------------------------------------------------------------------------------------------------------------
+  // A prefab is a subtree saved to a file (JSON). An instance is a copy of it in the scene that stays linked: edits to the prefab file
+  // (apply_instance / reload_prefabs) reach every instance except where the instance overrides a field (per field), added or removed a
+  // component, or added child entities. Prefabs may contain instances of other prefabs. Entities that belong to an instance cannot be deleted
+  // or reparented on their own (unpack first, or edit the prefab). Every function here is one undo step.
+  // Saves the subtree under `root` as a prefab file and turns it into an instance of it. Returns false (and sets *error) when `root`
+  // is already an instance root or the file cannot be written.
+  bool make_prefab(uint64_t root, const std::string& path, std::string* error = nullptr);
+  uint64_t instantiate_prefab(const std::string& path, uint64_t parent = 0, const Transform* transform = nullptr, std::string* error = nullptr);
+  uint64_t instance_of(uint64_t uid) const;  // the instance root the entity is a member of (0: none); an instance root nested in another is a member of the outer one
+  bool is_prefab_root(uint64_t uid) const;   // carries PrefabInstance
+  std::string prefab_path(uint64_t root) const;
+  bool is_overridden(uint64_t uid, ComponentId comp, const std::string& field) const;
+  bool component_overridden(uint64_t uid, ComponentId comp) const;  // any field overridden, or added / removed relative to the prefab
+  std::vector<PrefabFieldKey> overrides(uint64_t root) const;  // of one instance: fields (of its direct members) that differ from the prefab
+  std::vector<PrefabFieldKey> entity_overrides(uint64_t uid) const;  // the same for one member entity
+  std::vector<ComponentId> removed_components(uint64_t uid) const;  // components of the prefab this member lacks (removed by the instance)
+  bool revert_field(uint64_t uid, ComponentId comp, const std::string& field);
+  bool revert_component(uint64_t uid, ComponentId comp);
+  bool revert_instance(uint64_t root);  // all overrides, added/removed components and added children
+  bool apply_instance(uint64_t root, std::string* error = nullptr);  // writes the instance into its prefab file; other instances update
+  bool unpack(uint64_t root);          // cuts the links of one instance (nested instances stay instances)
+  // Re-reads prefab files that changed on disk and updates their instances. *report gets a one-line summary (and problems).
+  size_t reload_prefabs(std::string* report = nullptr);
+  bool can_modify_structure(uint64_t uid, std::string* why = nullptr) const;  // false for entities that belong to a prefab instance (and are not its root)
+
   bool reparent(uint64_t uid, uint64_t new_parent, bool keep_world = true, std::string* why = nullptr);
   void set_name(uint64_t uid, const std::string& name);
   // Whole-component write from live bytes (Entity fields hold live handles). No-op (false) if nothing changed.
@@ -182,6 +239,18 @@ private:
   void finish_loaded(const std::vector<Entity>& fresh);
 
   uint64_t token_ = 0;  // identifies this document in clipboard text
+  // prefab internals (prefab.cpp)
+  struct PrefabCtx;
+  std::map<std::string, PrefabTree> prefab_cache_;
+  bool in_prefab_op_ = false;  // suppresses added/removed-component bookkeeping while the prefab code edits components itself
+  std::map<uint64_t, std::vector<PrefabFieldKey>> loaded_overrides_;  // from the project file, consumed after loading
+  std::string prefab_abs(const std::string& path) const;
+  std::string prefab_rel(const std::string& path) const;
+  const PrefabTree* prefab_tree(const std::string& path, std::string* error);
+  void sync_link_hashes(uint64_t uid);
+  void reconcile_prefab(uint64_t root, const PrefabTree& tree, const std::set<PrefabFieldKey>& keep);
+  void resolve_loaded_prefabs();
+  json::Value prefab_overrides_json() const;
   std::unordered_map<uint64_t, Entity> by_uid_;
   uint64_t next_uid_ = 1;
   std::vector<uint64_t> selection_;

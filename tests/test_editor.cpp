@@ -245,6 +245,204 @@ int main() {
     CHECK(dst.paste_text("{\"format\":\"other\"}", 0).empty());
   }
 
+
+  // ---- prefabs ---------------------------------------------------------------------------------------------------------------------------
+  {
+    Document pd;
+    const ComponentId plink = pd.schema.add<Link>(pd.world, "Link", {{"target", FieldType::Entity, 0}});
+    auto kid_named = [&](uint64_t under, const char* n) -> uint64_t {
+      const Hierarchy hh = pd.hierarchy();
+      for (uint64_t u : hh.kids(under)) if (pd.name_of(u) == n) return u;
+      return 0;
+    };
+    auto pos_y = [&](uint64_t u) { return pd.world.get<Transform>(pd.find(u))->position[1]; };
+    auto set_y = [&](uint64_t u, float y) {
+      Transform t = *pd.world.get<Transform>(pd.find(u));
+      t.position[1] = y;
+      return pd.set_component(u, pd.core.transform, &t);
+    };
+    auto intensity = [&](uint64_t u) { return pd.world.get<Light>(pd.find(u))->intensity; };
+    auto set_intensity = [&](uint64_t u, float v) {
+      Light l = *pd.world.get<Light>(pd.find(u));
+      l.intensity = v;
+      return pd.set_component(u, pd.core.light, &l);
+    };
+    const std::string lamp_path = (tmp / "lamp.prefab.json").string();
+
+    uint64_t lamp = pd.create_entity("Lamp");
+    pd.create_mesh_entity("Shade", Document::kBuiltinSphere, lamp);
+    pd.create_light_entity("Bulb", LightType::Point, lamp);
+    std::string perr;
+    CHECK(pd.make_prefab(lamp, lamp_path, &perr));
+    CHECK(pd.is_prefab_root(lamp));
+    CHECK(pd.instance_of(lamp) == lamp);
+    CHECK(kid_named(lamp, "Shade") != 0);
+    CHECK(pd.instance_of(kid_named(lamp, "Shade")) == lamp);
+    CHECK(!pd.make_prefab(lamp, lamp_path));                          // already an instance
+    CHECK(!pd.make_prefab(kid_named(lamp, "Shade"), lamp_path));     // member of an instance
+    CHECK(std::filesystem::exists(lamp_path));
+    CHECK(pd.overrides(lamp).empty());
+
+    Transform at2; at2.position[0] = 2;
+    Transform at4; at4.position[0] = 4;
+    uint64_t i1 = pd.instantiate_prefab(lamp_path, 0, &at2, &perr);
+    uint64_t i2 = pd.instantiate_prefab(lamp_path, 0, &at4, &perr);
+    CHECK(i1 && i2 && i1 != i2 && pd.is_prefab_root(i1));
+    CHECK(pd.hierarchy().kids(i1).size() == 2 && pd.name_of(i1) == "Lamp");
+    CHECK(near(pd.world.get<Transform>(pd.find(i2))->position[0], 4));
+    CHECK(pd.overrides(i1).empty() && pd.overrides(i2).empty());   // placing an instance is not an override
+    const uint64_t s1 = kid_named(i1, "Shade"), b1 = kid_named(i1, "Bulb"), s2 = kid_named(i2, "Shade"), b2 = kid_named(i2, "Bulb");
+    CHECK(s1 && b1 && s2 && b2 && pd.instance_of(s1) == i1 && pd.instance_of(b2) == i2);
+
+    // per-field overrides
+    CHECK(set_y(s1, 5.f));
+    CHECK(pd.is_overridden(s1, pd.core.transform, "position") && !pd.is_overridden(s2, pd.core.transform, "position"));
+    CHECK(pd.component_overridden(s1, pd.core.transform) && !pd.component_overridden(b1, pd.core.light));
+    CHECK(pd.overrides(i1).size() == 1 && pd.overrides(i1)[0].field == "position");
+
+    // apply from i2: a changed bulb reaches i1 and keeps i1's own override
+    CHECK(set_intensity(b2, 77.f));
+    CHECK(pd.apply_instance(i2, &perr));
+    CHECK(near(intensity(b1), 77.f) && near(intensity(b2), 77.f));
+    CHECK(near(pos_y(s1), 5.f) && pd.is_overridden(s1, pd.core.transform, "position"));
+    CHECK(pd.overrides(i2).empty());
+    pd.undo();                                                             // one undo step reverts the instances (the file stays written)
+    CHECK(!near(intensity(b1), 77.f) && near(intensity(b2), 77.f));
+    pd.redo();
+    CHECK(near(intensity(b1), 77.f));
+
+    // an overridden field is kept when the prefab changes; a reverted one follows again
+    CHECK(set_intensity(b1, 12.f));
+    CHECK(set_intensity(b2, 90.f) && pd.apply_instance(i2));
+    CHECK(near(intensity(b1), 12.f) && near(intensity(b2), 90.f));
+    CHECK(pd.revert_field(b1, pd.core.light, "intensity") && near(intensity(b1), 90.f));
+    CHECK(!pd.revert_field(b1, pd.core.light, "intensity"));              // nothing left to revert
+    CHECK(pd.revert_component(s1, pd.core.transform) && near(pos_y(s1), 0.f) && !pd.component_overridden(s1, pd.core.transform));
+
+    // structure: members cannot be deleted or reparented, the root can; added children and components follow apply
+    pd.destroy({b1});
+    CHECK(pd.exists(b1));
+    std::string why;
+    CHECK(!pd.reparent(b1, 0, true, &why) && !why.empty() && pd.parent_of(b1) == i1);
+    uint64_t extra = pd.create_entity("Extra", i1);
+    CHECK(pd.instance_of(extra) == 0);                                     // added child: not part of the prefab (yet)
+    CHECK(pd.add_component(s1, plink) && pd.component_overridden(s1, plink));
+    pd.undo();
+    CHECK(!pd.world.has_raw(pd.find(s1), plink) && !pd.component_overridden(s1, plink));
+    pd.redo();
+    CHECK(pd.apply_instance(i1, &perr));
+    CHECK(pd.instance_of(extra) == i1);
+    const uint64_t extra2 = kid_named(i2, "Extra");
+    CHECK(extra2 != 0 && pd.instance_of(extra2) == i2 && pd.world.has_raw(pd.find(s2), plink));
+    CHECK(!pd.component_overridden(s2, plink) && !pd.component_overridden(s1, plink));
+    pd.destroy({extra2});
+    CHECK(pd.exists(extra2));                                              // now prefab-owned
+    // removing a component on one instance is an override; the next apply from elsewhere does not bring it back
+    CHECK(pd.remove_component(s2, plink) && pd.component_overridden(s2, plink));
+    CHECK(pd.revert_component(s2, plink) && pd.world.has_raw(pd.find(s2), plink) && !pd.component_overridden(s2, plink));
+    CHECK(pd.remove_component(s2, plink));
+    CHECK(set_intensity(b1, 33.f) && pd.apply_instance(i1));
+    CHECK(!pd.world.has_raw(pd.find(s2), plink) && near(intensity(b2), 33.f));
+    // revert the whole instance: component back, added child gone, field overrides gone
+    uint64_t mine = pd.create_entity("Mine", i2);
+    CHECK(set_y(s2, 3.f));
+    CHECK(pd.revert_instance(i2));
+    CHECK(!pd.exists(mine) && near(pos_y(s2), 0.f) && pd.world.has_raw(pd.find(s2), plink) && pd.overrides(i2).empty());
+    pd.undo();
+    CHECK(pd.exists(mine) && near(pos_y(s2), 3.f));
+    pd.redo();
+
+    // duplicate / paste
+    auto dup = pd.duplicate({i1});
+    CHECK(dup.size() == 1 && pd.is_prefab_root(dup[0]) && pd.instance_of(dup[0]) == dup[0] && pd.instance_of(kid_named(dup[0], "Shade")) == dup[0]);
+    auto dup_member = pd.duplicate({kid_named(i1, "Bulb")});
+    CHECK(dup_member.size() == 1 && pd.instance_of(dup_member[0]) == 0);
+    const std::string clip = pd.copy_text({i1});
+    auto pasted = pd.paste_text(clip, 0);
+    CHECK(pasted.size() == 1 && pd.instance_of(kid_named(pasted[0], "Bulb")) == pasted[0]);
+    pd.destroy({dup[0], dup_member[0], pasted[0]});
+    CHECK(!pd.exists(dup[0]));
+
+    // project round trip keeps the overrides; a prefab changed while the project was closed reaches only the non-overridden fields
+    CHECK(set_y(kid_named(i2, "Shade"), 8.f));
+    const std::string proj = (tmp / "prefabs.ignis").string();
+    CHECK(pd.save_project(proj, &perr));
+    {
+      std::ifstream in(lamp_path);
+      std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      Document other;  // re-save the prefab with a different bulb through a second document
+      other.schema.add<Link>(other.world, "Link", {{"target", FieldType::Entity, 0}});
+      CHECK(other.load_project(proj, &perr));
+      uint64_t o1 = 0;
+      for (uint64_t u : other.all_uids()) if (other.is_prefab_root(u)) { o1 = u; break; }
+      CHECK(o1 != 0);
+      uint64_t ob = 0;
+      const Hierarchy oh = other.hierarchy();
+      for (uint64_t k : oh.kids(o1)) if (other.name_of(k) == "Bulb") ob = k;
+      Light l = *other.world.get<Light>(other.find(ob));
+      l.intensity = 55.f;
+      CHECK(other.set_component(ob, other.core.light, &l) && other.apply_instance(o1, &perr));  // rewrites lamp_path
+      CHECK(near(other.world.get<Light>(other.find(ob))->intensity, 55.f));
+    }
+    Document back;
+    back.schema.add<Link>(back.world, "Link", {{"target", FieldType::Entity, 0}});
+    CHECK(back.load_project(proj, &perr));
+    size_t bulbs55 = 0;
+    for (uint64_t u : back.all_uids())
+      if (back.name_of(u) == "Bulb" && back.instance_of(u)) {
+        const bool is55 = near(back.world.get<Light>(back.find(u))->intensity, 55.f);
+        CHECK(is55 || back.is_overridden(u, back.core.light, "intensity"));
+        bulbs55 += is55;
+      }
+    CHECK(bulbs55 >= 1);
+    uint64_t back_sh = 0;
+    for (uint64_t u : back.all_uids()) if (back.name_of(u) == "Shade" && near(back.world.get<Transform>(back.find(u))->position[1], 8.f)) back_sh = u;
+    CHECK(back_sh != 0 && back.is_overridden(back_sh, back.core.transform, "position"));
+    CHECK(!back.can_undo());
+
+    // reload_prefabs picks up an edit made on disk
+    {
+      std::string text;
+      { std::ifstream in(lamp_path); text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+      const size_t n = pd.reload_prefabs();
+      CHECK(n >= 2);  // lamp_path was rewritten through a second document above: i1 and i2 (and the lamp in the room) update
+    }
+    for (uint64_t u : pd.all_uids())
+      if (pd.name_of(u) == "Bulb" && pd.instance_of(u)) CHECK(near(intensity(u), 55.f));
+
+    // unpack
+    CHECK(pd.unpack(i2));
+    CHECK(!pd.is_prefab_root(i2) && pd.instance_of(kid_named(i2, "Shade")) == 0 && pd.can_modify_structure(kid_named(i2, "Shade")));
+    pd.undo();
+    CHECK(pd.is_prefab_root(i2) && pd.instance_of(kid_named(i2, "Shade")) == i2);
+
+    // nesting: a room prefab containing a lamp instance
+    uint64_t room = pd.create_entity("Room");
+    Transform off; off.position[0] = 1;
+    uint64_t rlamp = pd.instantiate_prefab(lamp_path, room, &off);
+    CHECK(rlamp != 0 && pd.is_prefab_root(rlamp));
+    const std::string room_path = (tmp / "room.prefab.json").string();
+    CHECK(set_intensity(kid_named(rlamp, "Bulb"), 5.f));
+    CHECK(pd.make_prefab(room, room_path, &perr));
+    CHECK(pd.instance_of(rlamp) == room && pd.instance_of(kid_named(rlamp, "Bulb")) == rlamp);   // members belong to the innermost instance
+    CHECK(!pd.can_modify_structure(rlamp) && pd.can_modify_structure(room));
+    uint64_t r1 = pd.instantiate_prefab(room_path, 0, nullptr, &perr);
+    CHECK(r1 != 0);
+    uint64_t r1lamp = kid_named(r1, "Lamp"), r1bulb = r1lamp ? kid_named(r1lamp, "Bulb") : 0;
+    CHECK(r1lamp && r1bulb && pd.instance_of(r1lamp) == r1 && pd.instance_of(r1bulb) == r1lamp && pd.is_prefab_root(r1lamp));
+    CHECK(near(intensity(r1bulb), 5.f));                                   // the room's override of the lamp survived instantiation
+    CHECK(pd.is_overridden(r1bulb, pd.core.light, "intensity"));       // ... and it is still an override of the lamp prefab
+    // change the lamp prefab: the lamp inside the room instance follows, except where overridden
+    uint64_t top_lamp = i1;
+    CHECK(set_y(kid_named(top_lamp, "Shade"), 2.f) && pd.apply_instance(top_lamp));
+    CHECK(near(pos_y(kid_named(r1lamp, "Shade")), 2.f));
+    CHECK(near(intensity(r1bulb), 5.f));
+    std::filesystem::remove(lamp_path);
+    std::string rep;
+    pd.reload_prefabs(&rep);                                               // a missing file is reported, instances keep their state
+    CHECK(rep.find("cannot open") != std::string::npos && pd.exists(r1lamp));
+  }
+
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------
   Document k;
   Transform tcube; tcube.position[2] = -5;

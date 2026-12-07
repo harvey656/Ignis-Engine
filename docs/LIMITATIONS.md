@@ -29,4 +29,6 @@ Kept honest on purpose; update it when something changes.
 * Jobs are work-stealing threads, not stackful fibers. ECS components must be trivially copyable.
 * The Rust bindings wrap only part of the C ABI (jobs, ECS, core components, scripting, physics, scenes).
 * Joint structs are passed to scripts by pointer without a size, so the layout of `IgnisJointDesc` can never change; new joint features reuse existing fields.
+* Prefabs: an entity remembers at most four removed and four added components relative to its prefab; reparenting inside a prefab file by hand is not picked up by existing instances;
+  references from a prefab to entities outside it are cleared; undo after *Apply* restores the instances but not the prefab file; prefab paths are relative to the project, so move them together.
 * Not started: audio, netcode, Lumina GI, a C# host.

@@ -355,7 +355,58 @@ void EditorUi::request_quit() { guard_unsaved([this] { quit_ = true; }); }
 
 void EditorUi::delete_selection() {
   const auto sel = doc_.selection();
-  if (!sel.empty()) doc_.destroy(sel);
+  if (sel.empty()) return;
+  for (uint64_t u : sel) {
+    std::string why;
+    if (!doc_.can_modify_structure(u, &why)) log("cannot delete " + doc_.name_of(u) + ": " + why);
+  }
+  doc_.destroy(sel);
+}
+
+bool EditorUi::make_prefab(const std::string& path) {
+  const uint64_t u = doc_.primary();
+  std::string err;
+  if (!u) { error("select the entity to turn into a prefab"); return false; }
+  if (!doc_.make_prefab(u, path, &err)) { error("make prefab: " + err); return false; }
+  log("prefab " + path + " created from " + doc_.name_of(u));
+  return true;
+}
+
+uint64_t EditorUi::instantiate_prefab(const std::string& path) {
+  Transform t;
+  spawn_point(t.position);
+  std::string err;
+  const uint64_t r = doc_.instantiate_prefab(path, 0, &t, &err);
+  if (!r) { error("instantiate prefab: " + err); return 0; }
+  doc_.select(r);
+  doc_.update();
+  log("instantiated " + path);
+  return r;
+}
+
+void EditorUi::reload_prefabs() {
+  std::string rep;
+  doc_.reload_prefabs(&rep);
+  log("prefabs: " + rep);
+}
+
+void EditorUi::prefab_items(uint64_t uid) {
+  const uint64_t root = doc_.is_prefab_root(uid) ? uid : doc_.instance_of(uid);
+  if (ImGui::MenuItem("Make Prefab...", nullptr, false, uid && !doc_.instance_of(uid) && !doc_.is_prefab_root(uid)))
+    dialog_.open(FileDialog::Mode::Save, "Make Prefab", files_.dir(), {".prefab"}, doc_.name_of(uid) + ".prefab", [this](const std::string& p) { make_prefab(p); });
+  if (ImGui::MenuItem("Instantiate Prefab..."))
+    dialog_.open(FileDialog::Mode::Open, "Instantiate Prefab", files_.dir(), {".prefab"}, "", [this](const std::string& p) { instantiate_prefab(p); });
+  ImGui::Separator();
+  if (ImGui::MenuItem("Apply to Prefab", nullptr, false, root != 0)) {
+    std::string err;
+    if (doc_.apply_instance(root, &err)) log("applied " + doc_.name_of(root) + " to " + doc_.prefab_path(root));
+    else error("apply: " + err);
+  }
+  if (ImGui::MenuItem("Revert Instance", nullptr, false, root != 0)) doc_.revert_instance(root);
+  if (ImGui::MenuItem("Unpack", nullptr, false, root != 0)) doc_.unpack(root);
+  if (ImGui::MenuItem("Select Instance Root", nullptr, false, root != 0 && root != uid)) doc_.select(root);
+  ImGui::Separator();
+  if (ImGui::MenuItem("Reload Prefab Files")) reload_prefabs();
 }
 
 void EditorUi::copy_selection(bool cut) {
@@ -513,6 +564,10 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Spot Light")) create_primitive("Spot Light", 7);
     ImGui::EndMenu();
   }
+  if (ImGui::BeginMenu("Prefab")) {
+    prefab_items(doc_.primary());
+    ImGui::EndMenu();
+  }
   if (ImGui::BeginMenu("View")) {
     ImGui::MenuItem("Grid", nullptr, &show_grid_);
     ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
@@ -644,7 +699,11 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
     open = !kids.empty();
     if (open) ImGui::TreePush("");
   } else {
-    open = ImGui::TreeNodeEx("##node", flags, "%s", name.empty() ? "(unnamed)" : name.c_str());
+    const bool is_root = doc_.is_prefab_root(uid), member = doc_.instance_of(uid) != 0;
+    if (member || is_root) ImGui::PushStyleColor(ImGuiCol_Text, is_root ? ImVec4(0.45f, 0.72f, 1.f, 1.f) : ImVec4(0.62f, 0.78f, 0.95f, 1.f));
+    open = ImGui::TreeNodeEx("##node", flags, "%s%s", name.empty() ? "(unnamed)" : name.c_str(), is_root ? "  [prefab]" : "");
+    if (member || is_root) ImGui::PopStyleColor();
+    if (is_root && ImGui::IsItemHovered()) ImGui::SetTooltip("Prefab instance of %s", doc_.prefab_path(uid).c_str());
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) doc_.select(uid, ImGui::GetIO().KeyCtrl);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { rename_uid_ = uid; rename_focus_ = true; }
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !doc_.is_selected(uid)) doc_.select(uid);
@@ -658,6 +717,11 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
       if (ImGui::MenuItem("Paste as child")) paste(true);
       if (ImGui::MenuItem("Duplicate")) duplicate_selection();
       if (ImGui::MenuItem("Delete")) delete_selection();
+      ImGui::Separator();
+      if (ImGui::BeginMenu("Prefab")) {
+        prefab_items(uid);
+        ImGui::EndMenu();
+      }
       ImGui::EndPopup();
     }
     if (ImGui::BeginDragDropSource()) {
@@ -764,7 +828,15 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   const bool removable = comp != doc_.core.name && comp != doc_.core.transform;
   bool keep = true;
   ImGui::PushID(int(comp));
-  const bool open = removable ? ImGui::CollapsingHeader(cname.c_str(), &keep, ImGuiTreeNodeFlags_DefaultOpen) : ImGui::CollapsingHeader(cname.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+  const bool over = doc_.instance_of(uid) != 0 && doc_.component_overridden(uid, comp);
+  const std::string header = over ? cname + "  (overridden)" : cname;
+  if (over) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.78f, 0.3f, 1.f));
+  const bool open = removable ? ImGui::CollapsingHeader(header.c_str(), &keep, ImGuiTreeNodeFlags_DefaultOpen) : ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+  if (over) ImGui::PopStyleColor();
+  if (over && ImGui::BeginPopupContextItem("revert_comp")) {
+    if (ImGui::MenuItem("Revert to prefab")) doc_.revert_component(uid, comp);
+    ImGui::EndPopup();
+  }
   if (!keep) {
     doc_.begin_edit("Remove " + cname);
     if (doc_.is_selected(uid)) for (uint64_t u : std::vector<uint64_t>(doc_.selection())) doc_.remove_component(u, comp);
@@ -952,6 +1024,51 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   ImGui::PopID();
 }
 
+// Prefab box at the top of the inspector: where the entity comes from and what differs from it.
+void EditorUi::prefab_inspector(uint64_t uid) {
+  const uint64_t root = doc_.instance_of(uid);
+  const bool is_root = doc_.is_prefab_root(uid);
+  if (!root && !is_root) return;
+  const uint64_t inst = is_root ? uid : root;
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.72f, 1.f, 1.f));
+  const std::string path = doc_.prefab_path(inst);
+  ImGui::Text("Prefab: %s", path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1).c_str());
+  ImGui::PopStyleColor();
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+  if (ImGui::SmallButton("Apply")) {
+    std::string err;
+    if (!doc_.apply_instance(inst, &err)) error("apply: " + err);
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this instance into the prefab file; every other instance follows (except what it overrides)");
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Revert all")) doc_.revert_instance(inst);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Unpack")) doc_.unpack(inst);
+  if (!is_root) { ImGui::SameLine(); if (ImGui::SmallButton("Root")) doc_.select(root); }
+  // what differs, field by field, for the selected entity
+  const std::vector<PrefabFieldKey> mine = doc_.entity_overrides(uid);
+  const auto removed = doc_.removed_components(uid);
+  if (!mine.empty() || !removed.empty()) {
+    if (ImGui::TreeNodeEx("Overrides", ImGuiTreeNodeFlags_DefaultOpen)) {
+      for (const PrefabFieldKey& k : mine) {
+        ImGui::PushID((k.comp + k.field).c_str());
+        ImGui::Text("%s.%s", k.comp.c_str(), k.field.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Revert")) doc_.revert_field(uid, doc_.schema.find(k.comp), k.field);
+        ImGui::PopID();
+      }
+      for (ComponentId c : removed) {
+        ImGui::PushID(int(c));
+        ImGui::Text("%s removed", doc_.schema.name_of(c).c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Restore")) doc_.revert_component(uid, c);
+        ImGui::PopID();
+      }
+      ImGui::TreePop();
+    }
+  }
+}
+
 void EditorUi::inspector_panel() {
   if (ImGui::Begin("Inspector")) {
     const uint64_t uid = doc_.primary();
@@ -972,6 +1089,7 @@ void EditorUi::inspector_panel() {
       if (tr.changed) doc_.set_name(uid, name);
       if (tr.end) doc_.end_edit();
       ImGui::TextDisabled("id %llu", (unsigned long long)uid);
+      prefab_inspector(uid);
       ImGui::Separator();
       for (ComponentId c : doc_.components_of(uid)) {
         if (c == doc_.core.name) continue;

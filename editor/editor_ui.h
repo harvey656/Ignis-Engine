@@ -60,6 +60,10 @@ public:
   void copy_paste();  // copies the selection and pastes it next to the originals (what Ctrl+C, Ctrl+V does)
   void view_preset(int axis);  // 0 top, 1 front, 2 right: looks at the selection (or the origin) from the current distance
   void reset_layout() { reset_layout_ = true; }
+  // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
+  bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
+  uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
+  void reload_prefabs();
   FlyCamera& camera() { return fly_; }
 
 private:
@@ -73,6 +77,8 @@ private:
   bool frame_entities(const std::vector<uint64_t>& roots);
   void inspector_panel();
   void component_ui(uint64_t uid, ComponentId comp);
+  void prefab_inspector(uint64_t uid);
+  void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
   void draw_overlays(const Projector& pj, ImDrawList* dl);
   void draw_gizmo(const ImVec2& origin, const ImVec2& size);

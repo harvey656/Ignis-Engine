@@ -23,7 +23,7 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | glTF 2.0 loader (`engine/asset/`) | working: `.gltf`/`.glb`, embedded/external buffers and images, sparse accessors, PBR material parameters |
 | Transform / Parent / Camera / MeshRenderer + parallel transform propagation | working (`engine/scene/transform.h`) |
 | Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, PBR (metal/rough, normal, occlusion, emissive maps), directional/point/spot lights, cascaded sun shadows, spot and point-light shadows, HDR image-based lighting (or procedural sky), soft shadows (PCSS), SSAO, bloom, temporal AA |
-| Editor (`ignis_editor`) | working (Vulkan, D3D12 on Windows): hierarchy, inspector, viewport with gizmos and picking, undo/redo, duplicate, copy/paste (also across scenes), multi-select editing, hierarchy filter, snap steps, view presets, glTF import, scene save/load, lights and environment |
+| Editor (`ignis_editor`) | working (Vulkan, D3D12 on Windows): hierarchy, inspector, viewport with gizmos and picking, undo/redo, duplicate, copy/paste (also across scenes), multi-select editing, hierarchy filter, live-linked prefabs with per-field overrides, snap steps, view presets, glTF import, scene save/load, lights and environment |
 | Lumina GI, meshlets, audio, netcode | **not started** |
 
 ## Build & test
