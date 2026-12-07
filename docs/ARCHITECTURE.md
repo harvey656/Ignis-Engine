@@ -145,3 +145,22 @@ idle, so use it at load/unload points; unbind it from graphs and the bindless ta
 
 Still unverified on D3D12 (needs a real Windows driver or a native `d3dcompiler_47`/DXC toolchain, neither available in
 this environment): all HLSL (demo, probe, particles, bindless dispatch), the pipeline library, and the debug layer.
+
+## glTF 2.0 loader (`engine/asset`, option `IGNIS_ASSETS`)
+
+`gltf::load_file` / `gltf::load_memory` parse `.gltf` and `.glb` into a CPU-side `gltf::Asset`
+(no GPU or ECS dependency): meshes/primitives as flat float/uint32 arrays (every accessor
+type decoded, normalized, strided and sparse data handled; strips/fans become triangle lists;
+missing normals are generated and flagged), PBR metallic-roughness materials, textures,
+samplers, encoded images, cameras, and the node hierarchy (`world_matrices(scene)`).
+
+- Hostile-input stance: every accessor/bufferView range is overflow-checked, indices are
+  bounds-checked, node graphs must be forests, URIs are restricted (data URIs and relative
+  paths under `base_dir`; absolute paths, `..`, schemes and encoded escapes are rejected;
+  `allow_external_files=false` disables file access). All failures throw `GltfError`.
+  `tests/test_gltf.cpp` includes a mutation fuzz pass; run it under ASan for full effect.
+- Extensions: KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
+  KHR_mesh_quantization. An unknown `extensionsRequired` entry is an error. Skins, animations,
+  morph targets and non-triangle primitives are skipped with an entry in `Asset::warnings`.
+- `decode_image` (stb_image, 16384px cap) turns an embedded/external image into RGBA8.
+- Not yet done: GPU upload of these meshes/textures and a renderer that draws them.

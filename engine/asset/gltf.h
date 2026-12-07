@@ -1,0 +1,140 @@
+// glTF 2.0 loader (.gltf with embedded/external buffers, and binary .glb) into plain CPU-side data.
+//
+// What it does: parses the document with the engine's JSON parser, validates every index/offset/range (untrusted
+// input: bad files throw GltfError, never read out of bounds), resolves buffers (data: URIs, files next to the model,
+// the GLB BIN chunk), and decodes accessors (all component types, normalized ints, byte strides, sparse) into float /
+// uint32 arrays. Triangle strips and fans are converted to triangle lists; missing normals are generated.
+//
+// Supported extensions: KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
+// KHR_mesh_quantization. A model that *requires* any other extension is rejected.
+// Not supported yet (reported in Asset::warnings, never silently wrong): skins, animations, morph targets, cameras'
+// effect on rendering, points/lines primitives, KHR_draco_mesh_compression, KTX2/WebP textures.
+//
+// Images are kept encoded (PNG/JPEG bytes); decode_image() in asset/image.h turns them into RGBA8.
+#pragma once
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace ignis::gltf {
+
+struct GltfError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+enum class AlphaMode : uint8_t { Opaque, Mask, Blend };
+
+struct TextureTransform {  // KHR_texture_transform; identity by default
+  float offset[2] = {0, 0};
+  float rotation = 0;
+  float scale[2] = {1, 1};
+  bool present = false;
+};
+
+struct TextureRef {
+  int texture = -1;  // index into Asset::textures, -1 = none
+  int texcoord = 0;  // which UV set
+  float scale = 1;   // normalTexture.scale / occlusionTexture.strength
+  TextureTransform transform;
+  bool valid() const { return texture >= 0; }
+};
+
+struct Material {
+  std::string name;
+  float base_color[4] = {1, 1, 1, 1};
+  float metallic = 1, roughness = 1;
+  float emissive[3] = {0, 0, 0};  // already multiplied by KHR_materials_emissive_strength
+  AlphaMode alpha_mode = AlphaMode::Opaque;
+  float alpha_cutoff = 0.5f;
+  bool double_sided = false;
+  bool unlit = false;
+  TextureRef base_color_tex, metal_rough_tex, normal_tex, occlusion_tex, emissive_tex;
+};
+
+struct Primitive {
+  std::vector<float> positions;  // xyz
+  std::vector<float> normals;    // xyz (generated flat if the file has none)
+  std::vector<float> tangents;   // xyzw, empty if absent
+  std::vector<float> uv0, uv1;   // uv, empty if absent
+  std::vector<float> colors;     // rgba (VEC3 colours are expanded with alpha 1), empty if absent
+  std::vector<uint32_t> indices; // triangle list; always present (generated 0..n-1 for non-indexed input)
+  int material = -1;             // -1 = default material
+  bool normals_generated = false;
+  size_t vertex_count() const { return positions.size() / 3; }
+};
+
+struct Mesh {
+  std::string name;
+  std::vector<Primitive> primitives;
+};
+
+struct Sampler {
+  // GL enums as in the spec (0 = unset => implementation default)
+  uint32_t mag_filter = 0, min_filter = 0, wrap_s = 10497, wrap_t = 10497;  // 10497 = REPEAT
+};
+
+struct Image {
+  std::string name;
+  std::string mime;            // "image/png", "image/jpeg", or empty if unspecified
+  std::vector<uint8_t> data;   // encoded file bytes
+};
+
+struct Texture {
+  int image = -1;
+  int sampler = -1;  // -1 = default sampler
+};
+
+struct Camera {
+  std::string name;
+  bool perspective = true;
+  float yfov = 0.8f, aspect = 0, znear = 0.1f, zfar = 0;  // zfar 0 = infinite (perspective only)
+  float xmag = 1, ymag = 1;                               // orthographic
+};
+
+struct Node {
+  std::string name;
+  int mesh = -1;
+  int camera = -1;
+  int parent = -1;
+  std::vector<int> children;
+  float translation[3] = {0, 0, 0};
+  float rotation[4] = {0, 0, 0, 1};  // quaternion xyzw
+  float scale[3] = {1, 1, 1};
+  bool has_matrix = false;           // true: the file gave a matrix, TRS above is then not meaningful
+  float local[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // column-major local transform, always valid
+};
+
+struct Scene {
+  std::string name;
+  std::vector<int> roots;
+};
+
+struct Asset {
+  std::vector<Mesh> meshes;
+  std::vector<Material> materials;
+  std::vector<Texture> textures;
+  std::vector<Image> images;
+  std::vector<Sampler> samplers;
+  std::vector<Camera> cameras;
+  std::vector<Node> nodes;
+  std::vector<Scene> scenes;
+  int default_scene = 0;  // index into scenes (0 if the file does not say; scenes may be empty)
+  std::vector<std::string> warnings;
+
+  // World matrices (column-major) for every node reachable from `scene`; unreachable nodes get identity.
+  std::vector<float> world_matrices(int scene) const;  // nodes.size() * 16 floats
+};
+
+struct LoadOptions {
+  // Directory that relative buffer/image URIs resolve against (file loading sets it to the model's directory).
+  std::string base_dir;
+  bool allow_external_files = true;  // false: only data: URIs and the GLB chunk
+  size_t max_bytes = size_t(1) << 30;  // cap on any single buffer/image (guards allocation from hostile files)
+};
+
+// Auto-detects .glb (binary) vs .gltf (JSON) by the magic number.
+Asset load_memory(const void* data, size_t size, const LoadOptions& opt = {});
+Asset load_file(const std::string& path, LoadOptions opt = {});
+
+}  // namespace ignis::gltf
