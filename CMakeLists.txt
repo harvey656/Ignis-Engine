@@ -269,3 +269,26 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
     endforeach()
   endif()
 endif()
+
+# ---- Install / package ----------------------------------------------------------------------------
+# `cmake --install build --prefix <dir>` (or `cpack -G ZIP`) yields a flat, relocatable folder:
+#   ignis_editor(.exe), fly_camera(.exe), assets/*.gltf, LICENSE-*, README.md
+# The executables link everything statically except system libraries (and the Vulkan loader on Linux).
+if(TARGET ignis_editor_app)
+  install(TARGETS ignis_editor_app RUNTIME DESTINATION .)
+endif()
+if(TARGET fly_camera)
+  install(TARGETS fly_camera RUNTIME DESTINATION .)
+endif()
+if(TARGET ignis_editor_app OR TARGET fly_camera)
+  install(DIRECTORY samples/assets/ DESTINATION assets)
+  install(FILES LICENSE-MIT LICENSE-APACHE README.md DESTINATION .)
+  if(NOT CPACK_GENERATOR)
+    set(CPACK_GENERATOR ZIP)
+  endif()
+  set(CPACK_PACKAGE_NAME "ignis-engine")
+  set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+  set(CPACK_PACKAGE_FILE_NAME "ignis-engine-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}")
+  set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+  include(CPack)
+endif()
