@@ -1,0 +1,121 @@
+#include "render/scene_assets.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ignis {
+
+namespace {
+float srgb_to_linear(uint8_t v) {
+  float c = float(v) / 255.f;
+  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+uint8_t linear_to_srgb(float c) {
+  c = std::min(std::max(c, 0.f), 1.f);
+  float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
+  return uint8_t(s * 255.f + 0.5f);
+}
+}  // namespace
+
+TextureData make_texture(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb) {
+  TextureData t;
+  t.width = width;
+  t.height = height;
+  t.srgb = srgb;
+  if (width == 0 || height == 0) return t;
+  t.mips.emplace_back(rgba, rgba + size_t(width) * height * 4);
+  static float lut[256];
+  static bool lut_ready = false;
+  if (!lut_ready) { for (int i = 0; i < 256; ++i) lut[i] = srgb_to_linear(uint8_t(i)); lut_ready = true; }
+  uint32_t w = width, h = height;
+  while (w > 1 || h > 1) {
+    const uint32_t nw = std::max(w / 2, 1u), nh = std::max(h / 2, 1u);
+    const std::vector<uint8_t>& src = t.mips.back();
+    std::vector<uint8_t> dst(size_t(nw) * nh * 4);
+    for (uint32_t y = 0; y < nh; ++y)
+      for (uint32_t x = 0; x < nw; ++x) {
+        // 2x2 footprint (clamped for odd / 1-wide levels)
+        const uint32_t x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
+        const uint32_t y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
+        const uint32_t px[4] = {y0 * w + x0, y0 * w + x1, y1 * w + x0, y1 * w + x1};
+        for (int c = 0; c < 4; ++c) {
+          float sum = 0;
+          for (uint32_t p : px) {
+            uint8_t v = src[size_t(p) * 4 + size_t(c)];
+            sum += (srgb && c < 3) ? lut[v] : float(v) / 255.f;
+          }
+          sum *= 0.25f;
+          dst[(size_t(y) * nw + x) * 4 + size_t(c)] = (srgb && c < 3) ? linear_to_srgb(sum) : uint8_t(sum * 255.f + 0.5f);
+        }
+      }
+    t.mips.push_back(std::move(dst));
+    w = nw;
+    h = nh;
+  }
+  return t;
+}
+
+MeshData make_box_mesh(float hx, float hy, float hz, uint32_t material) {
+  MeshData m;
+  struct Face { float n[3], u[3], v[3]; };  // outward normal and the two in-plane axes (u x v = n, so CCW seen from outside)
+  const Face faces[6] = {{{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+                         {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+                         {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},   {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}}};
+  const float h[3] = {hx, hy, hz};
+  for (const Face& f : faces) {
+    const uint32_t base = uint32_t(m.vertices.size());
+    const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    for (int c = 0; c < 4; ++c) {
+      Vertex v{};
+      for (int a = 0; a < 3; ++a) {
+        v.pos[a] = (f.n[a] + f.u[a] * corners[c][0] + f.v[a] * corners[c][1]) * h[a];
+        v.normal[a] = f.n[a];
+      }
+      v.uv[0] = corners[c][0] * 0.5f + 0.5f;
+      v.uv[1] = 0.5f - corners[c][1] * 0.5f;
+      m.vertices.push_back(v);
+    }
+    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(base + i);
+  }
+  SubMesh s;
+  s.index_count = uint32_t(m.indices.size());
+  s.material = material;
+  s.bmin[0] = -hx; s.bmin[1] = -hy; s.bmin[2] = -hz;
+  s.bmax[0] = hx; s.bmax[1] = hy; s.bmax[2] = hz;
+  m.submeshes.push_back(s);
+  return m;
+}
+
+MeshData make_plane_mesh(float width, float depth, float uv_repeat, uint32_t material) {
+  MeshData m;
+  const float hx = width * 0.5f, hz = depth * 0.5f;
+  const float p[4][2] = {{-hx, hz}, {hx, hz}, {hx, -hz}, {-hx, -hz}};  // CCW seen from +Y
+  const float uv[4][2] = {{0, uv_repeat}, {uv_repeat, uv_repeat}, {uv_repeat, 0}, {0, 0}};
+  for (int i = 0; i < 4; ++i) {
+    Vertex v{};
+    v.pos[0] = p[i][0]; v.pos[2] = p[i][1];
+    v.normal[1] = 1;
+    v.uv[0] = uv[i][0]; v.uv[1] = uv[i][1];
+    m.vertices.push_back(v);
+  }
+  m.indices = {0, 1, 2, 0, 2, 3};
+  SubMesh s;
+  s.index_count = 6;
+  s.material = material;
+  s.bmin[0] = -hx; s.bmin[2] = -hz; s.bmax[0] = hx; s.bmax[2] = hz;
+  m.submeshes.push_back(s);
+  return m;
+}
+
+TextureData make_checker_texture(uint32_t size, uint32_t cells, const uint8_t a[4], const uint8_t b[4]) {
+  std::vector<uint8_t> px(size_t(size) * size * 4);
+  const uint32_t cell = std::max(size / std::max(cells, 1u), 1u);
+  for (uint32_t y = 0; y < size; ++y)
+    for (uint32_t x = 0; x < size; ++x) {
+      const uint8_t* c = ((x / cell + y / cell) & 1) ? b : a;
+      for (int k = 0; k < 4; ++k) px[(size_t(y) * size + x) * 4 + size_t(k)] = c[k];
+    }
+  return make_texture(px.data(), size, size, true);
+}
+
+}  // namespace ignis

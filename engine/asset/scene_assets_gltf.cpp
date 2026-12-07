@@ -1,0 +1,85 @@
+#include "asset/scene_assets_gltf.h"
+
+#include <algorithm>
+#include <map>
+
+#include "asset/image.h"
+
+namespace ignis {
+
+GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<std::string>* warnings) {
+  GltfAppend base;
+  base.mesh_base = uint32_t(out.meshes.size());
+  base.material_base = uint32_t(out.materials.size());
+  base.texture_base = uint32_t(out.textures.size());
+
+  // Images used as base-colour textures become sRGB textures (decoded once per image).
+  std::map<int, int> image_to_tex;
+  auto texture_for = [&](const gltf::TextureRef& ref) -> int {
+    if (!ref.valid() || ref.texture >= int(asset.textures.size())) return -1;
+    const int img = asset.textures[size_t(ref.texture)].image;
+    if (img < 0 || img >= int(asset.images.size())) return -1;
+    if (auto it = image_to_tex.find(img); it != image_to_tex.end()) return it->second;
+    int idx = -1;
+    try {
+      DecodedImage d = decode_image(asset.images[size_t(img)]);
+      out.textures.push_back(make_texture(d.rgba.data(), d.width, d.height, true));
+      idx = int(out.textures.size()) - 1;
+    } catch (const std::exception& e) {
+      if (warnings) warnings->push_back("image " + std::to_string(img) + " skipped: " + e.what());
+    }
+    image_to_tex[img] = idx;
+    return idx;
+  };
+
+  for (const gltf::Material& gm : asset.materials) {
+    MaterialData m;
+    std::copy(gm.base_color, gm.base_color + 4, m.base_color);
+    m.texture = texture_for(gm.base_color_tex);
+    if (gm.base_color_tex.valid() && gm.base_color_tex.texture < int(asset.textures.size())) {
+      const int s = asset.textures[size_t(gm.base_color_tex.texture)].sampler;
+      if (s >= 0 && s < int(asset.samplers.size())) {
+        const uint32_t w = asset.samplers[size_t(s)].wrap_s;
+        m.wrap = w == 33071 ? WrapMode::Clamp : w == 33648 ? WrapMode::Mirror : WrapMode::Repeat;
+      }
+    }
+    m.alpha = gm.alpha_mode == gltf::AlphaMode::Mask ? MaterialAlpha::Mask : gm.alpha_mode == gltf::AlphaMode::Blend ? MaterialAlpha::Blend : MaterialAlpha::Opaque;
+    m.alpha_cutoff = gm.alpha_cutoff;
+    m.unlit = gm.unlit;
+    m.double_sided = gm.double_sided;
+    out.materials.push_back(m);
+  }
+  const uint32_t default_material = uint32_t(out.materials.size());
+  out.materials.push_back(MaterialData{});  // for primitives without a material
+
+  for (const gltf::Mesh& gm : asset.meshes) {
+    MeshData mesh;
+    for (const gltf::Primitive& p : gm.primitives) {
+      const size_t vn = p.vertex_count();
+      if (vn == 0 || p.indices.empty()) continue;
+      SubMesh sm;
+      sm.first_index = uint32_t(mesh.indices.size());
+      sm.index_count = uint32_t(p.indices.size());
+      sm.base_vertex = int32_t(mesh.vertices.size());
+      sm.material = p.material >= 0 && p.material < int(asset.materials.size()) ? base.material_base + uint32_t(p.material) : default_material;
+      for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
+      for (size_t i = 0; i < vn; ++i) {
+        Vertex v{};
+        for (int a = 0; a < 3; ++a) {
+          v.pos[a] = p.positions[i * 3 + size_t(a)];
+          v.normal[a] = p.normals.size() >= (i + 1) * 3 ? p.normals[i * 3 + size_t(a)] : (a == 1 ? 1.f : 0.f);
+          sm.bmin[a] = std::min(sm.bmin[a], v.pos[a]);
+          sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]);
+        }
+        if (p.uv0.size() >= (i + 1) * 2) { v.uv[0] = p.uv0[i * 2]; v.uv[1] = p.uv0[i * 2 + 1]; }
+        mesh.vertices.push_back(v);
+      }
+      mesh.indices.insert(mesh.indices.end(), p.indices.begin(), p.indices.end());
+      mesh.submeshes.push_back(sm);
+    }
+    out.meshes.push_back(std::move(mesh));
+  }
+  return base;
+}
+
+}  // namespace ignis
