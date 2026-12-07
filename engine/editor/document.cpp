@@ -803,9 +803,10 @@ bool Document::save_project(const std::string& path, std::string* error) {
     for (const ImportedAsset& a : imported_) {
       json::Value o = json::Value::object();
       o.set("type", "gltf");
-      std::string p = a.path;
+      std::string p = fs::path(a.path).generic_string();
       try {
-        p = fs::relative(fs::path(a.path), dir).generic_string();
+        const fs::path rel = fs::relative(fs::path(a.path), dir);  // empty when there is no relative path (other drive)
+        if (!rel.empty()) p = rel.generic_string();
       } catch (...) {
       }
       o.set("path", p);

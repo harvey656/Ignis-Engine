@@ -147,6 +147,7 @@ int main() {
   const size_t meshes = d.assets.meshes.size();
   Document e;
   e.schema.add<Link>(e.world, "Link", {{"target", FieldType::Entity, 0}});
+  if (!e.load_project(proj, &err)) std::fprintf(stderr, "load: %s\n", err.c_str());
   CHECK(e.load_project(proj, &err));
   CHECK(e.world.entity_count() == with_import && e.assets.meshes.size() == meshes && !e.dirty() && !e.can_undo());
   CHECK(e.name_of(a) == "A" && e.parent_of(b) == a && e.exists(imp) && e.name_of(imp) == "checker_cubes");
