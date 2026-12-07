@@ -1,0 +1,29 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+// Morph targets on the GPU: dst[v] = base[v] + sum_t w[t] * delta[t][v]. Vertices are 8 floats (pos, normal, uv); deltas are 6 floats
+// (dpos, dnorm) per vertex and target, laid out [target][vertex]. Every buffer is reached through the bindless table.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1) buffer Buf { float d[]; } bufs[];
+layout(push_constant) uniform PC { uint dst, base, delta, weights, nv, nt, flags; } pc;
+void main() {
+  uint v = gl_GlobalInvocationID.x;
+  if (v >= pc.nv) return;
+  uint o = v * 8u;
+  vec3 p = vec3(bufs[nonuniformEXT(pc.base)].d[o], bufs[nonuniformEXT(pc.base)].d[o + 1u], bufs[nonuniformEXT(pc.base)].d[o + 2u]);
+  vec3 n = vec3(bufs[nonuniformEXT(pc.base)].d[o + 3u], bufs[nonuniformEXT(pc.base)].d[o + 4u], bufs[nonuniformEXT(pc.base)].d[o + 5u]);
+  for (uint t = 0u; t < pc.nt; ++t) {
+    float w = bufs[nonuniformEXT(pc.weights)].d[t];
+    if (w == 0.0) continue;
+    uint k = (t * pc.nv + v) * 6u;
+    p += w * vec3(bufs[nonuniformEXT(pc.delta)].d[k], bufs[nonuniformEXT(pc.delta)].d[k + 1u], bufs[nonuniformEXT(pc.delta)].d[k + 2u]);
+    n += w * vec3(bufs[nonuniformEXT(pc.delta)].d[k + 3u], bufs[nonuniformEXT(pc.delta)].d[k + 4u], bufs[nonuniformEXT(pc.delta)].d[k + 5u]);
+  }
+  if ((pc.flags & 1u) != 0u) {  // some target carries normals: renormalise like the CPU path
+    float l = length(n);
+    n = l > 1e-8 ? n / l : vec3(0.0, 1.0, 0.0);
+  }
+  bufs[nonuniformEXT(pc.dst)].d[o] = p.x; bufs[nonuniformEXT(pc.dst)].d[o + 1u] = p.y; bufs[nonuniformEXT(pc.dst)].d[o + 2u] = p.z;
+  bufs[nonuniformEXT(pc.dst)].d[o + 3u] = n.x; bufs[nonuniformEXT(pc.dst)].d[o + 4u] = n.y; bufs[nonuniformEXT(pc.dst)].d[o + 5u] = n.z;
+  bufs[nonuniformEXT(pc.dst)].d[o + 6u] = bufs[nonuniformEXT(pc.base)].d[o + 6u];
+  bufs[nonuniformEXT(pc.dst)].d[o + 7u] = bufs[nonuniformEXT(pc.base)].d[o + 7u];
+}

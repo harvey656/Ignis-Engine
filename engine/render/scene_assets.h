@@ -35,6 +35,7 @@ struct SubMesh {
 // One morph target of a whole mesh: deltas for every vertex of MeshData::vertices (xyz each; normals may be empty = unchanged).
 struct MorphTargetData {
   std::vector<float> dpos, dnorm;
+  float dmax[3] = {-1, 0, 0};  // largest |dpos| per axis (dmax[0] < 0: not computed yet; update_morphs fills it for the GPU path's bounds)
 };
 
 struct MeshData {
@@ -46,7 +47,9 @@ struct MeshData {
   // weights of the entity's MorphWeights; every rewrite bumps `revision`, which makes the renderers upload the vertices again.
   std::vector<MorphTargetData> morphs;
   std::vector<Vertex> base;
-  std::vector<float> morph_applied;  // the weights `vertices` currently reflect (empty: none applied yet)
+  std::vector<float> morph_applied;  // the weights `vertices` currently reflect (empty: none applied yet); with morph_gpu: the weights to apply on the GPU
+  bool morph_gpu = false;            // update_morphs(gpu=true) ran for this mesh: `vertices` is NOT rewritten, the renderer blends `base` + `morphs` itself
+  std::vector<float> morph_base_bounds;  // 6 floats per submesh: bounds of the unmorphed mesh (GPU path)
   uint32_t revision = 0;
 };
 
@@ -54,7 +57,9 @@ struct MeshData {
 // such node). Meshes whose weights did not change are left alone. Returns how many meshes were rewritten. Call once per frame before
 // rendering. Bounds of the submeshes follow the morphed vertices.
 struct SceneAssets;
-uint32_t update_morphs(World& world, SceneAssets& assets);
+// With `gpu` true (renderer.gpu_morph()) the vertices are left alone: only `morph_applied` / `revision` change and the submesh bounds are widened
+// conservatively (by the sum of |weight| * largest delta), and the renderer blends on the GPU.
+uint32_t update_morphs(World& world, SceneAssets& assets, bool gpu = false);
 
 struct TextureData {
   uint32_t width = 0, height = 0;

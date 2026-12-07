@@ -18,7 +18,7 @@ uint8_t linear_to_srgb(float c) {
 }
 }  // namespace
 
-uint32_t update_morphs(World& world, SceneAssets& assets) {
+uint32_t update_morphs(World& world, SceneAssets& assets, bool gpu) {
   uint32_t rewritten = 0;
   world.each<MeshRenderer, MorphWeights>([&](Entity, MeshRenderer& mr, MorphWeights& mw) {
     if (mr.mesh >= assets.meshes.size()) return;
@@ -27,8 +27,47 @@ uint32_t update_morphs(World& world, SceneAssets& assets) {
     if (nt == 0 || m.base.size() != m.vertices.size()) return;
     std::vector<float> w(nt, 0.f);
     for (size_t i = 0; i < nt && i < mw.count && i < kMaxMorphTargets; ++i) w[i] = std::isfinite(mw.w[i]) ? mw.w[i] : 0.f;
+    if (m.morph_gpu != gpu) {  // switching paths: the other one's vertices are stale
+      m.morph_gpu = gpu;
+      m.morph_applied.clear();
+    }
     if (m.morph_applied == w) return;
     const size_t nv = m.base.size();
+    if (gpu) {
+      if (m.morph_base_bounds.size() != m.submeshes.size() * 6) {
+        m.morph_base_bounds.assign(m.submeshes.size() * 6, 0.f);
+        for (size_t s = 0; s < m.submeshes.size(); ++s) {
+          const SubMesh& sm = m.submeshes[s];
+          float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+          for (uint32_t i = 0; i < sm.index_count; ++i) {
+            const size_t vi = size_t(int64_t(sm.base_vertex) + int64_t(m.indices[sm.first_index + i]));
+            if (vi >= nv) continue;
+            for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], m.base[vi].pos[a]); hi[a] = std::max(hi[a], m.base[vi].pos[a]); }
+          }
+          for (int a = 0; a < 3; ++a) { m.morph_base_bounds[s * 6 + size_t(a)] = lo[a]; m.morph_base_bounds[s * 6 + 3 + size_t(a)] = hi[a]; }
+        }
+      }
+      float grow[3] = {0, 0, 0};
+      for (size_t t = 0; t < nt; ++t) {
+        MorphTargetData& mt = m.morphs[t];
+        if (mt.dmax[0] < 0) {
+          for (float& c : mt.dmax) c = 0;
+          if (mt.dpos.size() == nv * 3)
+            for (size_t v = 0; v < nv; ++v)
+              for (size_t a = 0; a < 3; ++a) mt.dmax[a] = std::max(mt.dmax[a], std::fabs(mt.dpos[v * 3 + a]));
+        }
+        for (int a = 0; a < 3; ++a) grow[a] += std::fabs(w[t]) * mt.dmax[a];
+      }
+      for (size_t s = 0; s < m.submeshes.size(); ++s)
+        for (int a = 0; a < 3; ++a) {
+          m.submeshes[s].bmin[a] = m.morph_base_bounds[s * 6 + size_t(a)] - grow[a];
+          m.submeshes[s].bmax[a] = m.morph_base_bounds[s * 6 + 3 + size_t(a)] + grow[a];
+        }
+      m.morph_applied = std::move(w);
+      ++m.revision;
+      ++rewritten;
+      return;
+    }
     m.vertices = m.base;
     bool normals = false;
     for (size_t t = 0; t < nt; ++t) {

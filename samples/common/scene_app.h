@@ -39,6 +39,7 @@ struct VulkanApp {
     return true;
   }
   void sync() { renderer->sync(); }  // after appending meshes / textures / materials to the assets
+  bool gpu_morph() const { return renderer->gpu_morph(); }
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
   void request_readback() { be->request_readback(); }
@@ -70,6 +71,7 @@ struct D3D12App {
     return true;
   }
   void sync() { renderer->sync(); }  // after appending meshes / textures / materials to the assets
+  bool gpu_morph() const { return false; }  // (D3D12: morph targets are blended on the CPU)
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
   void request_readback() { be->request_readback(); }

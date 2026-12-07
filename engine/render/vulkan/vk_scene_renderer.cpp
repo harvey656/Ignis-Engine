@@ -6,6 +6,7 @@
 
 #include "fullscreen.vert.spv.h"
 #include "mesh.frag.spv.h"
+#include "morph.comp.spv.h"
 #include "mesh.vert.spv.h"
 #include "mesh_skin.vert.spv.h"
 #include "prepass_skin.vert.spv.h"
@@ -286,8 +287,14 @@ void VkSceneRenderer::release_content() {
     if (m.vertices.buffer) be_->destroy_device_buffer(m.vertices);
     if (m.indices.buffer) be_->destroy_device_buffer(m.indices);
     if (m.skin.buffer) be_->destroy_device_buffer(m.skin);
+    for (uint32_t* slot : {&m.slot_dst, &m.slot_base, &m.slot_delta, &m.slot_w})
+      if (*slot != ~0u) be_->bindless_remove_buffer(*slot);
+    if (m.base.buffer) be_->destroy_device_buffer(m.base);
+    if (m.deltas.buffer) be_->destroy_device_buffer(m.deltas);
+    if (m.weights.buffer) be_->destroy_device_buffer(m.weights);
   }
   meshes_.clear();
+  morph_pending_.clear();
   for (GpuTexture& t : textures_) {
     vkDestroyImageView(ctx.device, t.view, nullptr);
     vmaDestroyImage(ctx.vma, t.image, t.alloc);
@@ -303,22 +310,12 @@ void VkSceneRenderer::release_content() {
 void VkSceneRenderer::sync() {
   if (!assets_) return;
   VulkanBackend& be = *be_;
-  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes: same buffer, new vertices (the upload waits for the GPU)
-    const MeshData& m = assets_->meshes[i];
-    GpuMesh& g = meshes_[i];
-    if (g.revision == m.revision) continue;
-    g.revision = m.revision;
-    if (g.vertices.buffer && !m.vertices.empty()) {
-      vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
-      upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
-    }
-  }
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
     if (!m.vertices.empty() && !m.indices.empty()) {
       const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+      g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
       g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
       upload_buffer(be, g.vertices, m.vertices.data(), vb);
       upload_buffer(be, g.indices, m.indices.data(), ib);
@@ -328,8 +325,46 @@ void VkSceneRenderer::sync() {
         upload_buffer(be, g.skin, m.skin.data(), sb);
       }
     }
-    g.revision = m.revision;
+    g.revision = m.morph_gpu ? m.revision - 1 : m.revision;  // (a GPU-morphed mesh still needs its first blend)
     meshes_.push_back(g);
+  }
+  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh& g = meshes_[i];
+    if (g.revision == m.revision) continue;
+    g.revision = m.revision;
+    if (m.morph_gpu && gpu_morph() && !m.base.empty() && !m.morphs.empty()) {  // blended by a compute pass in the next frame
+      if (g.base.buffer == VK_NULL_HANDLE) {
+        const size_t nv = m.base.size(), nt = std::min<size_t>(m.morphs.size(), kMaxMorphTargets);
+        std::vector<float> deltas(nt * nv * 6, 0.f);
+        for (size_t t = 0; t < nt; ++t) {
+          const MorphTargetData& mt = m.morphs[t];
+          for (size_t v = 0; v < nv; ++v) {
+            for (size_t a = 0; a < 3; ++a) {
+              if (mt.dpos.size() == nv * 3) deltas[(t * nv + v) * 6 + a] = mt.dpos[v * 3 + a];
+              if (mt.dnorm.size() == nv * 3) { deltas[(t * nv + v) * 6 + 3 + a] = mt.dnorm[v * 3 + a]; g.morph_flags |= 1u; }
+            }
+          }
+        }
+        const VkBufferUsageFlags su = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        g.base = be.create_device_buffer(nv * sizeof(Vertex), su);
+        g.deltas = be.create_device_buffer(std::max<size_t>(deltas.size(), 1) * 4, su);
+        g.weights = be.create_device_buffer(kMaxMorphTargets * 4, su);
+        upload_buffer(be, g.base, m.base.data(), nv * sizeof(Vertex));
+        upload_buffer(be, g.deltas, deltas.data(), deltas.size() * 4);
+        g.slot_dst = be.bindless_add_buffer(g.vertices.buffer);
+        g.slot_base = be.bindless_add_buffer(g.base.buffer);
+        g.slot_delta = be.bindless_add_buffer(g.deltas.buffer);
+        g.slot_w = be.bindless_add_buffer(g.weights.buffer);
+        g.targets = uint32_t(nt);
+      }
+      g.pending_w = m.morph_applied;
+      g.pending_w.resize(kMaxMorphTargets, 0.f);
+      if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
+    } else if (g.vertices.buffer && !m.vertices.empty()) {  // CPU morphing: same buffer, new vertices (the upload waits for the GPU)
+      vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
+      upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
+    }
   }
   for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(assets_->textures[i]));
   for (int w = 0; w < 3; ++w) slots_[w].resize(assets_->textures.size(), kNone);
@@ -486,6 +521,21 @@ void VkSceneRenderer::make_pipelines() {
   plc.pPushConstantRanges = &pcr;
   IGNIS_VK(vkCreatePipelineLayout(dev, &plc, nullptr, &layout_));
   be.defer_destroy([l = layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
+  {  // morph targets on the GPU: a compute pass at the start of the frame writes into the vertex buffers (see sync())
+    VkPushConstantRange mpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * 4};
+    VkPipelineLayoutCreateInfo mlc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    mlc.setLayoutCount = 1;
+    mlc.pSetLayouts = &bl;
+    mlc.pushConstantRangeCount = 1;
+    mlc.pPushConstantRanges = &mpc;
+    IGNIS_VK(vkCreatePipelineLayout(dev, &mlc, nullptr, &morph_layout_));
+    VkShaderModule cs = be.create_shader_module(spv_morph_comp, sizeof(spv_morph_comp));
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
+    ci.layout = morph_layout_;
+    IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &morph_pipeline_));
+    be.defer_destroy([p = morph_pipeline_, l = morph_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+  }
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl)
       pipelines_[blend][dbl] = make_pipeline(be, vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
@@ -690,6 +740,39 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     st->block = upload_block(data);
   };
 
+  if (!morph_pending_.empty()) {  // morph targets: blend base + deltas into the vertex buffers before anything draws from them
+    g.add_pass("morph", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 VkCommandBuffer cb = vkb.cmd();
+                 // earlier frames may still be reading these vertices / weights: order everything before against the writes below, and the writes against everything after
+                 auto barrier = [&](VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+                   VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                   mb.srcStageMask = src; mb.srcAccessMask = sa; mb.dstStageMask = dst; mb.dstAccessMask = da;
+                   VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                   di.memoryBarrierCount = 1;
+                   di.pMemoryBarriers = &mb;
+                   vkCmdPipelineBarrier2(cb, &di);
+                 };
+                 barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                 for (uint32_t mi : morph_pending_) vkCmdUpdateBuffer(cb, meshes_[mi].weights.buffer, 0, kMaxMorphTargets * 4, meshes_[mi].pending_w.data());
+                 barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+                 VkDescriptorSet set = vkb.bindless_set();
+                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, morph_pipeline_);
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, morph_layout_, 0, 1, &set, 0, nullptr);
+                 for (uint32_t mi : morph_pending_) {
+                   const GpuMesh& m = meshes_[mi];
+                   const uint32_t nv = uint32_t(m.base.size / sizeof(Vertex));
+                   const uint32_t pc[7] = {m.slot_dst, m.slot_base, m.slot_delta, m.slot_w, nv, m.targets, m.morph_flags};
+                   vkCmdPushConstants(cb, morph_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+                   vkCmdDispatch(cb, (nv + 63) / 64, 1, 1);
+                 }
+                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                 morph_pending_.clear();
+               });
+  }
   auto set_viewport = [](VkCommandBuffer cb, int32_t x, int32_t y, uint32_t w, uint32_t h) {
     // Negative height flips Y so clip space is Y-up like D3D12 / GL (needs Vulkan 1.1+).
     VkViewport vp{float(x), float(y) + float(h), float(w), -float(h), 0, 1};

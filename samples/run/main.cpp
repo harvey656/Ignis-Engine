@@ -660,7 +660,7 @@ int run(const Options& opt) {
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
-    const uint32_t morphed = update_morphs(world, assets);
+    const uint32_t morphed = update_morphs(world, assets, app.gpu_morph() && !std::getenv("IGNIS_CPU_MORPH"));
     if (morphed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
       synced_meshes = assets.meshes.size();

@@ -32,6 +32,8 @@ public:
   // Uploads whatever was appended since the last sync (blocking), and the vertices of meshes whose MeshData::revision changed (morph targets).
   void sync();
   void release_content();
+  // True when morph targets are blended by a compute pass in the frame (pass it to update_morphs); false: the CPU path uploads vertices.
+  bool gpu_morph() const { return morph_pipeline_ != VK_NULL_HANDLE; }
 
   // Adds "forward" (HDR colour + depth, both transient, sized like the target) and "tonemap" (into `target`, which
   // must be a colour-target image of width x height) passes to `g`. Returns what will be drawn. The graph must be
@@ -48,6 +50,10 @@ private:
   struct GpuMesh {
     BufferRef vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
     uint32_t revision = 0;              // MeshData::revision the vertex buffer reflects (morphing meshes are uploaded again when it changes)
+    // GPU morphing (MeshData::morph_gpu): base vertices + [target][vertex] deltas + the weights, all storage buffers in the bindless table
+    BufferRef base, deltas, weights;
+    uint32_t slot_dst = ~0u, slot_base = ~0u, slot_delta = ~0u, slot_w = ~0u, targets = 0, morph_flags = 0;
+    std::vector<float> pending_w;       // weights the next frame's morph pass writes (empty: nothing to do)
   };
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
@@ -71,6 +77,9 @@ private:
   VulkanBackend* be_;
   const SceneAssets* assets_ = nullptr;
   std::vector<GpuMesh> meshes_;
+  VkPipeline morph_pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout morph_layout_ = VK_NULL_HANDLE;
+  std::vector<uint32_t> morph_pending_;  // meshes whose weights changed since the last frame
   std::vector<GpuTexture> textures_;
   std::vector<uint32_t> slots_[3];  // [wrap mode][texture index] -> bindless slot (kNone if unused)
   std::vector<uint32_t> owned_slots_;
