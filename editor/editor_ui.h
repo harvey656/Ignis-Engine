@@ -14,6 +14,7 @@
 
 #include "editor/document.h"
 #include "editor/physics_gizmos.h"
+#include "editor/animation_preview.h"
 #include "editor/simulation.h"
 #include "physics/physics.h"
 #include "editor/picking.h"
@@ -76,6 +77,9 @@ public:
   void stop_simulation();
   void simulate_steps(int n) { play_simulation(); pause_simulation(); for (int i = 0; i < n; ++i) step_simulation(); }  // scripted runs: n fixed steps, left paused
   bool simulating() const { return doc_.simulating(); }
+  // Animation preview (docs/EDITOR.md): clips and morph weights on the live scene, restored by stop. Never touches the undo history.
+  AnimationPreview& animation() { return *anim_; }
+  void stop_preview() { anim_->stop(); }
   void choose_script(const std::string& path) { doc_.set_script_path(path); }
   bool sim_paused() const { return sim_paused_; }
   uint64_t sim_steps() const { return sim_steps_; }
@@ -96,6 +100,7 @@ private:
   void joint_handles_ui(const Projector& pj, ImDrawList* dl, const ViewSpec& v);
   void physics_presets_menu();
   void tick_simulation(float dt);
+  void animation_panel();
   IgnisInput script_input() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
@@ -145,6 +150,7 @@ private:
   char filter_[64] = {};                                           // hierarchy name filter
   bool show_colliders_ = false, show_joints_ = false;  // draw every collider / joint (selected ones are always drawn)
   std::unique_ptr<Simulation> sim_;
+  std::unique_ptr<AnimationPreview> anim_;
   bool sim_paused_ = false;
   uint64_t sim_steps_ = 0;
   bool handle_hover_ = false, handle_drag_ = false;

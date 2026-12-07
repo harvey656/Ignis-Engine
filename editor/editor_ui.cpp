@@ -81,6 +81,7 @@ struct EditorUi::Projector {
 };
 
 EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
+  anim_ = std::make_unique<AnimationPreview>(doc_);
   fly_.position[0] = 6;
   fly_.position[1] = 4.5f;
   fly_.position[2] = 8;
@@ -392,6 +393,7 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
 // ---- simulate in editor --------------------------------------------------------------------------------------------------------------
 void EditorUi::play_simulation() {
   if (!doc_.simulating()) {
+    anim_->stop();  // a preview holds the document lock
     sim_ = std::make_unique<Simulation>(doc_);
     sim_steps_ = 0;
     log("simulation started");
@@ -452,6 +454,7 @@ void EditorUi::stop_simulation() {
 }
 
 void EditorUi::tick_simulation(float dt) {
+  anim_->tick(dt);
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
   sim_->tick(dt, script_input());
   ++sim_steps_;
@@ -549,6 +552,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Meshes", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
+    ImGui::DockBuilderDockWindow("Animation", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -558,6 +562,7 @@ void EditorUi::frame(const FrameInput& in) {
   assets_panel();
   meshes_panel();
   console_panel();
+  animation_panel();
   shortcuts();
   modals();
   dialog_.draw();
@@ -1534,7 +1539,7 @@ void EditorUi::viewport_panel() {
       pj.size = avail;
       dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
       draw_overlays(pj, dl);
-      if (!doc_.simulating()) {
+      if (!doc_.locked()) {
         joint_handles_ui(pj, dl, v);
         draw_gizmo(origin, avail);
       }
@@ -1627,6 +1632,72 @@ void EditorUi::meshes_panel() {
       }
       ImGui::PopID();
     }
+  }
+  ImGui::End();
+}
+
+void EditorUi::animation_panel() {
+  if (ImGui::Begin("Animation")) {
+    AnimationPreview& a = *anim_;
+    const auto& clips = a.clips();
+    const bool avail = a.available();
+    if (!avail) ImGui::TextDisabled("Disabled while Simulate runs");
+    ImGui::BeginDisabled(!avail);
+    ImGui::TextDisabled("Preview only: nothing is saved or added to undo; Stop restores the scene.");
+    if (clips.empty()) {
+      ImGui::TextDisabled("No animation clips. Import a glTF that has animations (Assets panel).");
+    } else {
+      const char* cur = a.clip() >= 0 ? clips[size_t(a.clip())].label.c_str() : "(choose a clip)";
+      ImGui::SetNextItemWidth(-1);
+      if (ImGui::BeginCombo("##clip", cur)) {
+        for (size_t i = 0; i < clips.size(); ++i)
+          if (ImGui::Selectable(clips[i].label.c_str(), int(i) == a.clip())) a.select(int(i));
+        ImGui::EndCombo();
+      }
+      const bool have = a.clip() >= 0;
+      ImGui::BeginDisabled(!have);
+      if (ImGui::Button(a.playing() ? "Pause" : "Play", ImVec2(60, 0))) a.play(!a.playing());
+      ImGui::SameLine();
+      bool lp = a.loop();
+      if (ImGui::Checkbox("Loop", &lp)) a.set_loop(lp);
+      ImGui::SameLine();
+      float sp = a.speed();
+      ImGui::SetNextItemWidth(110);
+      if (ImGui::SliderFloat("Speed", &sp, -2.f, 4.f, "%.2fx")) a.set_speed(sp);
+      float t = a.time();
+      const float d = std::max(a.duration(), 1e-3f);
+      char fmt[48];
+      std::snprintf(fmt, sizeof fmt, "%%.2f / %.2f s", a.duration());
+      ImGui::SetNextItemWidth(-1);
+      if (ImGui::SliderFloat("##scrub", &t, 0.f, d, fmt)) {
+        a.play(false);
+        a.seek(t);
+      }
+      ImGui::EndDisabled();
+    }
+    ImGui::Separator();
+    const uint64_t uid = doc_.primary();
+    const MorphWeights* mw = uid ? doc_.world.get<MorphWeights>(doc_.find(uid)) : nullptr;
+    if (!mw) {
+      ImGui::TextDisabled(uid ? "The selected entity has no morph targets." : "Select a mesh with morph targets to pose its weights.");
+    } else {
+      ImGui::Text("Morph weights: %s", doc_.name_of(uid).c_str());
+      for (uint32_t i = 0; i < mw->count && i < kMaxMorphTargets; ++i) {
+        float w = mw->w[i];
+        char lab[24];
+        std::snprintf(lab, sizeof lab, "target %u##mw%u", i, i);
+        if (ImGui::SliderFloat(lab, &w, 0.f, 1.f)) a.set_morph(uid, i, w);
+        mw = doc_.world.get<MorphWeights>(doc_.find(uid));
+        if (!mw) break;
+      }
+    }
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    if (ImGui::Button("Stop and restore", ImVec2(-1, 0))) {
+      a.stop();
+      log("animation preview stopped: scene restored");
+    }
+    if (a.active()) ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "PREVIEWING: the scene is locked until Stop");
   }
   ImGui::End();
 }

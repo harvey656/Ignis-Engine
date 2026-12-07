@@ -43,6 +43,9 @@ struct PrefabLink {
   uint32_t removed[4] = {0, 0, 0, 0};
   uint32_t added[4] = {0, 0, 0, 0};
 };
+// Marks an entity that came from node `node` of the imported glTF number `asset` (index into Document::imported()); lets the animation preview find
+// the targets of a clip. Hidden in the inspector.
+struct GltfNode { uint32_t asset = 0; int32_t node = -1; };
 struct PrefabFieldKey {
   uint64_t pid = 0;
   std::string comp, field;
@@ -99,6 +102,7 @@ public:
   SceneSchema schema;
   CoreComponents core{};
   ComponentId uid_comp = kInvalidComponent;
+  ComponentId gltf_node_comp = kInvalidComponent;
   ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;
 
   // ---- assets ------------------------------------------------------------------------------------------------------------
@@ -210,8 +214,10 @@ public:
   // Play-in-editor support: begin_simulation() remembers every entity (uids included) and locks the document, so the caller can let a physics
   // world (or anything else) modify the live World directly; end_simulation() puts the scene back exactly as it was (same uids, same bytes,
   // same selection). While simulating every edit, undo and redo is ignored. The undo history is untouched.
-  bool simulating() const { return sim_active_; }
-  void begin_simulation();
+  bool simulating() const { return sim_active_ && !sim_preview_; }
+  // True while the document is locked for a simulation or an animation preview (begin_simulation(true)); edits, undo and saving are refused.
+  bool locked() const { return sim_active_; }
+  void begin_simulation(bool preview = false);  // preview: an animation preview session (simulating() stays false)
   void end_simulation();
   void assets_changed() { ++assets_revision_; }  // after code outside the document appended meshes / materials
   void drop_dead_entities();                     // forgets entities somebody destroyed behind the document's back (a script)
@@ -253,7 +259,7 @@ private:
 
   struct SimState { std::vector<EntitySnapshot> snaps; std::vector<uint64_t> selection; uint64_t next_uid = 1; };
   SimState sim_;
-  bool sim_active_ = false;
+  bool sim_active_ = false, sim_preview_ = false;
   uint64_t token_ = 0;  // identifies this document in clipboard text
   // prefab internals (prefab.cpp)
   struct PrefabCtx;

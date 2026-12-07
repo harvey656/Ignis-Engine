@@ -70,6 +70,7 @@ Document::Document() {
   prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",
       {{"root", FieldType::Entity, offsetof(PrefabLink, root)}, {"pid", FieldType::U64, offsetof(PrefabLink, pid)},
        {"removed", FieldType::U32, offsetof(PrefabLink, removed), 4}, {"added", FieldType::U32, offsetof(PrefabLink, added), 4}});
+  gltf_node_comp = schema.add<GltfNode>(world, "GltfNode", {{"asset", FieldType::U32, offsetof(GltfNode, asset)}, {"node", FieldType::I32, offsetof(GltfNode, node)}});
   make_builtin(assets, mesh_names);
 }
 
@@ -136,7 +137,7 @@ std::vector<ComponentId> Document::components_of(uint64_t uid) const {
   Entity e = find(uid);
   if (!e.valid()) return out;
   for (ComponentId c : world.components_of(e))
-    if (c != uid_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.world_matrix && schema.fields(c)) out.push_back(c);
+    if (c != uid_comp && c != gltf_node_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.world_matrix && schema.fields(c)) out.push_back(c);
   std::sort(out.begin(), out.end());
   return out;
 }
@@ -146,7 +147,7 @@ std::vector<ComponentId> Document::addable_components(uint64_t uid) const {
   Entity e = find(uid);
   if (!e.valid()) return out;
   for (ComponentId c = 0; c < world.component_count(); ++c)
-    if (c != uid_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.parent && c != core.world_matrix && schema.fields(c) && !world.has_raw(e, c)) out.push_back(c);
+    if (c != uid_comp && c != gltf_node_comp && c != prefab_link_comp && c != prefab_instance_comp && c != core.parent && c != core.world_matrix && schema.fields(c) && !world.has_raw(e, c)) out.push_back(c);
   return out;
 }
 
@@ -857,8 +858,9 @@ bool Document::remove_component(uint64_t uid, ComponentId comp) {
 }
 
 // ---- simulation ----------------------------------------------------------------------------------------------------------------------------
-void Document::begin_simulation() {
+void Document::begin_simulation(bool preview) {
   if (sim_active_) return;
+  sim_preview_ = preview;
   if (session_active_) end_edit();
   sim_ = SimState{};
   for (uint64_t u : all_uids()) sim_.snaps.push_back(snapshot(find(u)));
@@ -870,6 +872,7 @@ void Document::begin_simulation() {
 void Document::end_simulation() {
   if (!sim_active_) return;
   sim_active_ = false;
+  sim_preview_ = false;
   reset_world();
   apply_create(sim_.snaps);
   next_uid_ = sim_.next_uid;
@@ -937,6 +940,7 @@ void Document::clear_environment_map() {
 
 void Document::new_project() {
   sim_active_ = false;
+  sim_preview_ = false;
   sim_ = SimState{};
   reset_world();
   make_builtin(assets, mesh_names);
@@ -1083,6 +1087,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
 
   // Commit: everything that could fail has already succeeded.
   sim_active_ = false;
+  sim_preview_ = false;
   sim_ = SimState{};
   std::vector<Entity> olds;
   {
@@ -1218,8 +1223,9 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
   }
   uint32_t base = 0;
   bool known = false;
-  for (const ImportedAsset& a : imported_)
-    if (a.path == ap.string()) { base = a.mesh_base; known = true; }
+  size_t known_index = 0;
+  for (size_t ai = 0; ai < imported_.size(); ++ai)
+    if (imported_[ai].path == ap.string()) { base = imported_[ai].mesh_base; known = true; known_index = ai; }
   if (!known) base = uint32_t(assets.meshes.size());
 
   InstantiateOptions io;
@@ -1240,6 +1246,7 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
     append_gltf(assets, ga, &w);
     for (size_t i = 0; i < ga.meshes.size(); ++i) mesh_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
     imported_.push_back({ap.string(), base});
+    known_index = imported_.size() - 1;
     for (auto& s : w) warnings_.push_back(s);
     ++assets_revision_;
   }
@@ -1258,6 +1265,16 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
       world.add_raw(ents[i], core.name, &n);
     }
     if (!world.has_raw(ents[i], core.parent)) world.add(ents[i], Parent{root});
+    world.add(ents[i], GltfNode{uint32_t(known_index), int32_t(i)});
+    const int mi = ga.nodes[i].mesh;
+    if (mi >= 0 && ga.meshes[size_t(mi)].target_count() > 0 && !world.get<MorphWeights>(ents[i])) {  // morph targets: poseable weights (entities sharing a mesh share its vertices)
+      const gltf::Mesh& gm = ga.meshes[size_t(mi)];
+      MorphWeights mw;
+      const std::vector<float>& w = ga.nodes[i].weights.empty() ? gm.weights : ga.nodes[i].weights;
+      mw.count = uint32_t(std::min<size_t>(gm.target_count(), kMaxMorphTargets));
+      for (size_t k = 0; k < mw.count && k < w.size(); ++k) mw.w[k] = w[k];
+      world.add(ents[i], mw);
+    }
   }
   Name rn;
   fit_name(ap.stem().string(), rn);

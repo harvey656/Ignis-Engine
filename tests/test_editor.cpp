@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "check.h"
+#include "editor/animation_preview.h"
 #include "editor/document.h"
 #include "editor/physics_gizmos.h"
 #include "editor/picking.h"
@@ -625,6 +626,90 @@ int main() {
     CHECK(sd.save_project(proj, &perr));
     Document back;
     CHECK(back.load_project(proj, &perr) && back.script_path() == sd.script_path());
+  }
+
+  // ---- animation preview -----------------------------------------------------------------------------------------------------------------
+  {
+    Document ad;
+    std::string aerr;
+    const uint64_t wave = ad.import_gltf(std::string(IGNIS_SAMPLE_ASSETS) + "/wave_column.gltf", 0, &aerr);
+    const uint64_t sheet = ad.import_gltf(std::string(IGNIS_SAMPLE_ASSETS) + "/morph_sheet.gltf", 0, &aerr);
+    CHECK(wave && sheet);
+    AnimationPreview pv(ad);
+    const auto& clips = pv.clips();
+    CHECK(clips.size() == 3);  // idle, wave, breathe
+    int wave_clip = -1, breathe = -1;
+    for (size_t i = 0; i < clips.size(); ++i) {
+      if (clips[i].label.find(": wave") != std::string::npos) wave_clip = int(i);
+      if (clips[i].label.find("breathe") != std::string::npos) breathe = int(i);
+    }
+    CHECK(wave_clip >= 0 && breathe >= 0 && clips[size_t(wave_clip)].duration > 0.f);
+
+    // everything the preview may change, captured before: bytes of every entity, undo depth, dirty flag
+    const std::string before = ad.copy_text(ad.all_uids());
+    const bool was_dirty = ad.dirty();
+    const bool undo_before = ad.can_undo();
+    CHECK(!pv.active() && !ad.locked());
+
+    CHECK(pv.select(wave_clip));
+    CHECK(pv.active() && ad.locked() && !ad.simulating() && pv.instances() == 1);
+    CHECK(!ad.can_undo() && !ad.can_redo());  // locked
+    pv.seek(clips[size_t(wave_clip)].duration * 0.25f);  // the wave peaks at a quarter and passes through rest at half
+    const std::string mid = ad.copy_text(ad.all_uids());
+    CHECK(mid != before);  // the pose moved something
+    pv.play(true);
+    pv.set_speed(1.f);
+    pv.tick(0.1f);
+    CHECK(near(pv.time(), clips[size_t(wave_clip)].duration * 0.25f + 0.1f, 1e-4f));
+    pv.set_loop(false);
+    pv.play(true);
+    pv.tick(1000.f);
+    CHECK(near(pv.time(), pv.duration(), 1e-4f) && !pv.playing());  // stops at the end without looping
+    pv.seek(-3.f);
+    CHECK(pv.time() == 0.f);
+
+    // morph sliders: only entities with weights, restored on stop
+    uint64_t morphed = 0;
+    for (uint64_t u : ad.all_uids())
+      if (const MorphWeights* mw = ad.world.get<MorphWeights>(ad.find(u))) { morphed = u; CHECK(mw->count >= 1); break; }
+    CHECK(morphed != 0);
+    CHECK(!pv.set_morph(ad.all_uids().front(), 0, 1.f) || ad.world.get<MorphWeights>(ad.find(ad.all_uids().front())));
+    CHECK(!pv.set_morph(morphed, 99, 1.f));
+    CHECK(pv.set_morph(morphed, 0, 0.77f));
+    CHECK(near(ad.world.get<MorphWeights>(ad.find(morphed))->w[0], 0.77f, 1e-6f));
+    ad.undo();  // locked: ignored
+    CHECK(near(ad.world.get<MorphWeights>(ad.find(morphed))->w[0], 0.77f, 1e-6f));
+    pv.stop();
+    CHECK(!pv.active() && !ad.locked());
+    CHECK(ad.copy_text(ad.all_uids()) == before);
+    CHECK(ad.dirty() == was_dirty && ad.can_undo() == undo_before);
+
+    // a slider alone opens (and stop closes) a session; the clip stays unset
+    CHECK(pv.set_morph(morphed, 0, 0.3f) && pv.active() && pv.clip() == -1);
+    pv.stop();
+    CHECK(ad.copy_text(ad.all_uids()) == before);
+
+    // not available while Simulate runs
+    ad.begin_simulation();
+    CHECK(!pv.available() && !pv.select(wave_clip) && !pv.set_morph(morphed, 0, 0.5f));
+    ad.end_simulation();
+    CHECK(ad.copy_text(ad.all_uids()) == before);
+
+    // import tags nodes so the clips can find them; they survive save + load and stay hidden in the inspector
+    const std::string pp = (tmp / "anim.ignis").string();
+    std::string perr2;
+    CHECK(ad.save_project(pp, &perr2));
+    Document back;
+    CHECK(back.load_project(pp, &perr2));
+    AnimationPreview pb(back);
+    CHECK(pb.clips().size() == 3 && pb.select(0) && pb.instances() == 1);
+    for (ComponentId c : back.components_of(back.all_uids().front())) CHECK(c != back.gltf_node_comp);
+    pb.stop();
+
+    // project reset while previewing: no stale lock, no stray session
+    CHECK(pv.select(wave_clip));
+    ad.new_project();
+    CHECK(!pv.active() && !ad.locked());
   }
 
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------

@@ -33,6 +33,24 @@ While simulating the document is locked (edits, undo and saving are refused; Sav
   materials it appends stay in the asset tables. A plugin that fails to start is reported in the console and the physics still runs.
 * Mesh / hull / compound colliders need ids registered by a runtime (a script can register them); colliders loaded from a project that refer to such ids are ignored.
 
+## Animation preview
+
+The **Animation** panel (docked next to Console) previews the clips of imported glTF models and poses morph weights. It is a preview only: nothing
+goes into the undo history, the scene is never marked modified, and **Stop and restore** puts every pose and weight back exactly (the same
+mechanism as Simulate: the document is locked meanwhile, so edits, undo and saving are refused until you stop).
+
+* Clip picker (every clip of every imported glTF), Play/Pause, Loop, speed (-2x to 4x, negative plays backwards) and a scrub bar with `time / duration`.
+  The clip plays on every instance of that model.
+* Select a mesh entity that has morph targets and drag its weight sliders; this alone also opens a preview session.
+* Disabled while Simulate runs (and Simulate stops a running preview first).
+* Imported nodes carry a hidden `GltfNode` tag (which import, which node) so clips can find their targets; it is saved with the project.
+* Imported morph meshes get `MorphWeights`; entities that share one imported mesh share its vertices, so two instances of the same morph model show the
+  last-written weights. The editor loop runs `update_morphs` every frame (GPU blend where the renderer supports it).
+
+`ignis_editor --headless-ui out.png --import samples/assets/morph_sheet.gltf --select animated --animate 0,0.5,0:1.0` previews clip 0 at 0.5 s with
+target 0 at weight 1 (`--animate CLIP,TIME[,TARGET:WEIGHT]`); CTests `editor_anim_*` / `editor_morph_*` do that, and `test_editor` covers the logic
+(poses change, looping, scrub clamping, exact restore, no undo entries, lock behaviour, project round trip).
+
 ## Prefabs
 
 A prefab is a subtree stored in its own file (`*.prefab`, JSON). An *instance* in a scene stays linked to the file.

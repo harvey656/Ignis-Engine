@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--click X,Y] [--drag X0,Y0,X1,Y1]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -37,6 +37,7 @@ struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view;
   bool copy_paste = false;
   bool prefab_demo = false, physics_demo = false;
+  std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
   int simulate = 0;
   std::string script;
   uint32_t width = 1600, height = 900;
@@ -60,6 +61,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
+    else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
     else if (!std::strcmp(argv[i], "--script")) { const char* v = next(); if (!v) return false; o->script = v; }
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
@@ -174,6 +176,7 @@ struct VulkanHost {
     renderer->set_assets(a);
     renderer->sync();
   }
+  uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool begin_frame() { return be->acquire(); }
   void imgui_new_frame() { ImGui_ImplVulkan_NewFrame(); }
   ImTextureID viewport_texture() {
@@ -344,6 +347,7 @@ struct D3D12Host {
     renderer->set_assets(a);
     renderer->sync();
   }
+  uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool begin_frame() { return be->acquire(); }
   void imgui_new_frame() { ImGui_ImplDX12_NewFrame(); }
   ImTextureID viewport_texture() {
@@ -545,6 +549,15 @@ int run(const Options& opt) {
     d.select_only({hinge});
     ui.show_physics(true, true);
   }
+  if (!opt.animate.empty()) {  // CLIP,TIME[,TARGET:W]
+    int clip = 0, target = -1;
+    float tm = 0.f, wv = 0.f;
+    std::sscanf(opt.animate.c_str(), "%d,%f,%d:%f", &clip, &tm, &target, &wv);
+    AnimationPreview& a = ui.animation();
+    if (clip >= 0 && !a.select(clip)) std::fprintf(stderr, "--animate: no clip %d\n", clip);
+    else if (clip >= 0) a.seek(tm);
+    if (target >= 0 && !a.set_morph(doc.primary(), size_t(target), wv)) std::fprintf(stderr, "--animate: no morph target %d on the selection\n", target);
+  }
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.script.empty()) ui.choose_script(opt.script);
   if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
@@ -624,6 +637,7 @@ int run(const Options& opt) {
     if (window) window->set_looking(ui.wants_look());
     if (ui.wants_quit()) break;
     doc.update();
+    if (update_morphs(doc.world, doc.assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : host.gpu_morph_targets())) host.sync_assets(&doc.assets);  // morph weights changed (preview, simulate, import)
     if (window) {
       const std::string t = ui.window_title();
       if (t != title) { title = t; window->set_title(t); }
@@ -660,7 +674,7 @@ int main(int argc, char** argv) {
   Options opt;
   if (!parse_args(argc, argv, &opt)) {
     std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]\n"
-                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
+                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
     return 1;
   }
 #ifdef IGNIS_WITH_VULKAN_BACKEND

@@ -39,7 +39,7 @@ if(IGNIS_ASSETS)
   else()
     target_compile_options(ignis_asset PRIVATE -Wall -Wextra -Wpedantic)
   endif()
-  add_library(ignis_editor STATIC engine/editor/document.cpp engine/editor/prefab.cpp engine/editor/simulation.cpp engine/editor/picking.cpp engine/editor/physics_gizmos.cpp)
+  add_library(ignis_editor STATIC engine/editor/document.cpp engine/editor/prefab.cpp engine/editor/simulation.cpp engine/editor/animation_preview.cpp engine/editor/picking.cpp engine/editor/physics_gizmos.cpp)
   target_link_libraries(ignis_editor PUBLIC ignis_asset ignis_script_host)
   if(MSVC)
     target_compile_options(ignis_editor PRIVATE /W4)
@@ -348,6 +348,12 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_physics_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_physics_${api}.png
                  --physics-demo --validation)
         set_tests_properties(editor_physics_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        add_test(NAME editor_anim_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_anim_${api}.png
+                 --import ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --animate 1,0.5 --validation)
+        set_tests_properties(editor_anim_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        add_test(NAME editor_morph_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_morph_${api}.png
+                 --import ${CMAKE_SOURCE_DIR}/samples/assets/morph_sheet.gltf --select animated --animate 0,0.5,0:1.0 --validation)
+        set_tests_properties(editor_morph_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
         add_test(NAME editor_simulate_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_simulate_${api}.png
                  --physics-demo --simulate 150 --validation)
         set_tests_properties(editor_simulate_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

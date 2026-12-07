@@ -14,6 +14,7 @@ Kept honest on purpose; update it when something changes.
 * Forward renderer only; no deferred path, no GI (Lumina), no meshlets.
 * Shaders are GLSL (compiled to SPIR-V) plus an embedded HLSL twin for D3D12; they are maintained by hand in two places.
 * Morph targets: tangents are ignored, at most 32 targets per mesh (24 on D3D12, where the weights ride in the 32 root constants; larger meshes fall back to the CPU path). The GPU path widens culling bounds conservatively.
+* Editor animation preview: preview only (no clip authoring or timeline). Morph weights are per mesh, not per entity, for imported models, and clips are re-read from the glTF file on disk (a moved or missing file hides its clips).
 * `PoseBlender` and the animation graph ignore morph weights channels; play such clips with an `Animator` or set weights from a script.
 
 ## Physics
