@@ -22,6 +22,17 @@ int main() {
       CHECK(dot > 0);                                              // geometric normal agrees with the vertex normal
       CHECK(a.pos[0] * a.normal[0] + a.pos[1] * a.normal[1] + a.pos[2] * a.normal[2] > 0);  // and points away from the centre
     }
+    MeshData sp = make_sphere_mesh(2.f, 16, 3);
+    CHECK(sp.vertices.size() == 9 * 17 && sp.submeshes[0].material == 3 && sp.indices.size() % 3 == 0);
+    for (size_t t = 0; t < sp.indices.size(); t += 3) {
+      const Vertex &a = sp.vertices[sp.indices[t]], &b = sp.vertices[sp.indices[t + 1]], &c = sp.vertices[sp.indices[t + 2]];
+      float e1[3], e2[3], n[3];
+      for (int k = 0; k < 3; ++k) { e1[k] = b.pos[k] - a.pos[k]; e2[k] = c.pos[k] - a.pos[k]; }
+      n[0] = e1[1] * e2[2] - e1[2] * e2[1]; n[1] = e1[2] * e2[0] - e1[0] * e2[2]; n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+      const float cx = (a.pos[0] + b.pos[0] + c.pos[0]), cy = (a.pos[1] + b.pos[1] + c.pos[1]), cz = (a.pos[2] + b.pos[2] + c.pos[2]);
+      CHECK(n[0] * cx + n[1] * cy + n[2] * cz > 0);  // faces wind CCW seen from outside, no degenerate triangles
+      CHECK(near(std::sqrt(a.pos[0] * a.pos[0] + a.pos[1] * a.pos[1] + a.pos[2] * a.pos[2]), 2.f));
+    }
     MeshData pl = make_plane_mesh(4, 4, 2, 0);
     for (size_t t = 0; t < 6; t += 3) {
       const Vertex &a = pl.vertices[pl.indices[t]], &b = pl.vertices[pl.indices[t + 1]], &c = pl.vertices[pl.indices[t + 2]];

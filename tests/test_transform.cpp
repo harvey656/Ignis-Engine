@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 
 #include "check.h"
@@ -167,6 +168,45 @@ int main() {
     CHECK(threw);
     SaveOptions so; so.allow_unschematized = true;
     CHECK(scene_to_string(a, sa, 2, so).find("WorldMatrix") == std::string::npos);
+  }
+  // ---- euler <-> quaternion ----
+  {
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u(-1, 1);
+    for (int i = 0; i < 500; ++i) {
+      const float e[3] = {u(rng) * 1.5f, u(rng) * 3.1f, u(rng) * 3.1f};  // pitch within +-86 degrees
+      float q[4], back[3], q2[4];
+      euler_to_quat(e, q);
+      quat_to_euler(q, back);
+      euler_to_quat(back, q2);
+      // same rotation (q and -q are the same orientation)
+      const float dot = q[0] * q2[0] + q[1] * q2[1] + q[2] * q2[2] + q[3] * q2[3];
+      CHECK(std::fabs(std::fabs(dot) - 1.f) < 1e-4f);
+      CHECK(near(back[0], e[0], 1e-3f) && near(back[1], e[1], 1e-3f) && near(back[2], e[2], 1e-3f));
+    }
+    const float up[3] = {1.5707963f, 0.3f, 0.f};  // pitch at the pole still reproduces the orientation
+    float q[4], back[3], q2[4];
+    euler_to_quat(up, q); quat_to_euler(q, back); euler_to_quat(back, q2);
+    CHECK(std::fabs(std::fabs(q[0] * q2[0] + q[1] * q2[1] + q[2] * q2[2] + q[3] * q2[3]) - 1.f) < 1e-3f);
+  }
+  // ---- Name round trip + string field errors ----
+  {
+    World a; SceneSchema sa; register_core_components(a, sa);
+    Name n; std::snprintf(n.text, sizeof n.text, "Crate \"1\" \xC3\xA9");
+    Entity e = a.create(n);
+    World b; SceneSchema sb; register_core_components(b, sb);
+    auto es = scene_from_string(b, sb, scene_to_string(a, sa));
+    CHECK(es.size() == 1 && std::strcmp(b.get<Name>(es[0])->text, n.text) == 0);
+    (void)e;
+    std::string long_name(70, 'x');
+    bool threw = false;
+    try { scene_from_string(b, sb, R"({"format":"ignis-scene","version":1,"entities":[{"components":{"Name":{"text":")" + long_name + R"("}}}]})"); }
+    catch (const SceneError&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { scene_from_string(b, sb, R"({"format":"ignis-scene","version":1,"entities":[{"components":{"Name":{"text":5}}}]})"); }
+    catch (const SceneError&) { threw = true; }
+    CHECK(threw);
   }
   // ---- fly camera: the transform's -Z axis is the controller's forward vector, moves follow the view ----
   {

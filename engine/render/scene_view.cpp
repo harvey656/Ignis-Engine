@@ -37,16 +37,29 @@ bool aabb_outside(const Plane planes[6], const float c[8][3]) {
 }
 }  // namespace
 
-DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera, float aspect) {
-  DrawList out;
-  if (!camera.valid() || !world.alive(camera) || !world.has<Camera>(camera) || !world.has<WorldMatrix>(camera)) return out;
+bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out) {
+  if (!camera.valid() || !world.alive(camera) || !world.has<Camera>(camera) || !world.has<WorldMatrix>(camera)) return false;
   const Camera* cam = world.get<Camera>(camera);
   const WorldMatrix* cw = world.get<WorldMatrix>(camera);
+  out->view = view_matrix(*cw);
+  out->proj = projection_matrix(*cam, aspect);
+  for (int i = 0; i < 3; ++i) out->position[i] = cw->m.at(i, 3);
+  return true;
+}
+
+DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera, float aspect) {
+  ViewSpec v;
+  if (!view_from_camera(world, camera, aspect, &v)) return {};
+  return build_draw_list(world, assets, v);
+}
+
+DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view) {
+  DrawList out;
   out.has_camera = true;
-  out.view = view_matrix(*cw);
-  out.proj = projection_matrix(*cam, aspect);
-  out.view_proj = out.proj * out.view;
-  for (int i = 0; i < 3; ++i) out.camera_position[i] = cw->m.at(i, 3);
+  out.view = view.view;
+  out.proj = view.proj;
+  out.view_proj = view.proj * view.view;
+  for (int i = 0; i < 3; ++i) out.camera_position[i] = view.position[i];
   Plane planes[6];
   frustum_planes(out.view_proj, planes);
 

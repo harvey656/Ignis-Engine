@@ -157,13 +157,98 @@ VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs
 
 }  // namespace
 
-VkSceneRenderer::VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets) : assets_(&assets) {
+VkSceneRenderer::VkSceneRenderer(VulkanBackend& be) : be_(&be) {
   if (!be.bindless_supported()) throw std::runtime_error("VkSceneRenderer needs descriptor indexing (bindless)");
-  upload_all(be);
-  make_pipelines(be);
+  make_pipelines();
+  // one sampler per wrap mode: trilinear, no anisotropy (identical filtering on every backend)
+  const VkSamplerAddressMode modes[3] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                         VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
+  for (int w = 0; w < 3; ++w) {
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    si.addressModeU = si.addressModeV = si.addressModeW = modes[w];
+    si.maxLod = VK_LOD_CLAMP_NONE;
+    IGNIS_VK(vkCreateSampler(be.device(), &si, nullptr, &samplers_[w]));
+  }
+  const uint8_t white[4] = {255, 255, 255, 255};
+  white_ = upload_texture(make_texture(white, 1, 1, true));
+  for (int w = 0; w < 3; ++w) {
+    white_slot_[w] = be.bindless_add_image(white_.view, samplers_[w]);
+    owned_slots_.push_back(white_slot_[w]);
+  }
 }
 
-VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(VulkanBackend& be, const TextureData& t) {
+VkSceneRenderer::VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets) : VkSceneRenderer(be) {
+  set_assets(&assets);
+  sync();
+}
+
+VkSceneRenderer::~VkSceneRenderer() {
+  release_content();
+  be_->wait_idle();
+  for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
+  vk::Context& ctx = be_->context();
+  if (white_.view) vkDestroyImageView(ctx.device, white_.view, nullptr);
+  if (white_.image) vmaDestroyImage(ctx.vma, white_.image, white_.alloc);
+  for (VkSampler s : samplers_) if (s) vkDestroySampler(ctx.device, s, nullptr);
+}
+
+void VkSceneRenderer::set_assets(const SceneAssets* assets) {
+  release_content();
+  assets_ = assets;
+}
+
+void VkSceneRenderer::release_content() {
+  if (meshes_.empty() && textures_.empty()) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  for (GpuMesh& m : meshes_) {
+    if (m.vertices.buffer) be_->destroy_device_buffer(m.vertices);
+    if (m.indices.buffer) be_->destroy_device_buffer(m.indices);
+  }
+  meshes_.clear();
+  for (GpuTexture& t : textures_) {
+    vkDestroyImageView(ctx.device, t.view, nullptr);
+    vmaDestroyImage(ctx.vma, t.image, t.alloc);
+  }
+  textures_.clear();
+  // the three white slots are kept: they belong to the renderer, not the content
+  std::vector<uint32_t> keep(owned_slots_.begin(), owned_slots_.begin() + 3);
+  for (size_t i = 3; i < owned_slots_.size(); ++i) be_->bindless_remove_image(owned_slots_[i]);
+  owned_slots_ = keep;
+  for (auto& s : slots_) s.clear();
+}
+
+void VkSceneRenderer::sync() {
+  if (!assets_) return;
+  VulkanBackend& be = *be_;
+  for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh g;
+    if (!m.vertices.empty() && !m.indices.empty()) {
+      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+      g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+      g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+      upload_buffer(be, g.vertices, m.vertices.data(), vb);
+      upload_buffer(be, g.indices, m.indices.data(), ib);
+    }
+    meshes_.push_back(g);
+  }
+  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(assets_->textures[i]));
+  for (int w = 0; w < 3; ++w) slots_[w].resize(assets_->textures.size(), kNone);
+  for (const MaterialData& m : assets_->materials) {
+    if (m.texture < 0 || size_t(m.texture) >= textures_.size()) continue;
+    uint32_t& slot = slots_[int(m.wrap)][size_t(m.texture)];
+    if (slot == kNone) {
+      slot = be.bindless_add_image(textures_[size_t(m.texture)].view, samplers_[int(m.wrap)]);
+      owned_slots_.push_back(slot);
+    }
+  }
+}
+
+VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t) {
+  VulkanBackend& be = *be_;
   if (t.mips.empty() || t.width == 0 || t.height == 0) throw std::runtime_error("empty texture");
   vk::Context& ctx = be.context();
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -179,8 +264,7 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(VulkanBackend& be, c
   VmaAllocationCreateInfo ac{};
   ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   GpuTexture g;
-  VmaAllocation alloc;
-  IGNIS_VK(vmaCreateImage(ctx.vma, &ii, &ac, &g.image, &alloc, nullptr));
+  IGNIS_VK(vmaCreateImage(ctx.vma, &ii, &ac, &g.image, &g.alloc, nullptr));
 
   std::vector<uint8_t> all;
   std::vector<VkBufferImageCopy> regions;
@@ -224,51 +308,7 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(VulkanBackend& be, c
   vi.format = ii.format;
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ii.mipLevels, 0, 1};
   IGNIS_VK(vkCreateImageView(ctx.device, &vi, nullptr, &g.view));
-  be.defer_destroy([img = g.image, view = g.view, alloc, vma = ctx.vma](VkDevice d) {
-    vkDestroyImageView(d, view, nullptr);
-    vmaDestroyImage(vma, img, alloc);
-  });
   return g;
-}
-
-void VkSceneRenderer::upload_all(VulkanBackend& be) {
-  for (const MeshData& m : assets_->meshes) {
-    GpuMesh g;
-    if (!m.vertices.empty() && !m.indices.empty()) {
-      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-      g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-      upload_buffer(be, g.vertices, m.vertices.data(), vb);
-      upload_buffer(be, g.indices, m.indices.data(), ib);
-    }
-    meshes_.push_back(g);
-  }
-
-  // one sampler per wrap mode: trilinear, no anisotropy (identical filtering on every backend)
-  const VkSamplerAddressMode modes[3] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                         VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
-  for (int w = 0; w < 3; ++w) {
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    si.addressModeU = si.addressModeV = si.addressModeW = modes[w];
-    si.maxLod = VK_LOD_CLAMP_NONE;
-    IGNIS_VK(vkCreateSampler(be.device(), &si, nullptr, &samplers_[w]));
-    be.defer_destroy([s = samplers_[w]](VkDevice d) { vkDestroySampler(d, s, nullptr); });
-  }
-
-  const uint8_t white[4] = {255, 255, 255, 255};
-  GpuTexture white_tex = upload_texture(be, make_texture(white, 1, 1, true));
-  for (int w = 0; w < 3; ++w) white_slot_[w] = be.bindless_add_image(white_tex.view, samplers_[w]);
-
-  std::vector<GpuTexture> textures;
-  for (const TextureData& t : assets_->textures) textures.push_back(upload_texture(be, t));
-  for (int w = 0; w < 3; ++w) slots_[w].assign(assets_->textures.size(), kNone);
-  for (const MaterialData& m : assets_->materials) {
-    if (m.texture < 0 || size_t(m.texture) >= textures.size()) continue;
-    uint32_t& slot = slots_[int(m.wrap)][size_t(m.texture)];
-    if (slot == kNone) slot = be.bindless_add_image(textures[size_t(m.texture)].view, samplers_[int(m.wrap)]);
-  }
 }
 
 uint32_t VkSceneRenderer::texture_slot(const MaterialData& m) const {
@@ -277,7 +317,8 @@ uint32_t VkSceneRenderer::texture_slot(const MaterialData& m) const {
   return white_slot_[w];
 }
 
-void VkSceneRenderer::make_pipelines(VulkanBackend& be) {
+void VkSceneRenderer::make_pipelines() {
+  VulkanBackend& be = *be_;
   VkDevice dev = be.device();
   VkShaderModule vs = be.create_shader_module(spv_mesh_vert, sizeof(spv_mesh_vert));
   VkShaderModule fs = be.create_shader_module(spv_mesh_frag, sizeof(spv_mesh_frag));
@@ -306,27 +347,53 @@ void VkSceneRenderer::make_pipelines(VulkanBackend& be) {
   tl.pSetLayouts = &tone_set_layout_;
   IGNIS_VK(vkCreatePipelineLayout(dev, &tl, nullptr, &tone_layout_));
   be.defer_destroy([l = tone_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
-  VkShaderModule fvs = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
-  VkShaderModule tfs = be.create_shader_module(spv_tonemap_frag, sizeof(spv_tonemap_frag));
-  tone_pipe_ = make_pipeline(be, fvs, tfs, tone_layout_, be.backbuffer_format_hint(), VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
+  tone_fs_ = be.create_shader_module(spv_tonemap_frag, sizeof(spv_tonemap_frag));
+  tonemap_pipeline(be.backbuffer_format_hint());
+}
+
+VkPipeline VkSceneRenderer::tonemap_pipeline(VkFormat fmt) {
+  auto it = tone_pipes_.find(fmt);
+  if (it != tone_pipes_.end()) return it->second;
+  VkPipeline p = make_pipeline(*be_, tone_vs_, tone_fs_, tone_layout_, fmt, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  tone_pipes_[fmt] = p;
+  return p;
 }
 
 SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity camera, const float clear[3]) {
   const float aspect = float(be.width()) / float(std::max(be.height(), 1u));
-  DrawList dl = build_draw_list(world, *assets_, camera, aspect);
-  SceneRenderStats stats;
-  stats.culled = uint32_t(dl.culled);
-  stats.opaque = uint32_t(dl.opaque.size());
-  stats.blend = uint32_t(dl.blend.size());
-  const float cc[3] = {clear ? clear[0] : 0.05f, clear ? clear[1] : 0.07f, clear ? clear[2] : 0.12f};
-
+  ViewSpec view;
   RenderGraph g;
   auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
-  auto hdr = g.create_image("hdr", {be.width(), be.height(), Format::RGBA16_FLOAT});
-  auto depth = g.create_image("depth", {be.width(), be.height(), Format::D32_FLOAT});
+  SceneRenderStats stats;
+  SceneRenderOptions opt;
+  if (clear) for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
+  opt.draw_scene = view_from_camera(world, camera, aspect, &view);  // no usable camera: just the cleared background
+  stats = add_passes(g, world, view, bb, be.width(), be.height(), opt);
+  be.bind_backbuffer(bb);
+  CompiledGraph plan = g.compile();
+  g.execute(plan, be);
+  return stats;
+}
 
-  g.add_pass("forward", QueueType::Graphics, [&](PassBuilder& b) { b.write(hdr, Usage::ColorTarget); b.write(depth, Usage::DepthTarget); },
-             [&](PassContext& c) {
+SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle target, uint32_t width,
+                                             uint32_t height, const SceneRenderOptions& opt) {
+  auto dl = std::make_shared<DrawList>();
+  if (assets_ && opt.draw_scene) *dl = build_draw_list(world, *assets_, view);
+  SceneRenderStats stats;
+  stats.culled = uint32_t(dl->culled);
+  stats.opaque = uint32_t(dl->opaque.size());
+  stats.blend = uint32_t(dl->blend.size());
+  for (const auto* list : {&dl->opaque, &dl->blend})
+    for (const DrawItem& it : *list)
+      if (it.mesh < meshes_.size() && meshes_[it.mesh].vertices.buffer != VK_NULL_HANDLE) ++stats.draws;
+  const float cc[3] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2]};
+
+  auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
+  auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
+
+  g.add_pass("forward", QueueType::Graphics, [=, this](PassBuilder& b) { b.write(hdr, Usage::ColorTarget); b.write(depth, Usage::DepthTarget); },
+             [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
                ImageRef color = vkb.image(hdr), dep = vkb.image(depth);
                VkCommandBuffer cb = vkb.cmd();
@@ -361,6 +428,7 @@ SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity
                VkPipeline bound_pipe = VK_NULL_HANDLE;
                auto draw = [&](const std::vector<DrawItem>& items, int blend) {
                  for (const DrawItem& it : items) {
+                   if (it.mesh >= meshes_.size()) continue;
                    const GpuMesh& gm = meshes_[it.mesh];
                    if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
                    const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
@@ -373,19 +441,18 @@ SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity
                      vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                      bound_mesh = it.mesh;
                    }
-                   DrawConstants dc = make_draw_constants(dl, it, mat, texture_slot(mat));
+                   DrawConstants dc = make_draw_constants(*dl, it, mat, texture_slot(mat));
                    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
                    vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
-                   ++stats.draws;
                  }
                };
-               draw(dl.opaque, 0);
-               draw(dl.blend, 1);
+               draw(dl->opaque, 0);
+               draw(dl->blend, 1);
                vkCmdEndRendering(cb);
              });
 
-  g.add_pass("tonemap", QueueType::Graphics, [&](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(bb, Usage::ColorTarget); },
-             [&](PassContext& c) {
+  g.add_pass("tonemap", QueueType::Graphics, [=, this](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(target, Usage::ColorTarget); },
+             [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
                VkDescriptorSet set = vkb.alloc_frame_set(tone_set_layout_);
                VkDescriptorImageInfo ii{vkb.linear_sampler(), vkb.image(hdr).view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -395,31 +462,28 @@ SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity
                w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                w.pImageInfo = &ii;
                vkUpdateDescriptorSets(vkb.device(), 1, &w, 0, nullptr);
-               ImageRef target = vkb.image(bb);
+               ImageRef tgt = vkb.image(target);
                VkCommandBuffer cb = vkb.cmd();
                VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-               ca.imageView = target.view;
+               ca.imageView = tgt.view;
                ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
                ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-               ri.renderArea = {{0, 0}, {target.width, target.height}};
+               ri.renderArea = {{0, 0}, {tgt.width, tgt.height}};
                ri.layerCount = 1;
                ri.colorAttachmentCount = 1;
                ri.pColorAttachments = &ca;
                vkCmdBeginRendering(cb, &ri);
-               VkViewport vp{0, 0, float(target.width), float(target.height), 0, 1};
-               VkRect2D sc{{0, 0}, {target.width, target.height}};
+               VkViewport vp{0, 0, float(tgt.width), float(tgt.height), 0, 1};
+               VkRect2D sc{{0, 0}, {tgt.width, tgt.height}};
                vkCmdSetViewport(cb, 0, 1, &vp);
                vkCmdSetScissor(cb, 0, 1, &sc);
-               vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, tone_pipe_);
+               vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemap_pipeline(tgt.format));
                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, tone_layout_, 0, 1, &set, 0, nullptr);
                vkCmdDraw(cb, 3, 1, 0, 0);
                vkCmdEndRendering(cb);
              });
-  be.bind_backbuffer(bb);
-  CompiledGraph plan = g.compile();
-  g.execute(plan, be);
   return stats;
 }
 

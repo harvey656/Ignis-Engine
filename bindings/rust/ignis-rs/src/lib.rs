@@ -87,7 +87,7 @@ unsafe impl Component for Entity {}
 /// Scene field types (match `IgnisFieldType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub enum FieldType { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Entity }
+pub enum FieldType { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Entity, String }
 
 /// One serialized field of a component: name, type, byte offset (use `std::mem::offset_of!`) and array length.
 #[derive(Clone, Copy, Debug)]
@@ -215,7 +215,7 @@ mod tests {
     unsafe impl Component for Health {}
 
     #[test]
-    fn version() { assert_eq!(abi_version(), (0, 2)); }
+    fn version() { assert_eq!(abi_version(), (0, 3)); }
 
     #[test]
     fn ecs_roundtrip() {

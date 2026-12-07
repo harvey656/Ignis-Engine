@@ -18,6 +18,7 @@ uint32_t type_size(FieldType t) {
     case FieldType::I32: case FieldType::U32: case FieldType::F32: return 4;
     case FieldType::I64: case FieldType::U64: case FieldType::F64: return 8;
     case FieldType::Entity: return 8;  // struct Entity { uint32 index; uint32 generation; }
+    case FieldType::String: return 1;  // per char; FieldDesc::count is the capacity
   }
   return 0;
 }
@@ -152,10 +153,14 @@ json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOpt
               auto it = world.alive(t) ? index.find(key(t)) : index.end();
               return it == index.end() ? json::Value() : json::Value(double(it->second));
             }
+            case FieldType::String: break;  // handled below
           }
           return json::Value();
         };
-        if (f.count == 1) obj.set(f.name, one(base + f.offset));
+        if (f.type == FieldType::String) {
+          const char* c = reinterpret_cast<const char*>(base + f.offset);
+          obj.set(f.name, json::Value(std::string(c, strnlen(c, f.count))));
+        } else if (f.count == 1) obj.set(f.name, one(base + f.offset));
         else {
           json::Value arr = json::Value::array();
           for (uint32_t k = 0; k < f.count; ++k) arr.push(one(base + f.offset + k * type_size(f.type)));
@@ -231,9 +236,15 @@ std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, con
                 store<uint32_t>(p + 4, t.generation);
                 break;
               }
+              case FieldType::String: break;  // handled below
             }
           };
-          if (fd->count == 1) put(buf.data() + fd->offset, fval);
+          if (fd->type == FieldType::String) {
+            if (!fval.is_string()) c.fail("expected a string");
+            const std::string& str = fval.as_string();
+            if (str.size() >= fd->count) c.fail("string too long (capacity " + std::to_string(fd->count - 1) + " bytes)");
+            std::memcpy(buf.data() + fd->offset, str.data(), str.size());
+          } else if (fd->count == 1) put(buf.data() + fd->offset, fval);
           else {
             if (!fval.is_array() || fval.as_array().size() != fd->count)
               c.fail("expected an array of " + std::to_string(fd->count));

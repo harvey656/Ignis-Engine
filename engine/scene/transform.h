@@ -31,6 +31,11 @@ struct Transform {
   float scale[3] = {1, 1, 1};
 };
 
+// Display name shown by tools; fixed capacity (63 characters + NUL).
+struct Name {
+  char text[64] = {};
+};
+
 struct Parent {
   Entity entity;
 };
@@ -54,6 +59,11 @@ struct MeshRenderer {
   uint32_t mesh = kNoAsset;
   uint32_t material = kNoAsset;  // kNoAsset: use each primitive's own material
 };
+
+// Euler angles in radians, applied as yaw (Y), then pitch (X), then roll (Z): q = qy * qx * qz. Round-trips for
+// pitch within +-90 degrees; at the poles roll absorbs the ambiguity.
+void euler_to_quat(const float euler[3] /* x=pitch, y=yaw, z=roll */, float quat[4]);
+void quat_to_euler(const float quat[4], float euler[3]);
 
 Mat4 compose(const Transform& t);                       // T * R * S
 Transform decompose(const Mat4& m);                     // TRS part; shear is discarded, negative determinant flips scale.x
@@ -79,7 +89,7 @@ PropagateStats propagate_transforms(World& world, JobSystem* jobs = nullptr);
 // "Parent", "Camera", "MeshRenderer"). WorldMatrix is derived data, so it is registered without a schema and saving a
 // world needs SaveOptions::allow_unschematized (or call strip_derived first).
 struct CoreComponents {
-  ComponentId transform, parent, world_matrix, camera, mesh_renderer;
+  ComponentId transform, parent, world_matrix, camera, mesh_renderer, name;
 };
 CoreComponents register_core_components(World& world, SceneSchema& schema);
 

@@ -24,6 +24,16 @@ struct DrawList {
   size_t culled = 0;             // submeshes rejected by frustum culling
 };
 
+// An explicit camera (the editor's viewport camera is not an entity).
+struct ViewSpec {
+  Mat4 view, proj;
+  float position[3] = {0, 0, 0};
+};
+// Builds a ViewSpec from a Camera entity (needs Camera + WorldMatrix); returns false if it is not a usable camera.
+bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
+
+DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view);
+
 // Entities need a WorldMatrix (run propagate_transforms first). `camera` must have Camera + WorldMatrix; if it is not
 // valid or lacks them, has_camera is false and the lists are empty. A MeshRenderer whose material is not kNoAsset
 // overrides every submesh's own material. Out-of-range mesh/material indices are skipped.

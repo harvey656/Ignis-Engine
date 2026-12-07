@@ -95,7 +95,7 @@ IgnisResult ignis_scene_register(IgnisWorld* w, const char* name, uint32_t size,
   return guarded([&] {
     std::vector<ignis::FieldDesc> fs;
     for (size_t i = 0; i < n; ++i) {
-      if (!fields[i].name || fields[i].type > IGNIS_FIELD_ENTITY) throw ignis::SceneError("scene schema: bad field declaration");
+      if (!fields[i].name || fields[i].type > IGNIS_FIELD_STRING) throw ignis::SceneError("scene schema: bad field declaration");
       fs.push_back({fields[i].name, static_cast<ignis::FieldType>(fields[i].type), fields[i].offset, fields[i].count});
     }
     *out = w->schema.add(w->w, name, size, align, std::move(fs));

@@ -26,13 +26,15 @@ struct SceneError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-enum class FieldType : uint8_t { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Entity };
+// String: a fixed char array of `count` bytes (so count is the capacity incl. the NUL terminator), stored in JSON as a
+// string. Longer strings are rejected on load; bytes after the NUL are zeroed.
+enum class FieldType : uint8_t { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Entity, String };
 
 struct FieldDesc {
   std::string name;
   FieldType type;
   uint32_t offset;  // bytes from start of the component
-  uint32_t count = 1;  // >1 => JSON array of fixed length
+  uint32_t count = 1;  // >1 => JSON array of fixed length (String: byte capacity)
 };
 
 class SceneSchema {

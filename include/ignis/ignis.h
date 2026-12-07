@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define IGNIS_ABI_VERSION_MAJOR 0
-#define IGNIS_ABI_VERSION_MINOR 2
+#define IGNIS_ABI_VERSION_MINOR 3
 
 typedef enum IgnisResult {
   IGNIS_OK = 0,
@@ -76,7 +76,8 @@ typedef enum IgnisFieldType {
   IGNIS_FIELD_BOOL = 0, /* 1 byte, 0/1 */
   IGNIS_FIELD_I8, IGNIS_FIELD_U8, IGNIS_FIELD_I16, IGNIS_FIELD_U16, IGNIS_FIELD_I32, IGNIS_FIELD_U32,
   IGNIS_FIELD_I64, IGNIS_FIELD_U64, IGNIS_FIELD_F32, IGNIS_FIELD_F64,
-  IGNIS_FIELD_ENTITY
+  IGNIS_FIELD_ENTITY,
+  IGNIS_FIELD_STRING /* char[count]: count is the capacity incl. the NUL; JSON string */
 } IgnisFieldType;
 
 typedef struct IgnisFieldDesc {

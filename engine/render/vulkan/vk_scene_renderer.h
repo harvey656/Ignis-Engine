@@ -1,7 +1,13 @@
 // Forward renderer for SceneAssets + a World on the Vulkan backend: uploads meshes (device-local vertex/index
 // buffers) and textures (mip chains, bindless table), then draws the culled DrawList into an HDR target with a depth
-// buffer and tone-maps to the backbuffer, all through the render graph.
+// buffer and tone-maps into a target image, all through the render graph.
+//
+// Content is append-only between releases: set_assets() once, then call sync() whenever meshes/textures/materials were
+// appended to the SceneAssets (existing entries must not change). release_content() frees every GPU object that
+// sync() created (waits for the GPU).
 #pragma once
+#include <map>
+#include <memory>
 #include <vector>
 
 #include "render/scene_assets.h"
@@ -10,14 +16,35 @@
 
 namespace ignis {
 
+struct SceneRenderOptions {
+  float clear_color[3] = {0.05f, 0.07f, 0.12f};
+  bool draw_scene = true;  // false: only clear (no usable camera)
+};
+
 class VkSceneRenderer {
 public:
-  // Uploads `assets` (blocking; call at load time, before the frame loop). The backend must support bindless
-  // (VulkanBackend::bindless_supported()); throws std::runtime_error otherwise. The renderer keeps a pointer to
-  // `assets`, which must outlive it. GPU objects are released by the backend at shutdown.
+  // Pipelines only; no content until set_assets()+sync(). The backend must support bindless
+  // (VulkanBackend::bindless_supported()); throws std::runtime_error otherwise.
+  explicit VkSceneRenderer(VulkanBackend& be);
+  // Convenience: renderer + set_assets(&assets) + sync(). `assets` must outlive the renderer.
   VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets);
+  ~VkSceneRenderer();
+  VkSceneRenderer(const VkSceneRenderer&) = delete;
+  VkSceneRenderer& operator=(const VkSceneRenderer&) = delete;
 
-  // acquire() must have succeeded. Propagate transforms before calling. Builds and executes one frame.
+  // Switches to another asset set (frees the previous content). Call sync() afterwards.
+  void set_assets(const SceneAssets* assets);
+  // Uploads whatever was appended since the last sync (blocking).
+  void sync();
+  void release_content();
+
+  // Adds "forward" (HDR colour + depth, both transient, sized like the target) and "tonemap" (into `target`, which
+  // must be a colour-target image of width x height) passes to `g`. Returns what will be drawn. The graph must be
+  // executed before the draw list's World changes.
+  SceneRenderStats add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle target, uint32_t width, uint32_t height,
+                              const SceneRenderOptions& opt = {});
+
+  // Whole frame into the backbuffer (acquire() must have succeeded). Propagate transforms first.
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
 
 private:
@@ -27,22 +54,28 @@ private:
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
   };
-  void upload_all(VulkanBackend& be);
-  GpuTexture upload_texture(VulkanBackend& be, const TextureData& t);
-  void make_pipelines(VulkanBackend& be);
+  GpuTexture upload_texture(const TextureData& t);
+  void make_pipelines();
+  VkPipeline tonemap_pipeline(VkFormat target_format);
   uint32_t texture_slot(const MaterialData& m) const;
 
-  const SceneAssets* assets_;
+  VulkanBackend* be_;
+  const SceneAssets* assets_ = nullptr;
   std::vector<GpuMesh> meshes_;
+  std::vector<GpuTexture> textures_;
   std::vector<uint32_t> slots_[3];  // [wrap mode][texture index] -> bindless slot (kNone if unused)
+  std::vector<uint32_t> owned_slots_;
+  GpuTexture white_{};
   uint32_t white_slot_[3] = {0, 0, 0};
   VkSampler samplers_[3] = {};
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   VkPipeline pipelines_[2][2] = {};  // [blend][double_sided]
   VkDescriptorSetLayout tone_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout tone_layout_ = VK_NULL_HANDLE;
-  VkPipeline tone_pipe_ = VK_NULL_HANDLE;
+  VkShaderModule tone_vs_ = VK_NULL_HANDLE, tone_fs_ = VK_NULL_HANDLE;
+  std::map<VkFormat, VkPipeline> tone_pipes_;
   VkFormat hdr_format_ = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;
 };

@@ -86,6 +86,41 @@ MeshData make_box_mesh(float hx, float hy, float hz, uint32_t material) {
   return m;
 }
 
+MeshData make_sphere_mesh(float radius, uint32_t segments, uint32_t material) {
+  MeshData m;
+  segments = std::max(segments, 3u);
+  const uint32_t rings = std::max(segments / 2, 2u);
+  const float pi = 3.14159265358979f;
+  for (uint32_t r = 0; r <= rings; ++r) {
+    const float v = float(r) / float(rings), phi = v * pi;
+    for (uint32_t s = 0; s <= segments; ++s) {
+      const float u = float(s) / float(segments), theta = u * 2 * pi;
+      Vertex vt{};
+      vt.normal[0] = std::sin(phi) * std::cos(theta);
+      vt.normal[1] = std::cos(phi);
+      vt.normal[2] = -std::sin(phi) * std::sin(theta);
+      for (int a = 0; a < 3; ++a) vt.pos[a] = vt.normal[a] * radius;
+      vt.uv[0] = u;
+      vt.uv[1] = v;
+      m.vertices.push_back(vt);
+    }
+  }
+  const uint32_t stride = segments + 1;
+  for (uint32_t r = 0; r < rings; ++r)
+    for (uint32_t s = 0; s < segments; ++s) {
+      const uint32_t a = r * stride + s, b = a + stride;
+      // CCW seen from outside (u runs clockwise seen from +Y, v runs from the top pole down)
+      if (r != 0) for (uint32_t i : {a, b, a + 1}) m.indices.push_back(i);
+      if (r != rings - 1) for (uint32_t i : {a + 1, b, b + 1}) m.indices.push_back(i);
+    }
+  SubMesh sm;
+  sm.index_count = uint32_t(m.indices.size());
+  sm.material = material;
+  for (int a = 0; a < 3; ++a) { sm.bmin[a] = -radius; sm.bmax[a] = radius; }
+  m.submeshes.push_back(sm);
+  return m;
+}
+
 MeshData make_plane_mesh(float width, float depth, float uv_repeat, uint32_t material) {
   MeshData m;
   const float hx = width * 0.5f, hz = depth * 0.5f;

@@ -16,6 +16,41 @@ Mat4 operator*(const Mat4& a, const Mat4& b) {
   return r;
 }
 
+namespace {
+void quat_mul(const float a[4], const float b[4], float o[4]) {
+  o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+  o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+  o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+  o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+}  // namespace
+
+void euler_to_quat(const float e[3], float q[4]) {
+  const float qy[4] = {0, std::sin(e[1] * 0.5f), 0, std::cos(e[1] * 0.5f)};
+  const float qx[4] = {std::sin(e[0] * 0.5f), 0, 0, std::cos(e[0] * 0.5f)};
+  const float qz[4] = {0, 0, std::sin(e[2] * 0.5f), std::cos(e[2] * 0.5f)};
+  float t[4];
+  quat_mul(qy, qx, t);
+  quat_mul(t, qz, q);
+}
+
+void quat_to_euler(const float q[4], float e[3]) {
+  // Build the rotation matrix of q = qy*qx*qz and read the angles back (R = Ry * Rx * Rz).
+  Transform t;
+  for (int i = 0; i < 4; ++i) t.rotation[i] = q[i];
+  const Mat4 m = compose(t);
+  // R[1][2] = -sin(pitch)
+  const float sp = -m.at(1, 2);
+  e[0] = std::asin(std::min(1.f, std::max(-1.f, sp)));
+  if (std::fabs(sp) < 0.99999f) {
+    e[1] = std::atan2(m.at(0, 2), m.at(2, 2));
+    e[2] = std::atan2(m.at(1, 0), m.at(1, 1));
+  } else {  // gimbal lock: fold roll into yaw's partner
+    e[1] = std::atan2(-m.at(2, 0), m.at(0, 0));
+    e[2] = 0;
+  }
+}
+
 Mat4 compose(const Transform& t) {
   float x = t.rotation[0], y = t.rotation[1], z = t.rotation[2], w = t.rotation[3];
   float n = std::sqrt(x * x + y * y + z * z + w * w);
@@ -214,6 +249,7 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
   c.mesh_renderer = schema.add<MeshRenderer>(world, "MeshRenderer",
                                              {{"mesh", FieldType::U32, offsetof(MeshRenderer, mesh)},
                                               {"material", FieldType::U32, offsetof(MeshRenderer, material)}});
+  c.name = schema.add<Name>(world, "Name", {{"text", FieldType::String, offsetof(Name, text), uint32_t(sizeof(Name::text))}});
   return c;
 }
 
