@@ -1,0 +1,50 @@
+#include "asset/instantiate.h"
+
+#include <cstring>
+
+namespace ignis {
+
+std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scene, const InstantiateOptions& opt) {
+  std::vector<Entity> out(asset.nodes.size());
+  if (scene < 0) scene = asset.default_scene >= 0 ? asset.default_scene : 0;
+  if (scene >= int(asset.scenes.size())) return out;
+
+  std::vector<int> stack(asset.scenes[size_t(scene)].roots.rbegin(), asset.scenes[size_t(scene)].roots.rend());
+  std::vector<int> order;
+  while (!stack.empty()) {
+    int n = stack.back();
+    stack.pop_back();
+    order.push_back(n);
+    const auto& ch = asset.nodes[size_t(n)].children;
+    stack.insert(stack.end(), ch.rbegin(), ch.rend());
+  }
+  for (int n : order) {  // parents precede children in DFS order
+    const gltf::Node& node = asset.nodes[size_t(n)];
+    Transform t;
+    if (node.has_matrix) {
+      Mat4 m;
+      std::memcpy(m.m, node.local, sizeof m.m);
+      t = decompose(m);
+    } else {
+      std::memcpy(t.position, node.translation, sizeof t.position);
+      std::memcpy(t.rotation, node.rotation, sizeof t.rotation);
+      std::memcpy(t.scale, node.scale, sizeof t.scale);
+    }
+    Entity e = world.create(t);
+    if (node.parent >= 0 && out[size_t(node.parent)].valid()) world.add(e, Parent{out[size_t(node.parent)]});
+    if (node.mesh >= 0) world.add(e, MeshRenderer{opt.mesh_base + uint32_t(node.mesh), kNoAsset});
+    if (node.camera >= 0) {
+      const gltf::Camera& gc = asset.cameras[size_t(node.camera)];
+      Camera c;
+      c.near_plane = gc.znear;
+      if (gc.zfar > 0) c.far_plane = gc.zfar;
+      if (gc.perspective) c.fov_y = gc.yfov;
+      else { c.projection = uint32_t(Projection::Orthographic); c.ortho_height = gc.ymag * 2.f; }
+      world.add(e, c);
+    }
+    out[size_t(n)] = e;
+  }
+  return out;
+}
+
+}  // namespace ignis

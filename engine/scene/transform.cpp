@@ -1,0 +1,220 @@
+#include "scene/transform.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace ignis {
+
+Mat4 operator*(const Mat4& a, const Mat4& b) {
+  Mat4 r;
+  for (int c = 0; c < 4; ++c)
+    for (int row = 0; row < 4; ++row) {
+      float s = 0;
+      for (int k = 0; k < 4; ++k) s += a.at(row, k) * b.at(k, c);
+      r.at(row, c) = s;
+    }
+  return r;
+}
+
+Mat4 compose(const Transform& t) {
+  float x = t.rotation[0], y = t.rotation[1], z = t.rotation[2], w = t.rotation[3];
+  float n = std::sqrt(x * x + y * y + z * z + w * w);
+  if (n > 1e-12f) { x /= n; y /= n; z /= n; w /= n; } else { x = y = z = 0; w = 1; }
+  Mat4 r;
+  r.at(0, 0) = (1 - 2 * (y * y + z * z)) * t.scale[0];
+  r.at(1, 0) = (2 * (x * y + z * w)) * t.scale[0];
+  r.at(2, 0) = (2 * (x * z - y * w)) * t.scale[0];
+  r.at(0, 1) = (2 * (x * y - z * w)) * t.scale[1];
+  r.at(1, 1) = (1 - 2 * (x * x + z * z)) * t.scale[1];
+  r.at(2, 1) = (2 * (y * z + x * w)) * t.scale[1];
+  r.at(0, 2) = (2 * (x * z + y * w)) * t.scale[2];
+  r.at(1, 2) = (2 * (y * z - x * w)) * t.scale[2];
+  r.at(2, 2) = (1 - 2 * (x * x + y * y)) * t.scale[2];
+  r.at(0, 3) = t.position[0];
+  r.at(1, 3) = t.position[1];
+  r.at(2, 3) = t.position[2];
+  return r;
+}
+
+Transform decompose(const Mat4& m) {
+  Transform t;
+  for (int i = 0; i < 3; ++i) t.position[i] = m.at(i, 3);
+  float sx = std::sqrt(m.at(0, 0) * m.at(0, 0) + m.at(1, 0) * m.at(1, 0) + m.at(2, 0) * m.at(2, 0));
+  float sy = std::sqrt(m.at(0, 1) * m.at(0, 1) + m.at(1, 1) * m.at(1, 1) + m.at(2, 1) * m.at(2, 1));
+  float sz = std::sqrt(m.at(0, 2) * m.at(0, 2) + m.at(1, 2) * m.at(1, 2) + m.at(2, 2) * m.at(2, 2));
+  // determinant of the upper 3x3 tells us about mirroring
+  float det = m.at(0, 0) * (m.at(1, 1) * m.at(2, 2) - m.at(1, 2) * m.at(2, 1)) -
+              m.at(0, 1) * (m.at(1, 0) * m.at(2, 2) - m.at(1, 2) * m.at(2, 0)) +
+              m.at(0, 2) * (m.at(1, 0) * m.at(2, 1) - m.at(1, 1) * m.at(2, 0));
+  if (det < 0) sx = -sx;
+  t.scale[0] = sx; t.scale[1] = sy; t.scale[2] = sz;
+  if (std::fabs(sx) < 1e-12f || sy < 1e-12f || sz < 1e-12f) return t;  // degenerate: keep identity rotation
+  float r[3][3];
+  for (int row = 0; row < 3; ++row) {
+    r[row][0] = m.at(row, 0) / sx;
+    r[row][1] = m.at(row, 1) / sy;
+    r[row][2] = m.at(row, 2) / sz;
+  }
+  float tr = r[0][0] + r[1][1] + r[2][2], q[4];  // xyzw
+  if (tr > 0) {
+    float s = std::sqrt(tr + 1) * 2;
+    q[3] = 0.25f * s; q[0] = (r[2][1] - r[1][2]) / s; q[1] = (r[0][2] - r[2][0]) / s; q[2] = (r[1][0] - r[0][1]) / s;
+  } else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
+    float s = std::sqrt(1 + r[0][0] - r[1][1] - r[2][2]) * 2;
+    q[3] = (r[2][1] - r[1][2]) / s; q[0] = 0.25f * s; q[1] = (r[0][1] + r[1][0]) / s; q[2] = (r[0][2] + r[2][0]) / s;
+  } else if (r[1][1] > r[2][2]) {
+    float s = std::sqrt(1 + r[1][1] - r[0][0] - r[2][2]) * 2;
+    q[3] = (r[0][2] - r[2][0]) / s; q[0] = (r[0][1] + r[1][0]) / s; q[1] = 0.25f * s; q[2] = (r[1][2] + r[2][1]) / s;
+  } else {
+    float s = std::sqrt(1 + r[2][2] - r[0][0] - r[1][1]) * 2;
+    q[3] = (r[1][0] - r[0][1]) / s; q[0] = (r[0][2] + r[2][0]) / s; q[1] = (r[1][2] + r[2][1]) / s; q[2] = 0.25f * s;
+  }
+  for (int i = 0; i < 4; ++i) t.rotation[i] = q[i];
+  return t;
+}
+
+Mat4 affine_inverse(const Mat4& m) {
+  const float a = m.at(0, 0), b = m.at(0, 1), c = m.at(0, 2);
+  const float d = m.at(1, 0), e = m.at(1, 1), f = m.at(1, 2);
+  const float g = m.at(2, 0), h = m.at(2, 1), i = m.at(2, 2);
+  const float A = e * i - f * h, B = f * g - d * i, C = d * h - e * g;
+  float det = a * A + b * B + c * C;
+  Mat4 r;
+  if (std::fabs(det) < 1e-20f) return r;  // singular: identity rather than NaNs
+  const float id = 1.f / det;
+  r.at(0, 0) = A * id;               r.at(0, 1) = (c * h - b * i) * id; r.at(0, 2) = (b * f - c * e) * id;
+  r.at(1, 0) = B * id;               r.at(1, 1) = (a * i - c * g) * id; r.at(1, 2) = (c * d - a * f) * id;
+  r.at(2, 0) = C * id;               r.at(2, 1) = (b * g - a * h) * id; r.at(2, 2) = (a * e - b * d) * id;
+  for (int row = 0; row < 3; ++row)
+    r.at(row, 3) = -(r.at(row, 0) * m.at(0, 3) + r.at(row, 1) * m.at(1, 3) + r.at(row, 2) * m.at(2, 3));
+  return r;
+}
+
+Mat4 perspective(float fov_y, float aspect, float n, float f) {
+  Mat4 r;
+  for (float& v : r.m) v = 0;
+  const float t = 1.f / std::tan(fov_y * 0.5f);
+  r.at(0, 0) = t / aspect;
+  r.at(1, 1) = t;
+  r.at(2, 2) = f / (n - f);          // depth 0 at near, 1 at far, looking down -Z
+  r.at(2, 3) = (n * f) / (n - f);
+  r.at(3, 2) = -1;
+  return r;
+}
+
+Mat4 orthographic(float height, float aspect, float n, float f) {
+  Mat4 r;
+  for (float& v : r.m) v = 0;
+  r.at(0, 0) = 2.f / (height * aspect);
+  r.at(1, 1) = 2.f / height;
+  r.at(2, 2) = 1.f / (n - f);
+  r.at(2, 3) = n / (n - f);
+  r.at(3, 3) = 1;
+  return r;
+}
+
+Mat4 projection_matrix(const Camera& c, float aspect) {
+  return c.projection == uint32_t(Projection::Orthographic) ? orthographic(c.ortho_height, aspect, c.near_plane, c.far_plane)
+                                                            : perspective(c.fov_y, aspect, c.near_plane, c.far_plane);
+}
+
+PropagateStats propagate_transforms(World& world, JobSystem* jobs) {
+  PropagateStats st;
+  // Structural changes first (outside iteration): make sure every transformed entity has a WorldMatrix.
+  std::vector<Entity> missing;
+  const ComponentId wm_id = world.component<WorldMatrix>();
+  world.each<Transform>([&](Entity e, Transform&) {
+    if (!world.has_raw(e, wm_id)) missing.push_back(e);
+  });
+  for (Entity e : missing) world.add(e, WorldMatrix{});
+
+  struct Item { Entity e; Transform* t; WorldMatrix* w; int parent = -1; int depth = 0; };
+  std::vector<Item> items;
+  uint32_t max_index = 0;
+  world.each<Transform, WorldMatrix>([&](Entity e, Transform& t, WorldMatrix& w) {
+    items.push_back({e, &t, &w});
+    max_index = std::max(max_index, e.index);
+  });
+  st.entities = items.size();
+  if (items.empty()) return st;
+
+  std::vector<int> slot(size_t(max_index) + 1, -1);
+  for (size_t i = 0; i < items.size(); ++i) slot[items[i].e.index] = int(i);
+  const ComponentId parent_id = world.component<Parent>();
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (!world.has_raw(items[i].e, parent_id)) continue;
+    Entity p = static_cast<Parent*>(world.get_raw(items[i].e, parent_id))->entity;
+    int s = (p.valid() && p.index <= max_index) ? slot[p.index] : -1;
+    if (s < 0 || items[size_t(s)].e != p) { ++st.orphans; continue; }
+    items[i].parent = s;
+  }
+
+  // Depth by walking up; a walk that revisits a node on its own path found a cycle: cut that link.
+  enum : uint8_t { Unseen, Walking, Done };
+  std::vector<uint8_t> state(items.size(), Unseen);
+  std::vector<int> path;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (state[i] == Done) continue;
+    path.clear();
+    int cur = int(i);
+    while (cur >= 0 && state[size_t(cur)] == Unseen) {
+      state[size_t(cur)] = Walking;
+      path.push_back(cur);
+      cur = items[size_t(cur)].parent;
+    }
+    if (cur >= 0 && state[size_t(cur)] == Walking) {  // cycle: `cur` is on the current path
+      // cut the link that closes the loop (the last node on the path points back at cur)
+      items[size_t(path.back())].parent = -1;
+      ++st.cycles;
+      cur = -1;
+    }
+    int d = cur >= 0 ? items[size_t(cur)].depth + 1 : 0;
+    for (size_t k = path.size(); k-- > 0;) {
+      items[size_t(path[k])].depth = d++;
+      state[size_t(path[k])] = Done;
+    }
+  }
+  // (a cut changes the depth of nodes assigned above only through the path order, which is already consistent)
+
+  size_t max_depth = 0;
+  for (auto& it : items) max_depth = std::max(max_depth, size_t(it.depth));
+  st.max_depth = max_depth;
+  std::vector<std::vector<int>> levels(max_depth + 1);
+  for (size_t i = 0; i < items.size(); ++i) levels[size_t(items[i].depth)].push_back(int(i));
+  st.roots = levels[0].size();
+
+  for (auto& level : levels) {
+    auto work = [&](size_t b, size_t e) {
+      for (size_t k = b; k < e; ++k) {
+        Item& it = items[size_t(level[k])];
+        Mat4 local = compose(*it.t);
+        it.w->m = it.parent >= 0 ? items[size_t(it.parent)].w->m * local : local;
+      }
+    };
+    if (jobs && level.size() >= 256) jobs->parallel_for(level.size(), 128, work);
+    else work(0, level.size());
+  }
+  return st;
+}
+
+CoreComponents register_core_components(World& world, SceneSchema& schema) {
+  CoreComponents c{};
+  c.transform = schema.add<Transform>(world, "Transform",
+                                      {{"position", FieldType::F32, offsetof(Transform, position), 3},
+                                       {"rotation", FieldType::F32, offsetof(Transform, rotation), 4},
+                                       {"scale", FieldType::F32, offsetof(Transform, scale), 3}});
+  c.parent = schema.add<Parent>(world, "Parent", {{"entity", FieldType::Entity, 0}});
+  c.world_matrix = world.component<WorldMatrix>();
+  c.camera = schema.add<Camera>(world, "Camera",
+                                {{"projection", FieldType::U32, offsetof(Camera, projection)},
+                                 {"fov_y", FieldType::F32, offsetof(Camera, fov_y)},
+                                 {"ortho_height", FieldType::F32, offsetof(Camera, ortho_height)},
+                                 {"near_plane", FieldType::F32, offsetof(Camera, near_plane)},
+                                 {"far_plane", FieldType::F32, offsetof(Camera, far_plane)}});
+  c.mesh_renderer = schema.add<MeshRenderer>(world, "MeshRenderer",
+                                             {{"mesh", FieldType::U32, offsetof(MeshRenderer, mesh)},
+                                              {"material", FieldType::U32, offsetof(MeshRenderer, material)}});
+  return c;
+}
+
+}  // namespace ignis

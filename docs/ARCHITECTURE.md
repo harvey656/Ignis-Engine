@@ -164,3 +164,23 @@ samplers, encoded images, cameras, and the node hierarchy (`world_matrices(scene
   morph targets and non-triangle primitives are skipped with an entry in `Asset::warnings`.
 - `decode_image` (stb_image, 16384px cap) turns an embedded/external image into RGBA8.
 - Not yet done: GPU upload of these meshes/textures and a renderer that draws them.
+
+## Core components and transform propagation (`engine/scene/transform.h`)
+
+`Transform` (local TRS), `Parent` (entity link; absent = root), `WorldMatrix` (derived),
+`Camera` (perspective/orthographic parameters) and `MeshRenderer` (mesh/material indices into the
+application's tables). `register_core_components` registers them with scene schemas, so they save
+and load through the JSON scene format; `WorldMatrix` is derived data and has no schema.
+
+- Conventions: right-handed, +Y up, cameras look down -Z, column-major matrices, clip depth [0,1]
+  with Y up in NDC (Vulkan flips Y in its viewport).
+- The hierarchy is only the `Parent` component, so reparenting is one write and there is no child
+  list to keep consistent. `propagate_transforms` finds depths by walking parent links, buckets
+  entities per depth, and computes each level in parallel (levels of >=256 entities when a
+  `JobSystem` is given). Results are bit-identical to the serial path.
+- Robustness: parents may be created after their children; dead parents, parents without a
+  Transform and recycled slots (generation mismatch) count as `orphans` and the entity becomes a
+  root; each parent cycle (including self-parenting) is broken at one link and counted in `cycles`.
+- Every call recomputes every matrix; there is no dirty tracking yet.
+- `instantiate(world, gltf_asset)` (`engine/asset/instantiate.h`) turns a glTF scene into entities
+  (matrix nodes are decomposed to TRS; shear is discarded).

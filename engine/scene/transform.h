@@ -1,0 +1,86 @@
+// Core scene components and the transform-propagation system.
+//
+//   Transform    local TRS (translation, rotation quaternion xyzw, non-uniform scale); the thing you edit.
+//   Parent       hierarchy link. Absent => root. Children are found by scanning Parent, so there is no child list to
+//                keep in sync; reparenting is a single component write.
+//   WorldMatrix  column-major world transform, written by propagate_transforms(); never edit it by hand.
+//   Camera       projection parameters (aspect comes from the render target at view time).
+//   MeshRenderer indices into the application's mesh/material tables (see asset/instantiate.h for glTF).
+//
+// Conventions: right-handed, +Y up, cameras look down -Z, matrices are column-major (m[col*4+row]), clip depth is
+// [0,1] with Y up in NDC (a Vulkan backend flips Y in its viewport; D3D12 needs no flip).
+#pragma once
+#include <cmath>
+#include <cstdint>
+
+#include "core/ecs.h"
+#include "scene/scene.h"
+
+namespace ignis {
+
+struct Mat4 {
+  float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  float& at(int row, int col) { return m[col * 4 + row]; }
+  float at(int row, int col) const { return m[col * 4 + row]; }
+};
+Mat4 operator*(const Mat4& a, const Mat4& b);
+
+struct Transform {
+  float position[3] = {0, 0, 0};
+  float rotation[4] = {0, 0, 0, 1};  // quaternion xyzw; normalized when composed
+  float scale[3] = {1, 1, 1};
+};
+
+struct Parent {
+  Entity entity;
+};
+
+struct WorldMatrix {
+  Mat4 m;
+};
+
+enum class Projection : uint32_t { Perspective = 0, Orthographic = 1 };
+
+struct Camera {
+  uint32_t projection = uint32_t(Projection::Perspective);
+  float fov_y = 1.0471976f;      // radians (perspective)
+  float ortho_height = 10.f;     // world units visible vertically (orthographic)
+  float near_plane = 0.1f;
+  float far_plane = 1000.f;
+};
+
+constexpr uint32_t kNoAsset = ~0u;
+struct MeshRenderer {
+  uint32_t mesh = kNoAsset;
+  uint32_t material = kNoAsset;  // kNoAsset: use each primitive's own material
+};
+
+Mat4 compose(const Transform& t);                       // T * R * S
+Transform decompose(const Mat4& m);                     // TRS part; shear is discarded, negative determinant flips scale.x
+Mat4 affine_inverse(const Mat4& m);                     // for the view matrix; assumes the last row is (0,0,0,1)
+Mat4 perspective(float fov_y, float aspect, float near_plane, float far_plane);
+Mat4 orthographic(float height, float aspect, float near_plane, float far_plane);
+Mat4 projection_matrix(const Camera& c, float aspect);
+inline Mat4 view_matrix(const WorldMatrix& camera_world) { return affine_inverse(camera_world.m); }
+
+struct PropagateStats {
+  size_t entities = 0;   // entities with a Transform
+  size_t roots = 0;
+  size_t orphans = 0;    // Parent points at a dead entity or one without a Transform: treated as a root
+  size_t cycles = 0;     // parent cycles broken (one link per cycle is ignored so its entities still get a matrix)
+  size_t max_depth = 0;
+};
+
+// Recomputes WorldMatrix for every entity with a Transform (adding the component where missing). Parents may appear in
+// any order. Work is split per hierarchy depth across `jobs` when given. Must not run during each()/each_parallel().
+PropagateStats propagate_transforms(World& world, JobSystem* jobs = nullptr);
+
+// Registers Transform/Parent/WorldMatrix/Camera/MeshRenderer in `world` and gives them scene schemas ("Transform",
+// "Parent", "Camera", "MeshRenderer"). WorldMatrix is derived data, so it is registered without a schema and saving a
+// world needs SaveOptions::allow_unschematized (or call strip_derived first).
+struct CoreComponents {
+  ComponentId transform, parent, world_matrix, camera, mesh_renderer;
+};
+CoreComponents register_core_components(World& world, SceneSchema& schema);
+
+}  // namespace ignis
