@@ -26,7 +26,7 @@ cbuffer PC : register(b0) { uint4 c[6]; };
 static const float PI = 3.14159265359;
 static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
                   kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 64, kTileRects = 74, kLights = 84, kLightStride = 4,
-                  kMaterials = 148, kMaterialStride = 5;
+                  kPost = 148, kMaterials = 149, kMaterialStride = 5;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -85,6 +85,7 @@ float3 envSpecular(float3 r, float rough) {
 }
 
 // ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block ---------------------------------
+static float2 gFrag;  // pixel position of the fragment being shaded (noise seed)
 float linearDepth(float4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
 float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
   float4 tp = S(kTileParams + tile);
@@ -100,14 +101,44 @@ float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
   int2 origin = int2(int(rect.x), int(rect.y));
   int2 base = int2(uv * float(tsz));
   float recv = linearDepth(tp, ndc.z) - texel * 1.5;
+  float soft = S(kPost).z;
+  if (soft <= 0.0) {
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y)
+      for (int x = -1; x <= 1; ++x) {
+        int2 p = origin + clamp(base + int2(x, y), int2(0, 0), int2(tsz - 1, tsz - 1));
+        float d = gTextures[NonUniformResourceIndex(slot)].Load(int3(p, 0)).r;
+        lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
+      }
+    return lit / 9.0;
+  }
+  // PCSS: average blocker depth -> penumbra width -> filter with that radius
+  bool persp = tp.z > 0.5;
+  float phi = frac(52.9829189 * frac(dot(gFrag, float2(0.06711056, 0.00583715)))) * 6.2831853;
+  float2 fuv = uv * float(tsz);
+  float search = persp ? soft * 0.5 * max(recv - tp.x, 0.0) / max(recv, 1e-3) : soft * 2.0;
+  float searchT = clamp(search / texel, 1.5, 16.0);
+  float bsum = 0.0, bn = 0.0;
+  for (int bi = 0; bi < 16; ++bi) {
+    float t = float(bi) * 2.39996323 + phi;
+    float2 o = sqrt((float(bi) + 0.5) / 16.0) * float2(cos(t), sin(t)) * searchT;
+    int2 p = origin + clamp(int2(floor(fuv + o)), int2(0, 0), int2(tsz - 1, tsz - 1));
+    float d = linearDepth(tp, gTextures[NonUniformResourceIndex(slot)].Load(int3(p, 0)).r);
+    if (d < recv) { bsum += d; bn += 1.0; }
+  }
+  if (bn < 0.5) return 1.0;
+  float avg = bsum / bn;
+  float width = persp ? soft * 0.5 * (recv - avg) / max(avg, 1e-3) : soft * 0.1 * (recv - avg);
+  float rad = clamp(width / texel, 1.0, 16.0);
   float lit = 0.0;
-  for (int y = -1; y <= 1; ++y)
-    for (int x = -1; x <= 1; ++x) {
-      int2 p = origin + clamp(base + int2(x, y), int2(0, 0), int2(tsz - 1, tsz - 1));
-      float d = gTextures[NonUniformResourceIndex(slot)].Load(int3(p, 0)).r;
-      lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
-    }
-  return lit / 9.0;
+  for (int fi = 0; fi < 24; ++fi) {
+    float t = float(fi) * 2.39996323 + phi;
+    float2 o = sqrt((float(fi) + 0.5) / 24.0) * float2(cos(t), sin(t)) * rad;
+    int2 p = origin + clamp(int2(floor(fuv + o)), int2(0, 0), int2(tsz - 1, tsz - 1));
+    float d = gTextures[NonUniformResourceIndex(slot)].Load(int3(p, 0)).r;
+    lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
+  }
+  return lit / 24.0;
 }
 float sunShadow(float3 P, float3 N, float ndl, uint slot) {
   float vd = dot(P - S(kCamera).xyz, S(kCameraFwd).xyz);
@@ -141,6 +172,7 @@ float visSmith(float nv, float nl, float a) {
 float3 fresnel(float3 f0, float vh) { return f0 + (1.0 - f0) * pow(saturate(1.0 - vh), 5.0); }
 
 float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
+  gFrag = i.pos.xy;
   uint mb = kMaterials + c[5].y * kMaterialStride;
   float4 baseF = S(mb), emisN = S(mb + 1), mrc = S(mb + 2);
   uint4 tex = SU(mb + 3), tex2 = SU(mb + 4);
@@ -171,6 +203,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   float metallic = saturate(mrc.x * mr.b);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);
   float ao = 1.0 + mrc.w * (Tex(tex.w, i.uv, dx, dy, wrap).r - 1.0);
+  if (c[5].w != 0xFFFFFFFFu) ao *= lerp(1.0, gTextures[NonUniformResourceIndex(c[5].w)].Load(int3(int2(i.pos.xy), 0)).r, S(kPost).y);
   float3 emissive = emisN.rgb * Tex(tex2.x, i.uv, dx, dy, wrap).rgb;
 
   float3 V = normalize(S(kCamera).xyz - i.world);
@@ -260,19 +293,121 @@ float4 SkyPS(KOut i) : SV_Target {
   }
   return float4(col, 1.0);
 }
+
+// ---- depth pre-pass, SSAO, blur, bloom, tone mapping (fullscreen; constants = PostConstants: tex[0..7] then p[0..15]) ----
+float PrepassPS(VOut i) : SV_Target {
+  uint mb = kMaterials + c[5].y * kMaterialStride;
+  uint4 tex = SU(mb + 3);
+  uint flags = SU(mb + 4).y;
+  float2 dx = ddx(i.uv), dy = ddy(i.uv);
+  if ((flags & 1u) != 0u) {
+    float a = S(mb).a * Tex(tex.x, i.uv, dx, dy, (flags >> 4) & 3).a;
+    if (a < S(mb + 2).z) discard;
+  }
+  return i.pos.z;
+}
+struct FOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+FOut FullVS(uint id : SV_VertexID) {
+  float2 uv = float2((id << 1) & 2, id & 2);
+  FOut o; o.uv = uv; o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0); return o;
+}
+float prm(uint i) { return mf(8 + i); }
+static int2 gSize;
+float depthAt(int2 p) { return gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(clamp(p, int2(0, 0), gSize - 1), 0)).r; }
+float3 worldAt(int2 p, float d) {
+  float2 uv = (float2(p) + 0.5) / float2(gSize);
+  float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y);
+  float4 w = S(kSkyInv) * ndc.x + S(kSkyInv + 1) * ndc.y + S(kSkyInv + 2) * d + S(kSkyInv + 3);
+  return w.xyz / w.w;
+}
+float SsaoPS(FOut i) : SV_Target {
+  gSize = int2(int(prm(0)), int(prm(1)));
+  float radius = prm(2);
+  int2 px = int2(i.pos.xy);
+  float d = depthAt(px);
+  if (d >= 1.0) return 1.0;
+  float3 cam = S(kCamera).xyz;
+  float3 p = worldAt(px, d);
+  float dr = depthAt(px + int2(1, 0)), dl = depthAt(px - int2(1, 0)), du = depthAt(px - int2(0, 1)), dd = depthAt(px + int2(0, 1));
+  float3 ex = abs(dr - d) < abs(d - dl) ? worldAt(px + int2(1, 0), dr) - p : p - worldAt(px - int2(1, 0), dl);
+  float3 ey = abs(dd - d) < abs(d - du) ? worldAt(px + int2(0, 1), dd) - p : p - worldAt(px - int2(0, 1), du);
+  float3 N = normalize(cross(ex, ey));
+  if (dot(N, cam - p) < 0.0) N = -N;
+  float3 T = normalize(cross(N, abs(N.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
+  float3 B = cross(N, T);
+  float phi = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
+  float dp = distance(cam, p);
+  float bias = 0.01 + 0.05 * radius;
+  float occ = 0.0;
+  for (int k = 0; k < 12; ++k) {
+    float s = (float(k) + 0.5) / 12.0;
+    float t = float(k) * 2.39996323 + phi;
+    float z = 0.25 + 0.75 * frac(s * 7.0 + 0.37);
+    float r = sqrt(1.0 - z * z);
+    float3 dir = T * (r * cos(t)) + B * (r * sin(t)) + N * z;
+    float3 sp = p + dir * (radius * lerp(0.1, 1.0, s * s));
+    float4 cp = transform(0, sp);
+    if (cp.w <= 1e-4) continue;
+    float2 uv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) continue;
+    int2 q = int2(uv * float2(gSize));
+    float d2 = depthAt(q);
+    if (d2 >= 1.0) continue;
+    float dscene = distance(cam, worldAt(q, d2));
+    float dsample = distance(cam, sp);
+    if (dscene < dsample - bias) occ += smoothstep(0.0, 1.0, radius / max(abs(dp - dscene), 1e-4));
+  }
+  return clamp(1.0 - occ / 12.0, 0.0, 1.0);
+}
+float BlurPS(FOut i) : SV_Target {
+  int2 sz = int2(int(prm(0)), int(prm(1)));
+  float n = prm(2), f = prm(3);
+  int2 px = int2(i.pos.xy);
+  float zc = gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(px, 0)).r;
+  float lc = n * f / (f - zc * (f - n));
+  float sum = 0.0, wsum = 0.0;
+  for (int y = -2; y <= 2; ++y)
+    for (int x = -2; x <= 2; ++x) {
+      int2 q = clamp(px + int2(x, y), int2(0, 0), sz - 1);
+      float z = gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(q, 0)).r;
+      float l = n * f / (f - z * (f - n));
+      float w = abs(l - lc) < 0.03 * lc + 0.02 ? 1.0 : 0.0;
+      sum += w * gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(q, 0)).r;
+      wsum += w;
+    }
+  return wsum > 0.0 ? sum / wsum : 1.0;
+}
+float3 bsample(float2 uv) { return gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, uv, 0.0).rgb; }
+float4 BloomPS(FOut i) : SV_Target {
+  float2 t = float2(prm(0), prm(1));
+  float thr = prm(2), knee = prm(3);
+  float2 u = i.uv;
+  float3 a = bsample(u + t * float2(-2, -2)), b = bsample(u + t * float2(0, -2)), cc = bsample(u + t * float2(2, -2));
+  float3 d = bsample(u + t * float2(-2, 0)), e = bsample(u), f = bsample(u + t * float2(2, 0));
+  float3 g = bsample(u + t * float2(-2, 2)), h = bsample(u + t * float2(0, 2)), ii = bsample(u + t * float2(2, 2));
+  float3 j = bsample(u + t * float2(-1, -1)), k = bsample(u + t * float2(1, -1));
+  float3 l = bsample(u + t * float2(-1, 1)), m = bsample(u + t * float2(1, 1));
+  float3 col = e * 0.125 + (a + cc + g + ii) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
+  if (thr >= 0.0) {
+    float br = max(max(col.r, col.g), col.b);
+    float kk = clamp(br - thr + knee, 0.0, 2.0 * knee);
+    float soft = kk * kk / (4.0 * knee + 1e-4);
+    col *= max(soft, br - thr) / max(br, 1e-4);
+  }
+  return float4(col, 1.0);
+}
+float3 acesTone(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
+float4 PostTonePS(FOut i) : SV_Target {
+  float3 col = gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, i.uv, 0.0).rgb;
+  if (c[0].y != 0xFFFFFFFFu) {
+    float3 b = float3(0, 0, 0);
+    for (uint k = 0; k < 4; ++k) b += gTextures[NonUniformResourceIndex(c[(1 + k) >> 2][(1 + k) & 3])].SampleLevel(sClamp, i.uv, 0.0).rgb;
+    col += b * (0.25 * prm(0));
+  }
+  return float4(acesTone(col), 1.0);
+}
 )";
 
-const char* kToneHlsl = R"(
-Texture2D<float4> gTex : register(t0);
-SamplerState gSamp : register(s0);
-struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VOut VSMain(uint id : SV_VertexID) {
-  float2 uv = float2((id << 1) & 2, id & 2);
-  VOut o; o.uv = uv; o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0); return o;
-}
-float3 aces(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
-float4 PSMain(VOut i) : SV_Target { return float4(aces(gTex.Sample(gSamp, i.uv).rgb), 1.0); }
-)";
 
 D3D12_RESOURCE_BARRIER transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
   D3D12_RESOURCE_BARRIER b{};
@@ -372,6 +507,27 @@ ComPtr<ID3D12PipelineState> make_sky_pso(D3D12Backend& be, ID3DBlob* vs, ID3DBlo
   return be.create_graphics_pso(L"pbr_sky", d);
 }
 
+ComPtr<ID3D12PipelineState> make_post_pso(D3D12Backend& be, const wchar_t* name, ID3DBlob* vs, ID3DBlob* ps, DXGI_FORMAT rtv) {
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+  d.pRootSignature = be.bindless_root_signature();
+  d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+  d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+  d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, FALSE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
+  D3D12_RENDER_TARGET_BLEND_DESC bd{};
+  bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+  bd.LogicOp = D3D12_LOGIC_OP_NOOP;
+  bd.SrcBlend = bd.SrcBlendAlpha = D3D12_BLEND_ONE;
+  bd.DestBlend = bd.DestBlendAlpha = D3D12_BLEND_ZERO;
+  bd.BlendOp = bd.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+  d.BlendState.RenderTarget[0] = bd;
+  d.SampleMask = UINT_MAX;
+  d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  d.NumRenderTargets = 1;
+  d.RTVFormats[0] = rtv;
+  d.SampleDesc = {1, 0};
+  return be.create_graphics_pso(name, d);
+}
+
 }  // namespace
 
 D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
@@ -395,8 +551,19 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyPS", "ps_5_1");
     sky_pso_ = make_sky_pso(be, kvs.Get(), kps.Get());
   }
-  tone_vs_ = D3D12Backend::compile_hlsl(kToneHlsl, "VSMain", "vs_5_1");
-  tone_ps_ = D3D12Backend::compile_hlsl(kToneHlsl, "PSMain", "ps_5_1");
+  tone_vs_ = D3D12Backend::compile_hlsl(kMeshHlsl, "FullVS", "vs_5_1");
+  tone_ps_ = D3D12Backend::compile_hlsl(kMeshHlsl, "PostTonePS", "ps_5_1");
+  {
+    auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "VSMain", "vs_5_1");
+    auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
+    prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
+    auto sps = D3D12Backend::compile_hlsl(kMeshHlsl, "SsaoPS", "ps_5_1");
+    auto bps = D3D12Backend::compile_hlsl(kMeshHlsl, "BlurPS", "ps_5_1");
+    auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "BloomPS", "ps_5_1");
+    ssao_pso_ = make_post_pso(be, L"post_ssao", tone_vs_.Get(), sps.Get(), DXGI_FORMAT_R32_FLOAT);
+    blur_pso_ = make_post_pso(be, L"post_blur", tone_vs_.Get(), bps.Get(), DXGI_FORMAT_R32_FLOAT);
+    bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+  }
   tonemap_pso(D3D12Backend::kBackbufferFormat);
 }
 
@@ -424,25 +591,8 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
 ID3D12PipelineState* D3D12SceneRenderer::tonemap_pso(DXGI_FORMAT fmt) {
   auto it = tone_pso_.find(int(fmt));
   if (it != tone_pso_.end()) return it->second.Get();
-  D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
-  d.pRootSignature = be_->root_signature();
-  d.VS = {tone_vs_->GetBufferPointer(), tone_vs_->GetBufferSize()};
-  d.PS = {tone_ps_->GetBufferPointer(), tone_ps_->GetBufferSize()};
-  d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, FALSE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
-  D3D12_RENDER_TARGET_BLEND_DESC bd{};
-  bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-  bd.LogicOp = D3D12_LOGIC_OP_NOOP;
-  bd.SrcBlend = bd.SrcBlendAlpha = D3D12_BLEND_ONE;
-  bd.DestBlend = bd.DestBlendAlpha = D3D12_BLEND_ZERO;
-  bd.BlendOp = bd.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-  d.BlendState.RenderTarget[0] = bd;
-  d.SampleMask = UINT_MAX;
-  d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-  d.NumRenderTargets = 1;
-  d.RTVFormats[0] = fmt;
-  d.SampleDesc = {1, 0};
   const std::wstring name = L"scene_tonemap_" + std::to_wstring(int(fmt));
-  return (tone_pso_[int(fmt)] = be_->create_graphics_pso(name.c_str(), d)).Get();
+  return (tone_pso_[int(fmt)] = make_post_pso(*be_, name.c_str(), tone_vs_.Get(), tone_ps_.Get(), fmt)).Get();
 }
 
 void D3D12SceneRenderer::release_content() {
@@ -604,6 +754,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     ShadowSetup shadow;
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
+    uint32_t ao_slot = ~0u;
+    std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
   };
   auto st = std::make_shared<FrameState>();
@@ -641,6 +793,11 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const float cc[4] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2], 1.f};
   const bool background = scene && opt.env.draw_background;
   const bool use_shadow = !st->shadow.empty();
+  const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
+  const bool want_bloom = opt.bloom;
+  stats.ssao = want_ssao;
+  stats.bloom = want_bloom;
+  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u);
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
@@ -648,8 +805,21 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::R32_FLOAT});
     sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::D32_FLOAT});
   }
+  ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
+  if (want_ssao) {
+    ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
+    ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
+    ao_raw = g.create_image("ao_raw", {width, height, Format::R32_FLOAT});
+    ao_img = g.create_image("ao", {width, height, Format::R32_FLOAT});
+  }
+  if (want_bloom)
+    for (int i = 0; i < kBloomLevels; ++i) {
+      uint32_t bw, bh;
+      bloom_level_size(width, height, i, &bw, &bh);
+      bloom_img[i] = g.create_image("bloom", {bw, bh, Format::RGBA16_FLOAT});
+    }
 
-  auto ensure_block = [this, st](uint32_t shadow_slot) {
+  auto ensure_block = [this, st, ao_strength = opt.ssao_strength, softness = opt.shadow_softness](uint32_t shadow_slot) {
     if (st->block) return;
     SceneBlockInputs in;
     in.list = &st->dl;
@@ -659,20 +829,24 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.shadow = &st->shadow;
     in.shadow_slot = shadow_slot;
     in.env_slot = st->env_slot;
+    in.ao_strength = ao_strength;
+    in.shadow_softness = softness;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData&, int t) { return texture_slot(t); }, &data);
     st->block = upload_block(data);
   };
 
-  auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, bool shadow_pass, uint32_t tile,
-                           bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block) {
+  auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
+                           bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block,
+                           uint32_t aux = ~0u) {
     for (const DrawItem& it : items) {
       if (it.mesh >= meshes_.size()) continue;
       const GpuMesh& gm = meshes_[it.mesh];
       if (!gm.vertices) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
-      const DrawConstants dc = make_draw_constants(it, it.material, tile);
+      DrawConstants dc = make_draw_constants(it, it.material, tile);
+      dc.aux = aux;
       uint32_t words[24];
       static_assert(sizeof(dc) == sizeof(words));
       std::memcpy(words, &dc, sizeof words);
@@ -683,7 +857,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       } else {
         cl->SetGraphicsRoot32BitConstants(2, 24, words, 0);
       }
-      ID3D12PipelineState* pso = shadow_pass ? shadow_pso_.Get() : pso_[blend][mat.double_sided ? 1 : 0].Get();
+      ID3D12PipelineState* pso = mode == 1 ? shadow_pso_.Get() : mode == 2 ? prepass_pso_.Get() : pso_[blend][mat.double_sided ? 1 : 0].Get();
       if (pso != *bound_pso) { cl->SetPipelineState(pso); *bound_pso = pso; }
       if (it.mesh != *bound_mesh) {
         cl->IASetVertexBuffers(0, 1, &gm.vbv);
@@ -700,6 +874,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  auto& d = static_cast<D3D12Backend&>(c.backend);
                  D3D12ImageRef color = d.image(sh_color), dep = d.image(sh_depth);
                  st->shadow_slot = d.bindless_add_image(color.resource);
+                 st->transient_slots.push_back(st->shadow_slot);
                  ensure_block(st->shadow_slot);
                  ID3D12GraphicsCommandList* cl = d.cmd();
                  cl->OMSetRenderTargets(1, &color.rtv, FALSE, &dep.dsv);
@@ -716,8 +891,86 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    D3D12_RECT sc{LONG(r[0]), LONG(r[1]), LONG(r[0] + r[2]), LONG(r[1] + r[2])};
                    cl->RSSetViewports(1, &vp);
                    cl->RSSetScissorRects(1, &sc);
-                   draw_items(d, cl, st->tile_casters[t], 0, true, t, &bound, &bound_mesh, &bound_pso, st->block);
+                   draw_items(d, cl, st->tile_casters[t], 0, 1, t, &bound, &bound_mesh, &bound_pso, st->block);
                  }
+               });
+  }
+
+  // Fullscreen pass helper: one triangle into `tgt`, PostConstants as root constants, bindless textures + scene block bound.
+  auto run_post = [st](D3D12Backend& d, ID3D12PipelineState* pso, const D3D12ImageRef& tgt, const PostConstants& pcs) {
+    ID3D12GraphicsCommandList* cl = d.cmd();
+    cl->OMSetRenderTargets(1, &tgt.rtv, FALSE, nullptr);
+    D3D12_VIEWPORT vp{0, 0, float(tgt.width), float(tgt.height), 0, 1};
+    D3D12_RECT sc{0, 0, LONG(tgt.width), LONG(tgt.height)};
+    cl->RSSetViewports(1, &vp);
+    cl->RSSetScissorRects(1, &sc);
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    uint32_t words[24];
+    static_assert(sizeof(pcs) == sizeof(words));
+    std::memcpy(words, &pcs, sizeof words);
+    d.bind_bindless_graphics(words, 24);
+    cl->SetGraphicsRootShaderResourceView(3, st->block);
+    cl->SetPipelineState(pso);
+    cl->DrawInstanced(3, 1, 0, 0);
+  };
+  auto sampled = [st](D3D12Backend& d, ResourceHandle h) {
+    const uint32_t slot = d.bindless_add_image(d.image(h).resource);
+    st->transient_slots.push_back(slot);
+    return slot;
+  };
+  auto blank = []() {
+    PostConstants pcs{};
+    for (uint32_t& t : pcs.tex) t = ~0u;
+    return pcs;
+  };
+
+  // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
+  if (want_ssao) {
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
+    g.add_pass("ssao_depth", QueueType::Graphics, [=](PassBuilder& b) { b.write(ao_depth, Usage::ColorTarget); b.write(ao_z, Usage::DepthTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ensure_block(~0u);
+                 D3D12ImageRef color = d.image(ao_depth), dep = d.image(ao_z);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 cl->OMSetRenderTargets(1, &color.rtv, FALSE, &dep.dsv);
+                 const float one[4] = {1, 1, 1, 1};
+                 cl->ClearRenderTargetView(color.rtv, one, 0, nullptr);
+                 cl->ClearDepthStencilView(dep.dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+                 D3D12_VIEWPORT vp{0, 0, float(color.width), float(color.height), 0, 1};
+                 D3D12_RECT sc{0, 0, LONG(color.width), LONG(color.height)};
+                 cl->RSSetViewports(1, &vp);
+                 cl->RSSetScissorRects(1, &sc);
+                 cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                 bool bound = false;
+                 uint32_t bound_mesh = kNone;
+                 ID3D12PipelineState* bound_pso = nullptr;
+                 draw_items(d, cl, st->dl.opaque, 0, 2, 0, &bound, &bound_mesh, &bound_pso, st->block);
+               });
+    g.add_pass("ssao", QueueType::Graphics, [=](PassBuilder& b) { b.read(ao_depth, Usage::ShaderRead); b.write(ao_raw, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, ao_depth);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = opt.ssao_radius;
+                 run_post(d, ssao_pso_.Get(), d.image(ao_raw), pcs);
+               });
+    g.add_pass("ssao_blur", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(ao_raw, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(ao_img, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, ao_raw);
+                 pcs.tex[1] = sampled(d, ao_depth);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = znear;
+                 pcs.p[3] = zfar;
+                 run_post(d, blur_pso_.Get(), d.image(ao_img), pcs);
+                 st->ao_slot = sampled(d, ao_img);
                });
   }
 
@@ -726,6 +979,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                b.write(hdr, Usage::ColorTarget);
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
+               if (want_ssao) b.read(ao_img, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -743,7 +997,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                bool bound = false;  // heap, root signature and tables are set once; after that only the constants change
                uint32_t bound_mesh = kNone;
                ID3D12PipelineState* bound_pso = nullptr;
-               draw_items(d, cl, st->dl.opaque, 0, false, 0, &bound, &bound_mesh, &bound_pso, st->block);
+               draw_items(d, cl, st->dl.opaque, 0, 0, 0, &bound, &bound_mesh, &bound_pso, st->block, st->ao_slot);
                if (background) {
                  if (!bound) {
                    const uint32_t zero[24] = {};
@@ -755,26 +1009,46 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  bound_pso = sky_pso_.Get();
                  cl->DrawInstanced(3, 1, 0, 0);
                }
-               draw_items(d, cl, st->dl.blend, 1, false, 0, &bound, &bound_mesh, &bound_pso, st->block);
-               if (st->shadow_slot != ~0u) d.bindless_remove_image(st->shadow_slot);
+               draw_items(d, cl, st->dl.blend, 1, 0, 0, &bound, &bound_mesh, &bound_pso, st->block);
              });
 
-  g.add_pass("tonemap", QueueType::Graphics, [=](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(bb, Usage::ColorTarget); },
+  // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
+  if (want_bloom)
+    for (int i = 0; i < kBloomLevels; ++i) {
+      const ResourceHandle src = i == 0 ? hdr : bloom_img[i - 1], dst = bloom_img[i];
+      g.add_pass("bloom_down", QueueType::Graphics, [=](PassBuilder& b) { b.read(src, Usage::ShaderRead); b.write(dst, Usage::ColorTarget); },
+                 [=, this](PassContext& c) {
+                   auto& d = static_cast<D3D12Backend&>(c.backend);
+                   D3D12ImageRef si = d.image(src);
+                   PostConstants pcs = blank();
+                   pcs.tex[0] = sampled(d, src);
+                   pcs.p[0] = 1.f / float(si.width);
+                   pcs.p[1] = 1.f / float(si.height);
+                   pcs.p[2] = i == 0 ? opt.bloom_threshold : -1.f;
+                   pcs.p[3] = 0.5f * opt.bloom_threshold + 0.01f;
+                   run_post(d, bloom_pso_.Get(), d.image(dst), pcs);
+                 });
+    }
+
+  g.add_pass("tonemap", QueueType::Graphics,
+             [=](PassBuilder& b) {
+               b.read(hdr, Usage::ShaderRead);
+               if (want_bloom)
+                 for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
+               b.write(bb, Usage::ColorTarget);
+             },
              [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
-               BindTable t = d.new_bind_table();
-               d.set_srv(t, 0, d.image(hdr));
-               d.bind_graphics(t);
+               PostConstants pcs = blank();
+               pcs.tex[0] = sampled(d, hdr);
+               if (want_bloom) {
+                 for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(d, bloom_img[i]);
+                 pcs.p[0] = opt.bloom_intensity;
+               }
                D3D12ImageRef target = d.image(bb);
-               ID3D12GraphicsCommandList* cl = d.cmd();
-               cl->OMSetRenderTargets(1, &target.rtv, FALSE, nullptr);
-               D3D12_VIEWPORT vp{0, 0, float(target.width), float(target.height), 0, 1};
-               D3D12_RECT sc{0, 0, LONG(target.width), LONG(target.height)};
-               cl->RSSetViewports(1, &vp);
-               cl->RSSetScissorRects(1, &sc);
-               cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-               cl->SetPipelineState(tonemap_pso(target.format));
-               cl->DrawInstanced(3, 1, 0, 0);
+               run_post(d, tonemap_pso(target.format), target, pcs);
+               for (uint32_t slot : st->transient_slots) d.bindless_remove_image(slot);
+               st->transient_slots.clear();
              });
   return stats;
 }

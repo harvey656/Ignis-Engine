@@ -460,6 +460,21 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
     ImGui::MenuItem("Shadows", nullptr, &shadows_);
+    if (ImGui::BeginMenu("Rendering")) {
+      ImGui::SliderFloat("Shadow softness", &render_.shadow_softness, 0.f, 4.f, "%.2f");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = fixed PCF; above 0 the penumbra widens with blocker distance (PCSS)");
+      ImGui::Checkbox("Ambient occlusion", &render_.ssao);
+      if (render_.ssao) {
+        ImGui::SliderFloat("AO radius", &render_.ssao_radius, 0.1f, 3.f, "%.2f m");
+        ImGui::SliderFloat("AO strength", &render_.ssao_strength, 0.f, 1.f, "%.2f");
+      }
+      ImGui::Checkbox("Bloom", &render_.bloom);
+      if (render_.bloom) {
+        ImGui::SliderFloat("Bloom threshold", &render_.bloom_threshold, 0.f, 4.f, "%.2f");
+        ImGui::SliderFloat("Bloom intensity", &render_.bloom_intensity, 0.f, 2.f, "%.2f");
+      }
+      ImGui::EndMenu();
+    }
     ImGui::SliderFloat("Field of view", &fov_deg_, 20.f, 110.f, "%.0f deg");
     ImGui::Separator();
     if (ImGui::BeginMenu("Environment")) {

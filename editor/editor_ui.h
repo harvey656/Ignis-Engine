@@ -78,6 +78,15 @@ private:
   void spawn_point(float out[3]) const;
 public:
   bool shadows_enabled() const { return shadows_; }
+  // Viewport quality toggles (View menu): soft shadows, ambient occlusion, bloom.
+  struct RenderSettings {
+    float shadow_softness = 0.5f;
+    bool ssao = true;
+    float ssao_radius = 0.6f, ssao_strength = 1.f;
+    bool bloom = true;
+    float bloom_threshold = 1.f, bloom_intensity = 0.25f;
+  };
+  const RenderSettings& render_settings() const { return render_; }
 private:
   void create_primitive(const std::string& name, int kind);
   bool entity_bounds(uint64_t uid, float lo[3], float hi[3]) const;
@@ -97,6 +106,7 @@ private:
   bool gizmo_was_using_ = false;
   int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
   bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
+  RenderSettings render_;
   float fov_deg_ = 60.f;
 
   bool quit_ = false, reset_layout_ = false;

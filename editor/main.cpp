@@ -180,6 +180,16 @@ struct VulkanHost {
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
+      {
+        const auto& rs = ui.render_settings();
+        ro.shadow_softness = rs.shadow_softness;
+        ro.ssao = rs.ssao;
+        ro.ssao_radius = rs.ssao_radius;
+        ro.ssao_strength = rs.ssao_strength;
+        ro.bloom = rs.bloom;
+        ro.bloom_threshold = rs.bloom_threshold;
+        ro.bloom_intensity = rs.bloom_intensity;
+      }
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
@@ -338,6 +348,16 @@ struct D3D12Host {
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
+      {
+        const auto& rs = ui.render_settings();
+        ro.shadow_softness = rs.shadow_softness;
+        ro.ssao = rs.ssao;
+        ro.ssao_radius = rs.ssao_radius;
+        ro.ssao_strength = rs.ssao_strength;
+        ro.bloom = rs.bloom;
+        ro.bloom_threshold = rs.bloom_threshold;
+        ro.bloom_intensity = rs.bloom_intensity;
+      }
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();

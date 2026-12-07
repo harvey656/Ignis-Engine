@@ -8,7 +8,7 @@ layout(push_constant) uniform PC {
   float model[12];
   float nm[9];
   uint material;
-  uint pad0, pad1;
+  uint pad0, aoSlot;
 } pc;
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec3 vNormal;
@@ -17,7 +17,7 @@ layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kMaterials = 148u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMaterials = 149u,
            kMaterialStride = 5u;
 
 vec3 envRotate(vec3 d) {
@@ -63,14 +63,44 @@ float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   ivec2 origin = ivec2(int(rect.x), int(rect.y));
   ivec2 base = ivec2(uv * float(tsz));
   float recv = linearDepth(tp, ndc.z) - texel * 1.5;
+  float soft = S[kPost].z;
+  if (soft <= 0.0) {
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y)
+      for (int x = -1; x <= 1; ++x) {
+        ivec2 p = origin + clamp(base + ivec2(x, y), ivec2(0), ivec2(tsz - 1));
+        float d = texelFetch(textures[nonuniformEXT(slot)], p, 0).r;
+        lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
+      }
+    return lit / 9.0;
+  }
+  // PCSS: find the average blocker depth, derive the penumbra width from it, then filter with that radius.
+  const bool persp = tp.z > 0.5;
+  const float phi = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  vec2 fuv = uv * float(tsz);
+  float search = persp ? soft * 0.5 * max(recv - tp.x, 0.0) / max(recv, 1e-3) : soft * 2.0;
+  float search_t = clamp(search / texel, 1.5, 16.0);
+  float bsum = 0.0, bn = 0.0;
+  for (int i = 0; i < 16; ++i) {
+    float t = float(i) * 2.39996323 + phi;
+    vec2 o = sqrt((float(i) + 0.5) / 16.0) * vec2(cos(t), sin(t)) * search_t;
+    ivec2 p = origin + clamp(ivec2(floor(fuv + o)), ivec2(0), ivec2(tsz - 1));
+    float d = linearDepth(tp, texelFetch(textures[nonuniformEXT(slot)], p, 0).r);
+    if (d < recv) { bsum += d; bn += 1.0; }
+  }
+  if (bn < 0.5) return 1.0;
+  float avg = bsum / bn;
+  float width = persp ? soft * 0.5 * (recv - avg) / max(avg, 1e-3) : soft * 0.1 * (recv - avg);
+  float rad = clamp(width / texel, 1.0, 16.0);
   float lit = 0.0;
-  for (int y = -1; y <= 1; ++y)
-    for (int x = -1; x <= 1; ++x) {
-      ivec2 p = origin + clamp(base + ivec2(x, y), ivec2(0), ivec2(tsz - 1));
-      float d = texelFetch(textures[nonuniformEXT(slot)], p, 0).r;
-      lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
-    }
-  return lit / 9.0;
+  for (int i = 0; i < 24; ++i) {
+    float t = float(i) * 2.39996323 + phi;
+    vec2 o = sqrt((float(i) + 0.5) / 24.0) * vec2(cos(t), sin(t)) * rad;
+    ivec2 p = origin + clamp(ivec2(floor(fuv + o)), ivec2(0), ivec2(tsz - 1));
+    float d = texelFetch(textures[nonuniformEXT(slot)], p, 0).r;
+    lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
+  }
+  return lit / 24.0;
 }
 float sunShadow(vec3 P, vec3 N, float ndl, uint slot) {
   float vd = dot(P - S[kCamera].xyz, S[kCameraFwd].xyz);
@@ -135,6 +165,7 @@ void main() {
   float metallic = clamp(mrc.x * mr.b, 0.0, 1.0);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);
   float ao = 1.0 + mrc.w * (texture(textures[nonuniformEXT(tex.w)], vUV).r - 1.0);
+  if (pc.aoSlot != 0xFFFFFFFFu) ao *= mix(1.0, texelFetch(textures[nonuniformEXT(pc.aoSlot)], ivec2(gl_FragCoord.xy), 0).r, S[kPost].y);
   vec3 emissive = emisN.rgb * texture(textures[nonuniformEXT(tex2.x)], vUV).rgb;
 
   vec3 V = normalize(S[kCamera].xyz - vWorld);

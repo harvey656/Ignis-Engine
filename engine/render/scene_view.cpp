@@ -117,6 +117,7 @@ DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint3
   }
   c.material = material;
   c.tile = tile;
+  c.aux = ~0u;
   return c;
 }
 
@@ -407,6 +408,14 @@ ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const st
   return s;
 }
 
+bool projection_near_far(const Mat4& proj, float* n, float* f) {
+  const float a = proj.m[10], b = proj.m[14];  // column-major: m[col * 4 + row]
+  if (std::fabs(a) < 1e-12f || std::fabs(a + 1.f) < 1e-12f || proj.m[11] > -0.5f) return false;
+  *n = b / a;
+  *f = b / (a + 1.f);
+  return *n > 0.f && *f > *n;
+}
+
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& slot, std::vector<float>* out) {
   using namespace sceneblock;
   const size_t nmat = std::min<size_t>(in.assets->materials.size(), kMaxBlockMaterials);
@@ -455,6 +464,8 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   put_u32(v4(kCounts) + 1, sh ? in.shadow_slot : ~0u);
   put_u32(v4(kCounts) + 2, sun_light >= 0 ? uint32_t(sun_light) : ~0u);
   put_u32(v4(kCounts) + 3, spot_light >= 0 ? uint32_t(spot_light) : ~0u);
+  v4(kPost)[1] = in.ao_strength;
+  v4(kPost)[2] = in.shadow_softness;
   put_u32(v4(kCascadeSplits) + 3, point_light >= 0 ? uint32_t(point_light) : ~0u);
   // environment
   {

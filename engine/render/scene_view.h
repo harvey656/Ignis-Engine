@@ -59,6 +59,15 @@ struct SceneRenderOptions {
   bool draw_scene = true;  // false: only clear (no usable camera)
   Environment env;
   bool shadows = true;
+  // Soft shadows (PCSS): 0 = fixed 3x3 PCF. > 0 widens the penumbra with blocker distance: a directional light's penumbra is
+  // softness * 0.1 m per metre between blocker and receiver; a point / spot light gets a radius of softness * 0.5 m.
+  float shadow_softness = 0.f;
+  // Screen-space ambient occlusion: darkens ambient light in creases (world-space radius in metres, strength 0..1).
+  bool ssao = false;
+  float ssao_radius = 0.6f, ssao_strength = 1.f;
+  // Bloom: bright pixels (HDR luminance above `threshold`) bleed light; `intensity` scales what is added back before tone mapping.
+  bool bloom = false;
+  float bloom_threshold = 1.f, bloom_intensity = 0.35f;
 };
 
 struct SceneRenderStats {
@@ -70,6 +79,9 @@ struct SceneRenderStats {
   uint32_t shadow_tiles = 0;   // cascades + spot tiles rendered
   uint32_t shadow_draws = 0;   // caster draws across all tiles
   bool ibl = false;            // an HDR environment map is lighting the scene
+  bool ssao = false;           // a depth pre-pass + ambient occlusion passes ran
+  bool bloom = false;          // bloom downsample passes ran
+  uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
 };
 
 // ---- GPU data shared by both backends ------------------------------------------------------------------------------------
@@ -79,7 +91,7 @@ struct DrawConstants {
   float normal[9];   // 3x3 world normal matrix, column-major (x column, y column, z column)
   uint32_t material; // index into the scene block's material table
   uint32_t tile;     // shadow pass: atlas tile whose matrix to use (unused by the forward pass)
-  uint32_t pad;
+  uint32_t aux;      // forward pass: bindless slot of the ambient-occlusion image (~0 = none)
 };
 static_assert(sizeof(DrawConstants) == 96);
 DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint32_t tile = 0);
@@ -105,7 +117,8 @@ constexpr uint32_t kTileRects = 74;      // kMaxShadowTiles float4: x, y, size (
 constexpr uint32_t kLights = 84;         // kMaxLights x kLightStride float4
 constexpr uint32_t kMaxLights = 16;
 constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] direction.xyz (travel) type | [2] colour*intensity | [3] spot scale, spot offset, shadow tile (-1 none)
-constexpr uint32_t kMaterials = 148;
+constexpr uint32_t kPost = 148;          // x unused, y ambient-occlusion strength, z shadow softness (PCSS), w unused
+constexpr uint32_t kMaterials = 149;
 constexpr uint32_t kMaterialStride = 5;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, 0, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagWrapShift = 4;  // bits 4..5: WrapMode
@@ -170,7 +183,26 @@ struct SceneBlockInputs {
   const ShadowSetup* shadow = nullptr;  // may be null / empty
   uint32_t shadow_slot = ~0u;           // bindless slot of the shadow atlas
   uint32_t env_slot = ~0u;              // bindless slot of the environment map (only used when env->map is set)
+  float ao_strength = 1.f;
+  float shadow_softness = 0.f;
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);
+
+// ---- post-processing passes (fullscreen, share the scene pipeline layout) -------------------------------------------------
+// Pushed as the same 96 bytes as DrawConstants: eight bindless texture slots then sixteen floats (meaning per pass).
+struct PostConstants {
+  uint32_t tex[8];
+  float p[16];
+};
+static_assert(sizeof(PostConstants) == 96);
+// Near / far plane distances of a perspective projection matrix (depth range 0..1); false if it is not one.
+bool projection_near_far(const Mat4& proj, float* near_plane, float* far_plane);
+constexpr int kBloomLevels = 4;
+// Size of bloom level `i` (0 = half resolution) for a w x h target; never smaller than 1x1.
+inline void bloom_level_size(uint32_t w, uint32_t h, int level, uint32_t* ow, uint32_t* oh) {
+  const uint32_t d = 2u << level;
+  *ow = w / d > 1 ? w / d : 1;
+  *oh = h / d > 1 ? h / d : 1;
+}
 
 }  // namespace ignis

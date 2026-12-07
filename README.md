@@ -19,7 +19,7 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | JSON scenes + component schemas | working; schemas are registrable from the C ABI and Rust |
 | glTF 2.0 loader (`engine/asset/`) | working: `.gltf`/`.glb`, embedded/external buffers and images, sparse accessors, PBR material parameters |
 | Transform / Parent / Camera / MeshRenderer + parallel transform propagation | working (`engine/scene/transform.h`) |
-| Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, PBR (metal/rough, normal, occlusion, emissive maps), directional/point/spot lights, cascaded sun shadows, spot and point-light shadows, HDR image-based lighting (or procedural sky) |
+| Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, PBR (metal/rough, normal, occlusion, emissive maps), directional/point/spot lights, cascaded sun shadows, spot and point-light shadows, HDR image-based lighting (or procedural sky), soft shadows (PCSS), SSAO, bloom |
 | Editor, Lumina GI, scripting | **not started** |
 
 ## Build & test

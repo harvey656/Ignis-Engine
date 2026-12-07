@@ -135,6 +135,75 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     }
   }
 
+  // ---- soft shadows (PCSS): the penumbra widens with blocker distance, contact shadows stay dark ----
+  {
+    SceneRenderOptions hard, soft, off;
+    soft.shadow_softness = hard.shadow_softness = 0.f;
+    soft.shadow_softness = 3.f;
+    off.shadows = false;
+    SceneRenderStats sh_s, sh_h, sh_o;
+    auto a = frame(cam_top, hard, &sh_h);
+    auto b = frame(cam_top, soft, &sh_s, "sun_soft");
+    auto c = frame(cam_top, off, &sh_o);
+    // the shadow of the box top corner lands at about (-1.5, 0, -1.75): just inside that tip the blocker is 2.5 m away
+    const float tip_h = pixel_at(a, cam_top, -1.35f, 0.f, -1.6f), tip_s = pixel_at(b, cam_top, -1.35f, 0.f, -1.6f), tip_o = pixel_at(c, cam_top, -1.35f, 0.f, -1.6f);
+    // at the box's base the blocker touches the receiver
+    const float base_h = pixel_at(a, cam_top, -0.3f, 0.f, -0.72f), base_s = pixel_at(b, cam_top, -0.3f, 0.f, -0.72f), base_o = pixel_at(c, cam_top, -0.3f, 0.f, -0.72f);
+    std::printf("soft shadow: tip hard/soft/off %.0f/%.0f/%.0f, base hard/soft/off %.0f/%.0f/%.0f\n", tip_h, tip_s, tip_o, base_h, base_s, base_o);
+    CHECK(tip_h < 0.9f * tip_o);                        // the hard shadow reaches the tip
+    CHECK(tip_s > tip_h + 0.04f * tip_o);               // the far end of the shadow is blurred out
+    CHECK(base_s < 0.93f * base_o && std::fabs(base_s - base_h) < 0.06f * base_o);  // contact stays sharp
+  }
+
+  // ---- ambient occlusion: the crease between the box and the floor darkens, open floor does not ----
+  {
+    SceneRenderOptions off;
+    off.env.implicit_sun = false;
+    off.shadows = false;
+    SceneRenderOptions on = off;
+    on.ssao = true;
+    on.ssao_radius = 1.0f;
+    SceneRenderStats so, sf;
+    auto a = frame(cam_level, on, &so, "ssao");
+    auto b = frame(cam_level, off, &sf);
+    const float crease_on = pixel_at(a, cam_level, 0.f, 0.f, 0.52f), crease_off = pixel_at(b, cam_level, 0.f, 0.f, 0.52f);
+    const float open_on = pixel_at(a, cam_level, 3.f, 0.f, 3.f), open_off = pixel_at(b, cam_level, 3.f, 0.f, 3.f);
+    std::printf("ssao: crease %.0f/%.0f, open %.0f/%.0f (on/off), passes %u\n", crease_on, crease_off, open_on, open_off, so.post_passes);
+    CHECK(so.ssao && !sf.ssao && so.post_passes >= 3);
+    CHECK(crease_off > 60 && crease_on < 0.93f * crease_off);
+    CHECK(open_on > 0.96f * open_off);
+  }
+
+  // ---- bloom: light bleeds from a very bright emissive cube onto the floor next to it ----
+  {
+    MaterialData glow;
+    glow.base_color[0] = glow.base_color[1] = glow.base_color[2] = 0.f;
+    glow.emissive[0] = glow.emissive[1] = glow.emissive[2] = 40.f;
+    assets.materials.push_back(glow);
+    assets.meshes.push_back(make_box_mesh(0.3f, 0.3f, 0.3f, uint32_t(assets.materials.size() - 1)));
+    renderer.set_assets(&assets);
+    renderer.sync();
+    Transform gt; gt.position[0] = 4.f; gt.position[1] = 0.3f; gt.position[2] = 3.f;
+    Entity glow_e = world.create(gt, MeshRenderer{uint32_t(assets.meshes.size() - 1), kNoAsset});
+    propagate_transforms(world);
+    SceneRenderOptions off;
+    off.shadows = false;
+    SceneRenderOptions on = off;
+    on.bloom = true;
+    on.bloom_intensity = 0.6f;
+    SceneRenderStats so, sf;
+    auto a = frame(cam_top, on, &so, "bloom");
+    auto b = frame(cam_top, off, &sf);
+    const float near_on = pixel_at(a, cam_top, 4.6f, 0.f, 3.f), near_off = pixel_at(b, cam_top, 4.6f, 0.f, 3.f);
+    const float far_on = pixel_at(a, cam_top, -4.f, 0.f, -3.f), far_off = pixel_at(b, cam_top, -4.f, 0.f, -3.f);
+    std::printf("bloom: near %.0f/%.0f, far %.0f/%.0f (on/off), passes %u\n", near_on, near_off, far_on, far_off, so.post_passes);
+    CHECK(so.bloom && !sf.bloom && so.post_passes == uint32_t(kBloomLevels));
+    CHECK(near_on > near_off + 25);
+    CHECK(far_on < 1.03f * far_off + 3);
+    world.destroy(glow_e);
+    propagate_transforms(world);
+  }
+
   // ---- image-based lighting: a red environment tints the floor and fills the background; a black one does not ----
   {
     const float red[3] = {1.2f, 0.1f, 0.1f}, black[3] = {0, 0, 0};

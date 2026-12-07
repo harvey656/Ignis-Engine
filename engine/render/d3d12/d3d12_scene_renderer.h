@@ -61,7 +61,7 @@ private:
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
-  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_;
+  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_, prepass_pso_, ssao_pso_, blur_pso_, bloom_pso_;
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;
   ComPtr<ID3D12Resource> env_tex_;

@@ -234,10 +234,26 @@ and glossy reflection from `textureLod` (roughness picks the mip) combined with 
 `rotation` spins it about +Y and `draw_background` paints it (or the gradient) behind the scene with a far-plane fullscreen
 triangle drawn after the opaque geometry. GPU copies are cached by `EnvironmentMap::id`.
 
-The graph per frame is `shadow` (optional) -> `forward` (RGBA16F colour + D32 depth) -> `tonemap` (ACES) into the target.
+**Soft shadows (PCSS).** `SceneRenderOptions::shadow_softness` > 0 replaces the 3x3 PCF: 16 blocker-search taps (rotated per pixel
+by interleaved gradient noise) give the average blocker depth, the penumbra width follows from it (sun: `softness * 0.1 m` per
+metre between blocker and receiver; spot / point: a light radius of `softness * 0.5 m`), then 24 taps filter with that radius
+(clamped to 16 texels inside the tile). Contact shadows therefore stay sharp and far ones blur.
+
+**Post-processing.** Fullscreen passes use the same pipeline layout as the scene (bindless textures + scene block + the 96
+push-constant bytes reinterpreted as `PostConstants`: eight texture slots, sixteen floats), so there is no per-pass descriptor
+plumbing; transient images get bindless slots for the frame and are freed after the last pass.
+* **SSAO** (`options.ssao`): a clip-depth pre-pass of the opaque geometry (R32F + D32), then `ssao` (12 hemisphere taps around
+  the surface point reconstructed from depth with the inverse view-projection, normals from depth differences, range-checked)
+  and a depth-aware 5x5 `ssao_blur`. The forward pass multiplies the *ambient* (diffuse + specular IBL) by it; the slot travels
+  in `DrawConstants::aux`.
+* **Bloom** (`options.bloom`): 4 RGBA16F levels (1/2 .. 1/16), each a 13-tap downsample; level 0 applies a soft-knee threshold.
+  The tone-map pass adds the average of the four levels (scaled by `bloom_intensity`) before ACES.
+
+The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
+depth) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
 Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
 
-Deliberate limits: one shadowing light per type, no contact shadows or soft (PCSS) penumbrae; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,
+Deliberate limits: one shadowing light per type, no screen-space contact shadows (PCSS covers the penumbra); AO is applied to ambient light only, not direct light; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,
 KHR_texture_transform and the other KHR_materials_* extensions are parsed but ignored; sampler filters other than
 trilinear are ignored (wrap mode follows `wrapS`); no instancing, no GPU-driven culling; no MSAA. The mesh vertex layout is
 fixed. The editor shows lights (create menu, inspector, viewport gizmos), a Shadows toggle, and View -> Environment (sky

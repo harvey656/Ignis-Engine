@@ -11,7 +11,11 @@
 #include "sky.frag.spv.h"
 #include "sky.vert.spv.h"
 #include "shadow.vert.spv.h"
-#include "tonemap.frag.spv.h"
+#include "post_tonemap.frag.spv.h"
+#include "prepass.frag.spv.h"
+#include "ssao.frag.spv.h"
+#include "ssao_blur.frag.spv.h"
+#include "bloom.frag.spv.h"
 
 namespace ignis {
 
@@ -428,26 +432,23 @@ void VkSceneRenderer::make_pipelines() {
   }
   shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
 
-  VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-  VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dl.bindingCount = 1;
-  dl.pBindings = &b;
-  IGNIS_VK(vkCreateDescriptorSetLayout(dev, &dl, nullptr, &tone_set_layout_));
-  be.defer_destroy([l = tone_set_layout_](VkDevice d) { vkDestroyDescriptorSetLayout(d, l, nullptr); });
-  VkPipelineLayoutCreateInfo tl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-  tl.setLayoutCount = 1;
-  tl.pSetLayouts = &tone_set_layout_;
-  IGNIS_VK(vkCreatePipelineLayout(dev, &tl, nullptr, &tone_layout_));
-  be.defer_destroy([l = tone_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
   tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
-  tone_fs_ = be.create_shader_module(spv_tonemap_frag, sizeof(spv_tonemap_frag));
+  tone_fs_ = be.create_shader_module(spv_post_tonemap_frag, sizeof(spv_post_tonemap_frag));
+  prepass_pipeline_ = make_pipeline(be, vs, be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+                                    depth_format_, true, false, VK_CULL_MODE_NONE);
+  ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_frag, sizeof(spv_ssao_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  blur_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_blur_frag, sizeof(spv_ssao_blur_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
+                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tonemap_pipeline(be.backbuffer_format_hint());
 }
 
 VkPipeline VkSceneRenderer::tonemap_pipeline(VkFormat fmt) {
   auto it = tone_pipes_.find(fmt);
   if (it != tone_pipes_.end()) return it->second;
-  VkPipeline p = make_pipeline(*be_, tone_vs_, tone_fs_, tone_layout_, fmt, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  VkPipeline p = make_pipeline(*be_, tone_vs_, tone_fs_, layout_, fmt, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tone_pipes_[fmt] = p;
   return p;
 }
@@ -483,6 +484,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     ShadowSetup shadow;
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
+    uint32_t ao_slot = ~0u;
+    std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
   };
   auto st = std::make_shared<FrameState>();
@@ -520,6 +523,11 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const float cc[3] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2]};
   const bool background = scene && opt.env.draw_background;
   const bool use_shadow = !st->shadow.empty();
+  const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
+  const bool want_bloom = opt.bloom;
+  stats.ssao = want_ssao;
+  stats.bloom = want_bloom;
+  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u);
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
@@ -529,8 +537,22 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::D32_FLOAT});
   }
 
+  ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
+  if (want_ssao) {
+    ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
+    ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
+    ao_raw = g.create_image("ao_raw", {width, height, Format::R32_FLOAT});
+    ao_img = g.create_image("ao", {width, height, Format::R32_FLOAT});
+  }
+  if (want_bloom)
+    for (int i = 0; i < kBloomLevels; ++i) {
+      uint32_t bw, bh;
+      bloom_level_size(width, height, i, &bw, &bh);
+      bloom_img[i] = g.create_image("bloom", {bw, bh, Format::RGBA16_FLOAT});
+    }
+
   // Packs + uploads the scene block once per frame (the shadow pass needs it before the forward pass does).
-  auto ensure_block = [this, st](uint32_t shadow_slot) {
+  auto ensure_block = [this, st, ao_strength = opt.ssao_strength, softness = opt.shadow_softness](uint32_t shadow_slot) {
     if (st->block != VK_NULL_HANDLE) return;
     SceneBlockInputs in;
     in.list = &st->dl;
@@ -540,6 +562,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.shadow = &st->shadow;
     in.shadow_slot = shadow_slot;
     in.env_slot = st->env_slot;
+    in.ao_strength = ao_strength;
+    in.shadow_softness = softness;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData& m, int t) { return texture_slot(m, t); }, &data);
     st->block = upload_block(data);
@@ -552,7 +576,9 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
   };
-  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, bool shadow_pass, uint32_t tile, VkPipeline* bound_pipe) {
+  // mode: 0 forward, 1 shadow caster, 2 depth pre-pass
+  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile, VkPipeline* bound_pipe,
+                           uint32_t aux = ~0u) {
     uint32_t bound_mesh = kNone;
     for (const DrawItem& it : items) {
       if (it.mesh >= meshes_.size()) continue;
@@ -560,7 +586,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
-      VkPipeline pipe = shadow_pass ? shadow_pipeline_ : pipelines_[blend][mat.double_sided ? 1 : 0];
+      VkPipeline pipe = mode == 1 ? shadow_pipeline_ : mode == 2 ? prepass_pipeline_ : pipelines_[blend][mat.double_sided ? 1 : 0];
       if (pipe != *bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); *bound_pipe = pipe; }
       if (it.mesh != bound_mesh) {
         VkDeviceSize off = 0;
@@ -569,6 +595,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         bound_mesh = it.mesh;
       }
       DrawConstants dc = make_draw_constants(it, it.material, tile);
+      dc.aux = aux;
       vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
       vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
     }
@@ -580,6 +607,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
                  ImageRef color = vkb.image(sh_color), dep = vkb.image(sh_depth);
                  st->shadow_slot = vkb.bindless_add_image(color.view, nearest_);
+                 st->transient_slots.push_back(st->shadow_slot);
                  ensure_block(st->shadow_slot);
                  VkCommandBuffer cb = vkb.cmd();
                  VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -607,9 +635,107 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  for (uint32_t t = 0; t < st->tile_casters.size(); ++t) {
                    const uint32_t* r = st->shadow.tiles[t].rect;
                    set_viewport(cb, int32_t(r[0]), int32_t(r[1]), r[2], r[2]);
-                   draw_items(cb, st->tile_casters[t], 0, true, t, &bound);
+                   draw_items(cb, st->tile_casters[t], 0, 1, t, &bound);
                  }
                  vkCmdEndRendering(cb);
+               });
+  }
+
+  // Fullscreen pass helper: draws one triangle into `tgt` with `pcs` as push constants (bindless textures + scene block bound).
+  auto run_post = [this, st](VulkanBackend& vkb, VkPipeline pipe, const ImageRef& tgt, const PostConstants& pcs) {
+    VkCommandBuffer cb = vkb.cmd();
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = tgt.view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {tgt.width, tgt.height}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    VkViewport vp{0, 0, float(tgt.width), float(tgt.height), 0, 1};
+    VkRect2D sc{{0, 0}, {tgt.width, tgt.height}};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pcs, &pcs);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+  };
+  auto sampled = [st](VulkanBackend& vkb, ResourceHandle h, VkSampler smp) {
+    const uint32_t slot = vkb.bindless_add_image(vkb.image(h).view, smp);
+    st->transient_slots.push_back(slot);
+    return slot;
+  };
+  auto blank = []() {
+    PostConstants pcs{};
+    for (uint32_t& t : pcs.tex) t = ~0u;
+    return pcs;
+  };
+
+  // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
+  if (want_ssao) {
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
+    g.add_pass("ssao_depth", QueueType::Graphics, [=](PassBuilder& b) { b.write(ao_depth, Usage::ColorTarget); b.write(ao_z, Usage::DepthTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 ensure_block(~0u);
+                 ImageRef color = vkb.image(ao_depth), dep = vkb.image(ao_z);
+                 VkCommandBuffer cb = vkb.cmd();
+                 VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                 ca.imageView = color.view;
+                 ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                 ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                 ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                 ca.clearValue.color = {{1.f, 1.f, 1.f, 1.f}};
+                 VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                 da.imageView = dep.view;
+                 da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                 da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                 da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                 da.clearValue.depthStencil = {1.f, 0};
+                 VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                 ri.renderArea = {{0, 0}, {color.width, color.height}};
+                 ri.layerCount = 1;
+                 ri.colorAttachmentCount = 1;
+                 ri.pColorAttachments = &ca;
+                 ri.pDepthAttachment = &da;
+                 vkCmdBeginRendering(cb, &ri);
+                 set_viewport(cb, 0, 0, color.width, color.height);
+                 VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+                 VkPipeline bound = VK_NULL_HANDLE;
+                 draw_items(cb, st->dl.opaque, 0, 2, 0, &bound);
+                 vkCmdEndRendering(cb);
+               });
+    g.add_pass("ssao", QueueType::Graphics, [=](PassBuilder& b) { b.read(ao_depth, Usage::ShaderRead); b.write(ao_raw, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, ao_depth, nearest_);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = opt.ssao_radius;
+                 run_post(vkb, ssao_pipeline_, vkb.image(ao_raw), pcs);
+               });
+    g.add_pass("ssao_blur", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(ao_raw, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(ao_img, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, ao_raw, nearest_);
+                 pcs.tex[1] = sampled(vkb, ao_depth, nearest_);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = znear;
+                 pcs.p[3] = zfar;
+                 run_post(vkb, blur_pipeline_, vkb.image(ao_img), pcs);
+                 st->ao_slot = sampled(vkb, ao_img, nearest_);
                });
   }
 
@@ -618,6 +744,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                b.write(hdr, Usage::ColorTarget);
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
+               if (want_ssao) b.read(ao_img, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -647,49 +774,53 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
                VkPipeline bound = VK_NULL_HANDLE;
-               draw_items(cb, st->dl.opaque, 0, false, 0, &bound);
+               draw_items(cb, st->dl.opaque, 0, 0, 0, &bound, st->ao_slot);
                if (background) {
                  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipeline_);
                  vkCmdDraw(cb, 3, 1, 0, 0);
                  bound = sky_pipeline_;
                }
-               draw_items(cb, st->dl.blend, 1, false, 0, &bound);
+               draw_items(cb, st->dl.blend, 1, 0, 0, &bound);
                vkCmdEndRendering(cb);
-               if (st->shadow_slot != ~0u) vkb.bindless_remove_image(st->shadow_slot);
              });
 
-  g.add_pass("tonemap", QueueType::Graphics, [=, this](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(target, Usage::ColorTarget); },
+  // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
+  if (want_bloom)
+    for (int i = 0; i < kBloomLevels; ++i) {
+      const ResourceHandle src = i == 0 ? hdr : bloom_img[i - 1], dst = bloom_img[i];
+      g.add_pass("bloom_down", QueueType::Graphics, [=](PassBuilder& b) { b.read(src, Usage::ShaderRead); b.write(dst, Usage::ColorTarget); },
+                 [=, this](PassContext& c) {
+                   auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                   ImageRef si = vkb.image(src);
+                   PostConstants pcs = blank();
+                   pcs.tex[0] = sampled(vkb, src, vkb.linear_sampler());
+                   pcs.p[0] = 1.f / float(si.width);
+                   pcs.p[1] = 1.f / float(si.height);
+                   pcs.p[2] = i == 0 ? opt.bloom_threshold : -1.f;
+                   pcs.p[3] = 0.5f * opt.bloom_threshold + 0.01f;
+                   run_post(vkb, bloom_pipeline_, vkb.image(dst), pcs);
+                 });
+    }
+
+  g.add_pass("tonemap", QueueType::Graphics,
+             [=](PassBuilder& b) {
+               b.read(hdr, Usage::ShaderRead);
+               if (want_bloom)
+                 for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
+               b.write(target, Usage::ColorTarget);
+             },
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
-               VkDescriptorSet set = vkb.alloc_frame_set(tone_set_layout_);
-               VkDescriptorImageInfo ii{vkb.linear_sampler(), vkb.image(hdr).view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-               VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-               w.dstSet = set;
-               w.descriptorCount = 1;
-               w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-               w.pImageInfo = &ii;
-               vkUpdateDescriptorSets(vkb.device(), 1, &w, 0, nullptr);
+               PostConstants pcs = blank();
+               pcs.tex[0] = sampled(vkb, hdr, vkb.linear_sampler());
+               if (want_bloom) {
+                 for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(vkb, bloom_img[i], vkb.linear_sampler());
+                 pcs.p[0] = opt.bloom_intensity;
+               }
                ImageRef tgt = vkb.image(target);
-               VkCommandBuffer cb = vkb.cmd();
-               VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-               ca.imageView = tgt.view;
-               ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-               ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-               ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-               VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-               ri.renderArea = {{0, 0}, {tgt.width, tgt.height}};
-               ri.layerCount = 1;
-               ri.colorAttachmentCount = 1;
-               ri.pColorAttachments = &ca;
-               vkCmdBeginRendering(cb, &ri);
-               VkViewport vp{0, 0, float(tgt.width), float(tgt.height), 0, 1};
-               VkRect2D sc{{0, 0}, {tgt.width, tgt.height}};
-               vkCmdSetViewport(cb, 0, 1, &vp);
-               vkCmdSetScissor(cb, 0, 1, &sc);
-               vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemap_pipeline(tgt.format));
-               vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, tone_layout_, 0, 1, &set, 0, nullptr);
-               vkCmdDraw(cb, 3, 1, 0, 0);
-               vkCmdEndRendering(cb);
+               run_post(vkb, tonemap_pipeline(tgt.format), tgt, pcs);
+               for (uint32_t slot : st->transient_slots) vkb.bindless_remove_image(slot);
+               st->transient_slots.clear();
              });
   return stats;
 }

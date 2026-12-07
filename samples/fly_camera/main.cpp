@@ -7,6 +7,9 @@
 //   --hdr FILE.hdr                     light the scene with a Radiance HDR environment (image-based lighting)
 //   --background                       draw the sky / environment behind the scene
 //   --no-shadows                       disable shadow maps
+//   --soft S                           soft shadows (PCSS), light size scale S (try 1)
+//   --ssao                             screen-space ambient occlusion
+//   --bloom                            bloom on bright pixels
 //   --lights                           add the PBR / lights showcase to the demo scene
 //   --validation                       enable the API's validation / debug layer
 // Controls: hold the right mouse button and move the mouse to look; W/A/S/D move, Q/E (or Ctrl/Space) down/up,
@@ -100,7 +103,8 @@ struct Options {
   std::string api, gltf, headless_png;
   int frames = -1;
   bool validation = false;
-  bool lights = false, no_shadows = false, background = false;
+  bool lights = false, no_shadows = false, background = false, ssao = false, bloom = false;
+  float soft = 0.f;
   std::string hdr;
 };
 
@@ -179,6 +183,9 @@ static int run(const Options& opt) {
 
   SceneRenderOptions ropt;
   ropt.shadows = !opt.no_shadows;
+  ropt.shadow_softness = opt.soft;
+  ropt.ssao = opt.ssao;
+  ropt.bloom = opt.bloom;
   ropt.env.draw_background = opt.background;
   std::shared_ptr<EnvironmentMap> envmap;
   if (!opt.hdr.empty()) {
@@ -235,8 +242,8 @@ static int run(const Options& opt) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     if (!app.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) { std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str()); return 1; }
-    std::printf("wrote %s (%ux%u): %u draws, %u culled, %u lights, %u shadow tiles (%u caster draws), ibl %d, validation messages: %u\n", opt.headless_png.c_str(), w, h,
-                stats.draws, stats.culled, stats.lights, stats.shadow_tiles, stats.shadow_draws, int(stats.ibl), app.validation_messages());
+    std::printf("wrote %s (%ux%u): %u draws, %u culled, %u lights, %u shadow tiles (%u caster draws), ibl %d, ssao %d, bloom %d, validation messages: %u\n", opt.headless_png.c_str(), w, h,
+                stats.draws, stats.culled, stats.lights, stats.shadow_tiles, stats.shadow_draws, int(stats.ibl), int(stats.ssao), int(stats.bloom), app.validation_messages());
     return app.validation_messages() == 0 ? 0 : 2;
   }
   std::printf("%d frames, validation messages: %u\n", frame, app.validation_messages());
@@ -255,6 +262,9 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--hdr") && i + 1 < argc) opt.hdr = argv[++i];
     else if (!std::strcmp(argv[i], "--background")) opt.background = true;
     else if (!std::strcmp(argv[i], "--no-shadows")) opt.no_shadows = true;
+    else if (!std::strcmp(argv[i], "--soft") && i + 1 < argc) opt.soft = float(std::atof(argv[++i]));
+    else if (!std::strcmp(argv[i], "--ssao")) opt.ssao = true;
+    else if (!std::strcmp(argv[i], "--bloom")) opt.bloom = true;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/fly_camera/main.cpp)\n", argv[i]); return 1; }
   }
 #if defined(IGNIS_WITH_VULKAN_BACKEND)
