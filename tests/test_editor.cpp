@@ -6,7 +6,9 @@
 
 #include "check.h"
 #include "editor/document.h"
+#include "editor/physics_gizmos.h"
 #include "editor/picking.h"
+#include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::editor;
 
@@ -441,6 +443,102 @@ int main() {
     std::string rep;
     pd.reload_prefabs(&rep);                                               // a missing file is reported, instances keep their state
     CHECK(rep.find("cannot open") != std::string::npos && pd.exists(r1lamp));
+  }
+
+
+  // ---- physics gizmos and presets ---------------------------------------------------------------------------------------------------
+  {
+    struct Count : LineSink {
+      int n = 0;
+      float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+      void line(const float a[3], const float b[3], const float*, float) override {
+        ++n;
+        for (const float* p : {a, b}) for (int i = 0; i < 3; ++i) { lo[i] = std::min(lo[i], p[i]); hi[i] = std::max(hi[i], p[i]); }
+      }
+    };
+    Document g;
+    Transform tb; tb.position[0] = 1; tb.position[1] = 2; tb.scale[0] = 2.f;
+    uint64_t box = g.create_mesh_entity("Box", Document::kBuiltinCube, 0, &tb);
+    uint64_t ball = g.create_mesh_entity("Ball", Document::kBuiltinSphere);
+    g.update();
+    CHECK(add_body_preset(g, box, PhysicsPreset::DynamicBox));
+    CHECK(g.world.has<Collider>(g.find(box)) && g.world.has<RigidBody>(g.find(box)));
+    const Collider* bc = g.world.get<Collider>(g.find(box));
+    CHECK(bc->shape == uint32_t(ColliderShape::Box) && near(bc->size[0], 0.5f) && near(bc->size[1], 0.5f));  // from the mesh bounds (half extents)
+    g.undo();
+    CHECK(!g.world.has<Collider>(g.find(box)) && !g.world.has<RigidBody>(g.find(box)));  // one undo step
+    g.redo();
+    CHECK(add_body_preset(g, ball, PhysicsPreset::DynamicSphere) && near(g.world.get<Collider>(g.find(ball))->size[0], 0.5f, 0.02f));
+    CHECK(add_body_preset(g, ball, PhysicsPreset::TriggerBox) && g.world.get<Collider>(g.find(ball))->trigger == 1);
+    Count cb;
+    draw_collider(g, box, cb, true);
+    CHECK(cb.n == 12);                                                   // a box
+    CHECK(near(cb.hi[0] - cb.lo[0], 2.f, 1e-3f) && near(cb.hi[1] - cb.lo[1], 1.f, 1e-3f));  // x scaled by 2: 2 x 1 x 1 m
+    CHECK(near((cb.hi[0] + cb.lo[0]) * 0.5f, 1.f, 1e-3f));              // centred on the entity
+    add_body_preset(g, ball, PhysicsPreset::DynamicCapsule);
+    Count cc;
+    draw_collider(g, ball, cc, false);
+    CHECK(cc.n > 20);
+
+    // every joint preset makes a Joint of the right type between a and b, and draws something
+    const JointType types[] = {JointType::Ball, JointType::Hinge, JointType::Slider, JointType::Fixed, JointType::Distance, JointType::Cone, JointType::Pulley, JointType::Gear, JointType::SixDof};
+    for (int i = 0; i < 9; ++i) {
+      const PhysicsPreset p = PhysicsPreset(int(PhysicsPreset::BallJoint) + i);
+      CHECK(is_joint_preset(p));
+      const size_t before = g.undo_depth();
+      const uint64_t j = create_joint_preset(g, p, box, ball);
+      CHECK(j != 0 && g.undo_depth() == before + 1);
+      const Joint* jt = g.world.get<Joint>(g.find(j));
+      CHECK(jt && jt->type == uint32_t(types[i]) && g.uid_of(jt->a) == box && g.uid_of(jt->b) == ball);
+      Count cj;
+      draw_joint(g, j, cj, true);
+      CHECK(cj.n >= 3);
+      CHECK(!joint_handles(g, j).empty());
+    }
+    const uint64_t world_hinge = create_joint_preset(g, PhysicsPreset::HingeJoint, box, 0);
+    CHECK(!g.world.get<Joint>(g.find(world_hinge))->b.valid());          // one body: the other end is the world
+
+    // dragging handles writes the joint: an anchor lands where it was dropped, an axis points at the handle
+    const uint64_t hj = create_joint_preset(g, PhysicsPreset::HingeJoint, box, ball);
+    auto hs = joint_handles(g, hj);
+    CHECK(hs.size() == 4);
+    const float target[3] = {3, 2, 1};
+    CHECK(drag_joint_handle(g, hj, HandleKind::AnchorA, target));
+    hs = joint_handles(g, hj);
+    CHECK(hs[0].kind == HandleKind::AnchorA && near(hs[0].pos[0], 3, 1e-3f) && near(hs[0].pos[1], 2, 1e-3f) && near(hs[0].pos[2], 1, 1e-3f));
+    const float x_target[3] = {4, 2, 1};  // one metre along +X from the anchor: the axis becomes world +X (box scale 2 in x does not skew it)
+    CHECK(drag_joint_handle(g, hj, HandleKind::AxisA, x_target));
+    const Joint* hjt = g.world.get<Joint>(g.find(hj));
+    CHECK(near(hjt->axis_a[0], 1.f, 1e-3f) && near(hjt->axis_a[1], 0.f, 1e-3f));
+    g.undo();
+    CHECK(near(g.world.get<Joint>(g.find(hj))->axis_a[1], 1.f, 1e-3f));   // each drag is an ordinary edit
+
+    // a pulley's handles are world points
+    const uint64_t pj = create_joint_preset(g, PhysicsPreset::PulleyJoint, box, ball);
+    hs = joint_handles(g, pj);
+    CHECK(hs.size() == 4 && hs[2].kind == HandleKind::PulleyA);
+    const float pp[3] = {0, 9, 0};
+    CHECK(drag_joint_handle(g, pj, HandleKind::PulleyA, pp) && near(g.world.get<Joint>(g.find(pj))->axis_a[1], 9.f));
+    // the joint presets actually simulate: a hinged box swings under gravity
+    Document sim;
+    Transform hi_t; hi_t.position[1] = 3;
+    const uint64_t anchor = sim.create_mesh_entity("Anchor", Document::kBuiltinCube, 0, &hi_t);
+    Transform arm_t; arm_t.position[0] = 1.f; arm_t.position[1] = 3;
+    const uint64_t arm = sim.create_mesh_entity("Arm", Document::kBuiltinCube, 0, &arm_t);
+    add_body_preset(sim, anchor, PhysicsPreset::StaticBox);
+    add_body_preset(sim, arm, PhysicsPreset::DynamicBox);
+    const uint64_t hinge = create_joint_preset(sim, PhysicsPreset::HingeJoint, anchor, arm);
+    Joint hjoint = *sim.world.get<Joint>(sim.find(hinge));
+    hjoint.axis_a[0] = hjoint.axis_b[0] = 0; hjoint.axis_a[1] = hjoint.axis_b[1] = 0; hjoint.axis_a[2] = hjoint.axis_b[2] = 1;  // about Z: swings in the XY plane
+    sim.set_component(hinge, sim.world.component<Joint>(), &hjoint);
+    sim.update();
+    PhysicsWorld pw;
+    float lowest = 3.f;
+    for (int i = 0; i < 120; ++i) {
+      pw.update(sim.world, 1.f / 120.f);
+      lowest = std::min(lowest, sim.world.get<Transform>(sim.find(arm))->position[1]);
+    }
+    CHECK(lowest < 2.6f && lowest > 2.4f);   // it swings down about the pivot half a metre away (a free fall would go far lower)
   }
 
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------

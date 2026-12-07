@@ -9,6 +9,18 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
 * Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
+## Physics editing
+
+* **Collider wireframes.** The selected entities' colliders are always drawn (box, sphere, capsule; mesh / hull / compound colliders show their render bounds).
+  *View > All colliders* draws every collider. Colours: blue static, green dynamic, cyan kinematic, magenta trigger.
+* **Joint gizmos.** The selected joint is drawn with its anchors, the link between them and what its type limits: hinge arc, slider range, cone,
+  pulley rope and pulley points, gear circles, 6-DOF ranges. *View > All joints* draws every joint.
+* **Handles.** A selected joint shows yellow handles you can drag (on the plane facing the camera, with snapping): both anchors, the hinge / slider / cone / gear axes
+  and the two pulley points. A drag is one undo step.
+* **Presets.** *Add Component > Physics presets* adds a collider (and body) sized from the mesh bounds to every selected entity: static box, dynamic box / sphere / capsule, trigger volume.
+  The joint presets (ball, hinge, slider, fixed, distance, cone, pulley, gear, 6-DOF) create a joint entity between the first and the second selected entity
+  (the world when only one is selected), pivoting halfway between them. Entity fields (`a`, `b`) have a searchable picker: click the button, or drag an entity onto it.
+
 ## Prefabs
 
 A prefab is a subtree stored in its own file (`*.prefab`, JSON). An *instance* in a scene stays linked to the file.

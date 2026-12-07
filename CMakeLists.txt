@@ -39,7 +39,7 @@ if(IGNIS_ASSETS)
   else()
     target_compile_options(ignis_asset PRIVATE -Wall -Wextra -Wpedantic)
   endif()
-  add_library(ignis_editor STATIC engine/editor/document.cpp engine/editor/prefab.cpp engine/editor/picking.cpp)
+  add_library(ignis_editor STATIC engine/editor/document.cpp engine/editor/prefab.cpp engine/editor/picking.cpp engine/editor/physics_gizmos.cpp)
   target_link_libraries(ignis_editor PUBLIC ignis_asset)
   if(MSVC)
     target_compile_options(ignis_editor PRIVATE /W4)
@@ -336,6 +336,9 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_qol_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_qol_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select Cube,parent_cube --copy-paste --filter cu --view top --validation)
         set_tests_properties(editor_qol_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        add_test(NAME editor_physics_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_physics_${api}.png
+                 --physics-demo --validation)
+        set_tests_properties(editor_physics_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
         add_test(NAME editor_prefab_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_prefab_${api}.png
                  --prefab-demo --validation)
         set_tests_properties(editor_prefab_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

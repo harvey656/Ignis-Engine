@@ -12,6 +12,7 @@
 #include <imgui.h>
 
 #include "editor/document.h"
+#include "editor/physics_gizmos.h"
 #include "editor/picking.h"
 #include "file_browser.h"
 #include "render/scene_view.h"
@@ -60,6 +61,7 @@ public:
   void copy_paste();  // copies the selection and pastes it next to the originals (what Ctrl+C, Ctrl+V does)
   void view_preset(int axis);  // 0 top, 1 front, 2 right: looks at the selection (or the origin) from the current distance
   void reset_layout() { reset_layout_ = true; }
+  void show_physics(bool colliders, bool joints) { show_colliders_ = colliders; show_joints_ = joints; }
   // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
   bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
   uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
@@ -78,6 +80,8 @@ private:
   void inspector_panel();
   void component_ui(uint64_t uid, ComponentId comp);
   void prefab_inspector(uint64_t uid);
+  void joint_handles_ui(const Projector& pj, ImDrawList* dl, const ViewSpec& v);
+  void physics_presets_menu();
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
   void draw_overlays(const Projector& pj, ImDrawList* dl);
@@ -124,6 +128,10 @@ private:
   int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
   float snap_move_ = 0.5f, snap_rot_ = 15.f, snap_scale_ = 0.1f;  // gizmo snap steps (metres, degrees, factor)
   char filter_[64] = {};                                           // hierarchy name filter
+  bool show_colliders_ = false, show_joints_ = false;  // draw every collider / joint (selected ones are always drawn)
+  bool handle_hover_ = false, handle_drag_ = false;
+  uint64_t handle_uid_ = 0;
+  HandleKind handle_kind_ = HandleKind::AnchorA;
   bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
   RenderSettings render_;
   float fov_deg_ = 60.f;

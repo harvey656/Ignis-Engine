@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -25,6 +25,7 @@
 #endif
 
 #include "editor_ui.h"
+#include "physics/physics.h"
 #include "platform/window.h"
 #include "png_write.h"
 
@@ -35,7 +36,7 @@ namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view;
   bool copy_paste = false;
-  bool prefab_demo = false;
+  bool prefab_demo = false, physics_demo = false;
   uint32_t width = 1600, height = 900;
   int frames = 12;
   bool validation = false;
@@ -56,6 +57,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
+    else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--size")) {
       const char* v = next();
@@ -507,6 +509,38 @@ int run(const Options& opt) {
     }
     d.update();
   }
+  if (opt.physics_demo) {  // a hinged door, a slider, a trigger and a pulley; the hinge joint is selected with its handles showing
+    Document& d = doc;
+    Transform t;
+    t.position[0] = -4; t.position[1] = 2;
+    const uint64_t post = d.create_mesh_entity("Post", Document::kBuiltinCube, 0, &t);
+    t.position[0] = -3; t.scale[0] = 1.5f; t.scale[1] = 1.2f;
+    const uint64_t door = d.create_mesh_entity("Door", Document::kBuiltinCube, 0, &t);
+    add_body_preset(d, post, PhysicsPreset::StaticBox);
+    add_body_preset(d, door, PhysicsPreset::DynamicBox);
+    const uint64_t hinge = create_joint_preset(d, PhysicsPreset::HingeJoint, post, door);
+    {
+      Joint j = *d.world.get<Joint>(d.find(hinge));
+      j.limit_min = -0.8f; j.limit_max = 1.2f;
+      d.set_component(hinge, d.world.component<Joint>(), &j);
+    }
+    Transform t2; t2.position[0] = 1; t2.position[1] = 1;
+    const uint64_t ball = d.create_mesh_entity("Ball", Document::kBuiltinSphere, 0, &t2);
+    add_body_preset(d, ball, PhysicsPreset::DynamicSphere);
+    Transform t3; t3.position[0] = 3.5f; t3.position[1] = 1;
+    const uint64_t crate = d.create_mesh_entity("Crate", Document::kBuiltinCube, 0, &t3);
+    add_body_preset(d, crate, PhysicsPreset::DynamicBox);
+    create_joint_preset(d, PhysicsPreset::SliderJoint, 0, crate);
+    create_joint_preset(d, PhysicsPreset::PulleyJoint, ball, crate);
+    Transform t4; t4.position[2] = 3; t4.position[1] = 0.5f; t4.scale[0] = 3; t4.scale[2] = 1.5f;
+    const uint64_t zone = d.create_entity("Zone", 0, &t4);
+    add_body_preset(d, zone, PhysicsPreset::TriggerBox);
+    d.update();
+    d.select_only({post, door, ball, crate, zone});
+    ui.frame_selection();
+    d.select_only({hinge});
+    ui.show_physics(true, true);
+  }
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.filter.empty()) ui.set_filter(opt.filter);
   if (opt.view == "top") ui.view_preset(0);
@@ -620,7 +654,7 @@ int main(int argc, char** argv) {
   Options opt;
   if (!parse_args(argc, argv, &opt)) {
     std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]\n"
-                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
+                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
     return 1;
   }
 #ifdef IGNIS_WITH_VULKAN_BACKEND

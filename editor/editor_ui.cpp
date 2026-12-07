@@ -1,4 +1,5 @@
 #include "editor_ui.h"
+#include "physics/physics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -571,6 +572,8 @@ void EditorUi::main_menu() {
   if (ImGui::BeginMenu("View")) {
     ImGui::MenuItem("Grid", nullptr, &show_grid_);
     ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
+    ImGui::MenuItem("All colliders", nullptr, &show_colliders_);
+    ImGui::MenuItem("All joints", nullptr, &show_joints_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     if (ImGui::BeginMenu("Snap steps")) {
       ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
@@ -977,7 +980,28 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
             const std::string txt = tu ? doc_.name_of(tu) : "(none)";
-            ImGui::Button((txt + "##ref").c_str());
+            if (ImGui::Button((txt + "##ref").c_str())) ImGui::OpenPopup("pick_entity");
+            if (ImGui::BeginPopup("pick_entity")) {  // click to pick from a searchable list (dragging from the hierarchy works too)
+              static char pick_filter[48] = {};
+              ImGui::SetNextItemWidth(220);
+              ImGui::InputTextWithHint("##pf", "search...", pick_filter, sizeof pick_filter);
+              std::string needle = lower(pick_filter);
+              if (ImGui::Selectable("(none / world)")) { *en = Entity{}; tr.changed = tr.begin = tr.end = true; }
+              ImGui::BeginChild("pick_list", ImVec2(220, 200));
+              for (uint64_t cand : doc_.all_uids()) {
+                const std::string nm = doc_.name_of(cand);
+                if (!needle.empty() && lower(nm).find(needle) == std::string::npos) continue;
+                ImGui::PushID(int(cand));
+                if (ImGui::Selectable(nm.c_str(), cand == tu)) {
+                  *en = doc_.find(cand);
+                  tr.changed = tr.begin = tr.end = true;
+                  ImGui::CloseCurrentPopup();
+                }
+                ImGui::PopID();
+              }
+              ImGui::EndChild();
+              ImGui::EndPopup();
+            }
             if (ImGui::BeginDragDropTarget()) {
               if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("ENTITY")) {
                 *en = doc_.find(*static_cast<const uint64_t*>(pl->Data));
@@ -1100,6 +1124,11 @@ void EditorUi::inspector_panel() {
       if (doc_.exists(uid)) {
         if (ImGui::Button("Add Component", ImVec2(-1, 0))) ImGui::OpenPopup("add_comp");
         if (ImGui::BeginPopup("add_comp")) {
+          if (ImGui::BeginMenu("Physics presets")) {
+            physics_presets_menu();
+            ImGui::EndMenu();
+          }
+          ImGui::Separator();
           auto list = doc_.addable_components(uid);
           if (list.empty()) ImGui::TextDisabled("Nothing to add");
           for (ComponentId c : list)
@@ -1143,6 +1172,16 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
     auto* wm = doc_.world.get<WorldMatrix>(e);
     if (!wm) continue;
     const bool sel = doc_.is_selected(uid);
+    {
+      struct Sink : LineSink {
+        const Projector& pj;
+        ImDrawList* dl;
+        Sink(const Projector& p, ImDrawList* d) : pj(p), dl(d) {}
+        void line(const float a[3], const float b[3], const float c[4], float w) override { pj.line(dl, a, b, C(c[0], c[1], c[2], c[3]), w); }
+      } sink(pj, dl);
+      if (doc_.world.has<Collider>(e) && (sel || show_colliders_)) draw_collider(doc_, uid, sink, sel);
+      if (doc_.world.has<Joint>(e) && (sel || show_joints_)) draw_joint(doc_, uid, sink, sel);
+    }
     const ImU32 col = sel ? (uid == prim ? C(1.f, 0.62f, 0.12f) : C(0.95f, 0.5f, 0.1f, 0.8f)) : C(0.75f, 0.75f, 0.8f, 0.55f);
     auto* mr = doc_.world.get<MeshRenderer>(e);
     const bool has_mesh = mr && mr->mesh < doc_.assets.meshes.size();
@@ -1286,6 +1325,83 @@ void EditorUi::draw_gizmo(const ImVec2& origin, const ImVec2& size) {
   gizmo_was_using_ = using_now;
 }
 
+// Draggable handles of the selected joint: anchors, axes, pulley points. Dragging moves them on the plane facing the camera.
+void EditorUi::joint_handles_ui(const Projector& pj, ImDrawList* dl, const ViewSpec& v) {
+  ImGuiIO& io = ImGui::GetIO();
+  handle_hover_ = false;
+  const uint64_t uid = doc_.primary();
+  if (!uid || !doc_.world.has<Joint>(doc_.find(uid)) || ImGuizmo::IsUsing()) {
+    if (handle_drag_) { doc_.end_edit(); handle_drag_ = false; }
+    return;
+  }
+  const auto hs = joint_handles(doc_, uid);
+  const ImVec2 mouse = io.MousePos;
+  int hot = -1;
+  float best = 10.f;
+  std::vector<ImVec2> pos(hs.size());
+  for (size_t i = 0; i < hs.size(); ++i) {
+    if (!pj.point(hs[i].pos, &pos[i])) { pos[i] = ImVec2(-1e4f, -1e4f); continue; }
+    const float dist = std::hypot(mouse.x - pos[i].x, mouse.y - pos[i].y);
+    if (dist < best) { best = dist; hot = int(i); }
+  }
+  if (handle_drag_) {
+    for (size_t i = 0; i < hs.size(); ++i) if (hs[i].kind == handle_kind_) hot = int(i);
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      doc_.end_edit();
+      handle_drag_ = false;
+    } else if (hot >= 0) {
+      Ray ray;
+      float f[3];
+      fly_.forward_vector(f);
+      if (ray_from_viewport(v.view, v.proj, (mouse.x - vp_origin_.x) / vp_size_.x, (mouse.y - vp_origin_.y) / vp_size_.y, &ray)) {
+        const float denom = ray.dir[0] * f[0] + ray.dir[1] * f[1] + ray.dir[2] * f[2];
+        if (std::fabs(denom) > 1e-5f) {
+          const float* hp = hs[size_t(hot)].pos;
+          const float t = ((hp[0] - ray.origin[0]) * f[0] + (hp[1] - ray.origin[1]) * f[1] + (hp[2] - ray.origin[2]) * f[2]) / denom;
+          float p[3] = {ray.origin[0] + ray.dir[0] * t, ray.origin[1] + ray.dir[1] * t, ray.origin[2] + ray.dir[2] * t};
+          if (snap_ != io.KeyCtrl)
+            for (float& c : p) c = std::round(c / snap_move_) * snap_move_;
+          drag_joint_handle(doc_, uid, handle_kind_, p);
+          doc_.update();
+        }
+      }
+    }
+  } else if (hot >= 0 && vp_hovered_ && !ImGuizmo::IsOver()) {
+    handle_hover_ = true;
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      handle_drag_ = true;
+      handle_kind_ = hs[size_t(hot)].kind;
+      doc_.begin_edit("Move joint handle");
+    }
+  }
+  for (size_t i = 0; i < hs.size(); ++i) {
+    const bool active = int(i) == hot && (handle_hover_ || handle_drag_);
+    const float r = active ? 6.5f : 5.f;
+    const ImU32 col = active ? C(1.f, 1.f, 0.5f) : C(1.f, 0.82f, 0.25f);
+    dl->AddRectFilled(ImVec2(pos[i].x - r, pos[i].y - r), ImVec2(pos[i].x + r, pos[i].y + r), col);
+    dl->AddRect(ImVec2(pos[i].x - r, pos[i].y - r), ImVec2(pos[i].x + r, pos[i].y + r), C(0.1f, 0.1f, 0.1f), 0.f, 0, 1.f);
+  }
+}
+
+// Collider / body / joint presets, sized from the selection (joints: a = first selected, b = second, the world when only one is selected).
+void EditorUi::physics_presets_menu() {
+  const auto& sel = doc_.selection();
+  for (int i = 0; i <= int(PhysicsPreset::SixDofJoint); ++i) {
+    const PhysicsPreset p = PhysicsPreset(i);
+    if (i == int(PhysicsPreset::BallJoint)) ImGui::Separator();
+    if (ImGui::MenuItem(preset_name(p), nullptr, false, !sel.empty())) {
+      if (is_joint_preset(p)) {
+        const uint64_t j = create_joint_preset(doc_, p, sel[0], sel.size() > 1 ? sel[1] : 0);
+        if (j) doc_.select(j);
+      } else {
+        doc_.begin_edit(std::string("Add ") + preset_name(p));
+        for (uint64_t u : std::vector<uint64_t>(sel)) add_body_preset(doc_, u, p);
+        doc_.end_edit();
+      }
+    }
+  }
+}
+
 void EditorUi::viewport_panel() {
   ImGuiIO& io = ImGui::GetIO();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -1316,6 +1432,7 @@ void EditorUi::viewport_panel() {
       pj.size = avail;
       dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
       draw_overlays(pj, dl);
+      joint_handles_ui(pj, dl, v);
       draw_gizmo(origin, avail);
       dl->PopClipRect();
 
@@ -1324,7 +1441,7 @@ void EditorUi::viewport_panel() {
       if (looking_ && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) looking_ = false;
 
       // picking: a click (press+release without dragging) selects
-      if (vp_hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_) {
+      if (vp_hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_ && !handle_hover_ && !handle_drag_) {
         click_armed_ = true;
         click_pos_ = io.MousePos;
       }
