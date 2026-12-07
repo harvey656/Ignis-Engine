@@ -1,6 +1,7 @@
 #include "d3d12_scene_renderer.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -11,6 +12,36 @@ namespace ignis {
 namespace {
 
 constexpr uint32_t kNone = ~0u;
+
+// Morph targets: dst[v] = base[v] + sum_t w[t] * delta[t][v] on raw buffers (vertex = 8 floats, delta = 6 floats per vertex and target, [target][vertex]).
+// Root constants (32 dwords): c[0] = dst, base, delta, nv; c[1] = nt, flags (1 = renormalise normals); then 24 weights as six float4.
+const char* kMorphHlsl = R"(
+RWByteAddressBuffer gBuf[4096] : register(u0, space1);
+cbuffer PC : register(b0) { uint4 h0; uint4 h1; float4 wts[6]; };
+[numthreads(64, 1, 1)]
+void MorphCS(uint3 id : SV_DispatchThreadID) {
+  const uint v = id.x, nv = h0.w, nt = h1.x;
+  if (v >= nv) return;
+  const uint o = v * 32;
+  float3 p = asfloat(gBuf[h0.y].Load3(o));
+  float3 n = asfloat(gBuf[h0.y].Load3(o + 12));
+  const float2 uv = asfloat(gBuf[h0.y].Load2(o + 24));
+  for (uint t = 0; t < nt; ++t) {
+    const float w = wts[t >> 2][t & 3];
+    if (w == 0.0) continue;
+    const uint k = (t * nv + v) * 24;
+    p += w * asfloat(gBuf[h0.z].Load3(k));
+    n += w * asfloat(gBuf[h0.z].Load3(k + 12));
+  }
+  if ((h1.y & 1) != 0) {
+    const float l = length(n);
+    n = l > 1e-8 ? n / l : float3(0, 1, 0);
+  }
+  gBuf[h0.x].Store3(o, asuint(p));
+  gBuf[h0.x].Store3(o + 12, asuint(n));
+  gBuf[h0.x].Store2(o + 24, asuint(uv));
+}
+)";
 
 // Root constants = DrawConstants (24 dwords, render/scene_view.h) read as uint4 c[6] (the depth pre-pass uses PrepassConstants: 26 dwords, c[7]); the scene block (layout:
 // render/scene_view.h, namespace sceneblock) is the root SRV at t0/space1. The wrap mode picks one of the three static
@@ -658,6 +689,15 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   }
   tone_vs_ = D3D12Backend::compile_hlsl(kMeshHlsl, "FullVS", "vs_5_1");
   tone_ps_ = D3D12Backend::compile_hlsl(kMeshHlsl, "PostTonePS", "ps_5_1");
+  try {  // morph targets on the GPU; if this does not build, the CPU path stays in use
+    auto cs = D3D12Backend::compile_hlsl(kMorphHlsl, "MorphCS", "cs_5_1");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+    cd.pRootSignature = be.bindless_root_signature();
+    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    morph_pso_ = be.create_compute_pso(L"morph", cd);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "morph compute shader unavailable (%s); morph targets use the CPU path\n", e.what());
+  }
   {
     auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
@@ -739,7 +779,11 @@ void D3D12SceneRenderer::release_content() {
   slots_.clear();
   tex_slot_.clear();
   textures_.clear();
+  for (GpuMesh& m : meshes_)
+    for (uint32_t slot : {m.slot_dst, m.slot_base, m.slot_delta})
+      if (slot != ~0u) be_->bindless_remove_buffer(slot);
   meshes_.clear();
+  morph_pending_.clear();
 }
 
 void D3D12SceneRenderer::set_assets(const SceneAssets* assets) {
@@ -750,22 +794,12 @@ void D3D12SceneRenderer::set_assets(const SceneAssets* assets) {
 void D3D12SceneRenderer::sync() {
   if (!assets_) return;
   D3D12Backend& be = *be_;
-  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes: a fresh vertex buffer (the upload waits for the GPU, so the old one is idle)
-    const MeshData& m = assets_->meshes[i];
-    GpuMesh& g = meshes_[i];
-    if (g.revision == m.revision) continue;
-    g.revision = m.revision;
-    if (!g.vertices || m.vertices.size() != g.vertex_count) continue;
-    const size_t vb = m.vertices.size() * sizeof(Vertex);
-    g.vertices = upload_buffer(be, m.vertices.data(), vb);
-    g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
-  }
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
     if (!m.vertices.empty() && !m.indices.empty()) {
       const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = upload_buffer(be, m.vertices.data(), vb);
+      g.vertices = upload_buffer(be, m.vertices.data(), vb, !m.morphs.empty());
       g.indices = upload_buffer(be, m.indices.data(), ib);
       g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
       g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
@@ -775,9 +809,42 @@ void D3D12SceneRenderer::sync() {
         g.skin_vbv = {g.skin->GetGPUVirtualAddress(), UINT(sb), UINT(sizeof(SkinVertex))};
       }
     }
-    g.revision = m.revision;
+    g.revision = m.morph_gpu ? m.revision - 1 : m.revision;  // (a GPU-morphed mesh still needs its first blend)
     g.vertex_count = m.vertices.size();
     meshes_.push_back(std::move(g));
+  }
+  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh& g = meshes_[i];
+    if (g.revision == m.revision) continue;
+    g.revision = m.revision;
+    if (m.morph_gpu && morph_pso_ && g.vertices && !m.base.empty() && m.base.size() == g.vertex_count && !m.morphs.empty()) {  // blended by a compute pass in the next frame
+      if (!g.base) {
+        const size_t nv = m.base.size(), nt = std::min<size_t>(m.morphs.size(), 24);
+        std::vector<float> deltas(nt * nv * 6, 0.f);
+        for (size_t t = 0; t < nt; ++t) {
+          const MorphTargetData& mt = m.morphs[t];
+          for (size_t v = 0; v < nv; ++v)
+            for (size_t a = 0; a < 3; ++a) {
+              if (mt.dpos.size() == nv * 3) deltas[(t * nv + v) * 6 + a] = mt.dpos[v * 3 + a];
+              if (mt.dnorm.size() == nv * 3) { deltas[(t * nv + v) * 6 + 3 + a] = mt.dnorm[v * 3 + a]; g.morph_flags |= 1u; }
+            }
+        }
+        g.base = upload_buffer(be, m.base.data(), nv * sizeof(Vertex), true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g.deltas = upload_buffer(be, deltas.data(), std::max<size_t>(deltas.size(), 1) * 4, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g.slot_dst = be.bindless_add_buffer(g.vertices.Get(), nv * sizeof(Vertex));
+        g.slot_base = be.bindless_add_buffer(g.base.Get(), nv * sizeof(Vertex));
+        g.slot_delta = be.bindless_add_buffer(g.deltas.Get(), std::max<size_t>(deltas.size(), 1) * 4);
+        g.targets = uint32_t(nt);
+      }
+      std::fill(std::begin(g.pending_w), std::end(g.pending_w), 0.f);
+      for (size_t t = 0; t < m.morph_applied.size() && t < 24; ++t) g.pending_w[t] = m.morph_applied[t];
+      if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
+    } else if (g.vertices && m.vertices.size() == g.vertex_count) {  // CPU morphing: a fresh vertex buffer (the upload waits for the GPU, so the old one is idle)
+      const size_t vb = m.vertices.size() * sizeof(Vertex);
+      g.vertices = upload_buffer(be, m.vertices.data(), vb);
+      g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
+    }
   }
   for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(be, assets_->textures[i]));
   tex_slot_.resize(assets_->textures.size(), kNone);
@@ -789,7 +856,7 @@ void D3D12SceneRenderer::sync() {
     }
 }
 
-ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const void* data, size_t size) {
+ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const void* data, size_t size, bool uav, D3D12_RESOURCE_STATES final_state) {
   ID3D12Device* dev = be.device();
   D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC bd{};
@@ -798,6 +865,7 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const
   bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
   bd.SampleDesc = {1, 0};
   bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  if (uav) bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   ComPtr<ID3D12Resource> dst;
   // Buffers always start in COMMON; the first CopyBufferRegion promotes them to COPY_DEST implicitly.
   check(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dst)), "CreateCommittedResource(buffer)");
@@ -806,8 +874,7 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const
   std::memcpy(mapped, data, size);
   be.submit_and_wait([&](ID3D12GraphicsCommandList* cl) {
     cl->CopyBufferRegion(dst.Get(), 0, staging.Get(), 0, size);
-    D3D12_RESOURCE_BARRIER b = transition(dst.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-                                          D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    D3D12_RESOURCE_BARRIER b = transition(dst.Get(), D3D12_RESOURCE_STATE_COPY_DEST, final_state);
     cl->ResourceBarrier(1, &b);
   });
   return dst;
@@ -1035,6 +1102,29 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     st->block = upload_block(data);
   };
 
+  if (!morph_pending_.empty() && morph_pso_) {  // morph targets: blend base + deltas into the vertex buffers before anything draws from them
+    g.add_pass("morph", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 constexpr D3D12_RESOURCE_STATES kVb = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER;
+                 std::vector<D3D12_RESOURCE_BARRIER> bars;
+                 for (uint32_t mi : morph_pending_) bars.push_back(transition(meshes_[mi].vertices.Get(), kVb, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+                 cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                 cl->SetPipelineState(morph_pso_.Get());
+                 for (uint32_t mi : morph_pending_) {
+                   const GpuMesh& m = meshes_[mi];
+                   const uint32_t nv = uint32_t(m.vertex_count);
+                   uint32_t k[32] = {m.slot_dst, m.slot_base, m.slot_delta, nv, m.targets, m.morph_flags, 0, 0};
+                   std::memcpy(k + 8, m.pending_w, sizeof m.pending_w);
+                   d.bind_bindless_compute(k, 32);
+                   cl->Dispatch((nv + 63) / 64, 1, 1);
+                 }
+                 for (D3D12_RESOURCE_BARRIER& b : bars) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+                 cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                 morph_pending_.clear();
+               });
+  }
   auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
                            bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block,
                            uint32_t aux = ~0u) {

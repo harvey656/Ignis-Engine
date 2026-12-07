@@ -34,6 +34,7 @@ public:
   void release_content();
   // True when morph targets are blended by a compute pass in the frame (pass it to update_morphs); false: the CPU path uploads vertices.
   bool gpu_morph() const { return morph_pipeline_ != VK_NULL_HANDLE; }
+  uint32_t gpu_morph_targets() const { return gpu_morph() ? kMaxMorphTargets : 0; }  // pass to update_morphs
 
   // Adds "forward" (HDR colour + depth, both transient, sized like the target) and "tonemap" (into `target`, which
   // must be a colour-target image of width x height) passes to `g`. Returns what will be drawn. The graph must be

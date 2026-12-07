@@ -18,7 +18,7 @@ uint8_t linear_to_srgb(float c) {
 }
 }  // namespace
 
-uint32_t update_morphs(World& world, SceneAssets& assets, bool gpu) {
+uint32_t update_morphs(World& world, SceneAssets& assets, uint32_t gpu_max_targets) {
   uint32_t rewritten = 0;
   world.each<MeshRenderer, MorphWeights>([&](Entity, MeshRenderer& mr, MorphWeights& mw) {
     if (mr.mesh >= assets.meshes.size()) return;
@@ -27,6 +27,7 @@ uint32_t update_morphs(World& world, SceneAssets& assets, bool gpu) {
     if (nt == 0 || m.base.size() != m.vertices.size()) return;
     std::vector<float> w(nt, 0.f);
     for (size_t i = 0; i < nt && i < mw.count && i < kMaxMorphTargets; ++i) w[i] = std::isfinite(mw.w[i]) ? mw.w[i] : 0.f;
+    const bool gpu = nt <= gpu_max_targets;
     if (m.morph_gpu != gpu) {  // switching paths: the other one's vertices are stale
       m.morph_gpu = gpu;
       m.morph_applied.clear();

@@ -28,6 +28,8 @@ public:
   // Uploads whatever was appended since the last sync (blocking). Existing entries must not change.
   void sync();
   void release_content();
+  // Morph targets are blended by a compute pass at the start of the frame (meshes with at most this many targets; 0 = CPU path). Pass it to update_morphs.
+  uint32_t gpu_morph_targets() const { return morph_pso_ ? 24u : 0u; }
 
   // Adds "forward" (HDR colour + depth, transient, sized like the target) and "tonemap" (into `target`, a colour-target
   // image of width x height) passes to `g`. The graph must be executed before the World changes.
@@ -46,9 +48,15 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv{};
     uint32_t revision = 0;  // MeshData::revision the vertex buffer reflects (morphing meshes are uploaded again when it changes)
     size_t vertex_count = 0;
+    // GPU morphing (MeshData::morph_gpu): base vertices + [target][vertex] deltas as raw UAV buffers; the vertex buffer itself is a UAV target too
+    ComPtr<ID3D12Resource> base, deltas;
+    uint32_t slot_dst = ~0u, slot_base = ~0u, slot_delta = ~0u, targets = 0, morph_flags = 0;
+    float pending_w[24] = {};
   };
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
-  ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size);
+  // `uav`: the buffer may be written by compute; `final_state`: what it is left in (vertex/index data: VB | IB, storage: UAV)
+  ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size, bool uav = false,
+                                       D3D12_RESOURCE_STATES final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER);
   uint32_t texture_slot(int texture) const;
   // Copies the packed scene block into the next ring buffer (growing it if needed); returns its GPU address.
   D3D12_GPU_VIRTUAL_ADDRESS upload_block(const std::vector<float>& data);
@@ -57,6 +65,8 @@ private:
   D3D12Backend* be_;
   const SceneAssets* assets_ = nullptr;
   std::vector<GpuMesh> meshes_;
+  ComPtr<ID3D12PipelineState> morph_pso_;  // null: the HLSL did not compile, the CPU path is used
+  std::vector<uint32_t> morph_pending_;    // meshes whose weights changed since the last frame
   std::vector<ComPtr<ID3D12Resource>> textures_;
   std::vector<uint32_t> slots_;        // bindless slots of asset textures (released with the content)
   std::vector<uint32_t> tex_slot_;     // texture index -> slot (kNone if unused)

@@ -1,5 +1,6 @@
 // D3D12 twin of test_vulkan_scene: renders the demo scene headless and holds it to the same pixel expectations.
 // Exit code 77 = SKIP (no D3D12 device / no resource binding tier 3). Set IGNIS_DUMP_DIR to also write a PNG.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -14,6 +15,8 @@
 #include "asset/gltf.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
+#include "scene/scene.h"
+#include "scene/transform.h"
 #endif
 using namespace ignis;
 
@@ -68,6 +71,51 @@ int main() {
     }
     if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/d3d12_gltf.png", px.data(), w, h);
     check_checker_cubes_render(px, w, h, gs);
+  }
+  {  // morph targets: the GPU compute blend renders the same picture as the CPU blend
+    gltf::Asset asset = gltf::load_file(IGNIS_SAMPLE_ASSETS "/morph_sheet.gltf");
+    auto render_morph = [&](bool gpu, std::vector<uint8_t>& out) {
+      SceneAssets assets;
+      GltfAppend ap = append_gltf(assets, asset, nullptr);
+      World mw;
+      SceneSchema schema;
+      register_core_components(mw, schema);
+      InstantiateOptions io;
+      io.assets = &assets;
+      io.mesh_base = ap.mesh_base;
+      instantiate(mw, asset, -1, io);
+      Transform ct;
+      ct.position[1] = 1.f; ct.position[2] = 4.f;
+      Entity cam = mw.create(ct, Camera{});
+      Transform lt;
+      mw.create(lt, Light{});
+      propagate_transforms(mw);
+      D3D12SceneRenderer r(*be, assets);
+      const uint32_t targets = gpu ? r.gpu_morph_targets() : 0;
+      if (gpu) CHECK(targets == 24);  // (the HLSL must have compiled)
+      CHECK(update_morphs(mw, assets, targets) >= 1);
+      r.sync();
+      uint32_t mw_w = 0, mw_h = 0;
+      for (int i = 0; i < 4; ++i) {
+        CHECK(be->acquire());
+        if (i == 3) be->request_readback();
+        r.render(*be, mw, cam);
+      }
+      CHECK(be->read_back(out, mw_w, mw_h));
+    };
+    std::vector<uint8_t> cpu_px, gpu_px;
+    render_morph(false, cpu_px);
+    render_morph(true, gpu_px);
+    CHECK(cpu_px.size() == gpu_px.size() && !cpu_px.empty());
+    size_t differing = 0, lit = 0;
+    for (size_t i = 0; i + 3 < cpu_px.size() && i + 3 < gpu_px.size(); i += 4) {
+      int d = 0;
+      for (int c = 0; c < 3; ++c) d = std::max(d, std::abs(int(cpu_px[i + size_t(c)]) - int(gpu_px[i + size_t(c)])));
+      if (d > 6) ++differing;
+      if (std::abs(int(cpu_px[i]) - int(cpu_px[0])) + std::abs(int(cpu_px[i + 1]) - int(cpu_px[1])) + std::abs(int(cpu_px[i + 2]) - int(cpu_px[2])) > 30) ++lit;
+    }
+    std::printf("morph gpu vs cpu: %zu differing pixels, %zu non-background\n", differing, lit);
+    CHECK(lit > 200 && differing <= 20);
   }
 #endif
   check_lighting<D3D12Backend, D3D12SceneRenderer>(*be, "d3d12_");

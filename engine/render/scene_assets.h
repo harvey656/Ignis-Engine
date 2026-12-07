@@ -57,9 +57,9 @@ struct MeshData {
 // such node). Meshes whose weights did not change are left alone. Returns how many meshes were rewritten. Call once per frame before
 // rendering. Bounds of the submeshes follow the morphed vertices.
 struct SceneAssets;
-// With `gpu` true (renderer.gpu_morph()) the vertices are left alone: only `morph_applied` / `revision` change and the submesh bounds are widened
+// With `gpu_max_targets` > 0 (renderer.gpu_morph_targets()), meshes with at most that many targets: the vertices are left alone: only `morph_applied` / `revision` change and the submesh bounds are widened
 // conservatively (by the sum of |weight| * largest delta), and the renderer blends on the GPU.
-uint32_t update_morphs(World& world, SceneAssets& assets, bool gpu = false);
+uint32_t update_morphs(World& world, SceneAssets& assets, uint32_t gpu_max_targets = 0);
 
 struct TextureData {
   uint32_t width = 0, height = 0;
