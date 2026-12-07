@@ -1,5 +1,6 @@
 //! Build:  cargo build --release   (in this directory)
 //! Run:    ignis_run --script target/release/libspinner.so      (spinner.dll / libspinner.dylib elsewhere)
+//! Set IGNIS_GLTF=path/to/model.gltf to also load a model and play its animations (e.g. samples/assets/wave_column.gltf).
 //! Edit this file while it runs, rebuild, and the running window reloads the plugin.
 use ignis_rs::{export_script, Context, Entity, Key, Light, MaterialDesc, Primitive, Script, Transform};
 
@@ -42,6 +43,18 @@ impl Script for Spinner {
         ctx.render.shadows = 1;
         ctx.render.ssao = 1;
         ctx.render.bloom = 1;
+        // optional: IGNIS_GLTF=model.gltf loads a model and loops all of its animation clips
+        if let Ok(path) = std::env::var("IGNIS_GLTF") {
+            match ctx.load_gltf(&path) {
+                Ok(()) => {
+                    for i in 0..ctx.animation_count() {
+                        ctx.log(&format!("playing '{}' ({:.1} s)", ctx.animation_name(i).unwrap_or_default(), ctx.animation_duration(i)));
+                        let _ = ctx.play_animation(i, true, 1.0);
+                    }
+                }
+                Err(e) => ctx.log(&format!("cannot load {path}: {e}")),
+            }
+        }
         ctx.log("spinner started: Up/Down change the orbit speed, R resets");
         Spinner { cubes, sphere, orbit: 1.0 }
     }

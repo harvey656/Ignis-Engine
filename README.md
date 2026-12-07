@@ -13,6 +13,7 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Render graph (culling, ordering, barriers, transient aliasing, async-compute overlap analysis) | working, backend-neutral; headless `null` backend |
 | C ABI (`include/ignis/ignis.h`) | jobs + ECS exposed, versioned |
 | Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI (incl. core components), tests pass; `plugin` feature builds script libraries |
+| Animation (`engine/asset/animation.*`) | working: glTF node animation (T/R/S; linear, step, cubic spline) and skinning (4 influences per vertex, GPU skinning on both backends, shadows and TAA motion vectors included); no morph targets, blending or state machines yet |
 | Scripting (`include/ignis/script.h`, `ignis_run`) | working: script plugins in Rust/C/C++ with hot reload, run by `ignis_run` (windowed or headless); see [docs/SCRIPTING.md](docs/SCRIPTING.md) |
 | Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, transient image **and buffer** aliasing, **async compute** (second queue, timeline-semaphore sync) |
 | SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |

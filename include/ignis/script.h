@@ -93,6 +93,15 @@ typedef struct IgnisHost {
   IgnisResult (*load_gltf)(void* user, const char* path);
   void (*quit)(void* user);                 /* ask the host to exit after this frame */
   void (*log)(void* user, const char* msg); /* appends a line to the host's log */
+  /* Animations of the glTF files loaded so far (load_gltf registers one entry per clip, in file order; indices are global and
+   * stable). Members below exist only if `size` covers them: check `host->size >= offsetof(IgnisHost, animation_stop) + sizeof(void*)`. */
+  uint32_t (*animation_count)(void* user);
+  const char* (*animation_name)(void* user, uint32_t index);   /* NULL for a bad index */
+  float (*animation_duration)(void* user, uint32_t index);     /* seconds; 0 for a bad index */
+  /* Starts clip `index` from the beginning (speed 1 = real time, negative plays backwards from the end); loop: 0/1. The pose is
+   * applied to the clip's entities every frame by the host until the clip ends (or is stopped). */
+  IgnisResult (*animation_play)(void* user, uint32_t index, uint32_t loop, float speed);
+  IgnisResult (*animation_stop)(void* user, uint32_t index);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

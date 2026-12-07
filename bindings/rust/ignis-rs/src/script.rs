@@ -49,6 +49,12 @@ struct RawHost {
     load_gltf: unsafe extern "C" fn(*mut c_void, *const c_char) -> i32,
     quit: unsafe extern "C" fn(*mut c_void),
     log: unsafe extern "C" fn(*mut c_void, *const c_char),
+    // present only if the host's `size` covers them (older hosts: treated as no animations)
+    animation_count: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    animation_name: Option<unsafe extern "C" fn(*mut c_void, u32) -> *const c_char>,
+    animation_duration: Option<unsafe extern "C" fn(*mut c_void, u32) -> f32>,
+    animation_play: Option<unsafe extern "C" fn(*mut c_void, u32, u32, f32) -> i32>,
+    animation_stop: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
 }
 #[repr(C)]
 struct RawContext {
@@ -70,6 +76,32 @@ pub struct Context<'a> {
 }
 impl Context<'_> {
     fn host(&self) -> &RawHost { unsafe { &*self.raw.host } }
+    fn has_animation_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Number of animation clips of the glTF files loaded so far (`load_gltf` registers one per clip, in file order).
+    pub fn animation_count(&self) -> u32 {
+        let h = self.host();
+        match h.animation_count { Some(f) if self.has_animation_api() => unsafe { f(h.user) }, _ => 0 }
+    }
+    pub fn animation_name(&self, index: u32) -> Option<String> {
+        let h = self.host();
+        let f = h.animation_name.filter(|_| self.has_animation_api())?;
+        let p = unsafe { f(h.user, index) };
+        if p.is_null() { None } else { Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()) }
+    }
+    /// Clip length in seconds (0 for a bad index).
+    pub fn animation_duration(&self, index: u32) -> f32 {
+        let h = self.host();
+        match h.animation_duration { Some(f) if self.has_animation_api() => unsafe { f(h.user, index) }, _ => 0.0 }
+    }
+    /// Starts clip `index` from its beginning (a negative `speed` plays backwards from the end).
+    pub fn play_animation(&mut self, index: u32, looping: bool, speed: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.animation_play { Some(f) if self.has_animation_api() => check(unsafe { f(h.user, index, looping as u32, speed) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn stop_animation(&mut self, index: u32) -> Result<(), Error> {
+        let h = self.host();
+        match h.animation_stop { Some(f) if self.has_animation_api() => check(unsafe { f(h.user, index) }), _ => Err(Error::InvalidArg) }
+    }
     pub fn primitive(&self, p: Primitive) -> u32 { let h = self.host(); unsafe { (h.mesh_primitive)(h.user, p as u32) } }
     pub fn create_material(&self, m: &MaterialDesc) -> u32 { let h = self.host(); unsafe { (h.create_material)(h.user, m) } }
     pub fn load_gltf(&mut self, path: &str) -> Result<(), SceneError> {

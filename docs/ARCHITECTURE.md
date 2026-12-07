@@ -261,6 +261,17 @@ plumbing; transient images get bindless slots for the frame and are freed after 
   mapping read the resolved image. Not covered: skinned or animated vertices (there are none yet) and entities that were not drawn
   last frame (they start with no history).
 
+* **Animation and skinning.** `gltf::Asset` carries `animations` (samplers + channels targeting node T/R/S) and `skins` (joint nodes +
+  inverse bind matrices); `instantiate` returns the entity per node and, given `InstantiateOptions::assets`, records each skin as a
+  `SkinInstance` (joint entities + inverse binds) and tags skinned mesh nodes with a `SkinRef`. `Animator`/`AnimationSet`
+  (`asset/animation.h`) sample a clip at a time and write `Transform`s. For rendering, `build_skin_palette` turns each used skin into 3
+  float4 per joint (rows of `jointWorld * inverseBind`); the palette (this frame and, for TAA, last frame's) is appended to the scene block
+  after the materials (`kPost.w` / `kPost.x` hold the two bases). Skinned submeshes read a second vertex stream (`SkinVertex`: 4 x u16
+  joints + 4 x float weights) through variant vertex stages (`*_skin.vert`, HLSL `*VSSkin`) in the forward, shadow and pre-pass; the
+  entity's own matrix is ignored (glTF semantics), skinned geometry is never frustum-culled (bind-pose bounds are meaningless), and the
+  per-draw palette offset travels in `DrawConstants.tile` (forward), `.aux` (shadow) or `PrepassConstants.skin`. Not covered: morph targets,
+  more than 4 influences, blending / layering of clips.
+
 The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
 depth) -> `taa_resolve` / `taa_store` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
 Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.

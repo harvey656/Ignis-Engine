@@ -35,6 +35,15 @@ Conventions are the engine's: right-handed, +Y up, cameras and lights look down 
 are column-major, angles in radians. The host calls `ignis_propagate_transforms` after each `update`, so scripts only
 write `Transform`. A mesh entity needs `Transform`, `WorldMatrix` (derived, add it zeroed) and `MeshRenderer`.
 
+## Animation
+
+`load_gltf` registers one animation entry per clip of the file (indices are global, in load order). A script lists and drives
+them through the host table (`animation_count`, `animation_name`, `animation_duration`, `animation_play(index, loop, speed)`,
+`animation_stop`); the host advances every playing clip each frame and writes the pose into the entities' `Transform`s, after the
+script's `update` and before transform propagation. From Rust: `ctx.animation_count()`, `ctx.play_animation(i, true, 1.0)`, ... Without a
+script, `ignis_run --gltf model.gltf --play` loops all clips. Skinned meshes (glTF skins) follow their joint entities automatically.
+`samples/assets/wave_column.gltf` is a small skinned, animated model (`tools/make_sample_skinned.py` regenerates it).
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the

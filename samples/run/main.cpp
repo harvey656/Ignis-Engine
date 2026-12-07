@@ -4,6 +4,7 @@
 //   --scene FILE.json                       load a JSON scene first (core components; mesh/material indices refer to the
 //                                           runtime's tables: primitives get created on demand by scripts)
 //   --gltf FILE                             instantiate a .gltf/.glb into the world before the script starts
+//   --play                                  start every animation clip of the --gltf model (looping) without a script
 //   --fly                                   free-fly camera (WASD, Q/E, mouse with the right button) before the script runs
 //   --api vulkan|d3d12                      backend (default: vulkan, or d3d12 in a build without Vulkan)
 //   --headless OUT.png --frames N           offscreen: run N frames at a fixed 1/60 s step and write the last as a PNG
@@ -28,6 +29,7 @@
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/gltf.h"
 #include "asset/image.h"
+#include "asset/animation.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
 #endif
@@ -39,12 +41,16 @@ namespace {
 struct Options {
   std::string api, script, scene, gltf, hdr, headless_png;
   int frames = -1;
-  bool validation = false, fly = false, hot_reload = true;
+  bool validation = false, fly = false, hot_reload = true, play = false;
 };
 
 // What the script's IgnisHost callbacks act on.
 struct HostState {
   SceneAssets* assets = nullptr;
+#ifdef IGNIS_WITH_ASSETS
+  AnimationSet anims;
+  bool autoplay = false;
+#endif
   IgnisWorld* cworld = nullptr;
   bool quit = false;
   uint32_t primitive[3] = {kNoAsset, kNoAsset, kNoAsset};
@@ -85,7 +91,11 @@ IgnisResult host_gltf(void* user, const char* path) {
     for (const auto& w : warnings) std::fprintf(stderr, "assets: %s\n", w.c_str());
     InstantiateOptions io;
     io.mesh_base = base.mesh_base;
-    instantiate(cpp_world(h->cworld), asset, -1, io);
+    io.assets = h->assets;
+    const std::vector<Entity> nodes = instantiate(cpp_world(h->cworld), asset, -1, io);
+    const uint32_t first = h->anims.add_asset(asset, nodes);
+    if (h->autoplay)
+      for (size_t i = first; i < h->anims.size(); ++i) h->anims.get(uint32_t(i))->playing = true;
     return IGNIS_OK;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "cannot load %s: %s\n", path, e.what());
@@ -96,6 +106,33 @@ IgnisResult host_gltf(void* user, const char* path) {
   return IGNIS_ERR_INTERNAL;
 #endif
 }
+
+#ifdef IGNIS_WITH_ASSETS
+uint32_t host_anim_count(void* user) { return uint32_t(static_cast<HostState*>(user)->anims.size()); }
+const char* host_anim_name(void* user, uint32_t i) {
+  Animator* a = static_cast<HostState*>(user)->anims.get(i);
+  return a ? a->clip().name.c_str() : nullptr;
+}
+float host_anim_duration(void* user, uint32_t i) {
+  Animator* a = static_cast<HostState*>(user)->anims.get(i);
+  return a ? a->clip().duration : 0.f;
+}
+IgnisResult host_anim_play(void* user, uint32_t i, uint32_t loop, float speed) {
+  Animator* a = static_cast<HostState*>(user)->anims.get(i);
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  a->loop = loop != 0;
+  a->speed = speed;
+  a->time = speed < 0.f ? a->clip().duration : 0.f;
+  a->playing = true;
+  return IGNIS_OK;
+}
+IgnisResult host_anim_stop(void* user, uint32_t i) {
+  Animator* a = static_cast<HostState*>(user)->anims.get(i);
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  a->playing = false;
+  return IGNIS_OK;
+}
+#endif
 
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -155,7 +192,16 @@ int run(const Options& opt) {
   hs.assets = &assets;
   hs.cworld = cworld;
   IgnisHost host{};
+  host.size = sizeof(IgnisHost);
   host.user = &hs;
+#ifdef IGNIS_WITH_ASSETS
+  host.animation_count = host_anim_count;
+  host.animation_name = host_anim_name;
+  host.animation_duration = host_anim_duration;
+  host.animation_play = host_anim_play;
+  host.animation_stop = host_anim_stop;
+  hs.autoplay = opt.play;
+#endif
   host.mesh_primitive = host_primitive;
   host.create_material = host_material;
   host.load_gltf = host_gltf;
@@ -228,6 +274,9 @@ int run(const Options& opt) {
       }
     }
     rt.update(dt, in);
+#ifdef IGNIS_WITH_ASSETS
+    hs.anims.update(world, dt);
+#endif
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
     if (assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
@@ -270,6 +319,7 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--headless") && i + 1 < argc) opt.headless_png = argv[++i];
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
     else if (!std::strcmp(argv[i], "--fly")) opt.fly = true;
+    else if (!std::strcmp(argv[i], "--play")) opt.play = true;
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }
