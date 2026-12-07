@@ -3,6 +3,7 @@
 // chains) in default-heap textures registered in the backend's bindless table; the forward pass renders into an RGBA16F
 // target with a D32 depth buffer, then a tonemap pass writes the backbuffer.
 #pragma once
+#include <unordered_map>
 #include <vector>
 
 #include "d3d12_backend.h"
@@ -13,14 +14,27 @@ namespace ignis {
 
 class D3D12SceneRenderer {
 public:
-  // Uploads `assets` (blocking, load time). Needs bindless (resource binding tier 3): throws std::runtime_error
-  // otherwise. `assets` must outlive the renderer, and the renderer must be destroyed before the backend.
+  // Pipelines only; no content until set_assets()+sync(). Needs bindless (resource binding tier 3): throws
+  // std::runtime_error otherwise. The renderer must be destroyed before the backend.
+  explicit D3D12SceneRenderer(D3D12Backend& be);
+  // Convenience: renderer + set_assets(&assets) + sync(). `assets` must outlive the renderer.
   D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets);
   ~D3D12SceneRenderer();
   D3D12SceneRenderer(const D3D12SceneRenderer&) = delete;
   D3D12SceneRenderer& operator=(const D3D12SceneRenderer&) = delete;
 
-  // acquire() must have succeeded. Propagate transforms before calling.
+  // Switches to another asset set (frees the previous content). Call sync() afterwards.
+  void set_assets(const SceneAssets* assets);
+  // Uploads whatever was appended since the last sync (blocking). Existing entries must not change.
+  void sync();
+  void release_content();
+
+  // Adds "forward" (HDR colour + depth, transient, sized like the target) and "tonemap" (into `target`, a colour-target
+  // image of width x height) passes to `g`. The graph must be executed before the World changes.
+  SceneRenderStats add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle target, uint32_t width, uint32_t height,
+                              const SceneRenderOptions& opt);
+
+  // Whole frame into the backbuffer (acquire() must have succeeded). Propagate transforms before calling.
   SceneRenderStats render(D3D12Backend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
 
 private:
@@ -32,17 +46,19 @@ private:
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
   ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size);
   uint32_t texture_slot(const MaterialData& m) const;
+  ID3D12PipelineState* tonemap_pso(DXGI_FORMAT target_format);
 
   D3D12Backend* be_;
-  const SceneAssets* assets_;
+  const SceneAssets* assets_ = nullptr;
   std::vector<GpuMesh> meshes_;
   std::vector<ComPtr<ID3D12Resource>> textures_;
-  std::vector<uint32_t> slots_;        // every bindless slot we own (released in the destructor)
+  std::vector<uint32_t> slots_;        // bindless slots of asset textures (released with the content)
   std::vector<uint32_t> tex_slot_;     // texture index -> slot (kNone if unused)
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
-  ComPtr<ID3D12PipelineState> tone_pso_;
+  ComPtr<ID3DBlob> tone_vs_, tone_ps_;
+  std::unordered_map<int, ComPtr<ID3D12PipelineState>> tone_pso_;  // by DXGI_FORMAT
 };
 
 }  // namespace ignis

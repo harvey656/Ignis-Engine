@@ -39,6 +39,11 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
 // overrides every submesh's own material. Out-of-range mesh/material indices are skipped.
 DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera, float aspect);
 
+struct SceneRenderOptions {
+  float clear_color[3] = {0.05f, 0.07f, 0.12f};
+  bool draw_scene = true;  // false: only clear (no usable camera)
+};
+
 struct SceneRenderStats {
   uint32_t draws = 0;
   uint32_t culled = 0;

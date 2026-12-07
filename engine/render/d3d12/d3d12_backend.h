@@ -109,6 +109,7 @@ public:
 
   // ---- access for pass implementations ---------------------------------------------------------------------------------
   ID3D12Device* device() const { return device_.Get(); }
+  ID3D12CommandQueue* graphics_queue() const { return queue_[0].Get(); }
   // Command list of the queue the current pass runs on. Pending barriers are flushed into it first.
   ID3D12GraphicsCommandList* cmd();
   ID3D12RootSignature* root_signature() const { return root_sig_.Get(); }

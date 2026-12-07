@@ -13,9 +13,16 @@ endforeach()
 
 add_library(ignis_imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
-  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
   ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
 target_include_directories(ignis_imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imguizmo_SOURCE_DIR}/src)
-target_compile_definitions(ignis_imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
-target_link_libraries(ignis_imgui PUBLIC SDL3::SDL3 volk::volk Vulkan::Headers)
+target_link_libraries(ignis_imgui PUBLIC SDL3::SDL3)
+if(IGNIS_VULKAN)
+  target_sources(ignis_imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+  target_compile_definitions(ignis_imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
+  target_link_libraries(ignis_imgui PUBLIC volk::volk Vulkan::Headers)
+endif()
+if(IGNIS_D3D12)
+  target_sources(ignis_imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+  target_link_libraries(ignis_imgui PUBLIC d3d12 dxgi d3dcompiler)
+endif()

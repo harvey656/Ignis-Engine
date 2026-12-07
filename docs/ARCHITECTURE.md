@@ -217,7 +217,7 @@ interactive sample (`FlyCamera` in `engine/scene/fly_camera.h` is the input-agno
 
 ## Editor
 
-`ignis_editor` (target `ignis_editor_app`, option `IGNIS_EDITOR`, Vulkan only for now) edits a live `World` in-process.
+`ignis_editor` (target `ignis_editor_app`, option `IGNIS_EDITOR`; Vulkan, and D3D12 on Windows via `--api d3d12`) edits a live `World` in-process.
 
 * **`engine/editor/` (library `ignis_editor`, no UI, no GPU)** - `Document` owns the World, the asset table and the undo
   history. Every entity has a stable `Uid` component; undo/redo ops refer to entities by uid and store components in a
@@ -227,12 +227,15 @@ interactive sample (`FlyCamera` in `engine/scene/fly_camera.h` is the input-agno
   `{"format":"ignis-project","assets":[glTF paths],"scene":{...}}` written atomically, and a failed load leaves the open
   document untouched. Only components with a scene schema are editable/saved, so the inspector is generated from schemas.
   `picking.h` does CPU ray picking (AABB then exact triangles; proxy sphere for mesh-less entities).
-* **`editor/`** - Dear ImGui (docking) + ImGuizmo UI (`editor_ui.cpp`), a small file browser, and the Vulkan host
-  (`main.cpp`). The viewport is rendered through the render graph into a transient RGBA8_SRGB image that the ImGui pass
+* **`editor/`** - Dear ImGui (docking) + ImGuizmo UI (`editor_ui.cpp`), a small file browser, and a host per backend
+  (`main.cpp`: `VulkanHost` / `D3D12Host`; each owns the device, the scene renderer and the ImGui renderer backend). The viewport is rendered through the render graph into a transient RGBA8_SRGB image that the ImGui pass
   samples, so panels dock freely. ImGui colours are converted to linear because the backbuffer is sRGB. Overlays (grid,
   selection boxes, camera frusta) are drawn with `ImDrawList` and clipped against the near plane.
 * `ignis_editor --headless-ui out.png [--import F.gltf] [--select NAME] [--click X,Y]` renders the whole editor offscreen
   (used by the `editor_ui` ctest and for visual checks under software Vulkan).
 
 Controls: right mouse in the viewport + WASD/QE (Shift fast, wheel = speed) to fly; W/E/R translate/rotate/scale, X local/world,
-F frame selection, Ctrl+Z/Y undo/redo, Ctrl+D duplicate, Del delete, Ctrl+S/O/N project. The D3D12 editor is not done yet.
+F frame selection, Ctrl+Z/Y undo/redo, Ctrl+D duplicate, Del delete, Ctrl+S/O/N project.
+On D3D12 the viewport is a transient RGBA8_SRGB image whose SRV is written, per frame, into a slot of the editor's own
+shader-visible heap (4 rotating slots; the rest belong to ImGui's allocator callbacks) before the ImGui pass draws. The
+D3D12 path is only exercised by the `windows-d3d12` CI job (WARP): it cannot run under Wine here.

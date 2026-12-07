@@ -16,11 +16,6 @@
 
 namespace ignis {
 
-struct SceneRenderOptions {
-  float clear_color[3] = {0.05f, 0.07f, 0.12f};
-  bool draw_scene = true;  // false: only clear (no usable camera)
-};
-
 class VkSceneRenderer {
 public:
   // Pipelines only; no content until set_assets()+sync(). The backend must support bindless

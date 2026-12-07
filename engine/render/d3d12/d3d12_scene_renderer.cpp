@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -144,45 +145,40 @@ ComPtr<ID3D12PipelineState> make_mesh_pso(D3D12Backend& be, const wchar_t* name,
 
 }  // namespace
 
-D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets) : be_(&be), assets_(&assets) {
+D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   if (!be.bindless_supported()) throw std::runtime_error("D3D12SceneRenderer needs resource binding tier 3 (bindless)");
-  for (const MeshData& m : assets.meshes) {
-    GpuMesh g;
-    if (!m.vertices.empty() && !m.indices.empty()) {
-      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = upload_buffer(be, m.vertices.data(), vb);
-      g.indices = upload_buffer(be, m.indices.data(), ib);
-      g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
-      g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
-    }
-    meshes_.push_back(std::move(g));
-  }
   const uint8_t white[4] = {255, 255, 255, 255};
   white_ = upload_texture(be, make_texture(white, 1, 1, true));
   white_slot_ = be.bindless_add_image(white_.Get());
-  slots_.push_back(white_slot_);
-  tex_slot_.assign(assets.textures.size(), kNone);
-  for (size_t i = 0; i < assets.textures.size(); ++i) {
-    textures_.push_back(upload_texture(be, assets.textures[i]));
-  }
-  for (const MaterialData& m : assets.materials) {
-    if (m.texture < 0 || size_t(m.texture) >= textures_.size() || tex_slot_[size_t(m.texture)] != kNone) continue;
-    tex_slot_[size_t(m.texture)] = be.bindless_add_image(textures_[size_t(m.texture)].Get());
-    slots_.push_back(tex_slot_[size_t(m.texture)]);
-  }
 
   auto vs = D3D12Backend::compile_hlsl(kMeshHlsl, "VSMain", "vs_5_1");
   auto ps = D3D12Backend::compile_hlsl(kMeshHlsl, "PSMain", "ps_5_1");
   static const wchar_t* names[2][2] = {{L"mesh_opaque", L"mesh_opaque_ds"}, {L"mesh_blend", L"mesh_blend_ds"}};
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl) pso_[blend][dbl] = make_mesh_pso(be, names[blend][dbl], vs.Get(), ps.Get(), blend != 0, dbl != 0);
+  tone_vs_ = D3D12Backend::compile_hlsl(kToneHlsl, "VSMain", "vs_5_1");
+  tone_ps_ = D3D12Backend::compile_hlsl(kToneHlsl, "PSMain", "ps_5_1");
+  tonemap_pso(D3D12Backend::kBackbufferFormat);
+}
 
-  auto tvs = D3D12Backend::compile_hlsl(kToneHlsl, "VSMain", "vs_5_1");
-  auto tps = D3D12Backend::compile_hlsl(kToneHlsl, "PSMain", "ps_5_1");
+D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets) : D3D12SceneRenderer(be) {
+  set_assets(&assets);
+  sync();
+}
+
+D3D12SceneRenderer::~D3D12SceneRenderer() {
+  be_->wait_idle();
+  release_content();
+  be_->bindless_remove_image(white_slot_);
+}
+
+ID3D12PipelineState* D3D12SceneRenderer::tonemap_pso(DXGI_FORMAT fmt) {
+  auto it = tone_pso_.find(int(fmt));
+  if (it != tone_pso_.end()) return it->second.Get();
   D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
-  d.pRootSignature = be.root_signature();
-  d.VS = {tvs->GetBufferPointer(), tvs->GetBufferSize()};
-  d.PS = {tps->GetBufferPointer(), tps->GetBufferSize()};
+  d.pRootSignature = be_->root_signature();
+  d.VS = {tone_vs_->GetBufferPointer(), tone_vs_->GetBufferSize()};
+  d.PS = {tone_ps_->GetBufferPointer(), tone_ps_->GetBufferSize()};
   d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, FALSE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
   D3D12_RENDER_TARGET_BLEND_DESC bd{};
   bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
@@ -194,14 +190,48 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& asse
   d.SampleMask = UINT_MAX;
   d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
   d.NumRenderTargets = 1;
-  d.RTVFormats[0] = D3D12Backend::kBackbufferFormat;
+  d.RTVFormats[0] = fmt;
   d.SampleDesc = {1, 0};
-  tone_pso_ = be.create_graphics_pso(L"scene_tonemap", d);
+  const std::wstring name = L"scene_tonemap_" + std::to_wstring(int(fmt));
+  return (tone_pso_[int(fmt)] = be_->create_graphics_pso(name.c_str(), d)).Get();
 }
 
-D3D12SceneRenderer::~D3D12SceneRenderer() {
+void D3D12SceneRenderer::release_content() {
   be_->wait_idle();
   for (uint32_t s : slots_) be_->bindless_remove_image(s);
+  slots_.clear();
+  tex_slot_.clear();
+  textures_.clear();
+  meshes_.clear();
+}
+
+void D3D12SceneRenderer::set_assets(const SceneAssets* assets) {
+  release_content();
+  assets_ = assets;
+}
+
+void D3D12SceneRenderer::sync() {
+  if (!assets_) return;
+  D3D12Backend& be = *be_;
+  for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh g;
+    if (!m.vertices.empty() && !m.indices.empty()) {
+      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+      g.vertices = upload_buffer(be, m.vertices.data(), vb);
+      g.indices = upload_buffer(be, m.indices.data(), ib);
+      g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
+      g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
+    }
+    meshes_.push_back(std::move(g));
+  }
+  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(be, assets_->textures[i]));
+  tex_slot_.resize(assets_->textures.size(), kNone);
+  for (const MaterialData& m : assets_->materials) {
+    if (m.texture < 0 || size_t(m.texture) >= textures_.size() || tex_slot_[size_t(m.texture)] != kNone) continue;
+    tex_slot_[size_t(m.texture)] = be.bindless_add_image(textures_[size_t(m.texture)].Get());
+    slots_.push_back(tex_slot_[size_t(m.texture)]);
+  }
 }
 
 ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const void* data, size_t size) {
@@ -281,20 +311,38 @@ uint32_t D3D12SceneRenderer::texture_slot(const MaterialData& m) const {
 
 SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Entity camera, const float clear[3]) {
   const float aspect = float(be.width()) / float(std::max(be.height(), 1u));
-  DrawList dl = build_draw_list(world, *assets_, camera, aspect);
-  SceneRenderStats stats;
-  stats.culled = uint32_t(dl.culled);
-  stats.opaque = uint32_t(dl.opaque.size());
-  stats.blend = uint32_t(dl.blend.size());
-  const float cc[4] = {clear ? clear[0] : 0.05f, clear ? clear[1] : 0.07f, clear ? clear[2] : 0.12f, 1.f};
-
+  ViewSpec view;
   RenderGraph g;
   auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
-  auto hdr = g.create_image("hdr", {be.width(), be.height(), Format::RGBA16_FLOAT});
-  auto depth = g.create_image("depth", {be.width(), be.height(), Format::D32_FLOAT});
+  SceneRenderOptions opt;
+  if (clear)
+    for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
+  opt.draw_scene = view_from_camera(world, camera, aspect, &view);
+  SceneRenderStats stats = add_passes(g, world, view, bb, be.width(), be.height(), opt);
+  be.bind_backbuffer(bb);
+  CompiledGraph plan = g.compile();
+  g.execute(plan, be);
+  return stats;
+}
 
-  g.add_pass("forward", QueueType::Graphics, [&](PassBuilder& b) { b.write(hdr, Usage::ColorTarget); b.write(depth, Usage::DepthTarget); },
-             [&](PassContext& c) {
+SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle bb, uint32_t width,
+                                                uint32_t height, const SceneRenderOptions& opt) {
+  auto dlp = std::make_shared<DrawList>();
+  if (assets_ && opt.draw_scene) *dlp = build_draw_list(world, *assets_, view);
+  SceneRenderStats stats;
+  stats.culled = uint32_t(dlp->culled);
+  stats.opaque = uint32_t(dlp->opaque.size());
+  stats.blend = uint32_t(dlp->blend.size());
+  for (const auto* list : {&dlp->opaque, &dlp->blend})
+    for (const DrawItem& it : *list)
+      if (it.mesh < meshes_.size() && meshes_[it.mesh].vertices) ++stats.draws;
+  const float cc[4] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2], 1.f};
+  auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
+  auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
+
+  g.add_pass("forward", QueueType::Graphics, [=](PassBuilder& b) { b.write(hdr, Usage::ColorTarget); b.write(depth, Usage::DepthTarget); },
+             [=, this](PassContext& c) {
+               const DrawList& dl = *dlp;
                auto& d = static_cast<D3D12Backend&>(c.backend);
                D3D12ImageRef color = d.image(hdr), dep = d.image(depth);
                ID3D12GraphicsCommandList* cl = d.cmd();
@@ -312,6 +360,7 @@ SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Enti
                ID3D12PipelineState* bound_pso = nullptr;
                auto draw = [&](const std::vector<DrawItem>& items, int blend) {
                  for (const DrawItem& it : items) {
+                   if (it.mesh >= meshes_.size()) continue;
                    const GpuMesh& gm = meshes_[it.mesh];
                    if (!gm.vertices) continue;
                    const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
@@ -330,15 +379,14 @@ SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Enti
                      bound_mesh = it.mesh;
                    }
                    cl->DrawIndexedInstanced(sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
-                   ++stats.draws;
                  }
                };
                draw(dl.opaque, 0);
                draw(dl.blend, 1);
              });
 
-  g.add_pass("tonemap", QueueType::Graphics, [&](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(bb, Usage::ColorTarget); },
-             [&](PassContext& c) {
+  g.add_pass("tonemap", QueueType::Graphics, [=](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(bb, Usage::ColorTarget); },
+             [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
                BindTable t = d.new_bind_table();
                d.set_srv(t, 0, d.image(hdr));
@@ -351,12 +399,9 @@ SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Enti
                cl->RSSetViewports(1, &vp);
                cl->RSSetScissorRects(1, &sc);
                cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-               cl->SetPipelineState(tone_pso_.Get());
+               cl->SetPipelineState(tonemap_pso(target.format));
                cl->DrawInstanced(3, 1, 0, 0);
              });
-  be.bind_backbuffer(bb);
-  CompiledGraph plan = g.compile();
-  g.execute(plan, be);
   return stats;
 }
 

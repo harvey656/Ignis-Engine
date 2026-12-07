@@ -1,7 +1,7 @@
-// ignis_editor: scene editor (Vulkan). Docking ImGui UI around a viewport that renders the live World through the
-// forward renderer into a texture.
-//   ignis_editor [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME] [--click X,Y]...
+// ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
+// renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
+//   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME] [--click X,Y] [--drag X0,Y0,X1,Y1]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -14,19 +14,25 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#ifdef IGNIS_WITH_VULKAN_BACKEND
 #include <imgui_impl_vulkan.h>
+#include "render/vulkan/vk_scene_renderer.h"
+#endif
+#ifdef IGNIS_WITH_D3D12_BACKEND
+#include <imgui_impl_dx12.h>
+#include "render/d3d12/d3d12_scene_renderer.h"
+#endif
 
 #include "editor_ui.h"
 #include "platform/window.h"
 #include "png_write.h"
-#include "render/vulkan/vk_scene_renderer.h"
 
 using namespace ignis;
 using namespace ignis::editor;
 
 namespace {
 struct Options {
-  std::string project, headless_png, import_gltf, select_name;
+  std::string api, project, headless_png, import_gltf, select_name;
   uint32_t width = 1600, height = 900;
   int frames = 12;
   bool validation = false;
@@ -38,7 +44,8 @@ struct Options {
 bool parse_args(int argc, char** argv, Options* o) {
   for (int i = 1; i < argc; ++i) {
     auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
-    if (!std::strcmp(argv[i], "--project")) { const char* v = next(); if (!v) return false; o->project = v; }
+    if (!std::strcmp(argv[i], "--api")) { const char* v = next(); if (!v) return false; o->api = v; }
+    else if (!std::strcmp(argv[i], "--project")) { const char* v = next(); if (!v) return false; o->project = v; }
     else if (!std::strcmp(argv[i], "--headless-ui")) { const char* v = next(); if (!v) return false; o->headless_png = v; }
     else if (!std::strcmp(argv[i], "--import")) { const char* v = next(); if (!v) return false; o->import_gltf = v; }
     else if (!std::strcmp(argv[i], "--select")) { const char* v = next(); if (!v) return false; o->select_name = v; }
@@ -63,67 +70,47 @@ bool parse_args(int argc, char** argv, Options* o) {
   return true;
 }
 
+// A host owns the graphics backend, the scene renderer and the ImGui renderer backend. EditorUi and the frame loop are
+// shared; hosts differ only in how they create devices, draw ImGui and show the viewport texture.
+//   init(window, opt, err)     backend + scene renderer
+//   init_imgui()               after the ImGui context exists
+//   begin_frame()              acquire the backbuffer (false: skip this frame)
+//   viewport_texture()         ImTextureID the UI shows the rendered scene with (valid for this frame)
+//   render(ui, doc, readback)  build + execute the frame graph (scene into a texture, then ImGui into the backbuffer)
+
+#ifdef IGNIS_WITH_VULKAN_BACKEND
 void check_vk(VkResult r) {
   if (r != VK_SUCCESS) std::fprintf(stderr, "imgui vulkan error %d\n", int(r));
 }
-}  // namespace
 
-int main(int argc, char** argv) {
-  Options opt;
-  if (!parse_args(argc, argv, &opt)) {
-    std::fprintf(stderr, "usage: ignis_editor [--project FILE.ignis] [--validation]\n"
-                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
-    return 1;
-  }
-  const bool headless = !opt.headless_png.empty();
-  std::string err;
-  std::unique_ptr<Window> window;
-  if (!headless) {
-    window = Window::create("Ignis Editor", 1600, 900, &err, WindowApi::Vulkan);
-    if (!window) { std::fprintf(stderr, "window: %s\n", err.c_str()); return 1; }
-    window->set_quit_on_escape(false);
-    window->set_auto_look(false);
-    window->set_intercept_close(true);
-  }
-
-  VulkanBackendDesc bd;
-  bd.app_name = "Ignis Editor";
-  bd.validation = opt.validation;
-  bd.width = opt.width;
-  bd.height = opt.height;
-  if (window) {
-    Window* w = window.get();
-    bd.instance_extensions = w->vulkan_instance_extensions();
-    bd.create_surface = [w](VkInstance i) { return reinterpret_cast<VkSurfaceKHR>(w->create_vulkan_surface(i)); };
-    bd.drawable_size = [w](uint32_t& pw, uint32_t& ph) { w->pixel_size(pw, ph); };
-  }
-  std::unique_ptr<VulkanBackend> be = VulkanBackend::create(bd, &err);
-  if (!be) {
-    std::fprintf(stderr, "vulkan: %s\n", err.c_str());
-    return headless ? 77 : 1;  // 77 = skipped by ctest (no usable Vulkan device)
-  }
-  std::printf("vulkan: %s\n", be->device_name());
-
-  Document doc;
+struct VulkanHost {
+  static constexpr WindowApi kApi = WindowApi::Vulkan;
+  std::unique_ptr<VulkanBackend> be;
   std::unique_ptr<VkSceneRenderer> renderer;
-  try {
-    renderer = std::make_unique<VkSceneRenderer>(*be);
-  } catch (const std::exception& e) {
-    std::fprintf(stderr, "renderer: %s\n", e.what());
-    return 1;
-  }
-  uint64_t synced_revision = 0;
-  auto sync_assets = [&] {
-    if (synced_revision == doc.assets_revision()) return;
-    be->wait_idle();
-    renderer->set_assets(&doc.assets);
-    renderer->sync();
-    synced_revision = doc.assets_revision();
-  };
-
-  // viewport texture descriptor layout (one sampled image, compatible with ImGui's texture set)
   VkDescriptorSetLayout vp_layout = VK_NULL_HANDLE;
-  {
+  VkDescriptorSet vp_set = VK_NULL_HANDLE;
+  bool imgui_ready = false;
+
+  bool init(Window* window, const Options& opt, std::string* err) {
+    VulkanBackendDesc bd;
+    bd.app_name = "Ignis Editor";
+    bd.validation = opt.validation;
+    bd.width = opt.width;
+    bd.height = opt.height;
+    if (window) {
+      bd.instance_extensions = window->vulkan_instance_extensions();
+      bd.create_surface = [window](VkInstance i) { return reinterpret_cast<VkSurfaceKHR>(window->create_vulkan_surface(i)); };
+      bd.drawable_size = [window](uint32_t& pw, uint32_t& ph) { window->pixel_size(pw, ph); };
+    }
+    be = VulkanBackend::create(bd, err);
+    if (!be) return false;
+    try {
+      renderer = std::make_unique<VkSceneRenderer>(*be);
+    } catch (const std::exception& e) {
+      *err = e.what();
+      return false;
+    }
+    // viewport texture descriptor layout (one sampled image, compatible with ImGui's texture set)
     VkDescriptorSetLayoutBinding b{};
     b.binding = 0;
     b.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -133,23 +120,21 @@ int main(int argc, char** argv) {
     ci.bindingCount = 1;
     ci.pBindings = &b;
     vkCreateDescriptorSetLayout(be->device(), &ci, nullptr, &vp_layout);
-    be->defer_destroy([vp_layout](VkDevice d) { vkDestroyDescriptorSetLayout(d, vp_layout, nullptr); });
+    VkDescriptorSetLayout l = vp_layout;
+    be->defer_destroy([l](VkDevice d) { vkDestroyDescriptorSetLayout(d, l, nullptr); });
+    return true;
   }
-
-  // ---- ImGui ---------------------------------------------------------------------------------------------------------------
-  IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
-  ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = headless ? nullptr : "ignis_editor.ini";
-  float dpi = 1.f;
-  if (window) {
-    dpi = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(window->sdl_window()));
-    if (!(dpi > 0.f)) dpi = 1.f;
-    window->set_event_hook([](const void* e) { ImGui_ImplSDL3_ProcessEvent(static_cast<const SDL_Event*>(e)); });
-    ImGui_ImplSDL3_InitForVulkan(static_cast<SDL_Window*>(window->sdl_window()));
+  const char* name() const { return "vulkan"; }
+  std::string device_name() const { return be->device_name(); }
+  uint32_t width() const { return be->width(); }
+  uint32_t height() const { return be->height(); }
+  bool srgb_backbuffer() const {
+    const VkFormat f = be->backbuffer_format_hint();
+    return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB;
   }
-  const VkFormat bb_format = be->backbuffer_format_hint();
-  {
+  bool init_imgui(Window* window) {
+    if (window) ImGui_ImplSDL3_InitForVulkan(static_cast<SDL_Window*>(window->sdl_window()));
+    const VkFormat bb_format = be->backbuffer_format_hint();
     ImGui_ImplVulkan_InitInfo ii{};
     ii.ApiVersion = VK_API_VERSION_1_3;
     ii.Instance = be->context().instance;
@@ -164,100 +149,26 @@ int main(int argc, char** argv) {
     ii.UseDynamicRendering = true;
     ii.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ii.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
-    ii.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &bb_format;
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &bb_format_store;
+    bb_format_store = bb_format;
     ii.CheckVkResultFn = check_vk;
-    if (!ImGui_ImplVulkan_Init(&ii)) { std::fprintf(stderr, "imgui vulkan init failed\n"); return 1; }
+    imgui_ready = ImGui_ImplVulkan_Init(&ii);
+    return imgui_ready;
   }
-
-  EditorUi ui(doc);
-  const bool srgb = bb_format == VK_FORMAT_R8G8B8A8_SRGB || bb_format == VK_FORMAT_B8G8R8A8_SRGB;
-  ui.setup_style(srgb, dpi);
-  ui.set_backend_name(std::string("vulkan: ") + be->device_name());
-  if (!opt.project.empty()) {
-    if (!ui.open_project(opt.project)) { std::fprintf(stderr, "cannot open %s\n", opt.project.c_str()); }
-  } else {
-    ui.new_project();
+  VkFormat bb_format_store = VK_FORMAT_UNDEFINED;
+  void sync_assets(const SceneAssets* a) {
+    be->wait_idle();
+    renderer->set_assets(a);
+    renderer->sync();
   }
-  if (!opt.import_gltf.empty()) ui.import_gltf(opt.import_gltf);
-  if (!opt.select_name.empty())
-    for (uint64_t u : doc.all_uids())
-      if (doc.name_of(u) == opt.select_name) { doc.select(u); break; }
-
-  int frame = 0;
-  auto last = std::chrono::steady_clock::now();
-  float fps = 60.f;
-  std::string title;
-  SceneRenderStats stats;
-  bool running = true;
-  while (running) {
-    if (window) {
-      if (!window->pump()) break;
-      if (window->consume_close_request()) ui.request_quit();
-    } else if (frame >= opt.frames) {
-      break;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    float dt = std::chrono::duration<float>(now - last).count();
-    last = now;
-    if (headless) dt = 1.f / 60.f;
-    dt = std::min(dt, 0.1f);
-    fps = fps * 0.9f + 0.1f / std::max(dt, 1e-4f);
-
-    if (!be->acquire()) {
-      if (window) SDL_Delay(10);
-      continue;
-    }
-    sync_assets();
-
-    FrameInput in;
-    in.dt = dt;
-    if (window) {
-      window->consume_mouse_delta(in.look_dx, in.look_dy);
-      in.key_w = window->key_down(Key::W); in.key_a = window->key_down(Key::A);
-      in.key_s = window->key_down(Key::S); in.key_d = window->key_down(Key::D);
-      in.key_q = window->key_down(Key::Q); in.key_e = window->key_down(Key::E);
-      in.key_shift = window->key_down(Key::Shift); in.key_ctrl = window->key_down(Key::Ctrl);
-    }
-
-    ImGui_ImplVulkan_NewFrame();
-    if (window) {
-      ImGui_ImplSDL3_NewFrame();
-    } else {
-      io.DisplaySize = ImVec2(float(be->width()), float(be->height()));
-      io.DisplayFramebufferScale = ImVec2(1, 1);
-      io.DeltaTime = dt;
-      // scripted clicks: move at frame 6+3k, press next frame, release the one after
-      for (size_t k = 0; k < opt.clicks.size(); ++k) {
-        const int f0 = 6 + 3 * int(k);
-        if (frame == f0) io.AddMousePosEvent(opt.clicks[k].first, opt.clicks[k].second);
-        if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
-        if (frame == f0 + 2) io.AddMouseButtonEvent(0, false);
-      }
-      if (opt.has_drag) {  // left-drag from (x0,y0) to (x1,y1) over 6 frames, starting at frame 4
-        const int f0 = 4;
-        if (frame == f0) io.AddMousePosEvent(opt.drag[0], opt.drag[1]);
-        if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
-        if (frame > f0 + 1 && frame <= f0 + 6) {
-          const float t = float(frame - f0 - 1) / 5.f;
-          io.AddMousePosEvent(opt.drag[0] + (opt.drag[2] - opt.drag[0]) * t, opt.drag[1] + (opt.drag[3] - opt.drag[1]) * t);
-        }
-        if (frame == f0 + 8) io.AddMouseButtonEvent(0, false);
-      }
-    }
-    ImGui::NewFrame();
-    VkDescriptorSet vp_set = be->alloc_frame_set(vp_layout);
-    ui.set_viewport_texture(reinterpret_cast<ImTextureID>(vp_set));
-    ui.set_render_stats(stats, fps);
-    ui.frame(in);
-    ImGui::Render();
-    if (window) window->set_looking(ui.wants_look());
-    if (ui.wants_quit()) break;
-    doc.update();
-    if (window) {
-      const std::string t = ui.window_title();
-      if (t != title) { title = t; window->set_title(t); }
-    }
-
+  bool begin_frame() { return be->acquire(); }
+  void imgui_new_frame() { ImGui_ImplVulkan_NewFrame(); }
+  ImTextureID viewport_texture() {
+    vp_set = be->alloc_frame_set(vp_layout);
+    return reinterpret_cast<ImTextureID>(vp_set);
+  }
+  SceneRenderStats render(EditorUi& ui, Document& doc, bool readback) {
+    SceneRenderStats stats;
     RenderGraph g;
     auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
     ResourceHandle vp;
@@ -270,17 +181,18 @@ int main(int argc, char** argv) {
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
+    VkDescriptorSet set = vp_set;
     g.add_pass("imgui", QueueType::Graphics,
                [=](PassBuilder& b) {
                  if (draw_vp) b.read(vp, Usage::ShaderRead);
                  b.write(bb, Usage::ColorTarget);
                },
-               [=, &be](PassContext& c) {
+               [=](PassContext& c) {
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
                  if (draw_vp) {
                    VkDescriptorImageInfo ii{VK_NULL_HANDLE, vkb.image(vp).view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                   w.dstSet = vp_set;
+                   w.dstSet = set;
                    w.descriptorCount = 1;
                    w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
                    w.pImageInfo = &ii;
@@ -302,12 +214,299 @@ int main(int argc, char** argv) {
                  vkCmdBeginRendering(cb, &ri);
                  ImGui_ImplVulkan_RenderDrawData(dd, cb);
                  vkCmdEndRendering(cb);
-                 (void)be;
                });
     be->bind_backbuffer(bb);
-    if (headless && frame == opt.frames - 1) be->request_readback();
+    if (readback) be->request_readback();
     CompiledGraph plan = g.compile();
     g.execute(plan, *be);
+    return stats;
+  }
+  bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
+  uint32_t validation_messages() { return be->validation_messages(); }
+  void shutdown(Window* window) {
+    be->wait_idle();
+    renderer.reset();
+    if (imgui_ready) ImGui_ImplVulkan_Shutdown();
+    if (window) ImGui_ImplSDL3_Shutdown();
+  }
+};
+#endif
+
+#ifdef IGNIS_WITH_D3D12_BACKEND
+struct D3D12Host {
+  static constexpr WindowApi kApi = WindowApi::None;
+  static constexpr uint32_t kHeapSize = 64, kViewportSlots = 4;  // slots [0, 4) rotate for the viewport texture, the rest are ImGui's
+  std::unique_ptr<D3D12Backend> be;
+  std::unique_ptr<D3D12SceneRenderer> renderer;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  uint32_t inc = 0, frame_counter = 0, cur_slot = 0;
+  std::vector<uint32_t> free_slots;
+  bool imgui_ready = false;
+
+  ~D3D12Host() { renderer.reset(); }  // before the backend
+  bool init(Window* window, const Options& opt, std::string* err) {
+    D3D12BackendDesc bd;
+    bd.app_name = "Ignis Editor";
+    bd.validation = opt.validation;
+    bd.width = opt.width;
+    bd.height = opt.height;
+    if (window) {
+      bd.hwnd = window->native_handle();
+      if (!bd.hwnd) { *err = "window has no Win32 handle"; return false; }
+      bd.drawable_size = [window](uint32_t& pw, uint32_t& ph) { window->pixel_size(pw, ph); };
+    }
+    be = D3D12Backend::create(bd, err);
+    if (!be) return false;
+    try {
+      renderer = std::make_unique<D3D12SceneRenderer>(*be);
+    } catch (const std::exception& e) {
+      *err = e.what();
+      return false;
+    }
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = kHeapSize;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(be->device()->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) { *err = "CreateDescriptorHeap failed"; return false; }
+    inc = be->device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (uint32_t i = kHeapSize; i-- > kViewportSlots;) free_slots.push_back(i);
+    return true;
+  }
+  const char* name() const { return "d3d12"; }
+  std::string device_name() const { return be->adapter_name(); }
+  uint32_t width() const { return be->width(); }
+  uint32_t height() const { return be->height(); }
+  bool srgb_backbuffer() const { return true; }
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu_at(uint32_t i) const {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T(i) * inc;
+    return h;
+  }
+  D3D12_GPU_DESCRIPTOR_HANDLE gpu_at(uint32_t i) const {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = heap->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += UINT64(i) * inc;
+    return h;
+  }
+  bool init_imgui(Window* window) {
+    if (window) ImGui_ImplSDL3_InitForD3D(static_cast<SDL_Window*>(window->sdl_window()));
+    ImGui_ImplDX12_InitInfo ii;
+    ii.Device = be->device();
+    ii.CommandQueue = be->graphics_queue();
+    ii.NumFramesInFlight = int(D3D12Backend::kFramesInFlight);
+    ii.RTVFormat = D3D12Backend::kBackbufferFormat;
+    ii.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    ii.UserData = this;
+    ii.SrvDescriptorHeap = heap.Get();
+    ii.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+      auto* h = static_cast<D3D12Host*>(info->UserData);
+      if (h->free_slots.empty()) { std::fprintf(stderr, "imgui: out of descriptors\n"); *cpu = {}; *gpu = {}; return; }
+      const uint32_t i = h->free_slots.back();
+      h->free_slots.pop_back();
+      *cpu = h->cpu_at(i);
+      *gpu = h->gpu_at(i);
+    };
+    ii.SrvDescriptorFreeFn = [](ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE) {
+      auto* h = static_cast<D3D12Host*>(info->UserData);
+      h->free_slots.push_back(uint32_t((cpu.ptr - h->cpu_at(0).ptr) / h->inc));
+    };
+    imgui_ready = ImGui_ImplDX12_Init(&ii);
+    return imgui_ready;
+  }
+  void sync_assets(const SceneAssets* a) {
+    be->wait_idle();
+    renderer->set_assets(a);
+    renderer->sync();
+  }
+  bool begin_frame() { return be->acquire(); }
+  void imgui_new_frame() { ImGui_ImplDX12_NewFrame(); }
+  ImTextureID viewport_texture() {
+    cur_slot = frame_counter++ % kViewportSlots;
+    return ImTextureID(gpu_at(cur_slot).ptr);
+  }
+  SceneRenderStats render(EditorUi& ui, Document& doc, bool readback) {
+    SceneRenderStats stats;
+    RenderGraph g;
+    auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
+    ResourceHandle vp;
+    const bool draw_vp = ui.viewport_visible();
+    if (draw_vp) {
+      const uint32_t vw = ui.viewport_width(), vh = ui.viewport_height();
+      vp = g.create_image("viewport", {vw, vh, Format::RGBA8_SRGB});
+      SceneRenderOptions ro;
+      ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
+      stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
+    }
+    ImDrawData* dd = ImGui::GetDrawData();
+    const D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = cpu_at(cur_slot);
+    ID3D12DescriptorHeap* heap_ptr = heap.Get();
+    g.add_pass("imgui", QueueType::Graphics,
+               [=](PassBuilder& b) {
+                 if (draw_vp) b.read(vp, Usage::ShaderRead);
+                 b.write(bb, Usage::ColorTarget);
+               },
+               [=](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 if (draw_vp) {
+                   D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+                   sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                   sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                   sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                   sv.Texture2D.MipLevels = 1;
+                   d.device()->CreateShaderResourceView(d.image(vp).resource, &sv, slot_cpu);
+                 }
+                 D3D12ImageRef tgt = d.image(bb);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 cl->OMSetRenderTargets(1, &tgt.rtv, FALSE, nullptr);
+                 const float clear[4] = {0.01f, 0.01f, 0.012f, 1.f};
+                 cl->ClearRenderTargetView(tgt.rtv, clear, 0, nullptr);
+                 D3D12_VIEWPORT v{0, 0, float(tgt.width), float(tgt.height), 0, 1};
+                 D3D12_RECT sc{0, 0, LONG(tgt.width), LONG(tgt.height)};
+                 cl->RSSetViewports(1, &v);
+                 cl->RSSetScissorRects(1, &sc);
+                 cl->SetDescriptorHeaps(1, &heap_ptr);
+                 ImGui_ImplDX12_RenderDrawData(dd, cl);
+               });
+    be->bind_backbuffer(bb);
+    if (readback) be->request_readback();
+    CompiledGraph plan = g.compile();
+    g.execute(plan, *be);
+    return stats;
+  }
+  bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
+  uint32_t validation_messages() { return be->validation_messages(); }
+  void shutdown(Window* window) {
+    be->wait_idle();
+    renderer.reset();
+    if (imgui_ready) ImGui_ImplDX12_Shutdown();
+    if (window) ImGui_ImplSDL3_Shutdown();
+  }
+};
+#endif
+
+template <class Host>
+int run(const Options& opt) {
+  const bool headless = !opt.headless_png.empty();
+  std::string err;
+  std::unique_ptr<Window> window;
+  if (!headless) {
+    window = Window::create("Ignis Editor", 1600, 900, &err, Host::kApi);
+    if (!window) { std::fprintf(stderr, "window: %s\n", err.c_str()); return 1; }
+    window->set_quit_on_escape(false);
+    window->set_auto_look(false);
+    window->set_intercept_close(true);
+  }
+
+  Host host;
+  if (!host.init(window.get(), opt, &err)) {
+    std::fprintf(stderr, "%s: %s\n", host.name(), err.c_str());
+    return headless ? 77 : 1;  // 77 = skipped by ctest (no usable device)
+  }
+  std::printf("%s: %s\n", host.name(), host.device_name().c_str());
+
+  Document doc;
+  uint64_t synced_revision = 0;
+
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = headless ? nullptr : "ignis_editor.ini";
+  float dpi = 1.f;
+  if (window) {
+    dpi = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(window->sdl_window()));
+    if (!(dpi > 0.f)) dpi = 1.f;
+    window->set_event_hook([](const void* e) { ImGui_ImplSDL3_ProcessEvent(static_cast<const SDL_Event*>(e)); });
+  }
+  if (!host.init_imgui(window.get())) { std::fprintf(stderr, "imgui backend init failed\n"); return 1; }
+
+  EditorUi ui(doc);
+  ui.setup_style(host.srgb_backbuffer(), dpi);
+  ui.set_backend_name(std::string(host.name()) + ": " + host.device_name());
+  if (!opt.project.empty()) {
+    if (!ui.open_project(opt.project)) std::fprintf(stderr, "cannot open %s\n", opt.project.c_str());
+  } else {
+    ui.new_project();
+  }
+  if (!opt.import_gltf.empty()) ui.import_gltf(opt.import_gltf);
+  if (!opt.select_name.empty())
+    for (uint64_t u : doc.all_uids())
+      if (doc.name_of(u) == opt.select_name) { doc.select(u); break; }
+
+  int frame = 0;
+  auto last = std::chrono::steady_clock::now();
+  float fps = 60.f;
+  std::string title;
+  SceneRenderStats stats;
+  while (true) {
+    if (window) {
+      if (!window->pump()) break;
+      if (window->consume_close_request()) ui.request_quit();
+    } else if (frame >= opt.frames) {
+      break;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - last).count();
+    last = now;
+    if (headless) dt = 1.f / 60.f;
+    dt = std::min(dt, 0.1f);
+    fps = fps * 0.9f + 0.1f / std::max(dt, 1e-4f);
+
+    if (!host.begin_frame()) {
+      if (window) SDL_Delay(10);
+      continue;
+    }
+    if (synced_revision != doc.assets_revision()) {
+      host.sync_assets(&doc.assets);
+      synced_revision = doc.assets_revision();
+    }
+
+    FrameInput in;
+    in.dt = dt;
+    if (window) {
+      window->consume_mouse_delta(in.look_dx, in.look_dy);
+      in.key_w = window->key_down(Key::W); in.key_a = window->key_down(Key::A);
+      in.key_s = window->key_down(Key::S); in.key_d = window->key_down(Key::D);
+      in.key_q = window->key_down(Key::Q); in.key_e = window->key_down(Key::E);
+      in.key_shift = window->key_down(Key::Shift); in.key_ctrl = window->key_down(Key::Ctrl);
+    }
+
+    host.imgui_new_frame();
+    if (window) {
+      ImGui_ImplSDL3_NewFrame();
+    } else {
+      io.DisplaySize = ImVec2(float(host.width()), float(host.height()));
+      io.DisplayFramebufferScale = ImVec2(1, 1);
+      io.DeltaTime = dt;
+      // scripted input: clicks move at frame 6+3k, press next frame, release the one after
+      for (size_t k = 0; k < opt.clicks.size(); ++k) {
+        const int f0 = 6 + 3 * int(k);
+        if (frame == f0) io.AddMousePosEvent(opt.clicks[k].first, opt.clicks[k].second);
+        if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
+        if (frame == f0 + 2) io.AddMouseButtonEvent(0, false);
+      }
+      if (opt.has_drag) {  // left-drag from (x0,y0) to (x1,y1) over 6 frames, starting at frame 4
+        const int f0 = 4;
+        if (frame == f0) io.AddMousePosEvent(opt.drag[0], opt.drag[1]);
+        if (frame == f0 + 1) io.AddMouseButtonEvent(0, true);
+        if (frame > f0 + 1 && frame <= f0 + 6) {
+          const float t = float(frame - f0 - 1) / 5.f;
+          io.AddMousePosEvent(opt.drag[0] + (opt.drag[2] - opt.drag[0]) * t, opt.drag[1] + (opt.drag[3] - opt.drag[1]) * t);
+        }
+        if (frame == f0 + 8) io.AddMouseButtonEvent(0, false);
+      }
+    }
+    ImGui::NewFrame();
+    ui.set_viewport_texture(host.viewport_texture());
+    ui.set_render_stats(stats, fps);
+    ui.frame(in);
+    ImGui::Render();
+    if (window) window->set_looking(ui.wants_look());
+    if (ui.wants_quit()) break;
+    doc.update();
+    if (window) {
+      const std::string t = ui.window_title();
+      if (t != title) { title = t; window->set_title(t); }
+    }
+    stats = host.render(ui, doc, headless && frame == opt.frames - 1);
     ++frame;
   }
 
@@ -315,18 +514,39 @@ int main(int argc, char** argv) {
   if (headless) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
-    if (!be->read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) {
+    if (!host.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) {
       std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str());
       rc = 1;
     } else {
-      std::printf("wrote %s (%ux%u), %zu entities, validation messages: %u\n", opt.headless_png.c_str(), w, h, doc.world.entity_count(), be->validation_messages());
-      if (be->validation_messages() != 0) rc = 2;
+      // sanity: a rendered editor is not a flat image
+      size_t differing = 0;
+      for (size_t i = 4; i + 3 < px.size(); i += 4)
+        if (std::memcmp(&px[i], &px[0], 3) != 0) ++differing;
+      std::printf("wrote %s (%ux%u), %zu entities, %zu pixels differ from the corner colour, validation messages: %u\n", opt.headless_png.c_str(), w, h,
+                  doc.world.entity_count(), differing, host.validation_messages());
+      if (differing < size_t(w) * h / 4) { std::fprintf(stderr, "output looks empty\n"); rc = 3; }
+      if (host.validation_messages() != 0) rc = 2;
     }
   }
-  be->wait_idle();
-  renderer.reset();
-  ImGui_ImplVulkan_Shutdown();
-  if (window) ImGui_ImplSDL3_Shutdown();
+  host.shutdown(window.get());
   ImGui::DestroyContext();
   return rc;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  Options opt;
+  if (!parse_args(argc, argv, &opt)) {
+    std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]\n"
+                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
+    return 1;
+  }
+#ifdef IGNIS_WITH_VULKAN_BACKEND
+  if (opt.api.empty() || opt.api == "vulkan") return run<VulkanHost>(opt);
+#endif
+#ifdef IGNIS_WITH_D3D12_BACKEND
+  if (opt.api.empty() || opt.api == "d3d12") return run<D3D12Host>(opt);
+#endif
+  std::fprintf(stderr, "backend '%s' is not available in this build\n", opt.api.c_str());
+  return 1;
 }
