@@ -27,6 +27,7 @@
 #include "abi/abi_internal.h"
 #include "png_write.h"
 #include "scene/fly_camera.h"
+#include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
 #include "scene_app.h"
@@ -85,6 +86,34 @@ uint32_t host_primitive(void* user, uint32_t kind) {
     h->primitive[kind] = uint32_t(h->assets->meshes.size() - 1);
   }
   return h->primitive[kind];
+}
+
+uint32_t host_mesh_create(void* user, const float* xyz, uint32_t nv, const uint32_t* idx, uint32_t nt) {
+  auto* h = static_cast<HostState*>(user);
+  if (!xyz || !idx || nv == 0 || nt == 0) return kNoAsset;
+  for (uint64_t i = 0; i < uint64_t(nt) * 3; ++i) if (idx[i] >= nv) return kNoAsset;
+  MeshData m;
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  for (uint32_t t = 0; t < nt; ++t) {
+    const float* p[3] = {xyz + size_t(idx[t * 3]) * 3, xyz + size_t(idx[t * 3 + 1]) * 3, xyz + size_t(idx[t * 3 + 2]) * 3};
+    const float e1[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]}, e2[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+    float n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    for (float& c : n) c = l > 1e-20f ? c / l : 0.f;
+    for (int k = 0; k < 3; ++k) {
+      Vertex v{};
+      for (int a = 0; a < 3; ++a) { v.pos[a] = p[k][a]; v.normal[a] = n[a]; lo[a] = std::min(lo[a], p[k][a]); hi[a] = std::max(hi[a], p[k][a]); }
+      m.vertices.push_back(v);
+      m.indices.push_back(uint32_t(t * 3 + uint32_t(k)));
+    }
+  }
+  SubMesh s;
+  s.index_count = uint32_t(m.indices.size());
+  s.material = 0;
+  for (int a = 0; a < 3; ++a) { s.bmin[a] = lo[a]; s.bmax[a] = hi[a]; }
+  m.submeshes.push_back(s);
+  h->assets->meshes.push_back(std::move(m));
+  return uint32_t(h->assets->meshes.size() - 1);
 }
 
 uint32_t host_material(void* user, const IgnisMaterialDesc* d) {
@@ -359,6 +388,72 @@ IgnisResult host_phys_set_ccd(void* user, IgnisEntity e, uint32_t enable) {
   rb->ccd = enable ? 1 : 0;
   return IGNIS_OK;
 }
+IgnisResult host_phys_set_filter(void* user, IgnisEntity ie, uint32_t layer, uint32_t mask) {
+  World& w = cpp_world(static_cast<HostState*>(user)->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.has<Collider>(e)) return IGNIS_ERR_INVALID_ARG;
+  w.get<Collider>(e)->layer = layer;
+  w.get<Collider>(e)->mask = mask;
+  return IGNIS_OK;
+}
+IgnisResult host_phys_set_trigger(void* user, IgnisEntity ie, uint32_t enable) {
+  World& w = cpp_world(static_cast<HostState*>(user)->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.has<Collider>(e)) return IGNIS_ERR_INVALID_ARG;
+  w.get<Collider>(e)->trigger = enable ? 1 : 0;
+  return IGNIS_OK;
+}
+uint32_t host_phys_trigger_events(void* user, IgnisTriggerEvent* out, uint32_t max) {
+  const auto& evs = static_cast<HostState*>(user)->physics.trigger_events();
+  uint32_t n = 0;
+  for (const TriggerEvent& ev : evs) {
+    if (!out || n >= max) break;
+    out[n++] = {{ev.trigger.index, ev.trigger.generation}, {ev.other.index, ev.other.generation}, ev.enter ? 1u : 0u};
+  }
+  return n;
+}
+uint32_t host_phys_raycast_mask(void* user, const float o[3], const float d[3], float max_distance, uint32_t mask, IgnisRayHit* out) {
+  auto* h = static_cast<HostState*>(user);
+  RayHit hit;
+  if (!h->physics.raycast(cpp_world(h->cworld), o, d, max_distance, &hit, mask)) return 0;
+  if (out) {
+    out->entity = {hit.entity.index, hit.entity.generation};
+    out->distance = hit.distance;
+    for (int i = 0; i < 3; ++i) { out->point[i] = hit.point[i]; out->normal[i] = hit.normal[i]; }
+  }
+  return 1;
+}
+IgnisResult host_phys_add_decomposition(void* user, const float* xyz, uint32_t nv, const uint32_t* idx, uint32_t nt, uint32_t resolution, uint32_t max_hulls,
+                                        uint32_t* out, uint32_t* out_parts) {
+  if (!xyz || !idx || !out || nv == 0 || nt == 0) return IGNIS_ERR_INVALID_ARG;
+  for (uint64_t i = 0; i < uint64_t(nt) * 3; ++i) if (idx[i] >= nv) return IGNIS_ERR_INVALID_ARG;
+  DecomposeSettings ds;
+  if (resolution) ds.resolution = int(resolution);
+  if (max_hulls) ds.max_hulls = int(max_hulls);
+  size_t parts = 0;
+  const uint32_t id = static_cast<HostState*>(user)->physics.add_convex_decomposition(xyz, nv, idx, nt, ds, &parts);
+  if (id == UINT32_MAX) return IGNIS_ERR_INVALID_ARG;
+  *out = id;
+  if (out_parts) *out_parts = uint32_t(parts);
+  return IGNIS_OK;
+}
+IgnisResult host_phys_add_compound_body(void* user, IgnisEntity ie, uint32_t compound, uint32_t type, float mass, float friction, float restitution) {
+  auto* h = static_cast<HostState*>(user);
+  World& w = cpp_world(h->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.has<Transform>(e) || compound >= h->physics.compound_count() || type > IGNIS_BODY_KINEMATIC) return IGNIS_ERR_INVALID_ARG;
+  Collider c;
+  c.shape = uint32_t(ColliderShape::Compound);
+  c.mesh = compound;
+  w.add(e, c);
+  RigidBody rb;
+  rb.type = type;
+  rb.mass = mass;
+  rb.friction = friction;
+  rb.restitution = restitution;
+  w.add(e, rb);
+  return IGNIS_OK;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -452,6 +547,13 @@ int run(const Options& opt) {
   host.physics_add_hull = host_phys_add_hull;
   host.physics_add_hull_body = host_phys_add_hull_body;
   host.physics_set_ccd = host_phys_set_ccd;
+  host.physics_set_filter = host_phys_set_filter;
+  host.physics_set_trigger = host_phys_set_trigger;
+  host.physics_trigger_events = host_phys_trigger_events;
+  host.physics_raycast_mask = host_phys_raycast_mask;
+  host.physics_add_decomposition = host_phys_add_decomposition;
+  host.physics_add_compound_body = host_phys_add_compound_body;
+  host.mesh_create = host_mesh_create;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);

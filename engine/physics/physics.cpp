@@ -16,6 +16,11 @@ struct PhysicsMeshData {
   float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
 };
 
+struct CompoundData {
+  std::vector<std::shared_ptr<const HullGeom>> parts;
+  std::vector<float> weights;
+};
+
 namespace {
 
 constexpr float kMargin = 0.01f;  // contacts are generated this far before surfaces touch (speculative)
@@ -94,6 +99,16 @@ struct Body {
   std::shared_ptr<const HullGeom> hull;  // shape Hull: geometry with the Transform scale applied, relative to the centre of mass
   M3 P;  // principal axes of the inertia tensor in the body frame (identity except for hulls)
   bool ccd = false;
+  uint32_t layer = 1, mask = 0xFFFFFFFFu;
+  bool trigger = false;
+  struct CompoundInst {  // a compound shape with the Transform scale applied
+    std::vector<std::shared_ptr<const HullGeom>> hulls;
+    std::vector<V3> off;   // each part's centre of mass relative to the compound's, in the body frame
+    float vals[3] = {1, 1, 1};  // principal moments for unit mass
+    float axes[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  };
+  std::shared_ptr<const CompoundInst> comp;
+  std::shared_ptr<std::vector<Body>> kids;  // one hull Body per part, kept in sync by update_derived
   float margin = kMargin;              // speculative contact distance for this body this step
 };
 
@@ -115,6 +130,20 @@ void update_derived(Body& b) {
     b.inv_I = r;
   } else {
     b.inv_I = M3{{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}};
+  }
+  if (b.shape == ColliderShape::Compound) {
+    V3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (size_t k = 0; k < b.kids->size(); ++k) {
+      Body& kid = (*b.kids)[k];
+      kid.q = b.q;
+      kid.pos = b.pos + mul(b.R, b.comp->off[k]);
+      update_derived(kid);
+      lo = {std::min(lo.x, kid.lo.x), std::min(lo.y, kid.lo.y), std::min(lo.z, kid.lo.z)};
+      hi = {std::max(hi.x, kid.hi.x), std::max(hi.y, kid.hi.y), std::max(hi.z, kid.hi.z)};
+    }
+    b.lo = lo;
+    b.hi = hi;
+    return;
   }
   V3 ext;
   V3 centre = b.pos;
@@ -147,11 +176,12 @@ void update_derived(Body& b) {
 // Fills a Body's collider geometry from an entity's Transform + Collider (no dynamics).
 // Returns false for a mesh collider whose mesh id is unknown.
 bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const std::vector<std::shared_ptr<const PhysicsMeshData>>& meshes,
-               const std::vector<std::shared_ptr<const HullGeom>>& hulls) {
+               const std::vector<std::shared_ptr<const HullGeom>>& hulls, const std::vector<std::shared_ptr<const CompoundData>>& compounds) {
   b = Body{};
   b.e = e;
   b.shape = c.shape == uint32_t(ColliderShape::Sphere) ? ColliderShape::Sphere : c.shape == uint32_t(ColliderShape::Capsule) ? ColliderShape::Capsule
-            : c.shape == uint32_t(ColliderShape::Mesh) ? ColliderShape::Mesh : c.shape == uint32_t(ColliderShape::Hull) ? ColliderShape::Hull : ColliderShape::Box;
+            : c.shape == uint32_t(ColliderShape::Mesh) ? ColliderShape::Mesh : c.shape == uint32_t(ColliderShape::Hull) ? ColliderShape::Hull
+            : c.shape == uint32_t(ColliderShape::Compound) ? ColliderShape::Compound : ColliderShape::Box;
   b.q = qnorm({t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]});
   b.R = to_matrix(b.q);
   const V3 sc = {std::fabs(t.scale[0]), std::fabs(t.scale[1]), std::fabs(t.scale[2])};
@@ -168,6 +198,9 @@ bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const s
     b.mesh_center = {(md.lo[0] + md.hi[0]) * 0.5f, (md.lo[1] + md.hi[1]) * 0.5f, (md.lo[2] + md.hi[2]) * 0.5f};
     b.half = {(md.hi[0] - md.lo[0]) * 0.5f * sc.x, (md.hi[1] - md.lo[1]) * 0.5f * sc.y, (md.hi[2] - md.lo[2]) * 0.5f * sc.z};
   }
+  b.layer = c.layer;
+  b.mask = c.mask;
+  b.trigger = c.trigger != 0;
   b.local_offset = {c.offset[0] * sc.x, c.offset[1] * sc.y, c.offset[2] * sc.z};
   if (b.shape == ColliderShape::Hull) {
     if (c.mesh >= hulls.size()) return false;
@@ -176,6 +209,48 @@ bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const s
     b.hull = unit ? hulls[c.mesh] : std::make_shared<const HullGeom>(scale_hull(*hulls[c.mesh], sv));
     b.local_offset += v3(b.hull->centroid);  // the hull's centre of mass is the body's reference point
     b.radius = b.hull->radius;
+  }
+  if (b.shape == ColliderShape::Compound) {
+    if (c.mesh >= compounds.size()) return false;
+    const CompoundData& cd = *compounds[c.mesh];
+    const float sv[3] = {sc.x, sc.y, sc.z};
+    const bool unit = std::fabs(sc.x - 1) < 1e-6f && std::fabs(sc.y - 1) < 1e-6f && std::fabs(sc.z - 1) < 1e-6f;
+    auto inst = std::make_shared<Body::CompoundInst>();
+    float wsum = 0;
+    for (float w : cd.weights) wsum += w;
+    std::vector<float> frac;
+    V3 com;
+    for (size_t k = 0; k < cd.parts.size(); ++k) {
+      inst->hulls.push_back(unit ? cd.parts[k] : std::make_shared<const HullGeom>(scale_hull(*cd.parts[k], sv)));
+      frac.push_back(cd.weights[k] / wsum);
+      com += v3(inst->hulls.back()->centroid) * frac.back();
+    }
+    double T[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};  // inertia tensor for unit mass
+    for (size_t k = 0; k < cd.parts.size(); ++k) {
+      const HullGeom& h = *inst->hulls[k];
+      const V3 d = v3(h.centroid) - com;
+      inst->off.push_back(d);
+      const float dv[3] = {d.x, d.y, d.z};
+      const double scale_k = frac[k] / double(h.volume);
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+          double own = 0;
+          for (int a = 0; a < 3; ++a) own += double(h.principal[a]) * double(h.axes[a * 3 + i]) * double(h.axes[a * 3 + j]);
+          T[i][j] += scale_k * own + frac[k] * ((i == j ? double(dot(d, d)) : 0.0) - double(dv[i]) * double(dv[j]));
+        }
+    }
+    float tm[9];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) tm[i * 3 + j] = float(T[i][j]);
+    principal_axes(tm, inst->vals, inst->axes);
+    b.comp = inst;
+    b.kids = std::make_shared<std::vector<Body>>(inst->hulls.size());
+    for (size_t k = 0; k < inst->hulls.size(); ++k) {
+      Body& kid = (*b.kids)[k];
+      kid.e = e;
+      kid.shape = ColliderShape::Hull;
+      kid.hull = inst->hulls[k];
+    }
+    b.local_offset += com;
   }
   b.pos = v3(t.position) + mul(b.R, b.local_offset);
   update_derived(b);
@@ -1034,6 +1109,50 @@ void PhysicsWorld::step(World& world, float dt) { run(world, dt, 1); }
 
 namespace {
 
+// Collides two bodies (either may be a compound; one may be a triangle mesh) and calls emit(manifold, sub) for every touching part pair; the
+// normal points from A to B and `sub` identifies the part pair (0 when neither side is split up).
+template <class F>
+void collide_pair(const Body& A, const Body& B, F&& emit) {
+  const bool a_mesh = A.shape == ColliderShape::Mesh, b_mesh = B.shape == ColliderShape::Mesh;
+  if (a_mesh && b_mesh) return;
+  auto parts = [](const Body& b, const Body*& first, size_t& n, bool& split) {
+    split = b.shape == ColliderShape::Compound;
+    first = split ? b.kids->data() : &b;
+    n = split ? b.kids->size() : 1;
+  };
+  const Body *pa, *pb;
+  size_t na, nb;
+  bool sa, sb;
+  parts(A, pa, na, sa);
+  parts(B, pb, nb, sb);
+  if (a_mesh || b_mesh) {
+    const Body& M = a_mesh ? A : B;
+    const Body* px = a_mesh ? pb : pa;
+    const size_t nx = a_mesh ? nb : na;
+    const bool split = a_mesh ? sb : sa;
+    thread_local std::vector<std::pair<uint32_t, Manifold>> hits;
+    for (size_t k = 0; k < nx; ++k) {
+      hits.clear();
+      collide_mesh(M, px[k], hits);
+      for (auto& [tri, mm] : hits) {
+        if (!a_mesh) mm.n = -mm.n;
+        emit(mm, (uint64_t(tri) + 1) * 64 + (split ? k + 1 : 0));
+      }
+    }
+    return;
+  }
+  for (size_t i = 0; i < na; ++i)
+    for (size_t j = 0; j < nb; ++j) {
+      const Body &x = pa[i], &y = pb[j];
+      if (sa || sb) {
+        if (x.lo.x > y.hi.x + g_mg || y.lo.x > x.hi.x + g_mg || x.lo.y > y.hi.y + g_mg || y.lo.y > x.hi.y + g_mg || x.lo.z > y.hi.z + g_mg || y.lo.z > x.hi.z + g_mg) continue;
+      }
+      Manifold m;
+      if (!collide(x, y, m)) continue;
+      emit(m, sa || sb ? (i + 1) * 1000 + (j + 1) : 0);
+    }
+}
+
 inline bool is_active(const Body& b) {  // can push other bodies: awake dynamic or moving kinematic
   if (b.type == BodyType::Dynamic) return !b.asleep;
   if (b.type == BodyType::Kinematic) return b.moving;
@@ -1089,7 +1208,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   for (Entity e : ents) {
     const Transform& tr = *world.get<Transform>(e);
     Body b;
-    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_, hulls_)) continue;  // mesh collider with an unknown mesh id
+    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_, hulls_, compounds_)) continue;  // mesh collider with an unknown mesh id
     if (const auto pit = poses_.find(e.index); pit != poses_.end()) {
       const Pose& po = pit->second;
       const float dq = std::fabs(po.q[0] * tr.rotation[0] + po.q[1] * tr.rotation[1] + po.q[2] * tr.rotation[2] + po.q[3] * tr.rotation[3]);
@@ -1118,6 +1237,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const float k = m / h.volume;
           b.inv_I_local = {1.f / (h.principal[0] * k), 1.f / (h.principal[1] * k), 1.f / (h.principal[2] * k)};
           for (int i = 0; i < 3; ++i) b.P.c[i] = {h.axes[i * 3], h.axes[i * 3 + 1], h.axes[i * 3 + 2]};
+        } else if (b.shape == ColliderShape::Compound) {
+          const auto& ci = *b.comp;
+          b.inv_I_local = {1.f / (ci.vals[0] * m), 1.f / (ci.vals[1] * m), 1.f / (ci.vals[2] * m)};
+          for (int i = 0; i < 3; ++i) b.P.c[i] = {ci.axes[i * 3], ci.axes[i * 3 + 1], ci.axes[i * 3 + 2]};
         } else if (b.shape == ColliderShape::Capsule) {
           // cylinder + two hemispheres, mass split by volume
           const float r = b.radius, h = b.half_len, L = 2 * h;
@@ -1238,6 +1361,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
 
   const V3 g = v3(settings.gravity);
   std::unordered_map<uint64_t, ContactEvent> events;
+  std::unordered_map<uint64_t, std::pair<Entity, Entity>> trig_seen;
   std::unordered_map<uint64_t, PairImpulses> next;
   for (int step = 0; step < steps; ++step) {
     for (int i = 0; i < nreal; ++i) {
@@ -1267,50 +1391,41 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     for (int i = 0; i < nreal; ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](int a, int c) { return bodies[a].lo.x < bodies[c].lo.x; });
     std::vector<Manifold> ms;
-    std::vector<std::pair<uint32_t, Manifold>> mesh_hits;
     for (size_t oi = 0; oi < order.size(); ++oi) {
       for (size_t oj = oi + 1; oj < order.size(); ++oj) {
         int ia = order[oi], ib = order[oj];
         if (bodies[ib].lo.x > bodies[ia].hi.x) break;
         if (bodies[ia].e.index > bodies[ib].e.index) std::swap(ia, ib);
         const Body &A = bodies[ia], &B = bodies[ib];
+        if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
+        if (!((A.layer & B.mask) && (B.layer & A.mask))) continue;  // collision filtering
+        if (A.trigger || B.trigger) {  // sensors only report overlaps
+          if (A.trigger && B.trigger) continue;
+          const Body& Tr = A.trigger ? A : B;
+          const Body& Ot = A.trigger ? B : A;
+          if (Tr.shape == ColliderShape::Mesh) continue;
+          g_mg = kMargin;
+          bool hit = false;
+          collide_pair(Tr, Ot, [&](Manifold& mm, uint64_t) { for (int k = 0; k < mm.count; ++k) if (mm.c[k].depth > 0) hit = true; });
+          if (hit) trig_seen[(uint64_t(Tr.e.index) << 32) | Ot.e.index] = {Tr.e, Ot.e};
+          continue;
+        }
         if (!is_active(A) && !is_active(B)) continue;
         if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) continue;
-        if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
         if (connected(A.e.index, B.e.index)) continue;
         const uint64_t pair = (uint64_t(A.e.index) << 32) | B.e.index;
         g_mg = std::max(A.margin, B.margin);
         const float e_mix = std::max(A.restitution, B.restitution), mu_mix = std::sqrt(std::max(A.friction, 0.f) * std::max(B.friction, 0.f));
-        if (A.shape == ColliderShape::Mesh || B.shape == ColliderShape::Mesh) {
-          if (A.shape == B.shape) continue;
-          const bool a_is_mesh = A.shape == ColliderShape::Mesh;
-          const Body& M = a_is_mesh ? A : B;
-          const Body& X = a_is_mesh ? B : A;
-          if (X.type != BodyType::Dynamic) continue;
-          mesh_hits.clear();
-          collide_mesh(M, X, mesh_hits);
-          for (auto& [tri, mm] : mesh_hits) {
-            if (a_is_mesh) { /* n already from the triangle (A) to X (B) */ } else mm.n = -mm.n;
-            mm.a = ia;
-            mm.b = ib;
-            mm.pair = pair;
-            mm.key = (pair * 0x9E3779B97F4A7C15ull) ^ (uint64_t(tri + 1) * 0xC2B2AE3D27D4EB4Full);
-            mm.e = e_mix;
-            mm.mu = mu_mix;
-            tangents(mm.n, mm.t1, mm.t2);
-            ms.push_back(mm);
-          }
-          continue;
-        }
-        Manifold m;
-        if (!collide(A, B, m)) continue;
-        m.a = ia;
-        m.b = ib;
-        m.key = m.pair = pair;
-        m.e = e_mix;
-        m.mu = mu_mix;
-        tangents(m.n, m.t1, m.t2);
-        ms.push_back(m);
+        collide_pair(A, B, [&](Manifold& mm, uint64_t sub) {
+          mm.a = ia;
+          mm.b = ib;
+          mm.pair = pair;
+          mm.key = sub == 0 ? pair : (pair * 0x9E3779B97F4A7C15ull) ^ (sub * 0xC2B2AE3D27D4EB4Full);
+          mm.e = e_mix;
+          mm.mu = mu_mix;
+          tangents(mm.n, mm.t1, mm.t2);
+          ms.push_back(mm);
+        });
       }
     }
     // an active body touching a sleeper wakes its whole island
@@ -1661,6 +1776,15 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       }
     }
   }
+  // ---- trigger events ----
+  trig_events_.clear();
+  for (const auto& [k, pr] : trig_seen) if (!trig_prev_.count(k)) trig_events_.push_back({pr.first, pr.second, true});
+  for (const auto& [k, pr] : trig_prev_) if (!trig_seen.count(k)) trig_events_.push_back({pr.first, pr.second, false});
+  std::sort(trig_events_.begin(), trig_events_.end(), [](const TriggerEvent& x, const TriggerEvent& y) {
+    if (x.enter != y.enter) return x.enter > y.enter;
+    return x.trigger.index != y.trigger.index ? x.trigger.index < y.trigger.index : x.other.index < y.other.index;
+  });
+  trig_prev_ = std::move(trig_seen);
   // ---- write back ----
   const ComponentId joint_id = world.component<Joint>();
   for (const Body& b : bodies) {
@@ -1690,6 +1814,36 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   std::sort(events_.begin(), events_.end(), [](const ContactEvent& x, const ContactEvent& y) {
     return x.a.index != y.a.index ? x.a.index < y.a.index : x.b.index < y.b.index;
   });
+}
+
+uint32_t PhysicsWorld::add_compound(const uint32_t* hull_ids, size_t count, const float* weights) {
+  if (!hull_ids || count == 0) return UINT32_MAX;
+  auto cd = std::make_shared<CompoundData>();
+  for (size_t i = 0; i < count; ++i) {
+    if (hull_ids[i] >= hulls_.size()) return UINT32_MAX;
+    cd->parts.push_back(hulls_[hull_ids[i]]);
+    cd->weights.push_back(weights && weights[i] > 0 ? weights[i] : hulls_[hull_ids[i]]->volume);
+  }
+  compounds_.push_back(std::move(cd));
+  return uint32_t(compounds_.size() - 1);
+}
+
+uint32_t PhysicsWorld::add_convex_decomposition(const float* xyz, size_t nv, const uint32_t* idx, size_t nt, size_t* parts) {
+  return add_convex_decomposition(xyz, nv, idx, nt, DecomposeSettings{}, parts);
+}
+
+uint32_t PhysicsWorld::add_convex_decomposition(const float* xyz, size_t nv, const uint32_t* idx, size_t nt, const DecomposeSettings& ds, size_t* parts) {
+  std::vector<HullPart> hp;
+  if (!decompose_mesh(xyz, nv, idx, nt, ds, hp)) return UINT32_MAX;
+  auto cd = std::make_shared<CompoundData>();
+  for (HullPart& p : hp) {
+    cd->parts.push_back(std::make_shared<const HullGeom>(std::move(p.hull)));
+    cd->weights.push_back(p.weight);
+    hulls_.push_back(cd->parts.back());
+  }
+  if (parts) *parts = cd->parts.size();
+  compounds_.push_back(std::move(cd));
+  return uint32_t(compounds_.size() - 1);
 }
 
 uint32_t PhysicsWorld::add_hull(const float* xyz, size_t vertex_count) {
@@ -1772,7 +1926,14 @@ bool PhysicsWorld::is_sleeping(World& world, Entity e) const {
 }
 
 // ---- queries ---------------------------------------------------------------------------------------------------------
-bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit) const {
+std::vector<Entity> PhysicsWorld::overlapping(Entity e) const {
+  std::vector<Entity> r;
+  for (const auto& [k, pr] : trig_prev_) if (pr.first == e) r.push_back(pr.second);
+  std::sort(r.begin(), r.end(), [](Entity a, Entity b) { return a.index < b.index; });
+  return r;
+}
+
+bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit, uint32_t mask) const {
   const V3 o = v3(origin), d = norm(v3(dir));
   float best = max_distance;
   bool found = false;
@@ -1791,9 +1952,27 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
     n = norm(o + d * t - centre);
     return true;
   };
+  // ray against a convex hull body (t = hit distance, n = surface normal); false when it misses or is farther than `best`
+  auto hull_ray = [&](const Body& hb, float& t, V3& n) {
+    const HullGeom& h = *hb.hull;
+    float tmin = -1e30f, tmax = 1e30f;
+    V3 nmin, nmax;
+    for (size_t f = 0; f < h.face_count(); ++f) {
+      const V3 nw = mul(hb.R, V3{h.fn[f * 3], h.fn[f * 3 + 1], h.fn[f * 3 + 2]});
+      const float denom = dot(nw, d), dist = h.fd[f] + dot(nw, hb.pos) - dot(nw, o);
+      if (std::fabs(denom) < 1e-9f) { if (dist < 0) return false; continue; }
+      const float tt = dist / denom;
+      if (denom < 0) { if (tt > tmin) { tmin = tt; nmin = nw; } }
+      else if (tt < tmax) { tmax = tt; nmax = nw; }
+    }
+    if (tmin > tmax || tmax < 0) return false;
+    if (tmin >= 0) { t = tmin; n = nmin; } else { t = tmax; n = nmax; }
+    return t <= best;
+  };
   for (Entity e : ents) {
     Body b;
-    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_, hulls_)) continue;
+    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_, hulls_, compounds_)) continue;
+    if (b.trigger || !(b.layer & mask)) continue;
     float t = 0;
     V3 n;
     if (b.shape == ColliderShape::Sphere) {
@@ -1840,21 +2019,19 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
       t = tb;
       n = nb;
     } else if (b.shape == ColliderShape::Hull) {
-      const HullGeom& h = *b.hull;
-      float tmin = -1e30f, tmax = 1e30f;
-      V3 nmin, nmax;
-      bool miss = false;
-      for (size_t f = 0; f < h.face_count() && !miss; ++f) {
-        const V3 nw = mul(b.R, V3{h.fn[f * 3], h.fn[f * 3 + 1], h.fn[f * 3 + 2]});
-        const float denom = dot(nw, d), dist = h.fd[f] + dot(nw, b.pos) - dot(nw, o);
-        if (std::fabs(denom) < 1e-9f) { if (dist < 0) miss = true; continue; }
-        const float tt = dist / denom;
-        if (denom < 0) { if (tt > tmin) { tmin = tt; nmin = nw; } }
-        else if (tt < tmax) { tmax = tt; nmax = nw; }
+      if (!hull_ray(b, t, n)) continue;
+    } else if (b.shape == ColliderShape::Compound) {
+      bool any = false;
+      float tc = best;
+      V3 nc;
+      for (const Body& kid : *b.kids) {
+        float tk = 0;
+        V3 nk;
+        if (hull_ray(kid, tk, nk) && tk < tc) { tc = tk; nc = nk; any = true; }
       }
-      if (miss || tmin > tmax || tmax < 0) continue;
-      if (tmin >= 0) { t = tmin; n = nmin; } else { t = tmax; n = nmax; }
-      if (t > best) continue;
+      if (!any) continue;
+      t = tc;
+      n = nc;
     } else if (b.shape == ColliderShape::Mesh) {
       const PhysicsMeshData& md = *b.mesh;
       const V3 inv_s = {b.scale.x > 1e-9f ? 1.f / b.scale.x : 0.f, b.scale.y > 1e-9f ? 1.f / b.scale.y : 0.f, b.scale.z > 1e-9f ? 1.f / b.scale.z : 0.f};

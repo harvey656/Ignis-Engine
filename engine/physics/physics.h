@@ -35,7 +35,7 @@
 namespace ignis {
 
 enum class BodyType : uint32_t { Static = 0, Dynamic = 1, Kinematic = 2 };
-enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3, Hull = 4 };
+enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3, Hull = 4, Compound = 5 };
 
 struct RigidBody {
   uint32_t type = uint32_t(BodyType::Dynamic);
@@ -56,7 +56,10 @@ struct Collider {
   uint32_t shape = uint32_t(ColliderShape::Box);
   float size[3] = {0.5f, 0.5f, 0.5f};
   float offset[3] = {0, 0, 0};  // local, before scale
-  uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh; shape Hull: id returned by PhysicsWorld::add_hull
+  uint32_t layer = 1;           // collision filtering: this collider's layer bits ...
+  uint32_t mask = 0xFFFFFFFFu;  // ... and the layers it collides with; a pair collides only if each one's layer is in the other's mask
+  uint32_t trigger = 0;         // 1: a sensor: nothing collides with it, but PhysicsWorld::trigger_events() reports what enters and leaves it
+  uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh; shape Hull: id returned by PhysicsWorld::add_hull; shape Compound: id from add_compound / add_convex_decomposition
 };
 
 enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3 };
@@ -98,6 +101,11 @@ struct ContactEvent {  // one per touching pair and step, strongest contact poin
   float impulse;    // accumulated normal impulse of the pair's contacts
 };
 
+struct TriggerEvent {  // a body started / stopped overlapping a trigger collider
+  Entity trigger, other;
+  bool enter;  // false: exit (also reported when `other` or the trigger is destroyed, so the entities may be dead by then)
+};
+
 struct RayHit {
   Entity entity;
   float distance = 0;
@@ -107,6 +115,8 @@ struct RayHit {
 
 struct PhysicsMeshData;  // vertices + BVH (physics.cpp)
 struct HullGeom;         // convex polyhedron (hull.h)
+struct CompoundData;     // several hulls forming one rigid shape (physics.cpp)
+struct DecomposeSettings;
 
 class PhysicsWorld {
 public:
@@ -129,15 +139,30 @@ public:
   uint32_t add_hull(const float* xyz, size_t vertex_count);
   size_t hull_count() const { return hulls_.size(); }
 
+  // A compound shape: several registered hulls (each at its own centroid, i.e. where its points were) acting as one rigid body, so concave
+  // objects can be dynamic. `weights` (optional, default the hull volumes) split the mass between the parts. Returns the id for Collider::mesh
+  // with shape Compound, or UINT32_MAX for bad ids.
+  uint32_t add_compound(const uint32_t* hull_ids, size_t count, const float* weights = nullptr);
+  // Approximate convex decomposition of a closed triangle mesh into a compound (voxel based, accuracy about 1/26 of the longest side by default;
+  // see hull.h). `parts` receives the number of hulls. Returns UINT32_MAX on failure.
+  uint32_t add_convex_decomposition(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count, size_t* parts = nullptr);
+  uint32_t add_convex_decomposition(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count, const DecomposeSettings& decomposition, size_t* parts = nullptr);
+  size_t compound_count() const { return compounds_.size(); }
+
   // Contacts of the most recent update().
   const std::vector<ContactEvent>& contacts() const { return events_; }
+  // Enter / exit events of trigger colliders (Collider::trigger) during the most recent update() that stepped, in order of appearance.
+  const std::vector<TriggerEvent>& trigger_events() const { return trig_events_; }
+  // The entities currently overlapping the trigger `e`.
+  std::vector<Entity> overlapping(Entity e) const;
 
   // Wakes the body and everything it is resting on / connected to.
   void wake(World& world, Entity e);
   bool is_sleeping(World& world, Entity e) const;
 
   // Closest collider hit by a ray (direction need not be normalised). Works on the current Transforms.
-  bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit) const;
+  // Only colliders whose layer is in `mask` count; triggers are never hit.
+  bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit, uint32_t mask = 0xFFFFFFFFu) const;
 
 private:
   struct PairImpulses { float p[4][3]; float pos[4][3]; int count = 0; };
@@ -145,12 +170,15 @@ private:
   struct Pose { float p[3]; float q[4]; };
   std::vector<std::shared_ptr<const PhysicsMeshData>> meshes_;
   std::vector<std::shared_ptr<const HullGeom>> hulls_;
+  std::vector<std::shared_ptr<const CompoundData>> compounds_;
   std::unordered_map<uint32_t, JointImpulses> jprev_;  // by joint entity index
   std::unordered_map<uint32_t, Sleeper> sleepers_;     // by body entity index
   std::unordered_map<uint32_t, Pose> poses_;           // where the simulation left each body (to notice teleports)
   uint32_t next_island_ = 1;
   std::unordered_map<uint64_t, PairImpulses> prev_;
   std::vector<ContactEvent> events_;
+  std::vector<TriggerEvent> trig_events_;
+  std::unordered_map<uint64_t, std::pair<Entity, Entity>> trig_prev_;  // overlapping (trigger, other) pairs after the last step
   float accumulator_ = 0;
   void run(World& world, float dt, int steps);  // gathers the bodies once, runs `steps` fixed steps, writes back
 };

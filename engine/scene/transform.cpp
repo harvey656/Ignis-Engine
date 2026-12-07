@@ -324,7 +324,10 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                        {{"shape", FieldType::U32, offsetof(Collider, shape)},
                         {"size", FieldType::F32, offsetof(Collider, size), 3},
                         {"offset", FieldType::F32, offsetof(Collider, offset), 3},
-                        {"mesh", FieldType::U32, offsetof(Collider, mesh)}});
+                        {"mesh", FieldType::U32, offsetof(Collider, mesh)},
+                        {"layer", FieldType::U32, offsetof(Collider, layer)},
+                        {"mask", FieldType::U32, offsetof(Collider, mask)},
+                        {"trigger", FieldType::U32, offsetof(Collider, trigger)}});
   return c;
 }
 

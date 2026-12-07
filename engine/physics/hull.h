@@ -33,6 +33,20 @@ bool build_convex_hull(const float* xyz, size_t count, HullGeom& out);
 void finish_hull(HullGeom& h);
 // The same hull with its (COM-relative) vertices scaled per axis; centroid scales along.
 HullGeom scale_hull(const HullGeom& h, const float s[3]);
+// Eigen decomposition of a symmetric 3x3 matrix (row-major): eigenvalues and eigenvectors (columns of `axes`, row-major 3x3).
+void principal_axes(const float m[9], float vals[3], float axes[9]);
+
+struct DecomposeSettings {
+  int resolution = 26;       // voxels along the longest side of the bounding box
+  int max_hulls = 12;        // at most this many convex parts
+  float concavity = 0.06f;   // a part is split further while its hull wastes more than this fraction of its volume
+};
+struct HullPart { HullGeom hull; float weight; };  // weight: the part's (voxel) volume, which sets its share of the mass
+// Approximate convex decomposition of a closed triangle mesh: voxelise, fill, then split the worst part until every part is nearly convex or
+// max_hulls is reached. Parts are in the mesh's coordinates (hull.centroid places each one). Accuracy is about one voxel.
+bool decompose_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count, const DecomposeSettings& settings,
+                    std::vector<HullPart>& out);
+
 // Unit cube hull (corners at +-1) with faces ordered +x,-x,+y,-y,+z,-z.
 const HullGeom& unit_box_hull();
 

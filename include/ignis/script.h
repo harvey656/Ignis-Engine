@@ -93,6 +93,10 @@ typedef struct IgnisBodyDesc {
   float size[3];
   float offset[3];  /* local, before scale; also the centre of mass */
 } IgnisBodyDesc;
+typedef struct IgnisTriggerEvent {
+  IgnisEntity trigger, other;
+  uint32_t enter;  /* 1: other started overlapping the trigger, 0: it stopped (or was destroyed) */
+} IgnisTriggerEvent;
 typedef struct IgnisRayHit {
   IgnisEntity entity;
   float distance;
@@ -165,6 +169,19 @@ typedef struct IgnisHost {
   IgnisResult (*physics_add_hull)(void* user, const float* xyz, uint32_t vertex_count, uint32_t* out_hull); /* IGNIS_ERR_INVALID_ARG if the points are flat / collinear */
   IgnisResult (*physics_add_hull_body)(void* user, IgnisEntity e, uint32_t hull, uint32_t type, float mass, float friction, float restitution); /* e needs a Transform (scale applies) */
   IgnisResult (*physics_set_ccd)(void* user, IgnisEntity e, uint32_t enable); /* a "bullet": cannot tunnel through thin geometry at any speed (e needs a body) */
+  /* Collision filtering, triggers and compound shapes; members below exist only if `size` covers them (check against
+   * offsetof(IgnisHost, physics_add_compound_body) + sizeof(void*)). */
+  IgnisResult (*physics_set_filter)(void* user, IgnisEntity e, uint32_t layer, uint32_t mask); /* e needs a collider: it collides with bodies whose layer is in its mask and vice versa */
+  IgnisResult (*physics_set_trigger)(void* user, IgnisEntity e, uint32_t enable);  /* a sensor: nothing collides with it, overlaps are reported */
+  uint32_t (*physics_trigger_events)(void* user, IgnisTriggerEvent* out, uint32_t max);  /* events of the latest physics step (the frame before the script's update); returns how many were written */
+  uint32_t (*physics_raycast_mask)(void* user, const float origin[3], const float dir[3], float max_distance, uint32_t layer_mask, IgnisRayHit* out);
+  /* Splits a closed triangle mesh into convex hulls (a compound shape) so a concave body can be dynamic; resolution 0 / max_hulls 0 pick defaults. */
+  IgnisResult (*physics_add_decomposition)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count,
+                                           uint32_t resolution, uint32_t max_hulls, uint32_t* out_compound, uint32_t* out_parts);
+  IgnisResult (*physics_add_compound_body)(void* user, IgnisEntity e, uint32_t compound, uint32_t type, float mass, float friction, float restitution);
+  /* Mesh from positions + triangle indices (flat-shaded, material 0; pass the material to spawn_mesh); member exists only if `size` covers it
+   * (offsetof(IgnisHost, mesh_create) + sizeof(void*)). Returns the mesh id or IGNIS_NO_ASSET. */
+  uint32_t (*mesh_create)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

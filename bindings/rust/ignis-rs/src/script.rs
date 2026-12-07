@@ -81,7 +81,19 @@ struct RawHost {
     physics_add_hull: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *mut u32) -> i32>,
     physics_add_hull_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32, f32, f32, f32) -> i32>,
     physics_set_ccd: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32) -> i32>,
+    // collision filtering, triggers, compound shapes: present only if `size` covers them
+    physics_set_filter: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32) -> i32>,
+    physics_set_trigger: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32) -> i32>,
+    physics_trigger_events: Option<unsafe extern "C" fn(*mut c_void, *mut TriggerEventRaw, u32) -> u32>,
+    physics_raycast_mask: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, f32, u32, *mut RayHitRaw) -> u32>,
+    physics_add_decomposition: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32, u32, u32, *mut u32, *mut u32) -> i32>,
+    physics_add_compound_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32, f32, f32, f32) -> i32>,
+    mesh_create: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32) -> u32>,
 }
+#[repr(C)] struct TriggerEventRaw { trigger: ffi::IgnisEntity, other: ffi::IgnisEntity, enter: u32 }
+/// A body started (`enter`) or stopped overlapping a trigger collider; see [`Context::trigger_events`].
+#[derive(Clone, Copy, Debug)]
+pub struct TriggerEvent { pub trigger: Entity, pub other: Entity, pub enter: bool }
 /// A joint between two bodies (or a body and the world: pass [`Entity::NONE`], then anchors and axes are world-space).
 /// Anchors are local to each entity's origin and axes. Build with [`JointDesc::ball`] / [`hinge`](JointDesc::hinge) /
 /// [`distance`](JointDesc::distance) / [`fixed`](JointDesc::fixed) and refine with the struct fields.
@@ -252,7 +264,9 @@ impl Context<'_> {
     }
     fn has_joint_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_mesh) } }
     fn has_mesh_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_hull) } }
-    fn has_hull_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_hull_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_filter) } }
+    fn has_filter_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, mesh_create) } }
+    fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -289,6 +303,54 @@ impl Context<'_> {
     pub fn set_ccd(&mut self, e: Entity, enable: bool) -> Result<(), Error> {
         let h = self.host();
         match h.physics_set_ccd { Some(f) if self.has_hull_api() => check(unsafe { f(h.user, e.into(), enable as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Creates a flat-shaded render mesh from positions and a triangle index list (material comes from `spawn_mesh`); `None` if the host lacks it.
+    pub fn create_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Option<u32> {
+        let h = self.host();
+        let f = h.mesh_create.filter(|_| self.has_mesh_create())?;
+        let id = unsafe { f(h.user, positions.as_ptr() as *const f32, positions.len() as u32, indices.as_ptr(), (indices.len() / 3) as u32) };
+        if id == u32::MAX { None } else { Some(id) }
+    }
+    /// Collision filtering: `e` (which needs a collider) belongs to the layers in `layer` and collides only with bodies whose layer is in `mask`
+    /// (and whose mask contains `e`'s layer). The default is layer 1, mask all.
+    pub fn set_collision_filter(&mut self, e: Entity, layer: u32, mask: u32) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_filter { Some(f) if self.has_filter_api() => check(unsafe { f(h.user, e.into(), layer, mask) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Turns a collider into a trigger (sensor): nothing collides with it, but [`trigger_events`](Self::trigger_events) reports what enters and leaves.
+    pub fn set_trigger(&mut self, e: Entity, enable: bool) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_trigger { Some(f) if self.has_filter_api() => check(unsafe { f(h.user, e.into(), enable as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Enter / exit events of triggers from the latest physics step (the previous frame's, since the host steps physics after `update`).
+    pub fn trigger_events(&self) -> Vec<TriggerEvent> {
+        let h = self.host();
+        let f = match h.physics_trigger_events { Some(f) if self.has_filter_api() => f, _ => return Vec::new() };
+        let mut buf: Vec<TriggerEventRaw> = (0..256).map(|_| TriggerEventRaw { trigger: ffi::IgnisEntity { index: 0, generation: 0 }, other: ffi::IgnisEntity { index: 0, generation: 0 }, enter: 0 }).collect();
+        let n = unsafe { f(h.user, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        buf.iter().take(n).map(|r| TriggerEvent { trigger: r.trigger.into(), other: r.other.into(), enter: r.enter != 0 }).collect()
+    }
+    /// Like [`raycast`](Self::raycast) but only colliders whose layer is in `layer_mask` count.
+    pub fn raycast_mask(&self, origin: [f32; 3], dir: [f32; 3], max_distance: f32, layer_mask: u32) -> Option<RayHit> {
+        let h = self.host();
+        let f = h.physics_raycast_mask.filter(|_| self.has_filter_api())?;
+        let mut r = RayHitRaw { entity: ffi::IgnisEntity { index: 0, generation: 0 }, distance: 0.0, point: [0.0; 3], normal: [0.0; 3] };
+        if unsafe { f(h.user, origin.as_ptr(), dir.as_ptr(), max_distance, layer_mask, &mut r) } == 0 { return None; }
+        Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
+    }
+    /// Splits a closed triangle mesh into convex hulls (a compound shape, accurate to about 1/`resolution` of its longest side; 0 = defaults) and
+    /// returns `(compound id, number of parts)`. Use [`add_compound_body`](Self::add_compound_body) to give an entity that shape: concave bodies can be dynamic.
+    pub fn add_decomposition(&mut self, positions: &[[f32; 3]], indices: &[u32], resolution: u32, max_hulls: u32) -> Result<(u32, u32), Error> {
+        let h = self.host();
+        let f = match h.physics_add_decomposition { Some(f) if self.has_filter_api() => f, _ => return Err(Error::InvalidArg) };
+        let (mut id, mut parts) = (0u32, 0u32);
+        check(unsafe { f(h.user, positions.as_ptr() as *const f32, positions.len() as u32, indices.as_ptr(), (indices.len() / 3) as u32, resolution, max_hulls, &mut id, &mut parts) })?;
+        Ok((id, parts))
+    }
+    /// Makes `e` (which needs a `Transform`; its scale applies) a body with the compound shape `compound`.
+    pub fn add_compound_body(&mut self, e: Entity, compound: u32, kind: u32, mass: f32, friction: f32, restitution: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_add_compound_body { Some(f) if self.has_filter_api() => check(unsafe { f(h.user, e.into(), compound, kind, mass, friction, restitution) }), _ => Err(Error::InvalidArg) }
     }
     /// Creates a joint (an entity of its own: `ctx.world.despawn(joint)` removes it). Both endpoints need colliders ([`add_body`](Self::add_body)).
     pub fn add_joint(&mut self, d: &JointDesc) -> Result<Entity, Error> {

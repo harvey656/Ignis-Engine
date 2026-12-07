@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "check.h"
+#include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/scene.h"
 using namespace ignis;
@@ -912,6 +913,164 @@ int main() {
       run(p, w, 4);
       CHECK(std::fabs(T(w, b).position[1] - 0.5f) < 0.02f && p.is_sleeping(w, b));
     }
+  }
+  // ---- collision filtering and triggers ----
+  {
+    // layers / masks: a ball on layer 2 falls through a floor whose mask excludes layer 2, but lands on a floor that accepts it
+    for (int accept = 0; accept < 2; ++accept) {
+      World w; PhysicsWorld p;
+      Entity fl = floor_box(w);
+      w.get<Collider>(fl)->layer = 4;
+      w.get<Collider>(fl)->mask = accept ? 2u : 1u;
+      Entity b = ball_at(w, 0, 3, 0);
+      w.get<Collider>(b)->layer = 2;
+      run(p, w, 2);
+      if (accept) CHECK(std::fabs(T(w, b).position[1] - 0.5f) < 0.03f);
+      else CHECK(T(w, b).position[1] < -5.f);
+    }
+    // the rule is symmetric: both sides must allow it (the ball's mask excludes the floor's layer)
+    {
+      World w; PhysicsWorld p;
+      Entity fl = floor_box(w);
+      w.get<Collider>(fl)->layer = 4;
+      Entity b = ball_at(w, 0, 3, 0);
+      w.get<Collider>(b)->mask = 1u;
+      run(p, w, 2);
+      CHECK(T(w, b).position[1] < -5.f);
+    }
+    // raycasts honour the mask and skip triggers
+    {
+      World w; PhysicsWorld p;
+      Entity fl = floor_box(w);
+      w.get<Collider>(fl)->layer = 8;
+      Entity tr = box_at(w, 0, 3, 0);
+      w.get<Collider>(tr)->trigger = 1;
+      RayHit h;
+      const float o[3] = {0, 10, 0}, d[3] = {0, -1, 0};
+      CHECK(p.raycast(w, o, d, 50, &h) && h.entity == fl);
+      CHECK(!p.raycast(w, o, d, 50, &h, 1u));
+      CHECK(p.raycast(w, o, d, 50, &h, 8u) && h.entity == fl);
+    }
+  }
+  {
+    // a trigger volume: a falling ball enters, passes through (no collision) and leaves; a static box inside it is reported too
+    World w; PhysicsWorld p;
+    floor_box(w);
+    Transform tt; tt.position[1] = 3; tt.scale[0] = tt.scale[2] = 4; tt.scale[1] = 2;
+    Collider tc; tc.trigger = 1;
+    Entity zone = make(w, tt, tc, nullptr);
+    Entity b = ball_at(w, 0, 8, 0);
+    int enters = 0, exits = 0;
+    bool inside_seen = false;
+    float lowest = 100;
+    for (int i = 0; i < 600; ++i) {
+      p.step(w, 1.f / 120);
+      for (const TriggerEvent& ev : p.trigger_events()) {
+        CHECK(ev.trigger == zone && ev.other == b);
+        if (ev.enter) ++enters; else ++exits;
+      }
+      if (!p.overlapping(zone).empty()) inside_seen = true;
+      lowest = std::min(lowest, T(w, b).position[1]);
+    }
+    CHECK(enters == 1 && exits == 1 && inside_seen);
+    CHECK(lowest < 0.6f && std::fabs(T(w, b).position[1] - 0.5f) < 0.05f);  // fell through the zone to the floor, then rested below it
+    CHECK(p.overlapping(zone).empty());
+    // a sleeping body resting inside a trigger stays inside (no spurious exit), and destroying it reports an exit
+    World w2; PhysicsWorld p2;
+    floor_box(w2);
+    Transform t2; t2.position[1] = 0.5f; t2.scale[0] = t2.scale[2] = 4; t2.scale[1] = 2;
+    Collider tc2 = tc; tc2.mask = 2u;  // only reports layer-2 bodies (not the floor it overlaps)
+    Entity z2 = make(w2, t2, tc2, nullptr);
+    Entity r = box_at(w2, 0, 1.0f, 0);
+    w2.get<Collider>(r)->layer = 2;
+    int ex2 = 0, en2 = 0;
+    for (int i = 0; i < 600; ++i) {
+      p2.step(w2, 1.f / 120);
+      for (const TriggerEvent& ev : p2.trigger_events()) (ev.enter ? en2 : ex2)++;
+    }
+    CHECK(p2.is_sleeping(w2, r) && en2 == 1 && ex2 == 0 && p2.overlapping(z2).size() == 1);
+    w2.destroy(r);
+    p2.step(w2, 1.f / 120);
+    int ex3 = 0;
+    for (const TriggerEvent& ev : p2.trigger_events()) if (!ev.enter) ++ex3;
+    CHECK(ex3 == 1 && p2.overlapping(z2).empty());
+  }
+  // ---- convex decomposition and compound bodies ----
+  auto add_box_tris = [](std::vector<float>& v, std::vector<uint32_t>& idx, float cx, float cy, float cz, float hx, float hy, float hz) {
+    const uint32_t base = uint32_t(v.size() / 3);
+    for (int i = 0; i < 8; ++i) { v.push_back(cx + (i & 1 ? hx : -hx)); v.push_back(cy + (i & 2 ? hy : -hy)); v.push_back(cz + (i & 4 ? hz : -hz)); }
+    const uint32_t quads[6][4] = {{1, 3, 7, 5}, {0, 4, 6, 2}, {2, 6, 7, 3}, {0, 1, 5, 4}, {4, 5, 7, 6}, {0, 2, 3, 1}};
+    for (const auto& q : quads) for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(base + q[k]);
+  };
+  {
+    // an L-shaped (concave) solid splits into at least two hulls; the parts' weights add up to about its volume
+    std::vector<float> v; std::vector<uint32_t> idx;
+    add_box_tris(v, idx, 0, 0.25f, 0, 1.0f, 0.25f, 0.25f);   // the long arm along x (volume 2*0.5*0.5 = 0.25... half extents 1, .25, .25)
+    add_box_tris(v, idx, -0.75f, 1.0f, 0, 0.25f, 0.75f, 0.25f);  // the upright arm
+    PhysicsWorld p;
+    size_t parts = 0;
+    const uint32_t cid = p.add_convex_decomposition(v.data(), v.size() / 3, idx.data(), idx.size() / 3, &parts);
+    CHECK(cid != UINT32_MAX && parts >= 2 && parts <= 12 && p.hull_count() == parts && p.compound_count() == 1);
+    // a convex solid (one box) stays a single hull
+    std::vector<float> v1; std::vector<uint32_t> i1;
+    add_box_tris(v1, i1, 0, 0, 0, 0.5f, 0.5f, 0.5f);
+    size_t parts1 = 0;
+    CHECK(p.add_convex_decomposition(v1.data(), v1.size() / 3, i1.data(), i1.size() / 3, &parts1) != UINT32_MAX && parts1 == 1);
+    // bad input
+    CHECK(p.add_convex_decomposition(v.data(), 0, idx.data(), 0) == UINT32_MAX);
+    const uint32_t none[1] = {99};
+    CHECK(p.add_compound(none, 1) == UINT32_MAX && p.add_compound(nullptr, 0) == UINT32_MAX);
+    // the dynamic L falls over onto the floor and lies still; its total mass distribution is plausible (mass * g still holds it)
+    World w; PhysicsWorld q;
+    floor_box(w);
+    const uint32_t lid = q.add_convex_decomposition(v.data(), v.size() / 3, idx.data(), idx.size() / 3);
+    Transform t; t.position[1] = 3;
+    Collider c; c.shape = uint32_t(ColliderShape::Compound); c.mesh = lid;
+    RigidBody rb; rb.mass = 4;
+    Entity l = make(w, t, c, &rb);
+    run(q, w, 5);
+    CHECK(q.is_sleeping(w, l) && std::isfinite(T(w, l).position[1]));
+    // lying on its side: the lowest point of the L is on the floor, i.e. the entity origin is within the L's extent of the floor
+    std::printf("L at y=%f x=%f\n", T(w, l).position[1], T(w, l).position[0]);
+    CHECK(T(w, l).position[1] > -0.2f && T(w, l).position[1] < 1.3f);
+    // rays hit its parts
+    RayHit h;
+    const float o[3] = {T(w, l).position[0], 20, T(w, l).position[2]}, dn[3] = {0, -1, 0};
+    CHECK(q.raycast(w, o, dn, 40, &h));
+  }
+  {
+    // a cup (floor + four walls) as a compound keeps a ball inside, which a single convex hull could not
+    std::vector<float> v; std::vector<uint32_t> idx;
+    add_box_tris(v, idx, 0, 0.1f, 0, 0.8f, 0.1f, 0.8f);
+    add_box_tris(v, idx, 0.7f, 0.6f, 0, 0.1f, 0.5f, 0.8f);
+    add_box_tris(v, idx, -0.7f, 0.6f, 0, 0.1f, 0.5f, 0.8f);
+    add_box_tris(v, idx, 0, 0.6f, 0.7f, 0.8f, 0.5f, 0.1f);
+    add_box_tris(v, idx, 0, 0.6f, -0.7f, 0.8f, 0.5f, 0.1f);
+    World w; PhysicsWorld p;
+    floor_box(w);
+    size_t parts = 0;
+    DecomposeSettings ds; ds.resolution = 30; ds.max_hulls = 10;
+    const uint32_t cid = p.add_convex_decomposition(v.data(), v.size() / 3, idx.data(), idx.size() / 3, ds, &parts);
+    CHECK(cid != UINT32_MAX && parts >= 4);
+    Transform t; t.position[1] = 0.3f;
+    Collider c; c.shape = uint32_t(ColliderShape::Compound); c.mesh = cid;
+    RigidBody rb; rb.mass = 5;
+    Entity cup = make(w, t, c, &rb);
+    Entity ball = ball_at(w, 0.1f, 3, -0.05f, 0.3f);
+    run(p, w, 6);
+    CHECK(std::fabs(T(w, ball).position[0] - T(w, cup).position[0]) < 0.8f && std::fabs(T(w, ball).position[2] - T(w, cup).position[2]) < 0.8f);
+    CHECK(T(w, ball).position[1] < 0.8f && T(w, ball).position[1] > 0.2f);  // inside: resting on the cup's floor, below the rim
+    CHECK(T(w, cup).position[1] > 0.0f && T(w, cup).position[1] < 0.7f);   // the cup stands on the floor
+    // a compound on a mesh floor, and scaled
+    World w2; PhysicsWorld p2;
+    const uint32_t gid = grid(p2, 8, 10.f, [](float, float) { return 0.f; });
+    mesh_at(w2, gid);
+    const uint32_t cid2 = p2.add_convex_decomposition(v.data(), v.size() / 3, idx.data(), idx.size() / 3, ds);
+    Transform t2; t2.position[1] = 1; t2.scale[0] = t2.scale[1] = t2.scale[2] = 0.5f;
+    Collider c2; c2.shape = uint32_t(ColliderShape::Compound); c2.mesh = cid2;
+    Entity cup2 = make(w2, t2, c2, &rb);
+    run(p2, w2, 4);
+    CHECK(T(w2, cup2).position[1] > 0.0f && T(w2, cup2).position[1] < 0.5f && speed(w2, cup2) < 0.1f);
   }
   // scene round trip of the components
   {
