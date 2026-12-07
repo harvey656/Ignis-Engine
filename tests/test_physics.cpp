@@ -1204,6 +1204,30 @@ int main() {
     CHECK(std::fabs(wa + 2.f * wb) < 0.1f && wa > 0.5f && wb < -0.2f);
   }
   {
+    // six-dof: a box on a frame that may only translate along x (free, then limited to +-0.5) and rotate about z (limited to +-0.4)
+    for (int mode = 0; mode < 3; ++mode) {
+      World w; PhysicsWorld p;
+      Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+      RigidBody fr; fr.type = uint32_t(BodyType::Static);
+      Entity frame = make(w, ft, fc, &fr);
+      Entity b = box_at(w, 0, 0, 0, 0.3f);
+      Joint j; j.type = uint32_t(JointType::SixDof); j.a = frame; j.b = b;
+      j.axis_a[0] = mode == 0 ? -1.f : 0.5f; j.axis_a[1] = 0; j.axis_a[2] = 0;  // linear: x free / +-0.5, y and z locked
+      j.axis_b[0] = 0; j.axis_b[1] = 0; j.axis_b[2] = mode == 2 ? 0.4f : 0.f;   // angular: only z may turn (+-0.4 in mode 2)
+      make_joint(w, j);
+      w.get<RigidBody>(b)->linear_velocity[0] = 2;
+      w.get<RigidBody>(b)->angular_velocity[2] = mode == 2 ? 3.f : 0.f;
+      run(p, w, 2.f);
+      const Transform t = T(w, b);
+      CHECK(std::fabs(t.position[1]) < 0.05f && std::fabs(t.position[2]) < 0.05f);  // y (gravity) and z stay locked
+      if (mode == 0) CHECK(t.position[0] > 3.f);
+      else CHECK(t.position[0] > 0.3f && t.position[0] < 0.75f);
+      const float ang = 2.f * std::atan2(t.rotation[2], t.rotation[3]);
+      if (mode == 2) CHECK(std::fabs(ang) < 0.55f && std::fabs(ang) > 0.25f);
+      else CHECK(std::fabs(ang) < 0.05f && std::fabs(2.f * t.rotation[0]) < 0.05f && std::fabs(2.f * t.rotation[1]) < 0.05f);
+    }
+  }
+  {
     // rolling resistance: a ball rolling on the floor coasts on, or comes to rest with resistance
     for (int rr = 0; rr < 2; ++rr) {
       World w; PhysicsWorld p; floor_box(w);

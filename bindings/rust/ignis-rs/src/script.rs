@@ -133,6 +133,11 @@ impl JointDesc {
     pub fn gear(a: Entity, b: Entity, axis_a: [f32; 3], axis_b: [f32; 3], ratio: f32) -> Self {
         Self { axis_a, axis_b, limit_max: ratio, ..Self::base(7, a, b, [0.0; 3], [0.0; 3]) }
     }
+    /// 6-DOF: per axis of `a`'s local frame, `linear` is the range of the anchor and `angular` the rotation range in radians from the initial pose.
+    /// 0 locks the axis, a positive value limits it to +-value, a negative value leaves it free.
+    pub fn six_dof(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], linear: [f32; 3], angular: [f32; 3]) -> Self {
+        Self { axis_a: linear, axis_b: angular, ..Self::base(8, a, b, anchor_a, anchor_b) }
+    }
     pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
     pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
     pub fn spring(self, frequency: f32, damping_ratio: f32) -> Self { Self { frequency, damping_ratio, ..self } }

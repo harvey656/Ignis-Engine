@@ -1345,6 +1345,8 @@ struct JointRT {
   float pul_c = 0, pul_k = 0;  // pulley: rope excess (length - rest) and effective mass inverse
   M3 Kang;
   bool kang_ok = false;
+  V3 gdir[6];  // six-dof: world direction, position (metres / radians) and effective mass of each linear (0-2) and angular (3-5) row
+  float gc[6] = {}, gm[6] = {};
 };
 
 }  // namespace
@@ -1736,6 +1738,24 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const float kt = dot(jr.ua, mul(A.inv_I, jr.ua)) + dot(jr.ua, mul(B.inv_I, jr.ua));
           jr.twist_mass = kt > 0 ? 1.f / kt : 0.f;
         }
+      } else if (type == JointType::SixDof) {
+        Quat R = qmul(qmul(Quat{-A.q.x, -A.q.y, -A.q.z, A.q.w}, B.q), Quat{-j.ref_rot[0], -j.ref_rot[1], -j.ref_rot[2], j.ref_rot[3]});
+        if (R.w < 0) R = {-R.x, -R.y, -R.z, -R.w};
+        const float th[3] = {2.f * R.x, 2.f * R.y, 2.f * R.z};
+        const V3 d = pb - pa;
+        for (int i = 0; i < 3; ++i) {
+          const V3 e = i == 0 ? V3{1, 0, 0} : i == 1 ? V3{0, 1, 0} : V3{0, 0, 1};
+          const V3 ax = mul(A.R, e);
+          jr.gdir[i] = ax;
+          jr.gc[i] = dot(ax, d);
+          const V3 ra = cross(jr.rA, ax), rb = cross(jr.rB, ax);
+          const float kl = A.inv_m + B.inv_m + dot(ra, mul(A.inv_I, ra)) + dot(rb, mul(B.inv_I, rb));
+          jr.gm[i] = kl > 0 ? 1.f / kl : 0.f;
+          jr.gdir[3 + i] = ax;
+          jr.gc[3 + i] = th[i];
+          const float ka = dot(ax, mul(A.inv_I, ax)) + dot(ax, mul(B.inv_I, ax));
+          jr.gm[3 + i] = ka > 0 ? 1.f / ka : 0.f;
+        }
       } else if (type == JointType::Gear) {
         const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
         const float k = dot(jr.ua, mul(A.inv_I, jr.ua)) + ratio * ratio * dot(jr.ub, mul(B.inv_I, jr.ub));
@@ -1807,6 +1827,11 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         apply_lin(A, B, jr.rA, jr.rB, jr.t1 * jr.acc.p[0] + jr.t2 * jr.acc.p[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
       } else if (type == JointType::Distance) {
         apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
+      } else if (type == JointType::SixDof) {
+        for (int r = 0; r < 6; ++r) {
+          const V3 P = jr.gdir[r] * (jr.acc.six[r][0] + jr.acc.six[r][1]);
+          if (r < 3) apply_lin(A, B, jr.rA, jr.rB, P); else apply_ang(A, B, P);
+        }
       } else if (type == JointType::Gear) {
         const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
         A.w += mul(A.inv_I, jr.ua * jr.acc.dist);
@@ -1825,6 +1850,33 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         Body &A = bodies[jr.a], &B = bodies[jr.b];
         const Joint& j = jr.j;
         const JointType type = JointType(j.type);
+        if (type == JointType::SixDof) {  // linear rows first, then angular (each is locked, limited to +-range, or free)
+          for (int r = 0; r < 6; ++r) {
+            const float range = r < 3 ? j.axis_a[r] : j.axis_b[r - 3];
+            if (range < 0 || jr.gm[r] <= 0) continue;
+            const V3 dir = jr.gdir[r];
+            auto cdot = [&]() { return r < 3 ? dot(dir, B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA)) : dot(dir, B.w - A.w); };
+            auto apply = [&](float lam) { if (r < 3) apply_lin(A, B, jr.rA, jr.rB, dir * lam); else apply_ang(A, B, dir * lam); };
+            float* acc = jr.acc.six[r];
+            if (range == 0) {
+              const float lam = -(cdot() + jbeta * jr.gc[r]) * jr.gm[r];
+              acc[0] += lam;
+              apply(lam);
+            } else {
+              {
+                const float c = jr.gc[r] + range, k = c >= 0 ? 1.f / dt : jbeta, old = acc[0];
+                acc[0] = std::max(old + (-c * k - cdot()) * jr.gm[r], 0.f);
+                apply(acc[0] - old);
+              }
+              {
+                const float c = range - jr.gc[r], k = c >= 0 ? 1.f / dt : jbeta, old = acc[1];
+                acc[1] = std::min(old + (c * k - cdot()) * jr.gm[r], 0.f);
+                apply(acc[1] - old);
+              }
+            }
+          }
+          continue;
+        }
         if (type == JointType::Gear) {
           const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
           const float d = -(dot(jr.ua, A.w) + ratio * dot(jr.ub, B.w)) * jr.twist_mass;
@@ -2000,7 +2052,8 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       if (jr.broken) continue;
       jprev_[jr.je.index] = jr.acc;
       if (jr.j.break_force > 0) {
-        const float imp = len(v3(jr.acc.p)) + len(v3(jr.acc.ang)) + std::fabs(jr.acc.dist) + std::fabs(jr.acc.lim_lo) + std::fabs(jr.acc.lim_hi);
+        float imp = len(v3(jr.acc.p)) + len(v3(jr.acc.ang)) + std::fabs(jr.acc.dist) + std::fabs(jr.acc.lim_lo) + std::fabs(jr.acc.lim_hi);
+        for (const auto& r : jr.acc.six) imp += std::fabs(r[0]) + std::fabs(r[1]);
         if (imp / dt > jr.j.break_force) jr.broken = true;
       }
     }
