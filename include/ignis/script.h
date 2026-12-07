@@ -102,6 +102,15 @@ typedef struct IgnisHost {
    * applied to the clip's entities every frame by the host until the clip ends (or is stopped). */
   IgnisResult (*animation_play)(void* user, uint32_t index, uint32_t loop, float speed);
   IgnisResult (*animation_stop)(void* user, uint32_t index);
+  /* Animation graphs (blending + state machine, see docs/SCRIPTING.md): one per loaded glTF model that has clips; `model` counts models
+   * in load order. Loading a graph stops that model's plain animation_play clips and lets the graph drive it. Members below exist
+   * only if `size` covers them (check against offsetof(IgnisHost, graph_state) + sizeof(void*)). */
+  uint32_t (*model_count)(void* user);
+  IgnisResult (*graph_load)(void* user, uint32_t model, const char* json_path);  /* IGNIS_ERR_SCENE + ignis_last_error-style text via log on a bad file */
+  IgnisResult (*graph_set_float)(void* user, uint32_t model, const char* name, float value);  /* bools: 0 / 1 */
+  IgnisResult (*graph_trigger)(void* user, uint32_t model, const char* name);
+  IgnisResult (*graph_crossfade)(void* user, uint32_t model, const char* state, float seconds);  /* forced transition to a named state */
+  const char* (*graph_state)(void* user, uint32_t model);  /* current state's name, or NULL (valid until the next graph call) */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

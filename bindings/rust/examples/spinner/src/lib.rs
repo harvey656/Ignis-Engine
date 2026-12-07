@@ -1,6 +1,8 @@
 //! Build:  cargo build --release   (in this directory)
 //! Run:    ignis_run --script target/release/libspinner.so      (spinner.dll / libspinner.dylib elsewhere)
 //! Set IGNIS_GLTF=path/to/model.gltf to also load a model and play its animations (e.g. samples/assets/wave_column.gltf).
+//! Also set IGNIS_GRAPH=path/to/graph.json (e.g. samples/assets/wave_column.graph.json) to drive the model with an animation state
+//! machine instead: Space toggles its `excited` parameter and the graph crossfades between idle and wave.
 //! Edit this file while it runs, rebuild, and the running window reloads the plugin.
 use ignis_rs::{export_script, Context, Entity, Key, Light, MaterialDesc, Primitive, Script, Transform};
 
@@ -10,6 +12,8 @@ struct Spinner {
     cubes: Vec<Entity>,
     sphere: Entity,
     orbit: f32,
+    graph: bool,
+    excited: bool,
 }
 
 impl Script for Spinner {
@@ -43,9 +47,17 @@ impl Script for Spinner {
         ctx.render.shadows = 1;
         ctx.render.ssao = 1;
         ctx.render.bloom = 1;
+        let mut graph = false;
         // optional: IGNIS_GLTF=model.gltf loads a model and loops all of its animation clips
         if let Ok(path) = std::env::var("IGNIS_GLTF") {
             match ctx.load_gltf(&path) {
+                Ok(()) if std::env::var("IGNIS_GRAPH").is_ok() => {
+                    let g = std::env::var("IGNIS_GRAPH").unwrap();
+                    match ctx.graph_load(0, &g) {
+                        Ok(()) => { graph = true; ctx.log(&format!("graph loaded, state '{}'", ctx.graph_state(0).unwrap_or_default())); }
+                        Err(e) => ctx.log(&format!("cannot load graph {g}: {e:?}")),
+                    }
+                }
                 Ok(()) => {
                     for i in 0..ctx.animation_count() {
                         ctx.log(&format!("playing '{}' ({:.1} s)", ctx.animation_name(i).unwrap_or_default(), ctx.animation_duration(i)));
@@ -56,13 +68,18 @@ impl Script for Spinner {
             }
         }
         ctx.log("spinner started: Up/Down change the orbit speed, R resets");
-        Spinner { cubes, sphere, orbit: 1.0 }
+        Spinner { cubes, sphere, orbit: 1.0, graph, excited: false }
     }
 
     fn update(&mut self, ctx: &mut Context) {
         if ctx.input.down(Key::Up) { self.orbit += ctx.dt; }
         if ctx.input.down(Key::Down) { self.orbit -= ctx.dt; }
         if ctx.input.pressed(Key::R) { self.orbit = 1.0; }
+        if self.graph && ctx.input.pressed(Key::Space) {
+            self.excited = !self.excited;
+            let _ = ctx.graph_set_bool(0, "excited", self.excited);
+            ctx.log(&format!("excited = {} (state '{}')", self.excited, ctx.graph_state(0).unwrap_or_default()));
+        }
         let t = ctx.time as f32;
         for (i, &c) in self.cubes.iter().enumerate() {
             let a = t * self.orbit + i as f32 * std::f32::consts::TAU / CUBES as f32;

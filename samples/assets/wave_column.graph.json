@@ -1,0 +1,40 @@
+{
+ "parameters": {
+  "excited": 0
+ },
+ "states": [
+  {
+   "name": "idle",
+   "clip": "idle"
+  },
+  {
+   "name": "wave",
+   "clip": "wave"
+  }
+ ],
+ "default": "idle",
+ "transitions": [
+  {
+   "from": "idle",
+   "to": "wave",
+   "duration": 0.4,
+   "conditions": [
+    {
+     "param": "excited",
+     "greater": 0.5
+    }
+   ]
+  },
+  {
+   "from": "wave",
+   "to": "idle",
+   "duration": 0.4,
+   "conditions": [
+    {
+     "param": "excited",
+     "less_equal": 0.5
+    }
+   ]
+  }
+ ]
+}

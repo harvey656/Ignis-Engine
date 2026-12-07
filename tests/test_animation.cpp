@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "asset/animation.h"
+#include "asset/animation_graph.h"
 #include "asset/gltf.h"
 #include "asset/instantiate.h"
 #include "check.h"
@@ -179,6 +180,116 @@ int main() {
     CHECK(set.get(9) == nullptr);
     w.destroy(nodes[1]);  // a destroyed target is skipped, not a crash
     an->apply(w);
+  }
+  // ---- blending + state machine ----
+  {
+    auto make_clip = [](const char* name, std::vector<std::pair<int, std::pair<gltf::AnimPath, std::vector<float>>>> chans) {  // (node, (path, constant value))
+      auto c = std::make_shared<gltf::Animation>();
+      c->name = name;
+      c->duration = 1.f;
+      for (auto& [node, pv] : chans) {
+        gltf::AnimSampler sm;
+        sm.comps = pv.first == gltf::AnimPath::Rotation ? 4 : 3;
+        sm.times = {0.f, 1.f};
+        sm.values = pv.second;
+        sm.values.insert(sm.values.end(), pv.second.begin(), pv.second.end());  // constant over the clip
+        c->samplers.push_back(sm);
+        c->channels.push_back({node, pv.first, int(c->samplers.size()) - 1});
+      }
+      return std::shared_ptr<const gltf::Animation>(c);
+    };
+    using P = gltf::AnimPath;
+    auto A = make_clip("A", {{0, {P::Translation, {0, 0, 0}}}, {1, {P::Rotation, {0, 0, 0, 1}}}});
+    auto B = make_clip("B", {{0, {P::Translation, {10, 0, 0}}}});                     // does not touch node 1
+    auto Bneg = make_clip("Bneg", {{1, {P::Rotation, {0, 0, 0, -1}}}});               // same rotation as identity, opposite sign
+    PoseBlender pb(2);
+    pb.add(*A, 0.3f, 0.25f);
+    pb.add(*B, 0.3f, 0.75f);
+    pb.add(*A, 0.f, 0.f);  // zero weight: ignored
+    std::vector<Transform> pose;
+    std::vector<uint8_t> mask;
+    pb.resolve(&pose, &mask);
+    CHECK(near(pose[0].position[0], 7.5f) && mask[0] == kPoseTranslation);
+    CHECK(mask[1] == kPoseRotation && near(pose[1].rotation[3], 1.f));   // only A animates node 1: it wins regardless of B's weight
+    PoseBlender pr(2);
+    pr.add(*A, 0.f, 0.5f);
+    pr.add(*Bneg, 0.f, 0.5f);
+    pr.resolve(&pose, &mask);
+    CHECK(near(std::fabs(pose[1].rotation[3]), 1.f) && near(pose[1].rotation[0], 0.f));  // no cancellation to a zero quaternion
+
+    World w;
+    Entity n0 = w.create(Transform{}), n1 = w.create(Transform{});
+    Rig rig;
+    rig.nodes = {n0, n1};
+    rig.rest.assign(2, Transform{});
+    AnimationController ctl(rig, {A, B});
+    const int idle = ctl.add_state("idle", 0), run = ctl.add_state("run", 1);
+    AnimTransition up;
+    up.from = idle; up.to = run; up.duration = 0.5f;
+    up.conditions.push_back({"speed", CondOp::Greater, 0.5f});
+    ctl.add_transition(up);
+    AnimTransition down;
+    down.from = run; down.to = idle; down.duration = 0.f;
+    down.conditions.push_back({"stop", CondOp::Trigger, 0.f});
+    ctl.add_transition(down);
+    CHECK(ctl.state_index("run") == run && ctl.state_index("nope") == -1 && ctl.clip_index("B") == 1);
+    ctl.update(w, 0.1f);
+    CHECK(ctl.current_state() == idle && ctl.next_state() == -1 && near(w.get<Transform>(n0)->position[0], 0.f));
+    ctl.set_float("speed", 1.f);
+    ctl.update(w, 0.1f);   // transition fires; the fade starts at progress 0
+    CHECK(ctl.next_state() == run && near(ctl.fade_progress(), 0.f));
+    ctl.update(w, 0.25f);  // halfway
+    CHECK(near(ctl.fade_progress(), 0.5f) && near(w.get<Transform>(n0)->position[0], 5.f));
+    CHECK(near(w.get<Transform>(n1)->rotation[3], 1.f));   // node 1 is animated by the idle clip only
+    ctl.update(w, 0.3f);   // fade complete
+    CHECK(ctl.current_state() == run && ctl.next_state() == -1 && near(w.get<Transform>(n0)->position[0], 10.f));
+    ctl.update(w, 0.1f);
+    CHECK(ctl.current_state() == run);                       // the trigger has not been raised yet
+    ctl.trigger("stop");
+    ctl.update(w, 0.1f);   // duration 0: switches at once and the trigger is consumed
+    CHECK(ctl.current_state() == idle && ctl.get_float("stop") == 0.f && near(w.get<Transform>(n0)->position[0], 0.f));
+    CHECK(ctl.crossfade(run, 1.f) && ctl.next_state() == run && !ctl.crossfade(9, 1.f));
+    ctl.update(w, 0.5f);
+    CHECK(ctl.crossfade(idle, 1.f) && ctl.current_state() == run && ctl.next_state() == idle);  // ongoing fade completed first
+    ctl.enabled = false;
+    w.get<Transform>(n0)->position[0] = 123.f;
+    ctl.update(w, 1.f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 123.f));  // disabled: leaves the world alone
+
+    // exit time: a one-shot state leaves for the next after its clip has played once
+    AnimationController ex(rig, {A, B});
+    const int intro = ex.add_state("intro", 0, false), loopb = ex.add_state("loop", 1);
+    AnimTransition leave;
+    leave.from = intro; leave.to = loopb; leave.duration = 0.f; leave.has_exit_time = true; leave.exit_time = 1.f;
+    ex.add_transition(leave);
+    ex.update(w, 0.6f);
+    CHECK(ex.current_state() == intro);
+    ex.update(w, 0.5f);
+    CHECK(ex.current_state() == loopb);
+
+    // JSON graphs
+    AnimationController jg(rig, {A, B});
+    const char* good = R"({"parameters":{"speed":0,"grounded":true},
+      "states":[{"name":"idle","clip":"A"},{"name":"run","clip":1,"speed":2,"loop":false}],
+      "default":"run",
+      "transitions":[{"from":"*","to":"idle","duration":0.1,"conditions":[{"param":"grounded","is":false},{"param":"hit","trigger":true}]},
+                     {"from":"idle","to":"run","exit_time":0.5,"conditions":[{"param":"speed","greater_equal":1}]}]})";
+    load_animation_graph(jg, good);
+    CHECK(jg.state_count() == 2 && jg.current_state() == 1 && jg.state(1).speed == 2.f && !jg.state(1).loop && jg.get_float("grounded") == 1.f);
+    auto rejects = [&](const char* text) {
+      AnimationController c(rig, {A, B});
+      try { load_animation_graph(c, text); } catch (const std::runtime_error&) { return true; }
+      return false;
+    };
+    CHECK(rejects("not json"));
+    CHECK(rejects(R"({"states":[]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":"missing"}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":0},{"name":"a","clip":1}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":0}],"transitions":[{"to":"b"}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":0}],"transitions":[{"to":"a","conditions":[{"param":"p"}]}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":0}],"transitions":[{"to":"a","conditions":[{"param":"p","greater":1,"less":2}]}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":5}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","clip":0}],"default":"zzz"})"));
   }
   std::puts("animation ok");
   return 0;

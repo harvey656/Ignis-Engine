@@ -270,7 +270,12 @@ plumbing; transient images get bindless slots for the frame and are freed after 
   joints + 4 x float weights) through variant vertex stages (`*_skin.vert`, HLSL `*VSSkin`) in the forward, shadow and pre-pass; the
   entity's own matrix is ignored (glTF semantics), skinned geometry is never frustum-culled (bind-pose bounds are meaningless), and the
   per-draw palette offset travels in `DrawConstants.tile` (forward), `.aux` (shadow) or `PrepassConstants.skin`. Not covered: morph targets,
-  more than 4 influences, blending / layering of clips.
+  more than 4 influences.
+* **Blending and state machines.** `PoseBlender` (`asset/animation_graph.h`) accumulates weighted clip samples per node and channel
+  (translation/scale lerp, rotation nlerp with hemisphere correction) and resolves against the rig's rest pose, so channels a clip does not
+  animate are left alone. `AnimationController` is a parameterised state machine (states -> clips, transitions with conditions, optional
+  exit time and crossfade duration; float/bool/trigger parameters) that evaluates one or two clips into a blender each frame;
+  `load_animation_graph` reads the JSON form (see SCRIPTING.md). Not covered: blend trees, layers/masks, root motion.
 
 The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
 depth) -> `taa_resolve` / `taa_store` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.

@@ -21,6 +21,7 @@ class Animator {
   Animator(std::shared_ptr<const gltf::Animation> clip, std::vector<Entity> nodes);
 
   const gltf::Animation& clip() const { return *clip_; }
+  std::shared_ptr<const gltf::Animation> clip_ptr() const { return clip_; }
   float time = 0.f;     // seconds into the clip
   float speed = 1.f;    // playback rate (negative plays backwards)
   bool loop = true;

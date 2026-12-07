@@ -55,6 +55,13 @@ struct RawHost {
     animation_duration: Option<unsafe extern "C" fn(*mut c_void, u32) -> f32>,
     animation_play: Option<unsafe extern "C" fn(*mut c_void, u32, u32, f32) -> i32>,
     animation_stop: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    // animation graphs (state machines): present only if `size` covers them
+    model_count: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    graph_load: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char) -> i32>,
+    graph_set_float: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, f32) -> i32>,
+    graph_trigger: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char) -> i32>,
+    graph_crossfade: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, f32) -> i32>,
+    graph_state: Option<unsafe extern "C" fn(*mut c_void, u32) -> *const c_char>,
 }
 #[repr(C)]
 struct RawContext {
@@ -76,7 +83,8 @@ pub struct Context<'a> {
 }
 impl Context<'_> {
     fn host(&self) -> &RawHost { unsafe { &*self.raw.host } }
-    fn has_animation_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_animation_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, model_count) } }
+    fn has_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Number of animation clips of the glTF files loaded so far (`load_gltf` registers one per clip, in file order).
     pub fn animation_count(&self) -> u32 {
         let h = self.host();
@@ -101,6 +109,43 @@ impl Context<'_> {
     pub fn stop_animation(&mut self, index: u32) -> Result<(), Error> {
         let h = self.host();
         match h.animation_stop { Some(f) if self.has_animation_api() => check(unsafe { f(h.user, index) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Number of animated glTF models loaded so far (the `model` index of the graph calls).
+    pub fn model_count(&self) -> u32 {
+        let h = self.host();
+        match h.model_count { Some(f) if self.has_graph_api() => unsafe { f(h.user) }, _ => 0 }
+    }
+    /// Loads an animation graph (state machine, JSON) for `model` from a file; replaces any previous graph.
+    pub fn graph_load(&mut self, model: u32, json_path: &str) -> Result<(), Error> {
+        let p = CString::new(json_path).map_err(|_| Error::InvalidArg)?;
+        let h = self.host();
+        match h.graph_load { Some(f) if self.has_graph_api() => check(unsafe { f(h.user, model, p.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Sets a float parameter of the model's graph (use 0.0 / 1.0 for bools).
+    pub fn graph_set_float(&mut self, model: u32, name: &str, value: f32) -> Result<(), Error> {
+        let p = CString::new(name).map_err(|_| Error::InvalidArg)?;
+        let h = self.host();
+        match h.graph_set_float { Some(f) if self.has_graph_api() => check(unsafe { f(h.user, model, p.as_ptr(), value) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn graph_set_bool(&mut self, model: u32, name: &str, value: bool) -> Result<(), Error> { self.graph_set_float(model, name, if value { 1.0 } else { 0.0 }) }
+    /// Fires a trigger parameter (consumed by the next transition that tests it).
+    pub fn graph_trigger(&mut self, model: u32, name: &str) -> Result<(), Error> {
+        let p = CString::new(name).map_err(|_| Error::InvalidArg)?;
+        let h = self.host();
+        match h.graph_trigger { Some(f) if self.has_graph_api() => check(unsafe { f(h.user, model, p.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Forces a crossfade to the named state.
+    pub fn graph_crossfade(&mut self, model: u32, state: &str, seconds: f32) -> Result<(), Error> {
+        let p = CString::new(state).map_err(|_| Error::InvalidArg)?;
+        let h = self.host();
+        match h.graph_crossfade { Some(f) if self.has_graph_api() => check(unsafe { f(h.user, model, p.as_ptr(), seconds) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Name of the graph's current state.
+    pub fn graph_state(&self, model: u32) -> Option<String> {
+        let h = self.host();
+        let f = h.graph_state.filter(|_| self.has_graph_api())?;
+        let p = unsafe { f(h.user, model) };
+        if p.is_null() { None } else { Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()) }
     }
     pub fn primitive(&self, p: Primitive) -> u32 { let h = self.host(); unsafe { (h.mesh_primitive)(h.user, p as u32) } }
     pub fn create_material(&self, m: &MaterialDesc) -> u32 { let h = self.host(); unsafe { (h.create_material)(h.user, m) } }

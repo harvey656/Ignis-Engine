@@ -4,6 +4,7 @@
 //   --scene FILE.json                       load a JSON scene first (core components; mesh/material indices refer to the
 //                                           runtime's tables: primitives get created on demand by scripts)
 //   --gltf FILE                             instantiate a .gltf/.glb into the world before the script starts
+//   --graph FILE.json [--param name=value]  drive model 0 of --gltf with an animation graph (blending + state machine)
 //   --play                                  start every animation clip of the --gltf model (looping) without a script
 //   --fly                                   free-fly camera (WASD, Q/E, mouse with the right button) before the script runs
 //   --api vulkan|d3d12                      backend (default: vulkan, or d3d12 in a build without Vulkan)
@@ -16,6 +17,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +33,7 @@
 #include "asset/gltf.h"
 #include "asset/image.h"
 #include "asset/animation.h"
+#include "asset/animation_graph.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
 #endif
@@ -41,6 +45,8 @@ namespace {
 struct Options {
   std::string api, script, scene, gltf, hdr, headless_png;
   int frames = -1;
+  std::string graph;
+  std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false;
 };
 
@@ -49,6 +55,13 @@ struct HostState {
   SceneAssets* assets = nullptr;
 #ifdef IGNIS_WITH_ASSETS
   AnimationSet anims;
+  struct Model {
+    uint32_t first = 0, count = 0;  // this model's range in `anims`
+    Rig rig;
+    std::vector<std::shared_ptr<const gltf::Animation>> clips;
+    std::unique_ptr<AnimationController> graph;
+  };
+  std::vector<Model> models;
   bool autoplay = false;
 #endif
   IgnisWorld* cworld = nullptr;
@@ -94,6 +107,14 @@ IgnisResult host_gltf(void* user, const char* path) {
     io.assets = h->assets;
     const std::vector<Entity> nodes = instantiate(cpp_world(h->cworld), asset, -1, io);
     const uint32_t first = h->anims.add_asset(asset, nodes);
+    if (!asset.animations.empty()) {
+      HostState::Model m;
+      m.first = first;
+      m.count = uint32_t(h->anims.size()) - first;
+      m.rig = make_rig(asset, nodes);
+      for (uint32_t i = 0; i < m.count; ++i) m.clips.push_back(h->anims.get(first + i)->clip_ptr());
+      h->models.push_back(std::move(m));
+    }
     if (h->autoplay)
       for (size_t i = first; i < h->anims.size(); ++i) h->anims.get(uint32_t(i))->playing = true;
     return IGNIS_OK;
@@ -125,6 +146,51 @@ IgnisResult host_anim_play(void* user, uint32_t i, uint32_t loop, float speed) {
   a->time = speed < 0.f ? a->clip().duration : 0.f;
   a->playing = true;
   return IGNIS_OK;
+}
+uint32_t host_model_count(void* user) { return uint32_t(static_cast<HostState*>(user)->models.size()); }
+IgnisResult host_graph_load(void* user, uint32_t model, const char* path) {
+  auto* h = static_cast<HostState*>(user);
+  if (model >= h->models.size() || !path) return IGNIS_ERR_INVALID_ARG;
+  HostState::Model& m = h->models[model];
+  try {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error(std::string("cannot open ") + path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    auto ctl = std::make_unique<AnimationController>(m.rig, m.clips);
+    load_animation_graph(*ctl, ss.str());
+    if (ctl->current_state() < 0) ctl->start(0);
+    for (uint32_t i = 0; i < m.count; ++i) h->anims.get(m.first + i)->playing = false;  // the graph drives this model now
+    m.graph = std::move(ctl);
+    return IGNIS_OK;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "graph %s: %s\n", path, e.what());
+    return IGNIS_ERR_SCENE;
+  }
+}
+IgnisResult host_graph_set_float(void* user, uint32_t model, const char* name, float v) {
+  auto* h = static_cast<HostState*>(user);
+  if (model >= h->models.size() || !h->models[model].graph || !name) return IGNIS_ERR_INVALID_ARG;
+  h->models[model].graph->set_float(name, v);
+  return IGNIS_OK;
+}
+IgnisResult host_graph_trigger(void* user, uint32_t model, const char* name) {
+  auto* h = static_cast<HostState*>(user);
+  if (model >= h->models.size() || !h->models[model].graph || !name) return IGNIS_ERR_INVALID_ARG;
+  h->models[model].graph->trigger(name);
+  return IGNIS_OK;
+}
+IgnisResult host_graph_crossfade(void* user, uint32_t model, const char* state, float seconds) {
+  auto* h = static_cast<HostState*>(user);
+  if (model >= h->models.size() || !h->models[model].graph || !state) return IGNIS_ERR_INVALID_ARG;
+  AnimationController& c = *h->models[model].graph;
+  return c.crossfade(c.state_index(state), seconds) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+const char* host_graph_state(void* user, uint32_t model) {
+  auto* h = static_cast<HostState*>(user);
+  if (model >= h->models.size() || !h->models[model].graph) return nullptr;
+  const AnimationController& c = *h->models[model].graph;
+  return c.current_state() < 0 ? nullptr : c.state(c.current_state()).name.c_str();
 }
 IgnisResult host_anim_stop(void* user, uint32_t i) {
   Animator* a = static_cast<HostState*>(user)->anims.get(i);
@@ -200,6 +266,12 @@ int run(const Options& opt) {
   host.animation_duration = host_anim_duration;
   host.animation_play = host_anim_play;
   host.animation_stop = host_anim_stop;
+  host.model_count = host_model_count;
+  host.graph_load = host_graph_load;
+  host.graph_set_float = host_graph_set_float;
+  host.graph_trigger = host_graph_trigger;
+  host.graph_crossfade = host_graph_crossfade;
+  host.graph_state = host_graph_state;
   hs.autoplay = opt.play;
 #endif
   host.mesh_primitive = host_primitive;
@@ -219,6 +291,12 @@ int run(const Options& opt) {
     }
   }
   if (!opt.gltf.empty() && host_gltf(&hs, opt.gltf.c_str()) != IGNIS_OK) return 1;
+#ifdef IGNIS_WITH_ASSETS
+  if (!opt.graph.empty()) {
+    if (host_graph_load(&hs, 0, opt.graph.c_str()) != IGNIS_OK) return 1;
+    for (const auto& [name, v] : opt.params) host_graph_set_float(&hs, 0, name.c_str(), v);
+  }
+#endif
 
   FlyCamera fly;
   const bool use_fly = opt.fly || opt.script.empty();
@@ -276,6 +354,7 @@ int run(const Options& opt) {
     rt.update(dt, in);
 #ifdef IGNIS_WITH_ASSETS
     hs.anims.update(world, dt);
+    for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
@@ -320,6 +399,13 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
     else if (!std::strcmp(argv[i], "--fly")) opt.fly = true;
     else if (!std::strcmp(argv[i], "--play")) opt.play = true;
+    else if (!std::strcmp(argv[i], "--graph") && i + 1 < argc) opt.graph = argv[++i];
+    else if (!std::strcmp(argv[i], "--param") && i + 1 < argc) {
+      const std::string kv = argv[++i];
+      const size_t eq = kv.find('=');
+      if (eq == std::string::npos || eq == 0) { std::fprintf(stderr, "--param needs name=value\n"); return 1; }
+      opt.params.emplace_back(kv.substr(0, eq), std::strtof(kv.c_str() + eq + 1, nullptr));
+    }
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }

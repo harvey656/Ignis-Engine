@@ -56,7 +56,11 @@ def rot(angle): return [0, 0, math.sin(angle / 2), math.cos(angle / 2)]
 amp1, amp2 = math.radians(25), math.radians(40)
 q1 = sum((rot(amp1 * s) for s in (0, 1, 0, -1, 0)), [])
 q2 = sum((rot(amp2 * s) for s in (0, 0.6, 0, -0.6, 0)), [])
+# a second, calmer clip ("idle", 3 s loop): small sway of the upper joint only
+q3 = sum((rot(math.radians(6) * s) for s in (0, 1, 0, -1, 0)), [])
 a_t = add(struct.pack('<5f', *times), count=5, extra={"min": [0], "max": [2.0]})
+a_t3 = add(struct.pack('<5f', *[0.0, 0.75, 1.5, 2.25, 3.0]), count=5, extra={"min": [0], "max": [3.0]})
+a_q3 = add(struct.pack('<20f', *q3), count=5, typ="VEC4")
 a_q1 = add(struct.pack('<20f', *q1), count=5, typ="VEC4")
 a_q2 = add(struct.pack('<20f', *q2), count=5, typ="VEC4")
 doc = {
@@ -76,7 +80,8 @@ doc = {
   "meshes": [{"name": "column", "primitives": [{"attributes": {"POSITION": a_pos, "NORMAL": a_nrm, "JOINTS_0": a_jnt, "WEIGHTS_0": a_wgt}, "indices": a_idx, "material": 0}]},
              {"name": "ground", "primitives": [{"attributes": {"POSITION": a_ppos, "NORMAL": a_pnrm}, "indices": a_pidx, "material": 1}]}],
   "skins": [{"name": "chain", "joints": [0, 1, 2], "inverseBindMatrices": a_ibm}],
-  "animations": [{"name": "wave",
+  "animations": [{"name": "idle", "samplers": [{"input": a_t3, "output": a_q3}], "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}]},
+                 {"name": "wave",
                   "samplers": [{"input": a_t, "output": a_q1}, {"input": a_t, "output": a_q2}],
                   "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}, {"sampler": 1, "target": {"node": 2, "path": "rotation"}}]}],
   "accessors": accs, "bufferViews": views,
@@ -85,3 +90,11 @@ doc = {
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "samples", "assets", "wave_column.gltf")
 with open(out, "w") as f: json.dump(doc, f, indent=1)
 print("wrote", os.path.normpath(out), len(buf), "bytes of geometry")
+graph = {"parameters": {"excited": 0},
+         "states": [{"name": "idle", "clip": "idle"}, {"name": "wave", "clip": "wave"}],
+         "default": "idle",
+         "transitions": [{"from": "idle", "to": "wave", "duration": 0.4, "conditions": [{"param": "excited", "greater": 0.5}]},
+                         {"from": "wave", "to": "idle", "duration": 0.4, "conditions": [{"param": "excited", "less_equal": 0.5}]}]}
+gout = os.path.join(os.path.dirname(out), "wave_column.graph.json")
+with open(gout, "w") as f: json.dump(graph, f, indent=1)
+print("wrote", os.path.normpath(gout))

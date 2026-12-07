@@ -44,6 +44,27 @@ script's `update` and before transform propagation. From Rust: `ctx.animation_co
 script, `ignis_run --gltf model.gltf --play` loops all clips. Skinned meshes (glTF skins) follow their joint entities automatically.
 `samples/assets/wave_column.gltf` is a small skinned, animated model (`tools/make_sample_skinned.py` regenerates it).
 
+### Animation graphs (blending and state machines)
+
+A model can be driven by a state machine instead of raw clips. `graph_load(model, json_path)` attaches a graph to the `model`-th animated
+glTF loaded (`model_count`); `graph_set_float(model, name, v)` (bools: 0/1), `graph_trigger`, `graph_crossfade(model, state, seconds)` and
+`graph_state(model)` drive and inspect it (Rust: `ctx.graph_load(0, path)`, `graph_set_bool`, ...). Each frame the host advances the
+graph, blends the states (and, during a crossfade, both of them) per node and per channel (only channels a clip animates are written,
+others keep their rest or other-state value) and writes the result into the `Transform`s. `ignis_run --gltf M --graph G.json --param name=value`
+does the same without a script. Format:
+
+```json
+{"parameters": {"excited": 0},
+ "states": [{"name": "idle", "clip": "idle", "loop": true, "speed": 1}, {"name": "wave", "clip": "wave"}],
+ "default": "idle",
+ "transitions": [{"from": "idle", "to": "wave", "duration": 0.4, "exit_time": 0.9,
+                  "conditions": [{"param": "excited", "greater": 0.5}]}]}
+```
+
+`clip` is a clip name or index; `from` may be `"*"` (any state). Conditions (all must hold): `greater`, `greater_equal`, `less`,
+`less_equal`, `equal`, `not_equal` (a number), `is` (bool) or `trigger: true`; `exit_time` (fraction of the clip) delays a transition until
+the source clip has played that far. A bad file is rejected with an error message. `samples/assets/wave_column.graph.json` is an example.
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the
@@ -78,5 +99,5 @@ Include `ignis/script.h`, export the four functions (`IGNIS_SCRIPT_EXPORT`), and
 ## Limits (current)
 
 Scripts run on the main thread and are trusted native code (no sandbox). Asset handles are plain indices into the host's
-tables. No physics or animation yet. Verified on Linux with software Vulkan; the D3D12 runner path is built and tested in
+tables. No physics yet. Verified on Linux with software Vulkan; the D3D12 runner path is built and tested in
 CI only.
