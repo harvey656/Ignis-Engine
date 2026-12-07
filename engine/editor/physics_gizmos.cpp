@@ -416,7 +416,14 @@ bool add_body_preset(Document& d, uint64_t uid, PhysicsPreset p) {
   float lo[3] = {-0.5f, -0.5f, -0.5f}, hi[3] = {0.5f, 0.5f, 0.5f};
   mesh_bounds(d, e, lo, hi);
   float c[3], h[3];
-  for (int i = 0; i < 3; ++i) { c[i] = (lo[i] + hi[i]) * 0.5f; h[i] = std::max((hi[i] - lo[i]) * 0.5f, 0.01f); }
+  for (int i = 0; i < 3; ++i) {
+    c[i] = (lo[i] + hi[i]) * 0.5f;
+    h[i] = (hi[i] - lo[i]) * 0.5f;
+    if (h[i] < 0.1f) {  // a flat mesh (a plane): give it thickness, below the surface, so bodies cannot tunnel through it
+      if (i == 1) c[i] -= 0.1f - h[i];
+      h[i] = 0.1f;
+    }
+  }
   Collider col;
   std::memcpy(col.offset, c, 12);
   switch (p) {

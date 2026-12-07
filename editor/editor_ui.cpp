@@ -278,7 +278,8 @@ bool EditorUi::frame_entities(const std::vector<uint64_t>& roots) {
 // ---- project actions --------------------------------------------------------------------------------------------------------------
 void EditorUi::build_default_scene() {
   Transform t;
-  doc_.create_mesh_entity("Ground", Document::kBuiltinPlane);
+  const uint64_t ground = doc_.create_mesh_entity("Ground", Document::kBuiltinPlane);
+  add_body_preset(doc_, ground, PhysicsPreset::StaticBox);  // so dynamic bodies have something to land on
   t = Transform{};
   t.position[1] = 0.5f;
   doc_.create_mesh_entity("Cube", Document::kBuiltinCube, 0, &t);
@@ -394,6 +395,17 @@ void EditorUi::play_simulation() {
     sim_ = std::make_unique<Simulation>(doc_);
     sim_steps_ = 0;
     log("simulation started");
+    size_t dynamic = 0, colliders = 0, statics = 0;
+    for (uint64_t u : doc_.all_uids()) {
+      Entity e = doc_.find(u);
+      const bool col = doc_.world.has<Collider>(e);
+      const RigidBody* rb = doc_.world.get<RigidBody>(e);
+      colliders += col;
+      if (rb && rb->type == uint32_t(BodyType::Dynamic) && col) ++dynamic;
+      else if (col && !doc_.world.get<Collider>(e)->trigger) ++statics;
+    }
+    if (dynamic == 0) log("note: nothing is dynamic. Select an entity and use Add Component > Physics presets > Dynamic ... body");
+    else if (statics == 0) log("warning: dynamic bodies but no static collider: they will fall forever. Add a Static box collider to the ground");
     if (!doc_.script_path().empty()) {
       std::string err;
       if (sim_->start_script(doc_.script_path(), &err)) log("script " + doc_.script_path());
@@ -623,6 +635,17 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Cube")) create_primitive("Cube", 1);
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
+    if (ImGui::BeginMenu("Physics")) {
+      if (ImGui::MenuItem("Dynamic box")) { create_primitive("Dynamic Box", 1); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicBox); }
+      if (ImGui::MenuItem("Dynamic sphere")) { create_primitive("Dynamic Sphere", 2); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicSphere); }
+      if (ImGui::MenuItem("Static ground")) {
+        Transform gt; gt.scale[0] = gt.scale[2] = 4.f;
+        const uint64_t g = doc_.create_mesh_entity("Static Ground", Document::kBuiltinPlane, 0, &gt);
+        add_body_preset(doc_, g, PhysicsPreset::StaticBox);
+        doc_.select(g);
+      }
+      ImGui::EndMenu();
+    }
     if (ImGui::MenuItem("Camera")) create_primitive("Camera", 4);
     ImGui::Separator();
     if (ImGui::MenuItem("Directional Light")) create_primitive("Directional Light", 5);
