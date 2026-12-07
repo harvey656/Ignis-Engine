@@ -72,6 +72,21 @@ static void test_imported(VulkanBackend& be) {
         std::exit(1);
       }
   }
+  // explicit lifetime: freed buffers are gone, double free is an error, and a replacement works in the same graph
+  {
+    BufferRef tmp = be.create_device_buffer(N * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    be.destroy_device_buffer(tmp);
+    bool threw_free = false;
+    try { be.destroy_device_buffer(tmp); } catch (const std::runtime_error&) { threw_free = true; }
+    CHECK(threw_free);
+    BufferRef X2 = be.create_device_buffer(N * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    run_frame(be, init, pi, [&] { be.bind_buffer(xi, X2); });
+    run_frame(be, bump, pb, [&] { be.bind_buffer(xb, X2); });
+    run_frame(be, rd, pr, [&] { be.bind_buffer(xr, X2); });
+    be.wait_idle();
+    CHECK(static_cast<const uint32_t*>(host.ptr)[5] == 5 * 3 + 7 + 1);
+    be.destroy_device_buffer(X2);
+  }
   // an async pass may use imported buffers but still not imported images
   RenderGraph bad;
   auto img = bad.import_resource("img", Usage::Undefined, Usage::Present);

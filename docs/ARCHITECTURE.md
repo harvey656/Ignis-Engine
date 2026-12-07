@@ -112,8 +112,8 @@ inside components as a `FieldType::Entity` field). Errors carry the engine's mes
   until the frames in flight have retired. The graph does not see bindless accesses: declare them as normal reads/writes
   so ordering and layouts are right. Transient images are registered after `realize()` and are valid until the plan changes.
 
-Not done: D3D12 equivalents (imported buffers, root-signature-free bindless via SM6.6 resource heaps, PSO cache), bindless
-storage images / samplers-as-separate-array, freeing `create_device_buffer` buffers before shutdown, and a Vulkan
+Not done: root-signature-free bindless via SM6.6 resource heaps, bindless
+storage images / samplers-as-separate-array, and a Vulkan
 pipeline-cache test that proves a *non-empty* cache is reused (llvmpipe stores only the 32-byte header, so only the
 load/validate/reject paths are exercised).
 
@@ -139,3 +139,9 @@ graphics lists. **Not run:** every HLSL path (Wine's d3dcompiler cannot compile 
 bindless dispatch, the pipeline library (Wine lacks `ID3D12PipelineLibrary`; the test skips itself), the demo, and the
 Microsoft debug layer. `samples/d3d12_triangle` and these paths need a real Windows D3D12 driver to verify. The Windows CI
 job still builds core only (`-DIGNIS_PLATFORM=OFF`).
+
+`destroy_device_buffer` (both backends) frees a `create_device_buffer` buffer before shutdown. It waits for the GPU to go
+idle, so use it at load/unload points; unbind it from graphs and the bindless table first.
+
+Still unverified on D3D12 (needs a real Windows driver or a native `d3dcompiler_47`/DXC toolchain, neither available in
+this environment): all HLSL (demo, probe, particles, bindless dispatch), the pipeline library, and the debug layer.

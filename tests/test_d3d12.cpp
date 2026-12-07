@@ -89,6 +89,23 @@ static void test_imported(D3D12Backend& be) {
         std::exit(1);
       }
   }
+  // explicit lifetime: a freed buffer is gone, double free is an error, and a replacement works in the same graphs
+  {
+    D3D12BufferRef tmp = be.create_device_buffer(K * 4);
+    be.destroy_device_buffer(tmp);
+    bool threw_free = false;
+    try { be.destroy_device_buffer(tmp); } catch (const std::runtime_error&) { threw_free = true; }
+    CHECK(threw_free);
+    D3D12BufferRef X2 = be.create_device_buffer(K * 4), Y2 = be.create_device_buffer(K * 4);
+    static_cast<uint32_t*>(up.ptr)[3] = 4242;
+    run(be, g1, p1, [&] { be.bind_buffer(x1, X2); });
+    run(be, g2, p2, [&] { be.bind_buffer(x2, X2); be.bind_buffer(y2, Y2); });
+    run(be, g3, p3, [&] { be.bind_buffer(y3, Y2); });
+    be.wait_idle();
+    CHECK(static_cast<const uint32_t*>(host.ptr)[3] == 4242);
+    be.destroy_device_buffer(X2);
+    be.destroy_device_buffer(Y2);
+  }
   // async compute may use imported buffers but not imported images
   RenderGraph bad;
   auto img = bad.import_resource("img", Usage::Undefined, Usage::Present);

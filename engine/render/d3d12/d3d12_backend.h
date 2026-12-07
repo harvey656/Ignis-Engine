@@ -119,6 +119,9 @@ public:
   // Persistent DEFAULT-heap buffer (UAV-capable, starts in COMMON), freed with the backend. Its state is tracked
   // on the CPU across frames, so a graph's declared initial/final usages just have to be consistent.
   D3D12BufferRef create_device_buffer(uint64_t size);
+  // Frees a buffer from create_device_buffer now. Waits for the GPU to go idle, so call it at load/unload points, not
+  // per frame. The buffer must not be bound to a graph or registered in the bindless table (remove that slot first).
+  void destroy_device_buffer(D3D12BufferRef b);
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute.
   void bind_buffer(ResourceHandle h, D3D12BufferRef b) { imported_buffers_[h.id] = b; }
 

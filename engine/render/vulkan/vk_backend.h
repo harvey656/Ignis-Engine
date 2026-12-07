@@ -88,6 +88,9 @@ public:
   // ---- imported buffers --------------------------------------------------------------
   // Persistent device-local buffer owned by the backend (freed at shutdown). TRANSFER_SRC/DST are always added.
   BufferRef create_device_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
+  // Frees a buffer from create_device_buffer now. Waits for the GPU to go idle, so call it at load/unload points, not
+  // per frame. The buffer must not be bound to a graph or registered in the bindless table (remove that slot first).
+  void destroy_device_buffer(BufferRef b);
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute. Like
   // bind_backbuffer, call it every frame after acquire(); the buffer must be in the graph's declared `initial` state.
   void bind_buffer(ResourceHandle h, BufferRef b) { imported_buffers_[h.id] = b; }

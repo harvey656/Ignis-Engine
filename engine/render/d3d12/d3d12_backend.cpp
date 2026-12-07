@@ -498,6 +498,17 @@ D3D12BufferRef D3D12Backend::create_device_buffer(uint64_t size) {
   return {r.Get(), size};
 }
 
+void D3D12Backend::destroy_device_buffer(D3D12BufferRef b) {
+  for (size_t i = 0; i < device_bufs_.size(); ++i) {
+    if (device_bufs_[i].Get() != b.resource) continue;
+    wait_idle();
+    state_.erase(b.resource);
+    device_bufs_.erase(device_bufs_.begin() + long(i));
+    return;
+  }
+  throw std::runtime_error("destroy_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
+}
+
 // ---- pipeline library ----------------------------------------------------------------------------------------------------------
 
 ComPtr<ID3D12PipelineState> D3D12Backend::create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {

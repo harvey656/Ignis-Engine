@@ -402,6 +402,18 @@ BufferRef VulkanBackend::create_device_buffer(VkDeviceSize size, VkBufferUsageFl
   return r;
 }
 
+void VulkanBackend::destroy_device_buffer(BufferRef b) {
+  for (size_t i = 0; i < device_buffers_.size(); ++i) {
+    if (device_buffers_[i] != b.buffer) continue;
+    vkDeviceWaitIdle(ctx_->device);
+    vmaDestroyBuffer(ctx_->vma, device_buffers_[i], device_allocs_[i]);
+    device_buffers_.erase(device_buffers_.begin() + long(i));
+    device_allocs_.erase(device_allocs_.begin() + long(i));
+    return;
+  }
+  throw std::runtime_error("destroy_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
+}
+
 size_t VulkanBackend::pipeline_cache_size() const {
   size_t n = 0;
   if (vkGetPipelineCacheData(ctx_->device, pipeline_cache_, &n, nullptr) != VK_SUCCESS) return 0;
