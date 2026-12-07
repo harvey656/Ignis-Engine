@@ -1,6 +1,7 @@
 #include "render/scene_assets.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace ignis {
@@ -117,6 +118,49 @@ MeshData make_sphere_mesh(float radius, uint32_t segments, uint32_t material) {
   sm.index_count = uint32_t(m.indices.size());
   sm.material = material;
   for (int a = 0; a < 3; ++a) { sm.bmin[a] = -radius; sm.bmax[a] = radius; }
+  m.submeshes.push_back(sm);
+  return m;
+}
+
+MeshData make_prism_mesh(float radius, float half_height, uint32_t sides, uint32_t material) {
+  MeshData m;
+  sides = std::max(sides, 3u);
+  const float tau = 6.28318530717959f;
+  auto corner = [&](uint32_t i) { const float a = tau * float(i % sides) / float(sides); return std::array<float, 2>{radius * std::cos(a), -radius * std::sin(a)}; };
+  auto push = [&](float x, float y, float z, float nx, float ny, float nz, float u, float v) {
+    Vertex vt{};
+    vt.pos[0] = x; vt.pos[1] = y; vt.pos[2] = z;
+    vt.normal[0] = nx; vt.normal[1] = ny; vt.normal[2] = nz;
+    vt.uv[0] = u; vt.uv[1] = v;
+    m.vertices.push_back(vt);
+  };
+  for (uint32_t i = 0; i < sides; ++i) {  // side quads, CCW seen from outside
+    const auto a = corner(i), b = corner(i + 1);
+    const float mx = 0.5f * (a[0] + b[0]), mz = 0.5f * (a[1] + b[1]), l = std::sqrt(mx * mx + mz * mz);
+    const float nx = mx / l, nz = mz / l;
+    const uint32_t base = uint32_t(m.vertices.size());
+    push(a[0], -half_height, a[1], nx, 0, nz, 0, 1);
+    push(b[0], -half_height, b[1], nx, 0, nz, 1, 1);
+    push(b[0], half_height, b[1], nx, 0, nz, 1, 0);
+    push(a[0], half_height, a[1], nx, 0, nz, 0, 0);
+    for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(base + k);
+  }
+  for (const float sg : {1.f, -1.f}) {  // caps
+    const uint32_t base = uint32_t(m.vertices.size());
+    for (uint32_t i = 0; i < sides; ++i) {
+      const auto c = corner(i);
+      push(c[0], sg * half_height, c[1], 0, sg, 0, 0.5f + c[0] / (2 * radius), 0.5f + c[1] / (2 * radius));
+    }
+    for (uint32_t i = 1; i + 1 < sides; ++i) {
+      if (sg > 0) for (uint32_t k : {0u, i, i + 1}) m.indices.push_back(base + k);  // the corners run counter-clockwise seen from +Y
+      else for (uint32_t k : {0u, i + 1, i}) m.indices.push_back(base + k);
+    }
+  }
+  SubMesh sm;
+  sm.index_count = uint32_t(m.indices.size());
+  sm.material = material;
+  sm.bmin[0] = sm.bmin[2] = -radius; sm.bmax[0] = sm.bmax[2] = radius;
+  sm.bmin[1] = -half_height; sm.bmax[1] = half_height;
   m.submeshes.push_back(sm);
   return m;
 }

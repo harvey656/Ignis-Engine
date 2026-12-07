@@ -69,17 +69,18 @@ struct HostState {
   IgnisWorld* cworld = nullptr;
   PhysicsWorld physics;
   bool quit = false;
-  uint32_t primitive[4] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset};
+  uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};
   bool collide_gltf = false;
 };
 
 uint32_t host_primitive(void* user, uint32_t kind) {
   auto* h = static_cast<HostState*>(user);
-  if (kind > 3) return kNoAsset;
+  if (kind > 4) return kNoAsset;
   if (h->primitive[kind] == kNoAsset) {
     h->assets->meshes.push_back(kind == IGNIS_PRIMITIVE_CUBE     ? make_box_mesh(0.5f, 0.5f, 0.5f, 0)
                                 : kind == IGNIS_PRIMITIVE_SPHERE ? make_sphere_mesh(0.5f, 32, 0)
                                 : kind == IGNIS_PRIMITIVE_CAPSULE ? make_capsule_mesh(0.5f, 0.5f, 32, 0)
+                                : kind == IGNIS_PRIMITIVE_PRISM ? make_prism_mesh(0.5f, 0.5f, 6, 0)
                                                                   : make_plane_mesh(1.f, 1.f, 1.f, 0));
     h->primitive[kind] = uint32_t(h->assets->meshes.size() - 1);
   }
@@ -328,6 +329,36 @@ IgnisResult host_phys_add_mesh_body(void* user, IgnisEntity ie, uint32_t mesh, f
   w.add(e, rb);
   return IGNIS_OK;
 }
+IgnisResult host_phys_add_hull(void* user, const float* xyz, uint32_t nv, uint32_t* out) {
+  if (!xyz || !out || nv < 4) return IGNIS_ERR_INVALID_ARG;
+  const uint32_t id = static_cast<HostState*>(user)->physics.add_hull(xyz, nv);
+  if (id == UINT32_MAX) return IGNIS_ERR_INVALID_ARG;
+  *out = id;
+  return IGNIS_OK;
+}
+IgnisResult host_phys_add_hull_body(void* user, IgnisEntity ie, uint32_t hull, uint32_t type, float mass, float friction, float restitution) {
+  auto* h = static_cast<HostState*>(user);
+  World& w = cpp_world(h->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.has<Transform>(e) || hull >= h->physics.hull_count() || type > IGNIS_BODY_KINEMATIC) return IGNIS_ERR_INVALID_ARG;
+  Collider c;
+  c.shape = uint32_t(ColliderShape::Hull);
+  c.mesh = hull;
+  w.add(e, c);
+  RigidBody rb;
+  rb.type = type;
+  rb.mass = mass;
+  rb.friction = friction;
+  rb.restitution = restitution;
+  w.add(e, rb);
+  return IGNIS_OK;
+}
+IgnisResult host_phys_set_ccd(void* user, IgnisEntity e, uint32_t enable) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb) return IGNIS_ERR_INVALID_ARG;
+  rb->ccd = enable ? 1 : 0;
+  return IGNIS_OK;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -418,6 +449,9 @@ int run(const Options& opt) {
   host.physics_add_mesh = host_phys_add_mesh;
   host.physics_add_mesh_body = host_phys_add_mesh_body;
   host.physics_collide_gltf = host_phys_collide_gltf;
+  host.physics_add_hull = host_phys_add_hull;
+  host.physics_add_hull_body = host_phys_add_hull_body;
+  host.physics_set_ccd = host_phys_set_ccd;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);

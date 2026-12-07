@@ -89,6 +89,7 @@ struct SceneAssets {
 MeshData make_box_mesh(float hx, float hy, float hz, uint32_t material);                      // centred on the origin
 MeshData make_capsule_mesh(float radius, float half_length, uint32_t segments, uint32_t material);  // axis Y; the cylinder part spans +-half_length
 MeshData make_sphere_mesh(float radius, uint32_t segments, uint32_t material);                // UV sphere, segments >= 3
+MeshData make_prism_mesh(float radius, float half_height, uint32_t sides, uint32_t material);  // flat-shaded regular prism along Y, a vertex at +X (sides >= 3)
 MeshData make_plane_mesh(float width, float depth, float uv_repeat, uint32_t material);       // XZ plane at y=0, normal +Y
 TextureData make_checker_texture(uint32_t size, uint32_t cells, const uint8_t a[4], const uint8_t b[4]);
 

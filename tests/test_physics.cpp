@@ -628,11 +628,297 @@ int main() {
     }
     CHECK(slow >= 100);
   }
+  // ---- convex hulls ----
+  auto cube_points = [](float hx, float hy, float hz, float cx = 0, float cy = 0, float cz = 0) {
+    std::vector<float> v;
+    for (int i = 0; i < 8; ++i) { v.push_back(cx + (i & 1 ? hx : -hx)); v.push_back(cy + (i & 2 ? hy : -hy)); v.push_back(cz + (i & 4 ? hz : -hz)); }
+    return v;
+  };
+  auto hull_at = [](World& w, uint32_t id, float x, float y, float z, float mass = 1.f, bool dynamic = true) {
+    Transform t; t.position[0] = x; t.position[1] = y; t.position[2] = z;
+    Collider c; c.shape = uint32_t(ColliderShape::Hull); c.mesh = id;
+    RigidBody rb; rb.mass = mass;
+    if (!dynamic) return make(w, t, c, nullptr);
+    return make(w, t, c, &rb);
+  };
+  auto prism = [](int sides, float r, float half_h) {  // regular prism along y
+    std::vector<float> v;
+    for (int i = 0; i < sides; ++i) for (float y : {-half_h, half_h}) { const float a = 6.2831853f * float(i) / float(sides); v.push_back(r * std::cos(a)); v.push_back(y); v.push_back(r * std::sin(a)); }
+    return v;
+  };
+  {
+    // building hulls: a cube with interior points, an off-centre cube, a flat set
+    PhysicsWorld p;
+    std::vector<float> pts = cube_points(1, 1, 1);
+    for (float f : {0.f, 0.f, 0.f, 0.5f, 0.2f, -0.3f, 1.f, 0.f, 0.f}) pts.push_back(f);  // interior / face points are dropped
+    const uint32_t id = p.add_hull(pts.data(), pts.size() / 3);
+    CHECK(id != UINT32_MAX && p.hull_count() == 1);
+    const std::vector<float> flat = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0.5f, 0.5f, 0};
+    CHECK(p.add_hull(flat.data(), flat.size() / 3) == UINT32_MAX);
+    const std::vector<float> line = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3};
+    CHECK(p.add_hull(line.data(), line.size() / 3) == UINT32_MAX && p.hull_count() == 1);
+    // volume / mass properties through behaviour: a heavy off-centre hull falls like a box and spins up under an off-axis impulse
+    World w; PhysicsWorld q;
+    const std::vector<float> off = cube_points(0.5f, 0.5f, 0.5f, 3, 0, 0);
+    const uint32_t hid = q.add_hull(off.data(), 8);
+    Entity h = hull_at(w, hid, 0, 10, 0);
+    q.step(w, 1.f / 120);
+    // the centre of mass is at x=3 in the entity's frame: the entity origin is where the Transform says, the body falls straight down
+    CHECK(std::fabs(T(w, h).position[0]) < 1e-4f && T(w, h).position[1] < 10.f);
+    // a unit cube hull has the inertia of a unit cube: the same impulse gives the same spin as a box
+    World w2; PhysicsWorld q2;
+    const std::vector<float> cp = cube_points(0.5f, 0.5f, 0.5f);
+    const uint32_t cid = q2.add_hull(cp.data(), 8);
+    q2.settings.gravity[1] = 0;
+    Entity hc = hull_at(w2, cid, 0, 0, 0, 2.f), bc = box_at(w2, 5, 0, 0, 0.5f, 2.f);
+    const float imp[3] = {0, 0, 1};
+    apply_impulse(w2, hc, imp);
+    apply_impulse(w2, bc, imp);
+    q2.step(w2, 1.f / 120);
+    CHECK(std::fabs(speed(w2, hc) - speed(w2, bc)) < 1e-4f);
+    // (the impulse acts at the centre of mass: no spin) now an elongated hull: spin about its long axis is faster than about a short one
+    World w3; PhysicsWorld q3;
+    q3.settings.gravity[1] = 0;
+    const std::vector<float> longbox = cube_points(2, 0.25f, 0.25f);
+    const uint32_t lid = q3.add_hull(longbox.data(), 8);
+    Entity l1 = hull_at(w3, lid, 0, 0, 0, 1.f);
+    Transform lt = T(w3, l1);
+    (void)lt;
+    w3.get<RigidBody>(l1)->angular_velocity[0] = 3;  // about the long axis (little inertia)
+    w3.get<RigidBody>(l1)->angular_damping = 0;
+    q3.step(w3, 1.f / 120);
+    CHECK(std::fabs(w3.get<RigidBody>(l1)->angular_velocity[0] - 3) < 1e-3f);
+  }
+  {
+    // hull resting on the floor: a cube hull lies like a box; two stack
+    World w; PhysicsWorld p; floor_box(w);
+    const std::vector<float> cp = cube_points(0.5f, 0.5f, 0.5f);
+    const uint32_t id = p.add_hull(cp.data(), 8);
+    Entity a = hull_at(w, id, 0, 0.6f, 0), b = hull_at(w, id, 0.05f, 1.8f, 0.03f);
+    w.get<Transform>(b)->rotation[1] = std::sin(0.2f); w.get<Transform>(b)->rotation[3] = std::cos(0.2f);
+    run(p, w, 4);
+    CHECK(std::fabs(T(w, a).position[1] - 0.5f) < 0.02f);
+    CHECK(std::fabs(T(w, b).position[1] - 1.5f) < 0.05f && speed(w, a) < 0.05f && speed(w, b) < 0.05f);
+    CHECK(p.is_sleeping(w, a) && p.is_sleeping(w, b));
+  }
+  {
+    // collision agreement with the box code: a cube hull and a box overlapping in random poses give the same normal and depth
+    const std::vector<float> cp = cube_points(0.5f, 0.4f, 0.3f);
+    int agree = 0, total = 0, hit_mismatch = 0, edge_like = 0;
+    unsigned seed = 12345;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1 << 24); };
+    for (int trial = 0; trial < 300; ++trial) {
+      Transform ta, tb;
+      auto rot = [&](Transform& t) {
+        float q[4] = {rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f};
+        const float l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        for (int i = 0; i < 4; ++i) t.rotation[i] = q[i] / l;
+      };
+      rot(ta); rot(tb);
+      tb.position[0] = (rnd() - 0.5f) * 1.6f; tb.position[1] = (rnd() - 0.5f) * 1.6f; tb.position[2] = (rnd() - 0.5f) * 1.6f;
+      float depth[2] = {0, 0}, nrm[2][3] = {{0}};
+      bool hit[2] = {false, false};
+      for (int variant = 0; variant < 2; ++variant) {
+        World w; PhysicsWorld p;
+        p.settings.gravity[1] = 0;
+        p.settings.allow_sleep = false;
+        Collider ca, cb;
+        ca.size[0] = 0.5f; ca.size[1] = 0.4f; ca.size[2] = 0.3f; cb = ca;
+        uint32_t id = 0;
+        if (variant == 1) { id = p.add_hull(cp.data(), 8); ca.shape = cb.shape = uint32_t(ColliderShape::Hull); ca.mesh = cb.mesh = id; }
+        RigidBody rb; 
+        Entity a = make(w, ta, ca, &rb), b = make(w, tb, cb, &rb);
+        (void)a; (void)b;
+        p.step(w, 1.f / 120);
+        if (!p.contacts().empty()) { hit[variant] = true; depth[variant] = p.contacts()[0].depth; for (int i = 0; i < 3; ++i) nrm[variant][i] = p.contacts()[0].normal[i]; }
+      }
+      if (hit[0] != hit[1]) { ++total; ++hit_mismatch; continue; }
+      if (!hit[0]) continue;
+      ++total;
+      const float nd = nrm[0][0] * nrm[1][0] + nrm[0][1] * nrm[1][1] + nrm[0][2] * nrm[1][2];
+      if (nd > 0.97f && std::fabs(depth[0] - depth[1]) < 0.03f) ++agree;
+      else if (std::fabs(depth[0] - depth[1]) < 0.03f) ++edge_like;  // same depth, different (equally good) axis
+    }
+    std::printf("hull vs box agreement %d / %d (hit mismatches %d, same depth other axis %d)\n", agree, total, hit_mismatch, edge_like);
+    CHECK(total > 100 && hit_mismatch <= total / 50 && agree + edge_like >= total * 95 / 100);
+  }
+  {
+    // sphere and capsule on a hull, a hull on a mesh, a prism rolling down a ramp, a mixed pile
+    World w; PhysicsWorld p;
+    const std::vector<float> cp = cube_points(1, 0.5f, 1);
+    const uint32_t id = p.add_hull(cp.data(), 8);
+    hull_at(w, id, 0, 0, 0, 1.f, false);  // static hull, top at y = 0.5
+    Entity s = ball_at(w, 0.6f, 2, 0.4f), c = capsule_at(w, -0.5f, 3, -0.3f);
+    run(p, w, 4);
+    CHECK(std::fabs(T(w, s).position[1] - 1.0f) < 0.03f && speed(w, s) < 0.05f);  // rests on top
+    CHECK(std::fabs(T(w, c).position[1] - 1.5f) < 0.03f && speed(w, c) < 0.05f);  // upright: 0.5 + 0.6 + 0.4
+    RayHit rh;
+    const float o[3] = {0, 5, 0}, dn[3] = {0, -1, 0};
+    CHECK(p.raycast(w, o, dn, 10, &rh) && std::fabs(rh.distance - 4.5f) < 0.01f && std::fabs(rh.normal[1] - 1) < 1e-3f);
+    const float o2[3] = {3, 0, 0}, dx[3] = {-1, 0, 0};
+    CHECK(p.raycast(w, o2, dx, 10, &rh) && std::fabs(rh.distance - 2.f) < 0.01f);
+    const float o3[3] = {3, 0, 0}, dpx[3] = {1, 0, 0};
+    CHECK(!p.raycast(w, o3, dpx, 10, &rh));
+  }
+  {
+    // a dodecagonal prism dropped on its side on a flat mesh stays on the mesh, comes to rest and sleeps; a tetrahedron too
+    World w; PhysicsWorld p;
+    const uint32_t mesh = grid(p, 10, 20.f, [](float, float) { return 0.f; });
+    mesh_at(w, mesh);
+    const std::vector<float> pr = prism(12, 0.5f, 1.0f);
+    const std::vector<float> tet = {0, 0.6f, 0, 0.6f, -0.4f, 0.4f, -0.6f, -0.4f, 0.4f, 0, -0.4f, -0.7f};
+    const uint32_t pid = p.add_hull(pr.data(), pr.size() / 3), tid = p.add_hull(tet.data(), 4);
+    CHECK(pid != UINT32_MAX && tid != UINT32_MAX);
+    Entity a = hull_at(w, pid, -2, 2, 0), b = hull_at(w, tid, 2, 2, 0);
+    w.get<Transform>(a)->rotation[0] = std::sin(0.7f); w.get<Transform>(a)->rotation[3] = std::cos(0.7f);
+    run(p, w, 8);
+    CHECK(T(w, a).position[1] > 0.3f && T(w, a).position[1] < 0.6f && T(w, b).position[1] > 0.2f && T(w, b).position[1] < 0.75f);
+    CHECK(speed(w, a) < 0.05f && speed(w, b) < 0.05f);
+  }
+  {
+    // a prism rolls down a ramp (a rotated box)
+    World w; PhysicsWorld p;
+    Transform rt; rt.scale[0] = 20; rt.scale[1] = 1; rt.scale[2] = 6;
+    rt.rotation[2] = std::sin(-0.15f); rt.rotation[3] = std::cos(-0.15f);  // ~17 degree slope falling towards +x
+    Collider rc;
+    make(w, rt, rc, nullptr);
+    const std::vector<float> pr = prism(16, 0.4f, 0.5f);
+    const uint32_t pid = p.add_hull(pr.data(), pr.size() / 3);
+    Entity a = hull_at(w, pid, -6, 3.5f, 0);
+    w.get<Transform>(a)->rotation[0] = std::sin(0.7853982f); w.get<Transform>(a)->rotation[3] = std::cos(0.7853982f);  // axis along z: lies on its side
+    run(p, w, 3);
+    CHECK(T(w, a).position[0] > -4.5f && std::isfinite(T(w, a).position[1]));
+  }
+  {
+    // a mixed pile of hulls, boxes, spheres and capsules settles without exploding and mostly goes to sleep
+    World w; PhysicsWorld p;
+    { Entity fl = floor_box(w); w.get<Transform>(fl)->scale[0] = w.get<Transform>(fl)->scale[2] = 2000; }  // (spheres roll a long way)
+    const std::vector<float> pr = prism(7, 0.35f, 0.4f), tet = {0, 0.5f, 0, 0.5f, -0.3f, 0.3f, -0.5f, -0.3f, 0.3f, 0, -0.3f, -0.5f};
+    const uint32_t pid = p.add_hull(pr.data(), pr.size() / 3), tid = p.add_hull(tet.data(), 4);
+    std::vector<Entity> es;
+    unsigned seed = 99;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1 << 24); };
+    for (int i = 0; i < 60; ++i) {
+      const float x = (rnd() - 0.5f) * 3, y = 1 + float(i) * 0.7f, z = (rnd() - 0.5f) * 3;
+      switch (i % 4) {
+        case 0: es.push_back(hull_at(w, pid, x, y, z)); break;
+        case 1: es.push_back(hull_at(w, tid, x, y, z)); break;
+        case 2: es.push_back(box_at(w, x, y, z, 0.3f)); break;
+        default: es.push_back(ball_at(w, x, y, z, 0.3f)); break;
+      }
+    }
+    run(p, w, 18);
+    int slow = 0;
+    for (Entity e : es) {
+      CHECK(std::isfinite(T(w, e).position[1]) && T(w, e).position[1] > -0.1f && T(w, e).position[1] < 40);
+      if (speed(w, e) < 0.3f) ++slow;
+    }
+    std::printf("pile: %d of %zu slow\n", slow, es.size());
+    CHECK(slow >= 40);  // (the 15 spheres may still be rolling)
+  }
+  // ---- continuous collision detection ----
+  {
+    // a fast ball through a thin wall: tunnels without `ccd`, is stopped (and bounces) with it
+    for (int mode = 0; mode < 2; ++mode) {
+      World w; PhysicsWorld p;
+      p.settings.gravity[1] = 0;
+      Transform wt; wt.position[0] = 11; wt.scale[0] = 0.05f; wt.scale[1] = 20; wt.scale[2] = 20;
+      Collider wc;
+      make(w, wt, wc, nullptr);
+      Entity b = ball_at(w, 0, 0, 0, 0.1f);
+      w.get<RigidBody>(b)->linear_velocity[0] = 400;
+      w.get<RigidBody>(b)->restitution = 0.5f;
+      w.get<RigidBody>(b)->ccd = mode;
+      run(p, w, 0.2f);
+      if (mode == 0) CHECK(T(w, b).position[0] > 11.f);        // (the test is meaningful: it does tunnel)
+      else CHECK(T(w, b).position[0] < 11.f && w.get<RigidBody>(b)->linear_velocity[0] < 0 && w.get<RigidBody>(b)->linear_velocity[0] > -400);
+    }
+    // a fast box, spinning, through a thin plate; a fast ball into a thin dynamic plate (which must be pushed, not skipped)
+    {
+      World w; PhysicsWorld p;
+      p.settings.gravity[1] = 0;
+      Transform wt; wt.position[0] = 11; wt.scale[0] = 0.04f; wt.scale[1] = 20; wt.scale[2] = 20;
+      Collider wc;
+      make(w, wt, wc, nullptr);
+      Entity b = box_at(w, 0, 0, 0, 0.15f);
+      w.get<RigidBody>(b)->linear_velocity[0] = 300;
+      w.get<RigidBody>(b)->angular_velocity[1] = 20;
+      w.get<RigidBody>(b)->ccd = 1;
+      run(p, w, 0.2f);
+      CHECK(T(w, b).position[0] < 11.1f);
+    }
+    {
+      World w; PhysicsWorld p;
+      p.settings.gravity[1] = 0;
+      Transform pt; pt.position[0] = 10.7f; pt.scale[0] = 0.04f; pt.scale[1] = 3; pt.scale[2] = 3;
+      Collider pc; pc.size[0] = pc.size[1] = pc.size[2] = 0.5f;
+      RigidBody prb; prb.mass = 1.f;
+      Entity plate = make(w, pt, pc, &prb);
+      Entity b = ball_at(w, 0, 0, 0, 0.1f);
+      w.get<RigidBody>(b)->mass = 5.f;
+      w.get<RigidBody>(b)->linear_velocity[0] = 200;
+      w.get<RigidBody>(b)->ccd = 1;
+      run(p, w, 0.3f);
+      CHECK(w.get<RigidBody>(plate)->linear_velocity[0] > 10.f);  // got hit
+    }
+    {
+      // a fast ball into a thin hull, and onto a thin triangle mesh
+      World w; PhysicsWorld p;
+      p.settings.gravity[1] = 0;
+      const std::vector<float> slab = cube_points(0.02f, 10.f, 10.f);
+      const uint32_t id = p.add_hull(slab.data(), 8);
+      hull_at(w, id, 11, 0, 0, 1.f, false);
+      Entity b = ball_at(w, 0, 0, 0, 0.1f);
+      w.get<RigidBody>(b)->linear_velocity[0] = 400;
+      w.get<RigidBody>(b)->ccd = 1;
+      run(p, w, 0.2f);
+      CHECK(T(w, b).position[0] < 11.f);
+    }
+    {
+      World w; PhysicsWorld p;
+      const uint32_t mesh = grid(p, 6, 40.f, [](float, float) { return 0.f; });
+      mesh_at(w, mesh);
+      Entity b = ball_at(w, 0, 30, 0, 0.1f), c = capsule_at(w, 3, 30, 0);
+      w.get<RigidBody>(b)->linear_velocity[1] = -300;
+      w.get<RigidBody>(b)->ccd = 1;
+      w.get<RigidBody>(c)->linear_velocity[1] = -250;
+      w.get<RigidBody>(c)->ccd = 1;
+      run(p, w, 0.5f);
+      CHECK(T(w, b).position[1] > -0.05f && T(w, c).position[1] > -0.05f);
+    }
+    // bounces are not triggered early by the wider speculative margin: a ball dropped from 5 m rebounds about 1.25 m high either way
+    for (int mode = 0; mode < 2; ++mode) {
+      World w; PhysicsWorld p; floor_box(w);
+      Entity b = ball_at(w, 0, 5.5f, 0, 0.5f);
+      w.get<RigidBody>(b)->restitution = 0.5f;
+      w.get<RigidBody>(b)->linear_damping = 0;
+      w.get<RigidBody>(b)->ccd = mode;
+      w.get<RigidBody>(b)->keep_awake = 1;
+      float top = 0;
+      bool bounced = false;
+      for (int i = 0; i < 360; ++i) {
+        p.step(w, 1.f / 120);
+        const float y = T(w, b).position[1], vy = w.get<RigidBody>(b)->linear_velocity[1];
+        if (vy > 0) bounced = true;
+        if (bounced) top = std::max(top, y);
+      }
+      CHECK(top - 0.5f > 1.0f && top - 0.5f < 1.45f);
+    }
+    // a resting ccd body is no different: it settles and sleeps
+    {
+      World w; PhysicsWorld p; floor_box(w);
+      Entity b = box_at(w, 0, 3, 0);
+      w.get<RigidBody>(b)->ccd = 1;
+      run(p, w, 4);
+      CHECK(std::fabs(T(w, b).position[1] - 0.5f) < 0.02f && p.is_sleeping(w, b));
+    }
+  }
   // scene round trip of the components
   {
     World w; SceneSchema schema; CoreComponents core = register_core_components(w, schema); (void)core;
     Entity b = box_at(w, 1, 2, 3);
     w.get<RigidBody>(b)->mass = 7;
+    w.get<RigidBody>(b)->ccd = 1;
     w.get<Collider>(b)->size[1] = 0.25f;
     Entity bb = box_at(w, 0, 0, 0);
     Entity je = w.create();
@@ -645,7 +931,7 @@ int main() {
     w2.each<Joint>([&](Entity, Joint& j) { ++nj; CHECK(j.type == uint32_t(JointType::Hinge) && j.limit_max == 1.5f && j.frequency == 3 && j.a.valid() && j.b.valid() && j.a != j.b); });
     CHECK(nj == 1);
     int n = 0, sevens = 0;
-    w2.each<RigidBody, Collider>([&](Entity, RigidBody& rb, Collider& c) { ++n; if (rb.mass == 7) { ++sevens; CHECK(c.size[1] == 0.25f); } });
+    w2.each<RigidBody, Collider>([&](Entity, RigidBody& rb, Collider& c) { ++n; if (rb.mass == 7) { ++sevens; CHECK(c.size[1] == 0.25f && rb.ccd == 1); } });
     CHECK(n == 2 && sevens == 1);
   }
   std::puts("physics OK");

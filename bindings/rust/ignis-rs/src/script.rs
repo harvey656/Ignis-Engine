@@ -39,7 +39,7 @@ impl Default for MaterialDesc { fn default() -> Self { MaterialDesc { base_color
 
 /// Built-in primitive meshes (unit size).
 #[derive(Clone, Copy, Debug)] #[repr(u32)]
-pub enum Primitive { Cube = 0, Sphere = 1, Plane = 2, Capsule = 3 }
+pub enum Primitive { Cube = 0, Sphere = 1, Plane = 2, Capsule = 3, Prism = 4 }
 
 #[repr(C)]
 struct RawHost {
@@ -77,6 +77,10 @@ struct RawHost {
     physics_add_mesh: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32, *mut u32) -> i32>,
     physics_add_mesh_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, f32, f32) -> i32>,
     physics_collide_gltf: Option<unsafe extern "C" fn(*mut c_void, u32)>,
+    // convex hulls and continuous collision detection: present only if `size` covers them
+    physics_add_hull: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *mut u32) -> i32>,
+    physics_add_hull_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32, f32, f32, f32) -> i32>,
+    physics_set_ccd: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32) -> i32>,
 }
 /// A joint between two bodies (or a body and the world: pass [`Entity::NONE`], then anchors and axes are world-space).
 /// Anchors are local to each entity's origin and axes. Build with [`JointDesc::ball`] / [`hinge`](JointDesc::hinge) /
@@ -247,7 +251,8 @@ impl Context<'_> {
         Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
     }
     fn has_joint_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_mesh) } }
-    fn has_mesh_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_mesh_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_hull) } }
+    fn has_hull_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -265,6 +270,25 @@ impl Context<'_> {
     pub fn collide_gltf(&mut self, enable: bool) {
         let h = self.host();
         if let Some(f) = h.physics_collide_gltf { if self.has_mesh_api() { unsafe { f(h.user, enable as u32) } } }
+    }
+    /// Registers a convex hull of a point cloud (keep it to a few dozen vertices) and returns its id. Fails if the points are flat or collinear.
+    pub fn add_hull(&mut self, positions: &[[f32; 3]]) -> Result<u32, Error> {
+        let h = self.host();
+        let f = match h.physics_add_hull { Some(f) if self.has_hull_api() => f, _ => return Err(Error::InvalidArg) };
+        let mut id = 0u32;
+        check(unsafe { f(h.user, positions.as_ptr() as *const f32, positions.len() as u32, &mut id) })?;
+        Ok(id)
+    }
+    /// Makes `e` (which needs a `Transform`; its scale applies) a body with the convex hull `hull`. Use `BodyType::DYNAMIC` for a moving body: mass,
+    /// centre of mass and inertia come from the hull's volume.
+    pub fn add_hull_body(&mut self, e: Entity, hull: u32, kind: u32, mass: f32, friction: f32, restitution: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_add_hull_body { Some(f) if self.has_hull_api() => check(unsafe { f(h.user, e.into(), hull, kind, mass, friction, restitution) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Continuous collision detection for a body: a fast "bullet" cannot tunnel through thin geometry. Costs a little more per step.
+    pub fn set_ccd(&mut self, e: Entity, enable: bool) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_ccd { Some(f) if self.has_hull_api() => check(unsafe { f(h.user, e.into(), enable as u32) }), _ => Err(Error::InvalidArg) }
     }
     /// Creates a joint (an entity of its own: `ctx.world.despawn(joint)` removes it). Both endpoints need colliders ([`add_body`](Self::add_body)).
     pub fn add_joint(&mut self, d: &JointDesc) -> Result<Entity, Error> {

@@ -80,7 +80,7 @@ typedef struct IgnisRenderSettings {
 typedef struct IgnisMaterialDesc {
   float base_color[4]; float metallic; float roughness; float emissive[3];
 } IgnisMaterialDesc;
-enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2, IGNIS_PRIMITIVE_CAPSULE = 3 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ, capsule radius 0.5 and cylinder half length 0.5 along Y (height 2) */
+enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2, IGNIS_PRIMITIVE_CAPSULE = 3, IGNIS_PRIMITIVE_PRISM = 4 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ, capsule radius 0.5 and cylinder half length 0.5 along Y (height 2), prism: hexagonal, circumradius 0.5, height 1, a corner at +X */
 
 /* Rigid bodies (see docs/PHYSICS.md): boxes and spheres. Sizes are in the entity's local units, multiplied by its Transform scale (box:
  * half extents, so the unit cube primitive is {0.5,0.5,0.5}; sphere: radius in size[0]). The Transform is the source of truth; the host
@@ -160,6 +160,11 @@ typedef struct IgnisHost {
   IgnisResult (*physics_add_mesh)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count, uint32_t* out_mesh);
   IgnisResult (*physics_add_mesh_body)(void* user, IgnisEntity e, uint32_t mesh, float friction, float restitution); /* e needs a Transform (scale applies) */
   void (*physics_collide_gltf)(void* user, uint32_t enable);  /* while enabled, load_gltf also adds one static mesh collider for the model's (unskinned) meshes */
+  /* Convex hulls and continuous collision detection; members below exist only if `size` covers them (check against
+   * offsetof(IgnisHost, physics_set_ccd) + sizeof(void*)). Unlike meshes, hulls can be dynamic bodies. */
+  IgnisResult (*physics_add_hull)(void* user, const float* xyz, uint32_t vertex_count, uint32_t* out_hull); /* IGNIS_ERR_INVALID_ARG if the points are flat / collinear */
+  IgnisResult (*physics_add_hull_body)(void* user, IgnisEntity e, uint32_t hull, uint32_t type, float mass, float friction, float restitution); /* e needs a Transform (scale applies) */
+  IgnisResult (*physics_set_ccd)(void* user, IgnisEntity e, uint32_t enable); /* a "bullet": cannot tunnel through thin geometry at any speed (e needs a body) */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

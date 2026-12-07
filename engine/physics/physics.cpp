@@ -1,4 +1,5 @@
 #include "physics/physics.h"
+#include "physics/hull.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,9 @@ struct PhysicsMeshData {
 };
 
 namespace {
+
+constexpr float kMargin = 0.01f;  // contacts are generated this far before surfaces touch (speculative)
+float g_mg = kMargin;             // the margin in force for the pair being collided (larger for bodies with continuous collision detection)
 
 struct V3 {
   float x = 0, y = 0, z = 0;
@@ -87,18 +91,23 @@ struct Body {
   V3 scale{1, 1, 1};
   const PhysicsMeshData* mesh = nullptr;
   V3 mesh_center;                      // local centre of the mesh bounds
+  std::shared_ptr<const HullGeom> hull;  // shape Hull: geometry with the Transform scale applied, relative to the centre of mass
+  M3 P;  // principal axes of the inertia tensor in the body frame (identity except for hulls)
+  bool ccd = false;
+  float margin = kMargin;              // speculative contact distance for this body this step
 };
 
 void update_derived(Body& b) {
   b.R = to_matrix(b.q);
   if (b.inv_m > 0) {
-    // inv_I = R * diag(inv_I_local) * R^T
+    // inv_I = (R P) * diag(inv_I_local) * (R P)^T
+    const V3 Rp[3] = {mul(b.R, b.P.c[0]), mul(b.R, b.P.c[1]), mul(b.R, b.P.c[2])};
     M3 r;
     for (int j = 0; j < 3; ++j) {
       V3 col;
       for (int i = 0; i < 3; ++i) {
-        const float s = at(b.inv_I_local, 0) * at(b.R.c[0], i) * at(b.R.c[0], j) + at(b.inv_I_local, 1) * at(b.R.c[1], i) * at(b.R.c[1], j) +
-                        at(b.inv_I_local, 2) * at(b.R.c[2], i) * at(b.R.c[2], j);
+        const float s = at(b.inv_I_local, 0) * at(Rp[0], i) * at(Rp[0], j) + at(b.inv_I_local, 1) * at(Rp[1], i) * at(Rp[1], j) +
+                        at(b.inv_I_local, 2) * at(Rp[2], i) * at(Rp[2], j);
         (i == 0 ? col.x : i == 1 ? col.y : col.z) = s;
       }
       r.c[j] = col;
@@ -109,7 +118,15 @@ void update_derived(Body& b) {
   }
   V3 ext;
   V3 centre = b.pos;
-  if (b.shape == ColliderShape::Mesh) {
+  if (b.shape == ColliderShape::Hull) {
+    const HullGeom& h = *b.hull;
+    const V3 hc = {(h.lo[0] + h.hi[0]) * 0.5f, (h.lo[1] + h.hi[1]) * 0.5f, (h.lo[2] + h.hi[2]) * 0.5f};
+    const V3 hh = {(h.hi[0] - h.lo[0]) * 0.5f, (h.hi[1] - h.lo[1]) * 0.5f, (h.hi[2] - h.lo[2]) * 0.5f};
+    centre = b.pos + mul(b.R, hc);
+    ext = {std::fabs(b.R.c[0].x) * hh.x + std::fabs(b.R.c[1].x) * hh.y + std::fabs(b.R.c[2].x) * hh.z,
+           std::fabs(b.R.c[0].y) * hh.x + std::fabs(b.R.c[1].y) * hh.y + std::fabs(b.R.c[2].y) * hh.z,
+           std::fabs(b.R.c[0].z) * hh.x + std::fabs(b.R.c[1].z) * hh.y + std::fabs(b.R.c[2].z) * hh.z};
+  } else if (b.shape == ColliderShape::Mesh) {
     centre = b.pos + mul(b.R, V3{b.mesh_center.x * b.scale.x, b.mesh_center.y * b.scale.y, b.mesh_center.z * b.scale.z});
     ext = {std::fabs(b.R.c[0].x) * b.half.x + std::fabs(b.R.c[1].x) * b.half.y + std::fabs(b.R.c[2].x) * b.half.z,
            std::fabs(b.R.c[0].y) * b.half.x + std::fabs(b.R.c[1].y) * b.half.y + std::fabs(b.R.c[2].y) * b.half.z,
@@ -129,11 +146,12 @@ void update_derived(Body& b) {
 
 // Fills a Body's collider geometry from an entity's Transform + Collider (no dynamics).
 // Returns false for a mesh collider whose mesh id is unknown.
-bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const std::vector<std::shared_ptr<const PhysicsMeshData>>& meshes) {
+bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const std::vector<std::shared_ptr<const PhysicsMeshData>>& meshes,
+               const std::vector<std::shared_ptr<const HullGeom>>& hulls) {
   b = Body{};
   b.e = e;
   b.shape = c.shape == uint32_t(ColliderShape::Sphere) ? ColliderShape::Sphere : c.shape == uint32_t(ColliderShape::Capsule) ? ColliderShape::Capsule
-            : c.shape == uint32_t(ColliderShape::Mesh) ? ColliderShape::Mesh : ColliderShape::Box;
+            : c.shape == uint32_t(ColliderShape::Mesh) ? ColliderShape::Mesh : c.shape == uint32_t(ColliderShape::Hull) ? ColliderShape::Hull : ColliderShape::Box;
   b.q = qnorm({t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]});
   b.R = to_matrix(b.q);
   const V3 sc = {std::fabs(t.scale[0]), std::fabs(t.scale[1]), std::fabs(t.scale[2])};
@@ -151,6 +169,14 @@ bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const s
     b.half = {(md.hi[0] - md.lo[0]) * 0.5f * sc.x, (md.hi[1] - md.lo[1]) * 0.5f * sc.y, (md.hi[2] - md.lo[2]) * 0.5f * sc.z};
   }
   b.local_offset = {c.offset[0] * sc.x, c.offset[1] * sc.y, c.offset[2] * sc.z};
+  if (b.shape == ColliderShape::Hull) {
+    if (c.mesh >= hulls.size()) return false;
+    const float sv[3] = {sc.x, sc.y, sc.z};
+    const bool unit = std::fabs(sc.x - 1) < 1e-6f && std::fabs(sc.y - 1) < 1e-6f && std::fabs(sc.z - 1) < 1e-6f;
+    b.hull = unit ? hulls[c.mesh] : std::make_shared<const HullGeom>(scale_hull(*hulls[c.mesh], sv));
+    b.local_offset += v3(b.hull->centroid);  // the hull's centre of mass is the body's reference point
+    b.radius = b.hull->radius;
+  }
   b.pos = v3(t.position) + mul(b.R, b.local_offset);
   update_derived(b);
   return true;
@@ -162,7 +188,6 @@ inline void tangents(V3 n, V3& t1, V3& t2) {
   t2 = cross(n, t1);
 }
 
-constexpr float kMargin = 0.01f;  // contacts are generated this far before surfaces touch (speculative)
 
 struct Contact {
   V3 p;
@@ -171,6 +196,7 @@ struct Contact {
   float n_mass = 0, t1_mass = 0, t2_mass = 0;
   float bias = 0;
   float jn = 0, j1 = 0, j2 = 0;
+  bool toi = false;  // still out of reach this step: no impulses, the body is stopped at the impact point instead
 };
 struct Manifold {
   int a = 0, b = 0;
@@ -189,7 +215,7 @@ inline void add_contact(Manifold& m, V3 p, float depth) {
 bool sphere_sphere(const Body& A, const Body& B, Manifold& m) {
   V3 d = B.pos - A.pos;
   const float dist = len(d), r = A.radius + B.radius;
-  if (dist >= r + kMargin) return false;
+  if (dist >= r + g_mg) return false;
   m.n = dist > 1e-6f ? d * (1.f / dist) : V3{0, 1, 0};
   const float depth = r - dist;
   add_contact(m, A.pos + m.n * (A.radius - depth * 0.5f), depth);
@@ -203,7 +229,7 @@ bool box_sphere(const Body& A, const Body& B, Manifold& m) {
   V3 cl = {std::clamp(c.x, -h.x, h.x), std::clamp(c.y, -h.y, h.y), std::clamp(c.z, -h.z, h.z)};
   V3 diff = c - cl;
   const float d2 = dot(diff, diff);
-  if (d2 > (B.radius + kMargin) * (B.radius + kMargin)) return false;
+  if (d2 > (B.radius + g_mg) * (B.radius + g_mg)) return false;
   V3 nl;
   float depth;
   if (d2 > 1e-10f) {
@@ -258,7 +284,7 @@ bool clip_poly_face(const Body& ref, int ri, V3 nr, V3* poly_in, int n, Manifold
   int pc = 0;
   for (int i = 0; i < n; ++i) {
     const float sep = dot(poly[i] - refc, nr);
-    if (sep <= kMargin) pts[pc++] = {poly[i] - nr * (sep * 0.5f), -sep};
+    if (sep <= g_mg) pts[pc++] = {poly[i] - nr * (sep * 0.5f), -sep};
   }
   if (pc == 0) return false;
   // keep at most 4: deepest, farthest from it, then the two that span the largest area
@@ -315,7 +341,7 @@ bool box_box(const Body& A, const Body& B, Manifold& m) {
   for (int i = 0; i < 6; ++i) {
     const V3 L = i < 3 ? A.R.c[i] : B.R.c[i - 3];
     const float pen = support(A, L) + support(B, L) - std::fabs(dot(d, L));
-    if (pen < -kMargin) return false;
+    if (pen < -g_mg) return false;
     if (pen < face_pen) { face_pen = pen; face_axis = i; face_n = dot(d, L) >= 0 ? L : -L; }
   }
   for (int i = 0; i < 3; ++i)
@@ -325,7 +351,7 @@ bool box_box(const Body& A, const Body& B, Manifold& m) {
       if (l < 1e-4f) continue;
       L = L * (1.f / l);
       const float pen = support(A, L) + support(B, L) - std::fabs(dot(d, L));
-      if (pen < -kMargin) return false;
+      if (pen < -g_mg) return false;
       if (pen < edge_pen) { edge_pen = pen; edge_i = i; edge_j = j; edge_n = dot(d, L) >= 0 ? L : -L; }
     }
   const bool use_edge = edge_i >= 0 && edge_pen * 0.95f - 0.002f > 0 && edge_pen < face_pen * 0.95f - 0.002f;
@@ -376,7 +402,7 @@ bool capsule_capsule(const Body& A, const Body& B, Manifold& m) {  // also spher
   const V3 qa = a0 + (a1 - a0) * s, qb = b0 + (b1 - b0) * t;
   const V3 d = qb - qa;
   const float dist = len(d), R = A.radius + B.radius;
-  if (dist >= R + kMargin) return false;
+  if (dist >= R + g_mg) return false;
   V3 n;
   if (dist > 1e-6f) n = d * (1.f / dist);
   else {
@@ -396,7 +422,7 @@ bool capsule_capsule(const Body& A, const Body& B, Manifold& m) {  // also spher
         const float tb = std::clamp(dot(pa - B.pos, bx), -B.half_len, B.half_len);
         const V3 pb = B.pos + bx * tb;
         const float dd = len(pb - pa);
-        if (dd < R + kMargin) add_contact(m, pa + n * (A.radius - (R - dd) * 0.5f), R - dd);
+        if (dd < R + g_mg) add_contact(m, pa + n * (A.radius - (R - dd) * 0.5f), R - dd);
       }
       return m.count > 0;
     }
@@ -485,22 +511,243 @@ bool capsule_probe(const Body& C, P&& probe, Manifold& m) {
     ts = 0.5f * (lo + hi);
   }
   const Probe best = probe(at_t(ts));
-  if (best.dist >= C.radius + kMargin) return false;
+  if (best.dist >= C.radius + g_mg) return false;
   m.n = best.n;
   add_contact(m, best.p, C.radius - best.dist);
   if (C.half_len > 1e-6f) {
     for (const float t : {0.f, 1.f}) {
       if (std::fabs(t - ts) < 0.02f) continue;
       const Probe pr = probe(at_t(t));
-      if (pr.dist < C.radius + kMargin && dot(pr.n, best.n) > 0.9f) add_contact(m, pr.p, C.radius - pr.dist);
+      if (pr.dist < C.radius + g_mg && dot(pr.n, best.n) > 0.9f) add_contact(m, pr.p, C.radius - pr.dist);
     }
   }
+  return true;
+}
+
+
+// ---- convex hulls ----------------------------------------------------------------------------------------------------------
+// A hull (or a box treated as one) in world space.
+struct WHull {
+  const HullGeom* g = nullptr;
+  std::vector<V3> v, n;
+  std::vector<float> d;
+  V3 centre;
+  void set(const HullGeom& geom, V3 pos, const M3& R, V3 vscale = {1, 1, 1}) {
+    g = &geom;
+    centre = pos;
+    const size_t nv = geom.vertex_count(), nf = geom.face_count();
+    v.resize(nv);
+    n.resize(nf);
+    d.resize(nf);
+    for (size_t i = 0; i < nv; ++i) v[i] = pos + mul(R, V3{geom.v[i * 3] * vscale.x, geom.v[i * 3 + 1] * vscale.y, geom.v[i * 3 + 2] * vscale.z});
+    for (size_t f = 0; f < nf; ++f) {
+      n[f] = mul(R, V3{geom.fn[f * 3], geom.fn[f * 3 + 1], geom.fn[f * 3 + 2]});
+      d[f] = dot(n[f], v[geom.fidx[geom.fstart[f]]]);
+    }
+  }
+  int face_verts(int f) const { return int(g->fstart[f + 1] - g->fstart[f]); }
+  V3 fv(int f, int i) const { return v[g->fidx[g->fstart[f] + uint32_t(i)]]; }
+};
+
+void set_whull(WHull& w, const Body& b) {
+  if (b.shape == ColliderShape::Hull) w.set(*b.hull, b.pos, b.R);
+  else w.set(unit_box_hull(), b.pos, b.R, b.half);
+}
+
+struct CP { V3 p; float depth; };
+
+// Keeps at most 4 contact points: the deepest, the one farthest from it, then the two that span the largest area on either side.
+void add_reduced(std::vector<CP>& pts, V3 n, Manifold& m) {
+  const int pc = int(pts.size());
+  if (pc <= 4) { for (const CP& c : pts) add_contact(m, c.p, c.depth); return; }
+  int a = 0;
+  for (int i = 1; i < pc; ++i) if (pts[i].depth > pts[a].depth) a = i;
+  int b = a;
+  float bd = -1;
+  for (int i = 0; i < pc; ++i) { const float dd = dot(pts[i].p - pts[a].p, pts[i].p - pts[a].p); if (dd > bd) { bd = dd; b = i; } }
+  int c = -1, d4 = -1;
+  float cmax = 0, dmax = 0;
+  for (int i = 0; i < pc; ++i) {
+    if (i == a || i == b) continue;
+    const float area = dot(cross(pts[b].p - pts[a].p, pts[i].p - pts[a].p), n);
+    if (area > cmax) { cmax = area; c = i; }
+    if (-area > dmax) { dmax = -area; d4 = i; }
+  }
+  add_contact(m, pts[a].p, pts[a].depth);
+  if (b != a) add_contact(m, pts[b].p, pts[b].depth);
+  if (c >= 0) add_contact(m, pts[c].p, pts[c].depth);
+  if (d4 >= 0) add_contact(m, pts[d4].p, pts[d4].depth);
+}
+
+// Clips `poly` against the side planes of face f of `ref` and adds the points that are not above the face (plus the margin) as contacts
+// (depth = distance below the face plane). Returns false when nothing is left.
+bool clip_to_hull_face(const WHull& ref, int f, std::vector<V3> poly, Manifold& m) {
+  const V3 nr = ref.n[f];
+  const int nvert = ref.face_verts(f);
+  std::vector<V3> tmp;
+  for (int i = 0; i < nvert && !poly.empty(); ++i) {
+    const V3 p0 = ref.fv(f, i), p1 = ref.fv(f, (i + 1) % nvert);
+    const V3 out = norm(cross(p1 - p0, nr));
+    tmp.clear();
+    const size_t np = poly.size();
+    for (size_t k = 0; k < np; ++k) {
+      const V3 a = poly[k], b = poly[(k + 1) % np];
+      const float da = dot(a - p0, out), db = dot(b - p0, out);
+      if (da <= 0) tmp.push_back(a);
+      if ((da < 0 && db > 0) || (da > 0 && db < 0)) tmp.push_back(a + (b - a) * (da / (da - db)));
+    }
+    poly.swap(tmp);
+  }
+  std::vector<CP> pts;
+  for (const V3& p : poly) {
+    const float sep = dot(nr, p) - ref.d[f];
+    if (sep <= g_mg) pts.push_back({p - nr * (sep * 0.5f), -sep});
+  }
+  if (pts.empty()) return false;
+  add_reduced(pts, nr, m);
+  return true;
+}
+
+// Arc intersection test on the Gauss map: do edge (a1,a2) of the first hull and edge (b1,b2) of the second form a face of their Minkowski
+// difference (i.e. can their cross product be a separating axis)?
+bool minkowski_face(V3 a1, V3 a2, V3 b1, V3 b2) {
+  const V3 c = -b1, dd = -b2;
+  const V3 b_x_a = cross(a2, a1), d_x_c = cross(dd, c);
+  const float cba = dot(c, b_x_a), dba = dot(dd, b_x_a), adc = dot(a1, d_x_c), bdc = dot(a2, d_x_c);
+  return cba * dba < 0 && adc * bdc < 0 && cba * bdc > 0;
+}
+
+// SAT between two convex polyhedra with face clipping. The normal points from A to B.
+bool hull_hull(const WHull& A, const WHull& B, Manifold& m) {
+  auto face_query = [](const WHull& P, const WHull& Q, float& best, int& bf) {
+    best = -1e30f;
+    bf = -1;
+    for (size_t f = 0; f < P.n.size(); ++f) {
+      float lo = 1e30f;
+      for (const V3& q : Q.v) lo = std::min(lo, dot(P.n[f], q) - P.d[f]);
+      if (lo > best) { best = lo; bf = int(f); }
+      if (best > g_mg) return;
+    }
+  };
+  float sa, sb;
+  int fa, fb;
+  face_query(A, B, sa, fa);
+  if (sa > g_mg) return false;
+  face_query(B, A, sb, fb);
+  if (sb > g_mg) return false;
+  // edges
+  float se = -1e30f;
+  int ea = -1, eb = -1;
+  V3 eaxis;
+  const V3 dc = B.centre - A.centre;
+  for (size_t i = 0; i < A.g->edges.size(); ++i) {
+    const HullGeom::Edge& x = A.g->edges[i];
+    if (x.f1 < 0) continue;
+    const V3 a0 = A.v[x.a], da = A.v[x.b] - a0;
+    for (size_t j = 0; j < B.g->edges.size(); ++j) {
+      const HullGeom::Edge& y = B.g->edges[j];
+      if (y.f1 < 0) continue;
+      if (!minkowski_face(A.n[x.f0], A.n[x.f1], B.n[y.f0], B.n[y.f1])) continue;
+      const V3 b0 = B.v[y.a], db = B.v[y.b] - b0;
+      V3 ax = cross(da, db);
+      const float l = len(ax);
+      if (l < 1e-5f * len(da) * len(db)) continue;
+      ax = ax * (1.f / l);
+      if (dot(ax, dc) < 0) ax = -ax;
+      float amax = -1e30f, bmin = 1e30f;  // the true separation along the axis (the pruning above is only a filter)
+      for (const V3& q : A.v) amax = std::max(amax, dot(ax, q));
+      for (const V3& q : B.v) bmin = std::min(bmin, dot(ax, q));
+      const float sep = bmin - amax;
+      if (sep > g_mg) return false;
+      if (sep > se) { se = sep; ea = int(i); eb = int(j); eaxis = ax; }
+    }
+  }
+  const float tol = 0.002f;
+  const bool use_b = sb > sa + tol;
+  const float face_sep = use_b ? sb : sa;
+  if (ea >= 0 && se > face_sep + tol) {
+    const HullGeom::Edge &x = A.g->edges[size_t(ea)], &y = B.g->edges[size_t(eb)];
+    float s, t;
+    closest_seg_seg(A.v[x.a], A.v[x.b], B.v[y.a], B.v[y.b], s, t);
+    const V3 qa = A.v[x.a] + (A.v[x.b] - A.v[x.a]) * s, qb = B.v[y.a] + (B.v[y.b] - B.v[y.a]) * t;
+    m.n = eaxis;
+    add_contact(m, (qa + qb) * 0.5f, -se);
+    return true;
+  }
+  const WHull& R = use_b ? B : A;
+  const WHull& I = use_b ? A : B;
+  const int rf = use_b ? fb : fa;
+  const V3 nr = R.n[rf];
+  int ig = 0;
+  float bdot = 1e30f;
+  for (size_t g = 0; g < I.n.size(); ++g) { const float dd = dot(I.n[g], nr); if (dd < bdot) { bdot = dd; ig = int(g); } }
+  std::vector<V3> poly;
+  for (int i = 0; i < I.face_verts(ig); ++i) poly.push_back(I.fv(ig, i));
+  m.n = use_b ? -nr : nr;
+  if (clip_to_hull_face(R, rf, poly, m)) return true;
+  // clipping left nothing (grazing): the incident vertex deepest below the reference face
+  V3 bp = I.v[0];
+  float bs = 1e30f;
+  for (const V3& q : I.v) { const float sp = dot(nr, q) - R.d[rf]; if (sp < bs) { bs = sp; bp = q; } }
+  add_contact(m, bp, -bs);
+  return true;
+}
+
+// Closest point of a convex polyhedron to q (signed distance: negative inside).
+Probe probe_hull(const WHull& H, V3 q) {
+  Probe r;
+  float maxs = -1e30f;
+  int bf = 0;
+  for (size_t f = 0; f < H.n.size(); ++f) {
+    const float s = dot(H.n[f], q) - H.d[f];
+    if (s > maxs) { maxs = s; bf = int(f); }
+  }
+  if (maxs <= 0) {
+    r.n = H.n[bf];
+    r.p = q - H.n[bf] * maxs;
+    r.dist = maxs;
+    return r;
+  }
+  float best = 1e30f;
+  V3 bp = q;
+  for (size_t f = 0; f < H.n.size(); ++f) {
+    if (dot(H.n[f], q) - H.d[f] <= 0) continue;
+    const int nv = H.face_verts(int(f));
+    const V3 p0 = H.fv(int(f), 0);
+    for (int i = 1; i + 1 < nv; ++i) {
+      const V3 cp = closest_point_triangle(q, p0, H.fv(int(f), i), H.fv(int(f), i + 1));
+      const float dd = dot(q - cp, q - cp);
+      if (dd < best) { best = dd; bp = cp; }
+    }
+  }
+  r.p = bp;
+  r.dist = std::sqrt(best);
+  r.n = r.dist > 1e-6f ? (q - bp) * (1.f / r.dist) : H.n[bf];
+  return r;
+}
+
+bool collide_hull(const Body& A, const Body& B, Manifold& m) {
+  thread_local WHull wa, wb;
+  const bool a_poly = A.shape == ColliderShape::Hull || A.shape == ColliderShape::Box;
+  const bool b_poly = B.shape == ColliderShape::Hull || B.shape == ColliderShape::Box;
+  if (a_poly && b_poly) {
+    set_whull(wa, A);
+    set_whull(wb, B);
+    return hull_hull(wa, wb, m);
+  }
+  const Body& poly = a_poly ? A : B;
+  const Body& round = a_poly ? B : A;
+  set_whull(wa, poly);
+  const bool hit = capsule_probe(round, [&](V3 q) { return probe_hull(wa, q); }, m);
+  if (!hit) return false;
+  if (!a_poly) m.n = -m.n;
   return true;
 }
 
 bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m);  // defined below
 
 bool collide(const Body& A, const Body& B, Manifold& m) {
+  if (A.shape == ColliderShape::Hull || B.shape == ColliderShape::Hull) return collide_hull(A, B, m);
   const bool a_box = A.shape == ColliderShape::Box, b_box = B.shape == ColliderShape::Box;
   const bool a_sph = A.shape == ColliderShape::Sphere, b_sph = B.shape == ColliderShape::Sphere;
   if (a_box && b_box) return box_box(A, B, m);
@@ -552,7 +799,7 @@ bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m) {
     if (boxc < 0.5f * (mn + mx)) { L = -L; boxc = -boxc; const float t = mn; mn = -mx; mx = -t; }
     pen = mx - (boxc - boxr);
     out = L;
-    return pen >= -kMargin;
+    return pen >= -g_mg;
   };
   float pen;
   V3 L;
@@ -606,7 +853,7 @@ bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m) {
         for (int sz = -1; sz <= 1; sz += 2) {
           const V3 v = X.pos + X.R.c[0] * (sx * X.half.x) + X.R.c[1] * (sy * X.half.y) + X.R.c[2] * (sz * X.half.z);
           const float d = dot(v, face_n) - da;
-          if (d > kMargin) continue;
+          if (d > g_mg) continue;
           const V3 pp = v - face_n * d;
           const float tol = -0.01f;
           if (dot(cross(b - a, pp - a), N0) * (dot(face_n, N0) >= 0 ? 1.f : -1.f) < tol * len(b - a) ||
@@ -643,6 +890,96 @@ bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m) {
   return true;
 }
 
+// Convex hull against one (world-space) triangle by SAT (same rules as box_triangle); m.n points from the triangle towards the hull.
+bool hull_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m) {
+  thread_local WHull H;
+  H.set(*X.hull, X.pos, X.R);
+  const V3 N0 = norm(cross(b - a, c - a));
+  const V3 tv[3] = {a, b, c};
+  const V3 edges[3] = {b - a, c - b, a - c};
+  auto test = [&](V3 L, float& pen, V3& out) {
+    float hmn = 1e30f, hmx = -1e30f;
+    for (const V3& v : H.v) { const float d = dot(L, v); hmn = std::min(hmn, d); hmx = std::max(hmx, d); }
+    float mn = std::min({dot(a, L), dot(b, L), dot(c, L)}), mx = std::max({dot(a, L), dot(b, L), dot(c, L)});
+    if (dot(H.centre, L) < 0.5f * (mn + mx)) { L = -L; const float t = hmn; hmn = -hmx; hmx = -t; const float u = mn; mn = -mx; mx = -u; }
+    pen = mx - hmn;
+    out = L;
+    return pen >= -g_mg;
+  };
+  float pen;
+  V3 L;
+  if (!test(N0, pen, L)) return false;
+  float best_face = pen;
+  int face_axis = 0;
+  V3 face_n = L;
+  const V3 plane_n = L;
+  const float pen_n = pen;
+  for (size_t f = 0; f < H.n.size(); ++f) {
+    if (!test(H.n[f], pen, L)) return false;
+    if (pen < best_face - 1e-4f) { best_face = pen; face_axis = 1 + int(f); face_n = L; }
+  }
+  float best_edge = 1e30f;
+  int edge_i = -1, edge_j = -1;
+  V3 edge_n;
+  for (size_t j = 0; j < X.hull->edges.size(); ++j) {
+    const HullGeom::Edge& he = X.hull->edges[j];
+    const V3 hd = H.v[he.b] - H.v[he.a];
+    for (int i = 0; i < 3; ++i) {
+      V3 E = cross(edges[i], hd);
+      const float l = len(E);
+      if (l < 1e-4f * len(edges[i]) * len(hd)) continue;
+      E = E * (1.f / l);
+      if (!test(E, pen, L)) return false;
+      if (pen < best_edge) { best_edge = pen; edge_i = i; edge_j = int(j); edge_n = L; }
+    }
+  }
+  const float inr = X.hull->inradius;
+  if (pen_n < 0.5f * inr) { face_axis = 0; face_n = plane_n; best_face = pen_n; }  // thin sheet: a shallow hit on the plane means the plane normal
+  const bool use_edge = pen_n >= 0.5f * inr && edge_i >= 0 && best_edge < best_face * 0.9f - 0.002f && dot(edge_n, plane_n) > 0.25f;
+  if (use_edge) {
+    const HullGeom::Edge& he = X.hull->edges[size_t(edge_j)];
+    float s, t;
+    closest_seg_seg(tv[edge_i], tv[(edge_i + 1) % 3], H.v[he.a], H.v[he.b], s, t);
+    const V3 qa = tv[edge_i] + edges[edge_i] * s, qb = H.v[he.a] + (H.v[he.b] - H.v[he.a]) * t;
+    m.n = edge_n;
+    add_contact(m, (qa + qb) * 0.5f, std::max(best_edge, 0.f));
+    return true;
+  }
+  m.n = face_n;
+  const float sgn = dot(face_n, N0) >= 0 ? 1.f : -1.f;
+  auto corner_contacts = [&]() {
+    const float da = dot(a, face_n);
+    std::vector<CP> found;
+    for (const V3& v : H.v) {
+      const float d = dot(v, face_n) - da;
+      if (d > g_mg) continue;
+      const V3 pp = v - face_n * d;
+      const float tol = -0.01f;
+      if (dot(cross(b - a, pp - a), N0) * sgn < tol * len(b - a) || dot(cross(c - b, pp - b), N0) * sgn < tol * len(c - b) ||
+          dot(cross(a - c, pp - c), N0) * sgn < tol * len(a - c)) continue;
+      found.push_back({v - face_n * (d * 0.5f), -d});
+    }
+    if (found.empty()) return false;
+    add_reduced(found, face_n, m);
+    return true;
+  };
+  const std::vector<V3> poly = {a, b, c};
+  if (face_axis == 0) {
+    if (corner_contacts()) return true;
+    int k = 0;  // no vertex is over the triangle: clip it against the hull face that faces it most
+    float bd = 1e30f;
+    for (size_t f = 0; f < H.n.size(); ++f) { const float d = dot(H.n[f], face_n); if (d < bd) { bd = d; k = int(f); } }
+    return clip_to_hull_face(H, k, poly, m);
+  }
+  if (clip_to_hull_face(H, face_axis - 1, poly, m)) return true;
+  if (corner_contacts()) return true;
+  int bi = 0;
+  float bdp = -1e30f;
+  for (int i = 0; i < 3; ++i) { const float depth = dot(H.centre - tv[i], face_n); if (depth > bdp) { bdp = depth; bi = i; } }
+  add_contact(m, tv[bi], std::max(best_face, 0.f));
+  return true;
+}
+
 // Collides a (non-mesh) body X with every triangle of mesh body M near it. For each touched triangle one manifold is appended to `out`
 // together with the triangle index; the normal points from the triangle towards X.
 void collide_mesh(const Body& M, const Body& X, std::vector<std::pair<uint32_t, Manifold>>& out) {
@@ -657,7 +994,7 @@ void collide_mesh(const Body& M, const Body& X, std::vector<std::pair<uint32_t, 
     lo = {std::min(lo.x, ls.x), std::min(lo.y, ls.y), std::min(lo.z, ls.z)};
     hi = {std::max(hi.x, ls.x), std::max(hi.y, ls.y), std::max(hi.z, ls.z)};
   }
-  const float slack = kMargin * 2;
+  const float slack = g_mg * 2;
   lo = lo - V3{slack, slack, slack};
   hi = hi + V3{slack, slack, slack};
   auto world = [&](uint32_t vi) {
@@ -672,6 +1009,7 @@ void collide_mesh(const Body& M, const Body& X, std::vector<std::pair<uint32_t, 
     Manifold m;
     bool hit;
     if (X.shape == ColliderShape::Box) hit = box_triangle(X, a, b, c, m);
+    else if (X.shape == ColliderShape::Hull) hit = hull_triangle(X, a, b, c, m);
     else hit = capsule_probe(X, [&](V3 q) { return probe_tri(a, b, c, Nn, q); }, m);
     if (hit && m.count > 0) out.push_back({tri, m});
   });
@@ -751,7 +1089,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   for (Entity e : ents) {
     const Transform& tr = *world.get<Transform>(e);
     Body b;
-    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_)) continue;  // mesh collider with an unknown mesh id
+    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_, hulls_)) continue;  // mesh collider with an unknown mesh id
     if (const auto pit = poses_.find(e.index); pit != poses_.end()) {
       const Pose& po = pit->second;
       const float dq = std::fabs(po.q[0] * tr.rotation[0] + po.q[1] * tr.rotation[1] + po.q[2] * tr.rotation[2] + po.q[3] * tr.rotation[3]);
@@ -766,6 +1104,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       b.lin_damp = rb.linear_damping;
       b.ang_damp = rb.angular_damping;
       b.keep_awake = rb.keep_awake != 0;
+      b.ccd = rb.ccd != 0;
       b.sleep_t = rb.sleep_time;
       if (b.type != BodyType::Static) { b.v = v3(rb.linear_velocity); b.w = v3(rb.angular_velocity); }
       if (b.type == BodyType::Dynamic && rb.mass > 1e-6f) {
@@ -774,6 +1113,11 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (b.shape == ColliderShape::Sphere) {
           const float i = 0.4f * m * b.radius * b.radius;
           b.inv_I_local = {1.f / i, 1.f / i, 1.f / i};
+        } else if (b.shape == ColliderShape::Hull) {
+          const HullGeom& h = *b.hull;  // unit-density principal moments scale by mass / volume
+          const float k = m / h.volume;
+          b.inv_I_local = {1.f / (h.principal[0] * k), 1.f / (h.principal[1] * k), 1.f / (h.principal[2] * k)};
+          for (int i = 0; i < 3; ++i) b.P.c[i] = {h.axes[i * 3], h.axes[i * 3 + 1], h.axes[i * 3 + 2]};
         } else if (b.shape == ColliderShape::Capsule) {
           // cylinder + two hemispheres, mass split by volume
           const float r = b.radius, h = b.half_len, L = 2 * h;
@@ -904,6 +1248,20 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         b.w = b.w * std::max(0.f, 1.f - b.ang_damp * dt);
       }
     }
+    // continuous collision detection: bodies flagged `ccd` look for contacts as far ahead as they move this step (speculative contacts; the
+    // ones that are still out of reach are handled by stopping the body at the impact point, see `frac` below)
+    for (int i = 0; i < nreal; ++i) {
+      Body& b = bodies[i];
+      b.margin = kMargin;
+      if (b.ccd && b.type == BodyType::Dynamic && !b.asleep) {
+        const float reach = (len(b.v) + len(b.w) * 0.5f * len(b.hi - b.lo)) * dt;
+        if (reach > kMargin) {
+          b.margin = kMargin + reach;
+          b.lo = b.lo - V3{reach, reach, reach};
+          b.hi = b.hi + V3{reach, reach, reach};
+        }
+      }
+    }
     // broadphase: sweep along x; a pair needs at least one active body
     std::vector<int> order(nreal);
     for (int i = 0; i < nreal; ++i) order[i] = i;
@@ -921,6 +1279,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
         if (connected(A.e.index, B.e.index)) continue;
         const uint64_t pair = (uint64_t(A.e.index) << 32) | B.e.index;
+        g_mg = std::max(A.margin, B.margin);
         const float e_mix = std::max(A.restitution, B.restitution), mu_mix = std::sqrt(std::max(A.friction, 0.f) * std::max(B.friction, 0.f));
         if (A.shape == ColliderShape::Mesh || B.shape == ColliderShape::Mesh) {
           if (A.shape == B.shape) continue;
@@ -982,10 +1341,12 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         c.n_mass = kmass(m.n);
         c.t1_mass = kmass(m.t1);
         c.t2_mass = kmass(m.t2);
+        c.toi = c.depth < -kMargin * 1.0001f;
+        if (c.toi) { c.n_mass = c.t1_mass = c.t2_mass = 0; c.bias = 0; continue; }
         const V3 dv = B.v + cross(B.w, c.rB) - A.v - cross(A.w, c.rA);
         const float vn = dot(dv, m.n);
         c.bias = c.depth < 0 ? c.depth / dt : std::min(beta * std::max(c.depth - slop, 0.f), 3.f);  // gap: may still close it
-        if (vn < -1.f) c.bias = std::max(c.bias, -m.e * vn);
+        if (vn < -1.f && (c.depth >= 0 || -vn * dt > -c.depth)) c.bias = std::max(c.bias, -m.e * vn);  // (a gap only bounces if it closes this step)
         if (pit != prev_.end()) {
           for (int k = 0; k < pit->second.count; ++k) {
             if (len(v3(pit->second.pos[k]) - c.p) < 0.05f) {
@@ -1193,6 +1554,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (m.c[i].depth > deepest) { deepest = m.c[i].depth; di = i; }
       }
       next[m.key] = pi;
+      if (deepest < -kMargin) continue;  // only reachable by a fast body later this step: not a touch yet
       ContactEvent ev{};
       ev.a = bodies[m.a].e;
       ev.b = bodies[m.b].e;
@@ -1205,13 +1567,29 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     }
     prev_.swap(next);
     next.clear();
+    // continuous collision detection: a dynamic body that would reach a distant contact within this step only travels as far as the
+    // contact (minus a hair), so the next step sees it touching and resolves the impact with its real speed
+    std::vector<float> frac(nreal, 1.f);
+    for (const Manifold& m : ms) {
+      for (int i = 0; i < m.count; ++i) {
+        const Contact& c = m.c[i];
+        if (!c.toi) continue;
+        const Body &A = bodies[m.a], &B = bodies[m.b];
+        const float closing = -dot(B.v + cross(B.w, c.rB) - A.v - cross(A.w, c.rA), m.n);
+        if (closing <= 1e-6f) continue;
+        const float f = std::max(-c.depth - 0.5f * kMargin, 0.f) / (closing * dt);
+        if (f >= 1.f) continue;
+        for (const int bi : {m.a, m.b}) if (bi < nreal && bodies[bi].type == BodyType::Dynamic) frac[bi] = std::min(frac[bi], f);
+      }
+    }
     // integrate
     for (int i = 0; i < nreal; ++i) {
       Body& b = bodies[i];
       if (b.type == BodyType::Static || b.asleep) continue;
-      b.pos += b.v * dt;
+      const float h = b.type == BodyType::Dynamic ? dt * frac[i] : dt;
+      b.pos += b.v * h;
       const Quat dq = qmul(Quat{b.w.x, b.w.y, b.w.z, 0}, b.q);
-      b.q = qnorm(Quat{b.q.x + 0.5f * dt * dq.x, b.q.y + 0.5f * dt * dq.y, b.q.z + 0.5f * dt * dq.z, b.q.w + 0.5f * dt * dq.w});
+      b.q = qnorm(Quat{b.q.x + 0.5f * h * dq.x, b.q.y + 0.5f * h * dq.y, b.q.z + 0.5f * h * dq.z, b.q.w + 0.5f * h * dq.w});
       update_derived(b);
     }
 
@@ -1314,6 +1692,13 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   });
 }
 
+uint32_t PhysicsWorld::add_hull(const float* xyz, size_t vertex_count) {
+  auto h = std::make_shared<HullGeom>();
+  if (!build_convex_hull(xyz, vertex_count, *h)) return UINT32_MAX;
+  hulls_.push_back(std::move(h));
+  return uint32_t(hulls_.size() - 1);
+}
+
 uint32_t PhysicsWorld::add_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count) {
   auto md = std::make_shared<PhysicsMeshData>();
   md->v.assign(xyz, xyz + vertex_count * 3);
@@ -1408,7 +1793,7 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
   };
   for (Entity e : ents) {
     Body b;
-    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_)) continue;
+    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_, hulls_)) continue;
     float t = 0;
     V3 n;
     if (b.shape == ColliderShape::Sphere) {
@@ -1454,6 +1839,22 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
       if (!hit_any || tb > best) continue;
       t = tb;
       n = nb;
+    } else if (b.shape == ColliderShape::Hull) {
+      const HullGeom& h = *b.hull;
+      float tmin = -1e30f, tmax = 1e30f;
+      V3 nmin, nmax;
+      bool miss = false;
+      for (size_t f = 0; f < h.face_count() && !miss; ++f) {
+        const V3 nw = mul(b.R, V3{h.fn[f * 3], h.fn[f * 3 + 1], h.fn[f * 3 + 2]});
+        const float denom = dot(nw, d), dist = h.fd[f] + dot(nw, b.pos) - dot(nw, o);
+        if (std::fabs(denom) < 1e-9f) { if (dist < 0) miss = true; continue; }
+        const float tt = dist / denom;
+        if (denom < 0) { if (tt > tmin) { tmin = tt; nmin = nw; } }
+        else if (tt < tmax) { tmax = tt; nmax = nw; }
+      }
+      if (miss || tmin > tmax || tmax < 0) continue;
+      if (tmin >= 0) { t = tmin; n = nmin; } else { t = tmax; n = nmax; }
+      if (t > best) continue;
     } else if (b.shape == ColliderShape::Mesh) {
       const PhysicsMeshData& md = *b.mesh;
       const V3 inv_s = {b.scale.x > 1e-9f ? 1.f / b.scale.x : 0.f, b.scale.y > 1e-9f ? 1.f / b.scale.y : 0.f, b.scale.z > 1e-9f ? 1.f / b.scale.z : 0.f};

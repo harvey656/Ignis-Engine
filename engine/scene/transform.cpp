@@ -297,6 +297,7 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                          {"linear_velocity", FieldType::F32, offsetof(RigidBody, linear_velocity), 3},
                          {"angular_velocity", FieldType::F32, offsetof(RigidBody, angular_velocity), 3},
                          {"keep_awake", FieldType::U32, offsetof(RigidBody, keep_awake)},
+                         {"ccd", FieldType::U32, offsetof(RigidBody, ccd)},
                          {"sleeping", FieldType::U32, offsetof(RigidBody, sleeping)},
                          {"sleep_time", FieldType::F32, offsetof(RigidBody, sleep_time)}});
   schema.add<Joint>(world, "Joint",
