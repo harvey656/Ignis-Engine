@@ -900,6 +900,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   auto run_post = [st](D3D12Backend& d, ID3D12PipelineState* pso, const D3D12ImageRef& tgt, const PostConstants& pcs) {
     ID3D12GraphicsCommandList* cl = d.cmd();
     cl->OMSetRenderTargets(1, &tgt.rtv, FALSE, nullptr);
+    const float zero[4] = {0, 0, 0, 0};
+    cl->ClearRenderTargetView(tgt.rtv, zero, 0, nullptr);  // transient (placed) targets must be initialised before first use
     D3D12_VIEWPORT vp{0, 0, float(tgt.width), float(tgt.height), 0, 1};
     D3D12_RECT sc{0, 0, LONG(tgt.width), LONG(tgt.height)};
     cl->RSSetViewports(1, &vp);
