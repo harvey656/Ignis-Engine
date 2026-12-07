@@ -61,12 +61,20 @@ private:
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
-  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_, prepass_pso_, ssao_pso_, blur_pso_, bloom_pso_;
+  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_, prepass_pso_, taa_pso_, ssao_pso_, blur_pso_, bloom_pso_;
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;
   ComPtr<ID3D12Resource> env_tex_;
   uint32_t env_slot_ = ~0u;
   void release_env();
+  // TAA history (RGBA16F, owned here, imported into the graph each frame)
+  ComPtr<ID3D12Resource> hist_;
+  uint32_t hist_w_ = 0, hist_h_ = 0;
+  bool hist_valid_ = false;
+  Mat4 prev_vp_{};
+  uint32_t taa_frame_ = 0;
+  void ensure_history(uint32_t w, uint32_t h);
+  void release_history();
   struct BlockBuf {
     ComPtr<ID3D12Resource> resource;
     void* ptr = nullptr;

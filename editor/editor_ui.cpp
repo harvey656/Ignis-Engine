@@ -473,6 +473,8 @@ void EditorUi::main_menu() {
         ImGui::SliderFloat("Bloom threshold", &render_.bloom_threshold, 0.f, 4.f, "%.2f");
         ImGui::SliderFloat("Bloom intensity", &render_.bloom_intensity, 0.f, 2.f, "%.2f");
       }
+      ImGui::Checkbox("Temporal anti-aliasing", &render_.taa);
+      if (render_.taa) ImGui::SliderFloat("TAA blend", &render_.taa_blend, 0.02f, 0.5f, "%.2f");
       ImGui::EndMenu();
     }
     ImGui::SliderFloat("Field of view", &fov_deg_, 20.f, 110.f, "%.0f deg");

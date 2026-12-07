@@ -91,7 +91,16 @@ private:
   GpuTexture env_tex_{};
   uint32_t env_slot_ = ~0u;
   void release_env();
+  // TAA history (RGBA16F, owned here, imported into the graph each frame)
+  GpuTexture hist_{};
+  uint32_t hist_w_ = 0, hist_h_ = 0;
+  bool hist_valid_ = false;
+  Mat4 prev_vp_{};
+  uint32_t taa_frame_ = 0;
+  void ensure_history(uint32_t w, uint32_t h);
+  void release_history();
   // post-processing (fullscreen passes use layout_: bindless textures + scene block + 96 bytes of PostConstants)
+  VkPipeline taa_pipeline_ = VK_NULL_HANDLE;
   VkPipeline prepass_pipeline_ = VK_NULL_HANDLE, ssao_pipeline_ = VK_NULL_HANDLE, blur_pipeline_ = VK_NULL_HANDLE, bloom_pipeline_ = VK_NULL_HANDLE;
   VkShaderModule tone_vs_ = VK_NULL_HANDLE, tone_fs_ = VK_NULL_HANDLE;
   std::map<VkFormat, VkPipeline> tone_pipes_;

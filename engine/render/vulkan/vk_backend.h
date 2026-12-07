@@ -64,6 +64,9 @@ public:
   bool acquire();
   // Bind the acquired backbuffer to a graph import (call after acquire(), before graph.execute()).
   void bind_backbuffer(ResourceHandle h);
+  // Binds an externally owned image (e.g. a history buffer) to an imported graph resource; call every frame before execute().
+  // The image must be in the layout of the import's declared `initial` usage (or Undefined).
+  void bind_image(ResourceHandle h, const ImageRef& img) { imports_[h.id] = img; }
 
   // ---- IRenderBackend ----------------------------------------------------------
   const char* name() const override { return "vulkan"; }

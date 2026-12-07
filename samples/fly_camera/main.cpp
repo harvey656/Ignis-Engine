@@ -9,6 +9,7 @@
 //   --no-shadows                       disable shadow maps
 //   --soft S                           soft shadows (PCSS), light size scale S (try 1)
 //   --ssao                             screen-space ambient occlusion
+//   --taa                              temporal anti-aliasing (jittered, history resolve)
 //   --bloom                            bloom on bright pixels
 //   --lights                           add the PBR / lights showcase to the demo scene
 //   --validation                       enable the API's validation / debug layer
@@ -103,7 +104,7 @@ struct Options {
   std::string api, gltf, headless_png;
   int frames = -1;
   bool validation = false;
-  bool lights = false, no_shadows = false, background = false, ssao = false, bloom = false;
+  bool lights = false, no_shadows = false, background = false, ssao = false, bloom = false, taa = false;
   float soft = 0.f;
   std::string hdr;
 };
@@ -186,6 +187,7 @@ static int run(const Options& opt) {
   ropt.shadow_softness = opt.soft;
   ropt.ssao = opt.ssao;
   ropt.bloom = opt.bloom;
+  ropt.taa = opt.taa;
   ropt.env.draw_background = opt.background;
   std::shared_ptr<EnvironmentMap> envmap;
   if (!opt.hdr.empty()) {
@@ -265,6 +267,7 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--soft") && i + 1 < argc) opt.soft = float(std::atof(argv[++i]));
     else if (!std::strcmp(argv[i], "--ssao")) opt.ssao = true;
     else if (!std::strcmp(argv[i], "--bloom")) opt.bloom = true;
+    else if (!std::strcmp(argv[i], "--taa")) opt.taa = true;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/fly_camera/main.cpp)\n", argv[i]); return 1; }
   }
 #if defined(IGNIS_WITH_VULKAN_BACKEND)

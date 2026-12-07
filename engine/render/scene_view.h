@@ -68,6 +68,10 @@ struct SceneRenderOptions {
   // Bloom: bright pixels (HDR luminance above `threshold`) bleed light; `intensity` scales what is added back before tone mapping.
   bool bloom = false;
   float bloom_threshold = 1.f, bloom_intensity = 0.35f;
+  // Temporal anti-aliasing: sub-pixel jitter + history resolve with neighbourhood clamping. Handles camera motion (depth
+  // reprojection); moving objects are only rejected by the colour clamp, so they can smear slightly.
+  bool taa = false;
+  float taa_blend = 0.1f;  // weight of the current frame (lower = smoother, more ghosting)
 };
 
 struct SceneRenderStats {
@@ -81,6 +85,7 @@ struct SceneRenderStats {
   bool ibl = false;            // an HDR environment map is lighting the scene
   bool ssao = false;           // a depth pre-pass + ambient occlusion passes ran
   bool bloom = false;          // bloom downsample passes ran
+  bool taa = false;            // the temporal resolve ran
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
 };
 
@@ -198,6 +203,10 @@ static_assert(sizeof(PostConstants) == 96);
 // Near / far plane distances of a perspective projection matrix (depth range 0..1); false if it is not one.
 bool projection_near_far(const Mat4& proj, float* near_plane, float* far_plane);
 constexpr int kBloomLevels = 4;
+// Halton low-discrepancy sequence value in [0,1) (index >= 0, base 2 or 3 for TAA jitter).
+float halton(uint32_t index, uint32_t base);
+// Offsets a projection matrix by (jx, jy) in NDC units (sub-pixel jitter), perspective or orthographic.
+Mat4 jitter_projection(const Mat4& proj, float jx, float jy);
 // Size of bloom level `i` (0 = half resolution) for a w x h target; never smaller than 1x1.
 inline void bloom_level_size(uint32_t w, uint32_t h, int level, uint32_t* ow, uint32_t* oh) {
   const uint32_t d = 2u << level;

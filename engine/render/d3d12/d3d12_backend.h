@@ -96,6 +96,11 @@ public:
   // ---- per-frame driver (same contract as VulkanBackend) -----------------------------------------------------------
   bool acquire();
   void bind_backbuffer(ResourceHandle h);
+  // Binds an externally owned image (e.g. a history buffer) to an imported graph resource; call every frame before execute().
+  // Its resource state is tracked by the backend (starts as COMMON).
+  void bind_image(ResourceHandle h, const D3D12ImageRef& img) { imports_[h.id] = img; }
+  // Drops the tracked state of an externally owned resource that is about to be released (the address may be reused).
+  void forget_resource(ID3D12Resource* r) { state_.erase(r); }
 
   // ---- IRenderBackend --------------------------------------------------------------------------------------------------
   const char* name() const override { return "d3d12"; }

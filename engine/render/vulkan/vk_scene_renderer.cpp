@@ -14,6 +14,7 @@
 #include "post_tonemap.frag.spv.h"
 #include "prepass.frag.spv.h"
 #include "ssao.frag.spv.h"
+#include "taa.frag.spv.h"
 #include "ssao_blur.frag.spv.h"
 #include "bloom.frag.spv.h"
 
@@ -203,6 +204,7 @@ VkSceneRenderer::VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets) :
 VkSceneRenderer::~VkSceneRenderer() {
   release_content();
   release_env();
+  release_history();
   be_->wait_idle();
   for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
   vk::Context& ctx = be_->context();
@@ -217,6 +219,45 @@ VkSceneRenderer::~VkSceneRenderer() {
 void VkSceneRenderer::set_assets(const SceneAssets* assets) {
   release_content();
   assets_ = assets;
+}
+
+void VkSceneRenderer::release_history() {
+  if (!hist_.image) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  vkDestroyImageView(ctx.device, hist_.view, nullptr);
+  vmaDestroyImage(ctx.vma, hist_.image, hist_.alloc);
+  hist_ = {};
+  hist_w_ = hist_h_ = 0;
+  hist_valid_ = false;
+}
+
+void VkSceneRenderer::ensure_history(uint32_t w, uint32_t h) {
+  if (hist_.image && hist_w_ == w && hist_h_ == h) return;
+  release_history();
+  vk::Context& ctx = be_->context();
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = hdr_format_;
+  ii.extent = {w, h, 1};
+  ii.mipLevels = 1;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VmaAllocationCreateInfo ac{};
+  ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  IGNIS_VK(vmaCreateImage(ctx.vma, &ii, &ac, &hist_.image, &hist_.alloc, nullptr));
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = hist_.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = hdr_format_;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  IGNIS_VK(vkCreateImageView(ctx.device, &vi, nullptr, &hist_.view));
+  hist_w_ = w;
+  hist_h_ = h;
+  hist_valid_ = false;
 }
 
 void VkSceneRenderer::release_env() {
@@ -440,6 +481,8 @@ void VkSceneRenderer::make_pipelines() {
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   blur_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_blur_frag, sizeof(spv_ssao_blur_frag)), layout_, VK_FORMAT_R32_SFLOAT,
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  taa_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_taa_frag, sizeof(spv_taa_frag)), layout_, hdr_format_,
+                                VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tonemap_pipeline(be.backbuffer_format_hint());
@@ -491,6 +534,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
+  Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -503,6 +547,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
   if (scene) {
     st->dl = build_draw_list(world, *assets_, view);
+    if (opt.taa) {
+      unjit_vp = st->dl.view_proj;
+      const float jx = (halton(taa_frame_ % 8, 2) - 0.5f) * 2.f / float(width), jy = (halton(taa_frame_ % 8, 3) - 0.5f) * 2.f / float(height);
+      st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
+      st->dl.view_proj = st->dl.proj * st->dl.view;
+    }
     st->lights = gather_lights(world, opt.env, opt.shadows);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
@@ -525,9 +575,13 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const bool use_shadow = !st->shadow.empty();
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
+  const bool want_taa = scene && opt.taa;
+  const bool want_prepass = want_ssao || want_taa;
+  stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
-  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u);
+  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
+  if (want_taa && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
@@ -538,9 +592,32 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
 
   ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
-  if (want_ssao) {
+  if (want_prepass) {
     ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
     ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
+  }
+  ResourceHandle taa_out{}, taa_hist{};
+  Mat4 taa_reproj{};
+  bool taa_valid = false;
+  if (want_taa) {
+    ensure_history(width, height);
+    taa_valid = hist_valid_;
+    const bool had_history = hist_valid_;
+    if (taa_valid) {
+      Mat4 inv;
+      if (invert(unjit_vp, &inv)) taa_reproj = prev_vp_ * inv;
+      else taa_valid = false;
+    }
+    prev_vp_ = unjit_vp;
+    ++taa_frame_;
+    hist_valid_ = true;
+    taa_out = g.create_image("taa", {width, height, Format::RGBA16_FLOAT});
+    taa_hist = g.import_resource("taa_history", had_history ? Usage::ShaderRead : Usage::Undefined, Usage::ShaderRead);
+    be_->bind_image(taa_hist, ImageRef{hist_.image, hist_.view, hdr_format_, width, height});
+  } else {
+    hist_valid_ = false;
+  }
+  if (want_ssao) {
     ao_raw = g.create_image("ao_raw", {width, height, Format::R32_FLOAT});
     ao_img = g.create_image("ao", {width, height, Format::R32_FLOAT});
   }
@@ -678,9 +755,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   };
 
   // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
-  if (want_ssao) {
-    float znear = 0.1f, zfar = 100.f;
-    projection_near_far(view.proj, &znear, &zfar);
+  if (want_prepass) {
     g.add_pass("ssao_depth", QueueType::Graphics, [=](PassBuilder& b) { b.write(ao_depth, Usage::ColorTarget); b.write(ao_z, Usage::DepthTarget); },
                [=, this](PassContext& c) {
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -713,6 +788,10 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  draw_items(cb, st->dl.opaque, 0, 2, 0, &bound);
                  vkCmdEndRendering(cb);
                });
+  }
+  if (want_ssao) {
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
     g.add_pass("ssao", QueueType::Graphics, [=](PassBuilder& b) { b.read(ao_depth, Usage::ShaderRead); b.write(ao_raw, Usage::ColorTarget); },
                [=, this](PassContext& c) {
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -784,10 +863,37 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                vkCmdEndRendering(cb);
              });
 
+  // ---- temporal AA: resolve against the history, then copy the result back into it ----
+  if (want_taa) {
+    g.add_pass("taa_resolve", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.read(taa_hist, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(taa_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, hdr, nearest_);
+                 pcs.tex[1] = sampled(vkb, taa_hist, vkb.linear_sampler());
+                 pcs.tex[2] = sampled(vkb, ao_depth, nearest_);
+                 pcs.tex[4] = taa_valid ? 1u : 0u;
+                 std::memcpy(&pcs.tex[5], &opt.taa_blend, 4);
+                 std::memcpy(pcs.p, taa_reproj.m, 64);
+                 run_post(vkb, taa_pipeline_, vkb.image(taa_out), pcs);
+               });
+    g.add_pass("taa_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(taa_out, Usage::TransferSrc); b.write(taa_hist, Usage::TransferDst); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 ImageRef src = vkb.image(taa_out), dst = vkb.image(taa_hist);
+                 VkImageCopy r{};
+                 r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                 r.extent = {src.width, src.height, 1};
+                 vkCmdCopyImage(vkb.cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+               });
+  }
+  const ResourceHandle lit = want_taa ? taa_out : hdr;
+
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
     for (int i = 0; i < kBloomLevels; ++i) {
-      const ResourceHandle src = i == 0 ? hdr : bloom_img[i - 1], dst = bloom_img[i];
+      const ResourceHandle src = i == 0 ? lit : bloom_img[i - 1], dst = bloom_img[i];
       g.add_pass("bloom_down", QueueType::Graphics, [=](PassBuilder& b) { b.read(src, Usage::ShaderRead); b.write(dst, Usage::ColorTarget); },
                  [=, this](PassContext& c) {
                    auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -804,7 +910,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
 
   g.add_pass("tonemap", QueueType::Graphics,
              [=](PassBuilder& b) {
-               b.read(hdr, Usage::ShaderRead);
+               b.read(lit, Usage::ShaderRead);
                if (want_bloom)
                  for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
                b.write(target, Usage::ColorTarget);
@@ -812,7 +918,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
                PostConstants pcs = blank();
-               pcs.tex[0] = sampled(vkb, hdr, vkb.linear_sampler());
+               pcs.tex[0] = sampled(vkb, lit, vkb.linear_sampler());
                if (want_bloom) {
                  for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(vkb, bloom_img[i], vkb.linear_sampler());
                  pcs.p[0] = opt.bloom_intensity;

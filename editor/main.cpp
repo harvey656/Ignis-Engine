@@ -189,6 +189,8 @@ struct VulkanHost {
         ro.bloom = rs.bloom;
         ro.bloom_threshold = rs.bloom_threshold;
         ro.bloom_intensity = rs.bloom_intensity;
+        ro.taa = rs.taa;
+        ro.taa_blend = rs.taa_blend;
       }
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
@@ -357,6 +359,8 @@ struct D3D12Host {
         ro.bloom = rs.bloom;
         ro.bloom_threshold = rs.bloom_threshold;
         ro.bloom_intensity = rs.bloom_intensity;
+        ro.taa = rs.taa;
+        ro.taa_blend = rs.taa_blend;
       }
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }

@@ -408,6 +408,27 @@ ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const st
   return s;
 }
 
+float halton(uint32_t index, uint32_t base) {
+  float f = 1.f, r = 0.f;
+  for (uint32_t i = index + 1; i > 0; i /= base) {
+    f /= float(base);
+    r += f * float(i % base);
+  }
+  return r;
+}
+
+Mat4 jitter_projection(const Mat4& proj, float jx, float jy) {
+  Mat4 r = proj;
+  if (proj.at(3, 3) > 0.5f) {  // orthographic: w = 1
+    r.at(0, 3) += jx;
+    r.at(1, 3) += jy;
+  } else {  // perspective: w = -z, so adding j * w means subtracting j from the z coefficient
+    r.at(0, 2) -= jx;
+    r.at(1, 2) -= jy;
+  }
+  return r;
+}
+
 bool projection_near_far(const Mat4& proj, float* n, float* f) {
   const float a = proj.m[10], b = proj.m[14];  // column-major: m[col * 4 + row]
   if (std::fabs(a) < 1e-12f || std::fabs(a + 1.f) < 1e-12f || proj.m[11] > -0.5f) return false;

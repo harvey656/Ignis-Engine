@@ -396,6 +396,34 @@ float4 BloomPS(FOut i) : SV_Target {
   }
   return float4(col, 1.0);
 }
+float4 TaaPS(FOut i) : SV_Target {
+  int2 px = int2(i.pos.xy);
+  uint tw, th;
+  gTextures[NonUniformResourceIndex(c[0].x)].GetDimensions(tw, th);
+  int2 sz = int2(tw, th);
+  float3 cur = gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(px, 0)).rgb;
+  if (c[1].x == 0u) return float4(cur, 1.0);
+  float3 lo = cur, hi = cur;
+  float z = gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(px, 0)).r;
+  for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x) {
+      int2 q = clamp(px + int2(x, y), int2(0, 0), sz - 1);
+      float3 s = gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(q, 0)).rgb;
+      lo = min(lo, s);
+      hi = max(hi, s);
+      z = min(z, gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(q, 0)).r);
+    }
+  float2 ndc = float2((float(px.x) + 0.5) / float(sz.x) * 2.0 - 1.0, 1.0 - (float(px.y) + 0.5) / float(sz.y) * 2.0);
+  float4 v = float4(ndc, z, 1.0);
+  float4 p4 = float4(prm(0), prm(1), prm(2), prm(3)) * v.x + float4(prm(4), prm(5), prm(6), prm(7)) * v.y +
+              float4(prm(8), prm(9), prm(10), prm(11)) * v.z + float4(prm(12), prm(13), prm(14), prm(15)) * v.w;
+  float2 pndc = p4.xy / p4.w;
+  float2 puv = float2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
+  if (p4.w <= 0.0 || puv.x < 0.0 || puv.y < 0.0 || puv.x > 1.0 || puv.y > 1.0) return float4(cur, 1.0);
+  float3 hist = gTextures[NonUniformResourceIndex(c[0].y)].SampleLevel(sClamp, puv, 0.0).rgb;
+  hist = clamp(hist, lo, hi);
+  return float4(lerp(hist, cur, asfloat(c[1].y)), 1.0);
+}
 float3 acesTone(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
 float4 PostTonePS(FOut i) : SV_Target {
   float3 col = gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, i.uv, 0.0).rgb;
@@ -562,6 +590,8 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "BloomPS", "ps_5_1");
     ssao_pso_ = make_post_pso(be, L"post_ssao", tone_vs_.Get(), sps.Get(), DXGI_FORMAT_R32_FLOAT);
     blur_pso_ = make_post_pso(be, L"post_blur", tone_vs_.Get(), bps.Get(), DXGI_FORMAT_R32_FLOAT);
+    auto tps = D3D12Backend::compile_hlsl(kMeshHlsl, "TaaPS", "ps_5_1");
+    taa_pso_ = make_post_pso(be, L"post_taa", tone_vs_.Get(), tps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
   }
   tonemap_pso(D3D12Backend::kBackbufferFormat);
@@ -570,6 +600,34 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
 D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets) : D3D12SceneRenderer(be) {
   set_assets(&assets);
   sync();
+}
+
+void D3D12SceneRenderer::release_history() {
+  if (!hist_) return;
+  be_->wait_idle();
+  be_->forget_resource(hist_.Get());
+  hist_.Reset();
+  hist_w_ = hist_h_ = 0;
+  hist_valid_ = false;
+}
+
+void D3D12SceneRenderer::ensure_history(uint32_t w, uint32_t h) {
+  if (hist_ && hist_w_ == w && hist_h_ == h) return;
+  release_history();
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  rd.Width = w;
+  rd.Height = h;
+  rd.DepthOrArraySize = 1;
+  rd.MipLevels = 1;
+  rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  rd.SampleDesc = {1, 0};
+  rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  check(be_->device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&hist_)), "taa history");
+  hist_w_ = w;
+  hist_h_ = h;
+  hist_valid_ = false;
 }
 
 void D3D12SceneRenderer::release_env() {
@@ -585,6 +643,7 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
   be_->wait_idle();
   release_content();
   release_env();
+  release_history();
   be_->bindless_remove_image(white_slot_);
 }
 
@@ -761,6 +820,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
+  Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -773,6 +833,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
   if (scene) {
     st->dl = build_draw_list(world, *assets_, view);
+    if (opt.taa) {
+      unjit_vp = st->dl.view_proj;
+      const float jx = (halton(taa_frame_ % 8, 2) - 0.5f) * 2.f / float(width), jy = (halton(taa_frame_ % 8, 3) - 0.5f) * 2.f / float(height);
+      st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
+      st->dl.view_proj = st->dl.proj * st->dl.view;
+    }
     st->lights = gather_lights(world, opt.env, opt.shadows);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
@@ -795,9 +861,13 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool use_shadow = !st->shadow.empty();
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
+  const bool want_taa = scene && opt.taa;
+  const bool want_prepass = want_ssao || want_taa;
+  stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
-  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u);
+  stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
+  if (want_taa && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
@@ -806,9 +876,32 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasW, sceneblock::kShadowAtlasH, Format::D32_FLOAT});
   }
   ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
-  if (want_ssao) {
+  if (want_prepass) {
     ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
     ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
+  }
+  ResourceHandle taa_out{}, taa_hist{};
+  Mat4 taa_reproj{};
+  bool taa_valid = false;
+  if (want_taa) {
+    ensure_history(width, height);
+    taa_valid = hist_valid_;
+    if (taa_valid) {
+      Mat4 inv;
+      if (invert(unjit_vp, &inv)) taa_reproj = prev_vp_ * inv;
+      else taa_valid = false;
+    }
+    prev_vp_ = unjit_vp;
+    ++taa_frame_;
+    hist_valid_ = true;
+    taa_out = g.create_image("taa", {width, height, Format::RGBA16_FLOAT});
+    // Undefined on entry: the backend tracks the real state (COMMON the first time), so the first use gets an explicit barrier
+    taa_hist = g.import_resource("taa_history", Usage::Undefined, Usage::ShaderRead);
+    be_->bind_image(taa_hist, D3D12ImageRef{hist_.Get(), {}, {}, DXGI_FORMAT_R16G16B16A16_FLOAT, width, height});
+  } else {
+    hist_valid_ = false;
+  }
+  if (want_ssao) {
     ao_raw = g.create_image("ao_raw", {width, height, Format::R32_FLOAT});
     ao_img = g.create_image("ao", {width, height, Format::R32_FLOAT});
   }
@@ -927,9 +1020,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   };
 
   // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
-  if (want_ssao) {
-    float znear = 0.1f, zfar = 100.f;
-    projection_near_far(view.proj, &znear, &zfar);
+  if (want_prepass) {
     g.add_pass("ssao_depth", QueueType::Graphics, [=](PassBuilder& b) { b.write(ao_depth, Usage::ColorTarget); b.write(ao_z, Usage::DepthTarget); },
                [=, this](PassContext& c) {
                  auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -950,6 +1041,10 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  ID3D12PipelineState* bound_pso = nullptr;
                  draw_items(d, cl, st->dl.opaque, 0, 2, 0, &bound, &bound_mesh, &bound_pso, st->block);
                });
+  }
+  if (want_ssao) {
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
     g.add_pass("ssao", QueueType::Graphics, [=](PassBuilder& b) { b.read(ao_depth, Usage::ShaderRead); b.write(ao_raw, Usage::ColorTarget); },
                [=, this](PassContext& c) {
                  auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -1014,10 +1109,33 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                draw_items(d, cl, st->dl.blend, 1, 0, 0, &bound, &bound_mesh, &bound_pso, st->block);
              });
 
+  // ---- temporal AA: resolve against the history, then copy the result back into it ----
+  if (want_taa) {
+    g.add_pass("taa_resolve", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.read(taa_hist, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(taa_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, hdr);
+                 pcs.tex[1] = sampled(d, taa_hist);
+                 pcs.tex[2] = sampled(d, ao_depth);
+                 pcs.tex[4] = taa_valid ? 1u : 0u;
+                 std::memcpy(&pcs.tex[5], &opt.taa_blend, 4);
+                 std::memcpy(pcs.p, taa_reproj.m, 64);
+                 run_post(d, taa_pso_.Get(), d.image(taa_out), pcs);
+               });
+    g.add_pass("taa_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(taa_out, Usage::TransferSrc); b.write(taa_hist, Usage::TransferDst); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 d.cmd()->CopyResource(d.image(taa_hist).resource, d.image(taa_out).resource);
+               });
+  }
+  const ResourceHandle lit = want_taa ? taa_out : hdr;
+
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
     for (int i = 0; i < kBloomLevels; ++i) {
-      const ResourceHandle src = i == 0 ? hdr : bloom_img[i - 1], dst = bloom_img[i];
+      const ResourceHandle src = i == 0 ? lit : bloom_img[i - 1], dst = bloom_img[i];
       g.add_pass("bloom_down", QueueType::Graphics, [=](PassBuilder& b) { b.read(src, Usage::ShaderRead); b.write(dst, Usage::ColorTarget); },
                  [=, this](PassContext& c) {
                    auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -1034,7 +1152,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
 
   g.add_pass("tonemap", QueueType::Graphics,
              [=](PassBuilder& b) {
-               b.read(hdr, Usage::ShaderRead);
+               b.read(lit, Usage::ShaderRead);
                if (want_bloom)
                  for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
                b.write(bb, Usage::ColorTarget);
@@ -1042,7 +1160,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
              [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
                PostConstants pcs = blank();
-               pcs.tex[0] = sampled(d, hdr);
+               pcs.tex[0] = sampled(d, lit);
                if (want_bloom) {
                  for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(d, bloom_img[i]);
                  pcs.p[0] = opt.bloom_intensity;

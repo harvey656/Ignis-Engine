@@ -237,7 +237,8 @@ triangle drawn after the opaque geometry. GPU copies are cached by `EnvironmentM
 **Soft shadows (PCSS).** `SceneRenderOptions::shadow_softness` > 0 replaces the 3x3 PCF: 16 blocker-search taps (rotated per pixel
 by interleaved gradient noise) give the average blocker depth, the penumbra width follows from it (sun: `softness * 0.1 m` per
 metre between blocker and receiver; spot / point: a light radius of `softness * 0.5 m`), then 24 taps filter with that radius
-(clamped to 16 texels inside the tile). Contact shadows therefore stay sharp and far ones blur.
+(clamped to 16 texels; a coarse sun cascade is additionally capped at the world-space width 16 texels of cascade 0 would have, so
+softness does not grow with distance from the camera). Contact shadows therefore stay sharp and far ones blur.
 
 **Post-processing.** Fullscreen passes use the same pipeline layout as the scene (bindless textures + scene block + the 96
 push-constant bytes reinterpreted as `PostConstants`: eight texture slots, sixteen floats), so there is no per-pass descriptor
@@ -249,8 +250,15 @@ plumbing; transient images get bindless slots for the frame and are freed after 
 * **Bloom** (`options.bloom`): 4 RGBA16F levels (1/2 .. 1/16), each a 13-tap downsample; level 0 applies a soft-knee threshold.
   The tone-map pass adds the average of the four levels (scaled by `bloom_intensity`) before ACES.
 
+* **TAA** (`options.taa`): the projection gets a Halton(2,3) sub-pixel offset (8 phases; shadows, culling and the pre-pass-free
+  parts of the frame are unaffected), the depth pre-pass doubles as the reprojection source, and `taa_resolve` fetches the
+  history at the pixel's previous position (matrix `prevVP * inverse(currentVP)` of the *unjittered* camera), clamps it to the 3x3
+  neighbourhood's colour range and blends 10% of the new frame in. The history is an RGBA16F image owned by the renderer,
+  imported into the graph each frame (`bind_image`) and refreshed by a `taa_store` copy pass. Camera motion reprojects exactly;
+  moving objects have no velocity buffer, so only the colour clamp limits their smear. Bloom and tone mapping read the resolved image.
+
 The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
-depth) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
+depth) -> `taa_resolve` / `taa_store` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
 Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
 
 Deliberate limits: one shadowing light per type, no screen-space contact shadows (PCSS covers the penumbra); AO is applied to ambient light only, not direct light; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,

@@ -91,7 +91,8 @@ float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   if (bn < 0.5) return 1.0;
   float avg = bsum / bn;
   float width = persp ? soft * 0.5 * (recv - avg) / max(avg, 1e-3) : soft * 0.1 * (recv - avg);
-  float rad = clamp(width / texel, 1.0, 16.0);
+  // a coarser cascade must not blur wider (in metres) than the finest one can: cap the world-space penumbra at 16 of its texels
+  float rad = clamp(width / texel, 1.0, persp ? 16.0 : clamp(16.0 * S[kTileParams].w / texel, 1.0, 16.0));
   float lit = 0.0;
   for (int i = 0; i < 24; ++i) {
     float t = float(i) * 2.39996323 + phi;

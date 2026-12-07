@@ -85,6 +85,8 @@ public:
     float ssao_radius = 0.6f, ssao_strength = 1.f;
     bool bloom = true;
     float bloom_threshold = 1.f, bloom_intensity = 0.25f;
+    bool taa = false;
+    float taa_blend = 0.1f;
   };
   const RenderSettings& render_settings() const { return render_; }
 private:

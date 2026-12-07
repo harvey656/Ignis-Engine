@@ -39,12 +39,12 @@ void check_lighting(Backend& be, const char* dump_prefix) {
 
   Renderer renderer(be, assets);
   constexpr uint32_t kW = 480, kH = 270;
-  auto frame = [&](Entity camera, const SceneRenderOptions& opt, SceneRenderStats* stats, const char* dump = nullptr) {
+  auto frame = [&](Entity camera, const SceneRenderOptions& opt, SceneRenderStats* stats, const char* dump = nullptr, int frames = 3) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < frames; ++i) {
       CHECK(be.acquire());
-      if (i == 2) be.request_readback();
+      if (i == frames - 1) be.request_readback();
       *stats = renderer.render(be, world, camera, opt);
     }
     CHECK(be.read_back(px, w, h));
@@ -202,6 +202,38 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     CHECK(far_on < 1.03f * far_off + 3);
     world.destroy(glow_e);
     propagate_transforms(world);
+  }
+  // ---- temporal AA: edges that are hard without it become intermediate once the jittered frames accumulate ----
+  {
+    SceneRenderOptions off;
+    off.shadows = false;
+    SceneRenderOptions on = off;
+    on.taa = true;
+    SceneRenderStats so, sf;
+    auto a = frame(cam_level, on, &so, "taa", 24);
+    auto b = frame(cam_level, off, &sf, nullptr, 24);
+    auto lum = [&](const std::vector<uint8_t>& px, int x, int y) {
+      const uint8_t* q = &px[(size_t(y) * kW + size_t(x)) * 4];
+      return float(q[0]) + float(q[1]) + float(q[2]);
+    };
+    // the box's silhouette above the horizon: sky on both sides, box in the middle; count pixels between the two plateaus
+    auto soft_edge_pixels = [&](const std::vector<uint8_t>& px) {
+      const int y = 135;
+      const float sky = lum(px, kW / 2 - 40, y), box = lum(px, kW / 2, y), span = std::fabs(box - sky);
+      int n = 0;
+      for (int x = kW / 2 - 30; x <= kW / 2 + 30; ++x) {
+        const float v = lum(px, x, y), t = std::fabs(v - sky) / std::max(span, 1.f);
+        if (t > 0.06f && t < 0.94f) ++n;
+      }
+      return std::make_pair(n, span);
+    };
+    const auto ea = soft_edge_pixels(a), eb = soft_edge_pixels(b);
+    std::printf("taa: intermediate edge pixels %d (on) vs %d (off), edge contrast %.0f/%.0f, passes %u\n", ea.first, eb.first, ea.second, eb.second, so.post_passes);
+    CHECK(so.taa && !sf.taa);
+    CHECK(eb.second > 60 && ea.second > 60);
+    CHECK(eb.first == 0 && ea.first >= 1);
+    // the converged image stays close to the plain one away from edges
+    CHECK(std::fabs(pixel_at(a, cam_level, 3.f, 0.f, 3.f) - pixel_at(b, cam_level, 3.f, 0.f, 3.f)) < 12.f);
   }
 
   // ---- image-based lighting: a red environment tints the floor and fills the background; a black one does not ----
