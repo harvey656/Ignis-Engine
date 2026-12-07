@@ -7,12 +7,13 @@ layout(push_constant) uniform PC {
   float model[12];
   float nm[9];
   uint material;
-  uint pad0, pad1;
+  uint tile;
+  uint pad;
 } pc;
 layout(location = 0) in vec2 vUV;
 layout(location = 0) out float outDepth;
 void main() {
-  uint mb = 80u + pc.material * 5u;
+  uint mb = 108u + pc.material * 5u;
   uvec4 tex = floatBitsToUint(S[mb + 3u]);
   uint flags = floatBitsToUint(S[mb + 4u].y);
   if ((flags & 1u) != 0u) {

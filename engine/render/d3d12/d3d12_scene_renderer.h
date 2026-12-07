@@ -36,6 +36,8 @@ public:
 
   // Whole frame into the backbuffer (acquire() must have succeeded). Propagate transforms before calling.
   SceneRenderStats render(D3D12Backend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
+  // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
+  SceneRenderStats render(D3D12Backend& be, World& world, Entity camera, const SceneRenderOptions& opt);
 
 private:
   struct GpuMesh {
@@ -59,7 +61,12 @@ private:
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
-  ComPtr<ID3D12PipelineState> shadow_pso_;
+  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_;
+  // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
+  uint64_t env_id_ = 0;
+  ComPtr<ID3D12Resource> env_tex_;
+  uint32_t env_slot_ = ~0u;
+  void release_env();
   struct BlockBuf {
     ComPtr<ID3D12Resource> resource;
     void* ptr = nullptr;

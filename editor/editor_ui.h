@@ -76,6 +76,9 @@ private:
   void guard_unsaved(std::function<void()> action);
   void error(const std::string& msg);
   void spawn_point(float out[3]) const;
+public:
+  bool shadows_enabled() const { return shadows_; }
+private:
   void create_primitive(const std::string& name, int kind);
   bool entity_bounds(uint64_t uid, float lo[3], float hi[3]) const;
   void delete_selection();
@@ -93,7 +96,7 @@ private:
   ImVec2 click_pos_{0, 0};
   bool gizmo_was_using_ = false;
   int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
-  bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true;
+  bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
   float fov_deg_ = 60.f;
 
   bool quit_ = false, reset_layout_ = false;

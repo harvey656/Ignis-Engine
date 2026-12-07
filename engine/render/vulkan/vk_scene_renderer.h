@@ -41,6 +41,8 @@ public:
 
   // Whole frame into the backbuffer (acquire() must have succeeded). Propagate transforms first.
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
+  // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
+  SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const SceneRenderOptions& opt);
 
 private:
   struct GpuMesh {
@@ -77,12 +79,18 @@ private:
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   VkPipeline pipelines_[2][2] = {};  // [blend][double_sided]
   VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline sky_pipeline_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout block_layout_ = VK_NULL_HANDLE;
   VkDescriptorPool block_pool_ = VK_NULL_HANDLE;
   static constexpr int kBlockRing = 4;
   BlockBuf blocks_[kBlockRing];
   uint32_t block_next_ = 0;
   VkSampler nearest_ = VK_NULL_HANDLE;
+  // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
+  uint64_t env_id_ = 0;
+  GpuTexture env_tex_{};
+  uint32_t env_slot_ = ~0u;
+  void release_env();
   VkDescriptorSetLayout tone_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout tone_layout_ = VK_NULL_HANDLE;
   VkShaderModule tone_vs_ = VK_NULL_HANDLE, tone_fs_ = VK_NULL_HANDLE;

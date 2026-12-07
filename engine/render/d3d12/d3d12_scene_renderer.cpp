@@ -24,8 +24,9 @@ SamplerState sMirror : register(s2);
 cbuffer PC : register(b0) { uint4 c[6]; };
 
 static const float PI = 3.14159265359;
-static const uint kCamera = 4, kEnvTop = 5, kEnvHorizon = 6, kEnvGround = 7, kShadowVP = 8, kCounts = 12, kShadowParams = 13,
-                  kLights = 14, kLightStride = 4, kMaterials = 80, kMaterialStride = 5;
+static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
+                  kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 40, kLights = 44, kLightStride = 4,
+                  kMaterials = 108, kMaterialStride = 5;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -57,32 +58,65 @@ float4 Tex(uint slot, float2 uv, float2 dx, float2 dy, uint wrap) {
   return gTextures[ti].SampleGrad(sRepeat, uv, dx, dy);
 }
 
-float3 sky(float3 d, float rough) {
+float3 envRotate(float3 d) {
+  float rot = S(kEnvParams).z, cs = cos(rot), sn = sin(rot);
+  return float3(cs * d.x - sn * d.z, d.y, sn * d.x + cs * d.z);
+}
+float2 equirect(float3 d) { return float2(atan2(d.x, -d.z) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI); }
+float shc(uint i, uint ch) { uint k = 3 * i + ch; return S(kEnvSH + (k >> 2))[k & 3]; }
+float3 shCoef(uint i) { return float3(shc(i, 0), shc(i, 1), shc(i, 2)); }
+float3 shIrradiance(float3 n) {
+  return shCoef(0) * 0.282095 + shCoef(1) * (0.488603 * n.y) + shCoef(2) * (0.488603 * n.z) + shCoef(3) * (0.488603 * n.x) +
+         shCoef(4) * (1.092548 * n.x * n.y) + shCoef(5) * (1.092548 * n.y * n.z) + shCoef(6) * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
+         shCoef(7) * (1.092548 * n.x * n.z) + shCoef(8) * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+float3 gradient(float3 d, float rough) {
   float t = clamp(d.y, -1.0, 1.0);
   float3 g = t >= 0.0 ? lerp(S(kEnvHorizon).rgb, S(kEnvTop).rgb, sqrt(t)) : lerp(S(kEnvHorizon).rgb, S(kEnvGround).rgb, sqrt(-t));
   float3 avg = (S(kEnvTop).rgb + S(kEnvHorizon).rgb + S(kEnvGround).rgb) * (1.0 / 3.0);
   return lerp(g, avg, rough * rough);
 }
+bool hasMap() { return (SU(kEnvParams).w & 1u) != 0u; }
+float3 envDiffuse(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
+float3 envSpecular(float3 r, float rough) {
+  if (!hasMap()) return gradient(r, rough);
+  uint slot = SU(kEnvParams).x;
+  return gTextures[NonUniformResourceIndex(slot)].SampleLevel(sRepeat, equirect(envRotate(r)), rough * S(kEnvParams).y).rgb * S(kCameraFwd).w;
+}
 
-float shadow(float3 P, float3 N, float ndl) {
-  uint slot = SU(kCounts).y;
-  if (slot == 0xFFFFFFFFu) return 1.0;
-  float4 sp = S(kShadowParams);
-  float3 Po = P + N * (sp.z * (1.0 - saturate(ndl) + 0.25));
-  float4 cl = transform(kShadowVP, Po);
+// ---- shadows: atlas of 2x2 tiles (sun cascades, then one spot) ---------------------------------------------------------------------
+float linearDepth(float4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
+float shadowTile(uint tile, float3 P, float3 N, float ndl, uint slot) {
+  float4 tp = S(kTileParams + tile);
+  uint vb = kShadowVP + tile * 4;
+  float texel = tp.z > 0.5 ? tp.w * transform(vb, P).w : tp.w;
+  float3 Po = P + N * (texel * (1.5 * (1.0 - saturate(ndl)) + 0.75));
+  float4 cl = transform(vb, Po);
   float3 ndc = cl.xyz / cl.w;
   float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0) return 1.0;
-  int size = int(sp.w);
-  int2 base = int2(uv * sp.w);
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0) return 1.0;
+  float4 sp = S(kShadowParams);
+  int tsz = int(sp.y);
+  int2 origin = int2(int(tile & 1) * tsz, int(tile >> 1) * tsz);
+  int2 base = int2(uv * float(tsz));
+  float recv = linearDepth(tp, ndc.z) - texel * 1.5;
   float lit = 0.0;
   for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x) {
-      int2 p = clamp(base + int2(x, y), int2(0, 0), int2(size - 1, size - 1));
+      int2 p = origin + clamp(base + int2(x, y), int2(0, 0), int2(tsz - 1, tsz - 1));
       float d = gTextures[NonUniformResourceIndex(slot)].Load(int3(p, 0)).r;
-      lit += (ndc.z - sp.y <= d) ? 1.0 : 0.0;
+      lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
     }
   return lit / 9.0;
+}
+float sunShadow(float3 P, float3 N, float ndl, uint slot) {
+  float4 sp = S(kShadowParams);
+  float vd = dot(P - S(kCamera).xyz, S(kCameraFwd).xyz);
+  float4 splits = S(kSplits);
+  uint count = uint(sp.x + 0.5);
+  for (uint ci = 0; ci < count; ++ci)
+    if (vd < splits[ci]) return shadowTile(ci, P, N, ndl, slot);
+  return 1.0;
 }
 
 float distGGX(float nh, float a) { float a2 = a * a; float d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d); }
@@ -135,8 +169,9 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
 
   float3 Lo = float3(0, 0, 0);
   uint count = SU(kCounts).x;
-  uint shadowLight = SU(kCounts).z;
-  bool haveShadow = SU(kCounts).y != 0xFFFFFFFFu;
+  uint shadowSlot = SU(kCounts).y;
+  uint sunLight = SU(kCounts).z;
+  bool haveShadow = shadowSlot != 0xFFFFFFFFu;
   for (uint li = 0; li < count; ++li) {
     uint lb = kLights + li * kLightStride;
     float4 l0 = S(lb), l1 = S(lb + 1), l2 = S(lb + 2), l3 = S(lb + 3);
@@ -160,7 +195,11 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
     float3 F = fresnel(f0, vh);
     float3 spec = F * (distGGX(nh, a) * visSmith(nv, nl, a));
     float3 diff = (1.0 - F) * diffuseColor / PI;
-    float sh = (haveShadow && li == shadowLight) ? shadow(i.world, N, nl) : 1.0;
+    float sh = 1.0;
+    if (haveShadow) {
+      if (li == sunLight) sh = sunShadow(i.world, N, nl, shadowSlot);
+      else if (l3.z >= 0.0) sh = shadowTile(uint(l3.z + 0.5), i.world, N, nl, shadowSlot);
+    }
     Lo += (diff + spec) * l2.rgb * (att * nl * sh);
   }
 
@@ -169,14 +208,14 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   float4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
-  float3 ambient = diffuseColor * sky(N, 1.0) * ao + sky(R, rough) * (f0 * AB.x + AB.y) * ao;
+  float3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
   return float4(Lo + ambient + emissive, base.a);
 }
 
 struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 SOut ShadowVS(VIn i) {
   SOut o;
-  o.pos = transform(kShadowVP, model_pos(i.pos));
+  o.pos = transform(kShadowVP + c[5].z * 4, model_pos(i.pos));
   o.uv = i.uv;
   return o;
 }
@@ -190,6 +229,24 @@ float ShadowPS(SOut i) : SV_Target {
     if (a < S(mb + 2).z) discard;
   }
   return i.pos.z;
+}
+
+struct KOut { float4 pos : SV_Position; float2 ndc : TEXCOORD0; };
+KOut SkyVS(uint id : SV_VertexID) {
+  float2 ndc = float2((id << 1) & 2, id & 2) * 2.0 - 1.0;
+  KOut o; o.ndc = ndc; o.pos = float4(ndc, 1.0, 1.0); return o;
+}
+float4 SkyPS(KOut i) : SV_Target {
+  float4 w = S(kSkyInv) * i.ndc.x + S(kSkyInv + 1) * i.ndc.y + S(kSkyInv + 2) + S(kSkyInv + 3);
+  float3 d = normalize(w.xyz / w.w - S(kCamera).xyz);
+  float3 col;
+  if (hasMap()) {
+    float3 r = envRotate(d);
+    col = gTextures[NonUniformResourceIndex(SU(kEnvParams).x)].SampleLevel(sRepeat, equirect(r), 0.0).rgb * S(kCameraFwd).w;
+  } else {
+    col = gradient(d, 0.0);
+  }
+  return float4(col, 1.0);
 }
 )";
 
@@ -277,6 +334,32 @@ ComPtr<ID3D12PipelineState> make_mesh_pso(D3D12Backend& be, const wchar_t* name,
   return be.create_graphics_pso(name, d);
 }
 
+// Background triangle: no vertex input, depth tested LESS_EQUAL at z = 1 without writing depth.
+ComPtr<ID3D12PipelineState> make_sky_pso(D3D12Backend& be, ID3DBlob* vs, ID3DBlob* ps) {
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+  d.pRootSignature = be.bindless_root_signature();
+  d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+  d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+  d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, TRUE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
+  D3D12_RENDER_TARGET_BLEND_DESC bd{};
+  bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+  bd.LogicOp = D3D12_LOGIC_OP_NOOP;
+  bd.SrcBlend = bd.SrcBlendAlpha = D3D12_BLEND_ONE;
+  bd.DestBlend = bd.DestBlendAlpha = D3D12_BLEND_ZERO;
+  bd.BlendOp = bd.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+  d.BlendState.RenderTarget[0] = bd;
+  d.DepthStencilState.DepthEnable = TRUE;
+  d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+  d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+  d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+  d.SampleMask = UINT_MAX;
+  d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  d.NumRenderTargets = 1;
+  d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  d.SampleDesc = {1, 0};
+  return be.create_graphics_pso(L"pbr_sky", d);
+}
+
 }  // namespace
 
 D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
@@ -295,6 +378,11 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto sps = D3D12Backend::compile_hlsl(kMeshHlsl, "ShadowPS", "ps_5_1");
     shadow_pso_ = make_mesh_pso(be, L"pbr_shadow", svs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
   }
+  {
+    auto kvs = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyVS", "vs_5_1");
+    auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyPS", "ps_5_1");
+    sky_pso_ = make_sky_pso(be, kvs.Get(), kps.Get());
+  }
   tone_vs_ = D3D12Backend::compile_hlsl(kToneHlsl, "VSMain", "vs_5_1");
   tone_ps_ = D3D12Backend::compile_hlsl(kToneHlsl, "PSMain", "ps_5_1");
   tonemap_pso(D3D12Backend::kBackbufferFormat);
@@ -305,9 +393,19 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& asse
   sync();
 }
 
+void D3D12SceneRenderer::release_env() {
+  if (!env_tex_) return;
+  be_->wait_idle();
+  if (env_slot_ != ~0u) be_->bindless_remove_image(env_slot_);
+  env_tex_.Reset();
+  env_slot_ = ~0u;
+  env_id_ = 0;
+}
+
 D3D12SceneRenderer::~D3D12SceneRenderer() {
   be_->wait_idle();
   release_content();
+  release_env();
   be_->bindless_remove_image(white_slot_);
 }
 
@@ -407,7 +505,7 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_texture(D3D12Backend& be, cons
   td.Height = t.height;
   td.DepthOrArraySize = 1;
   td.MipLevels = UINT16(t.mips.size());
-  td.Format = t.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.Format = t.half_float ? DXGI_FORMAT_R16G16B16A16_FLOAT : (t.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
   td.SampleDesc = {1, 0};
   td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
   D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -464,14 +562,19 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12SceneRenderer::upload_block(const std::vector<flo
 }
 
 SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Entity camera, const float clear[3]) {
+  SceneRenderOptions opt;
+  if (clear)
+    for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
+  return render(be, world, camera, opt);
+}
+
+SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Entity camera, const SceneRenderOptions& options) {
   const float aspect = float(be.width()) / float(std::max(be.height(), 1u));
   ViewSpec view;
   RenderGraph g;
   auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
-  SceneRenderOptions opt;
-  if (clear)
-    for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
-  opt.draw_scene = view_from_camera(world, camera, aspect, &view);
+  SceneRenderOptions opt = options;
+  opt.draw_scene = view_from_camera(world, camera, aspect, &view);  // no usable camera: just the cleared background
   SceneRenderStats stats = add_passes(g, world, view, bb, be.width(), be.height(), opt);
   be.bind_backbuffer(bb);
   CompiledGraph plan = g.compile();
@@ -484,46 +587,54 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   struct FrameState {
     DrawList dl;
     std::vector<SceneLight> lights;
-    std::vector<DrawItem> casters;
+    std::vector<std::vector<DrawItem>> tile_casters;  // per shadow-atlas tile
     Environment env;
-    bool shadow = false;
-    Mat4 shadow_vp;
-    uint32_t shadow_light = 0;
+    ShadowSetup shadow;
     uint32_t shadow_slot = ~0u;
+    uint32_t env_slot = ~0u;
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
-  if (assets_ && opt.draw_scene) {
+  const bool scene = assets_ && opt.draw_scene;
+  // HDR environment: (re)upload when the map changed
+  if (opt.env.map && opt.env.map->id != env_id_) {
+    release_env();
+    env_tex_ = upload_texture(*be_, opt.env.map->texture);
+    env_slot_ = be_->bindless_add_image(env_tex_.Get());
+    env_id_ = opt.env.map->id;
+  } else if (!opt.env.map && env_tex_) {
+    release_env();
+  }
+  st->env_slot = opt.env.map ? env_slot_ : ~0u;
+  if (scene) {
     st->dl = build_draw_list(world, *assets_, view);
     st->lights = gather_lights(world, opt.env, opt.shadows);
-    if (opt.shadows) {
-      for (uint32_t i = 0; i < st->lights.size(); ++i)
-        if (st->lights[i].type == uint32_t(LightType::Directional) && st->lights[i].shadow) {
-          st->casters = build_shadow_casters(world, *assets_);
-          st->shadow = !st->casters.empty() &&
-                       compute_shadow_matrix(world, *assets_, st->lights[i].direction, view.position, &st->shadow_vp);
-          st->shadow_light = i;
-          break;
-        }
-    }
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
+    st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
+    for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
   SceneRenderStats stats;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
   stats.lights = uint32_t(st->lights.size());
-  stats.shadow = st->shadow;
+  stats.shadow = !st->shadow.empty();
+  stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
+  stats.ibl = opt.env.map != nullptr;
+  for (const auto& tc : st->tile_casters) stats.shadow_draws += uint32_t(tc.size());
   for (const auto* list : {&st->dl.opaque, &st->dl.blend})
     for (const DrawItem& it : *list)
       if (it.mesh < meshes_.size() && meshes_[it.mesh].vertices) ++stats.draws;
   const float cc[4] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2], 1.f};
+  const bool background = scene && opt.env.draw_background;
+  const bool use_shadow = !st->shadow.empty();
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
-  if (st->shadow) {
-    sh_color = g.create_image("shadow_map", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::R32_FLOAT});
-    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::D32_FLOAT});
+  if (use_shadow) {
+    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::R32_FLOAT});
+    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::D32_FLOAT});
   }
 
   auto ensure_block = [this, st](uint32_t shadow_slot) {
@@ -533,16 +644,15 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.assets = assets_;
     in.lights = &st->lights;
     in.env = &st->env;
-    in.shadow = st->shadow;
-    in.shadow_view_proj = st->shadow_vp;
+    in.shadow = &st->shadow;
     in.shadow_slot = shadow_slot;
-    in.shadow_light = st->shadow_light;
+    in.env_slot = st->env_slot;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData&, int t) { return texture_slot(t); }, &data);
     st->block = upload_block(data);
   };
 
-  auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, bool shadow_pass,
+  auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, bool shadow_pass, uint32_t tile,
                            bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block) {
     for (const DrawItem& it : items) {
       if (it.mesh >= meshes_.size()) continue;
@@ -550,7 +660,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       if (!gm.vertices) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
-      const DrawConstants dc = make_draw_constants(it, it.material);
+      const DrawConstants dc = make_draw_constants(it, it.material, tile);
       uint32_t words[24];
       static_assert(sizeof(dc) == sizeof(words));
       std::memcpy(words, &dc, sizeof words);
@@ -572,7 +682,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     }
   };
 
-  if (st->shadow) {
+  if (use_shadow) {
     g.add_pass("shadow", QueueType::Graphics, [=](PassBuilder& b) { b.write(sh_color, Usage::ColorTarget); b.write(sh_depth, Usage::DepthTarget); },
                [=, this](PassContext& c) {
                  auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -584,15 +694,18 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  const float one[4] = {1, 1, 1, 1};
                  cl->ClearRenderTargetView(color.rtv, one, 0, nullptr);
                  cl->ClearDepthStencilView(dep.dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-                 D3D12_VIEWPORT vp{0, 0, float(color.width), float(color.height), 0, 1};
-                 D3D12_RECT sc{0, 0, LONG(color.width), LONG(color.height)};
-                 cl->RSSetViewports(1, &vp);
-                 cl->RSSetScissorRects(1, &sc);
                  cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                  bool bound = false;
                  uint32_t bound_mesh = kNone;
                  ID3D12PipelineState* bound_pso = nullptr;
-                 draw_items(d, cl, st->casters, 0, true, &bound, &bound_mesh, &bound_pso, st->block);
+                 const uint32_t ts = sceneblock::kShadowTileSize;
+                 for (uint32_t t = 0; t < st->tile_casters.size(); ++t) {
+                   D3D12_VIEWPORT vp{float((t & 1) * ts), float((t >> 1) * ts), float(ts), float(ts), 0, 1};
+                   D3D12_RECT sc{LONG((t & 1) * ts), LONG((t >> 1) * ts), LONG((t & 1) * ts + ts), LONG((t >> 1) * ts + ts)};
+                   cl->RSSetViewports(1, &vp);
+                   cl->RSSetScissorRects(1, &sc);
+                   draw_items(d, cl, st->tile_casters[t], 0, true, t, &bound, &bound_mesh, &bound_pso, st->block);
+                 }
                });
   }
 
@@ -600,7 +713,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
              [=](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
                b.write(depth, Usage::DepthTarget);
-               if (st->shadow) b.read(sh_color, Usage::ShaderRead);
+               if (use_shadow) b.read(sh_color, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -618,8 +731,19 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                bool bound = false;  // heap, root signature and tables are set once; after that only the constants change
                uint32_t bound_mesh = kNone;
                ID3D12PipelineState* bound_pso = nullptr;
-               draw_items(d, cl, st->dl.opaque, 0, false, &bound, &bound_mesh, &bound_pso, st->block);
-               draw_items(d, cl, st->dl.blend, 1, false, &bound, &bound_mesh, &bound_pso, st->block);
+               draw_items(d, cl, st->dl.opaque, 0, false, 0, &bound, &bound_mesh, &bound_pso, st->block);
+               if (background) {
+                 if (!bound) {
+                   const uint32_t zero[24] = {};
+                   d.bind_bindless_graphics(zero, 24);
+                   cl->SetGraphicsRootShaderResourceView(3, st->block);
+                   bound = true;
+                 }
+                 cl->SetPipelineState(sky_pso_.Get());
+                 bound_pso = sky_pso_.Get();
+                 cl->DrawInstanced(3, 1, 0, 0);
+               }
+               draw_items(d, cl, st->dl.blend, 1, false, 0, &bound, &bound_mesh, &bound_pso, st->block);
                if (st->shadow_slot != ~0u) d.bindless_remove_image(st->shadow_slot);
              });
 

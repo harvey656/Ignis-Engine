@@ -10,6 +10,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -76,6 +77,11 @@ public:
   // Rendering environment (procedural sky + ambient). Saved with the project; edits are not undoable but mark it dirty.
   Environment environment;
   void environment_changed() { env_dirty_ = true; }
+  // HDR environment (image-based lighting): loads a Radiance .hdr and points environment.map at it; the file path is saved
+  // with the project. Returns false (and sets *error) if the file cannot be read; the previous map stays.
+  bool set_environment_map(const std::string& path, std::string* error = nullptr);
+  void clear_environment_map();
+  const std::string& environment_map_path() const { return env_map_path_; }
   std::vector<std::string> mesh_names;  // parallel to assets.meshes
   struct ImportedAsset { std::string path; uint32_t mesh_base = 0; };
   const std::vector<ImportedAsset>& imported() const { return imported_; }
@@ -177,6 +183,8 @@ private:
   bool session_active_ = false;
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
   bool env_dirty_ = false;
+  std::shared_ptr<EnvironmentMap> env_map_;
+  std::string env_map_path_;
   uint64_t assets_revision_ = 1;
   std::vector<ImportedAsset> imported_;
   std::string project_path_;

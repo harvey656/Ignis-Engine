@@ -179,6 +179,7 @@ struct VulkanHost {
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
+      ro.shadows = ui.shadows_enabled();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
@@ -336,6 +337,7 @@ struct D3D12Host {
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
+      ro.shadows = ui.shadows_enabled();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();

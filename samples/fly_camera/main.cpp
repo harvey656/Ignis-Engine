@@ -4,6 +4,9 @@
 //   --api vulkan|d3d12                 backend (default: vulkan, or d3d12 in a build without Vulkan)
 //   --frames N                         exit after N frames
 //   --headless OUT.png                 offscreen: render (N, default 1) frames and write the last as a PNG
+//   --hdr FILE.hdr                     light the scene with a Radiance HDR environment (image-based lighting)
+//   --background                       draw the sky / environment behind the scene
+//   --no-shadows                       disable shadow maps
 //   --lights                           add the PBR / lights showcase to the demo scene
 //   --validation                       enable the API's validation / debug layer
 // Controls: hold the right mouse button and move the mouse to look; W/A/S/D move, Q/E (or Ctrl/Space) down/up,
@@ -21,6 +24,7 @@
 #include "scene/fly_camera.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/gltf.h"
+#include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
 #endif
@@ -55,7 +59,7 @@ struct VulkanApp {
     return true;
   }
   bool acquire() { return be->acquire(); }
-  SceneRenderStats render(World& w, Entity cam) { return renderer->render(*be, w, cam); }
+  SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
   void request_readback() { be->request_readback(); }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
   uint32_t validation_messages() { return be->validation_messages(); }
@@ -85,7 +89,7 @@ struct D3D12App {
     return true;
   }
   bool acquire() { return be->acquire(); }
-  SceneRenderStats render(World& w, Entity cam) { return renderer->render(*be, w, cam); }
+  SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
   void request_readback() { be->request_readback(); }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
   uint32_t validation_messages() { return be->validation_messages(); }
@@ -96,7 +100,8 @@ struct Options {
   std::string api, gltf, headless_png;
   int frames = -1;
   bool validation = false;
-  bool lights = false;
+  bool lights = false, no_shadows = false, background = false;
+  std::string hdr;
 };
 
 // World-space bounds of everything drawable, used to frame loaded models.
@@ -172,6 +177,25 @@ static int run(const Options& opt) {
 #endif
   }
 
+  SceneRenderOptions ropt;
+  ropt.shadows = !opt.no_shadows;
+  ropt.env.draw_background = opt.background;
+  std::shared_ptr<EnvironmentMap> envmap;
+  if (!opt.hdr.empty()) {
+#ifdef IGNIS_WITH_ASSETS
+    try {
+      envmap = load_environment_file(opt.hdr);
+      ropt.env.map = envmap.get();
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "cannot load %s: %s\n", opt.hdr.c_str(), e.what());
+      return 1;
+    }
+#else
+    std::fprintf(stderr, "built without IGNIS_ASSETS: --hdr is unavailable\n");
+    return 1;
+#endif
+  }
+
   App app;
   if (!app.init(window.get(), opt.validation, scene.assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
 
@@ -197,7 +221,7 @@ static int run(const Options& opt) {
     propagate_transforms(world);
     if (!app.acquire()) continue;
     if (headless && frame == total - 1) app.request_readback();
-    stats = app.render(world, scene.camera);
+    stats = app.render(world, scene.camera, ropt);
     ++frame;
     ++since_report;
     if (std::chrono::duration<float>(now - report).count() >= 2.f) {
@@ -211,7 +235,8 @@ static int run(const Options& opt) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     if (!app.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) { std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str()); return 1; }
-    std::printf("wrote %s (%ux%u): %u draws, %u culled, validation messages: %u\n", opt.headless_png.c_str(), w, h, stats.draws, stats.culled, app.validation_messages());
+    std::printf("wrote %s (%ux%u): %u draws, %u culled, %u lights, %u shadow tiles (%u caster draws), ibl %d, validation messages: %u\n", opt.headless_png.c_str(), w, h,
+                stats.draws, stats.culled, stats.lights, stats.shadow_tiles, stats.shadow_draws, int(stats.ibl), app.validation_messages());
     return app.validation_messages() == 0 ? 0 : 2;
   }
   std::printf("%d frames, validation messages: %u\n", frame, app.validation_messages());
@@ -227,6 +252,9 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--headless") && i + 1 < argc) opt.headless_png = argv[++i];
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
     else if (!std::strcmp(argv[i], "--lights")) opt.lights = true;
+    else if (!std::strcmp(argv[i], "--hdr") && i + 1 < argc) opt.hdr = argv[++i];
+    else if (!std::strcmp(argv[i], "--background")) opt.background = true;
+    else if (!std::strcmp(argv[i], "--no-shadows")) opt.no_shadows = true;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/fly_camera/main.cpp)\n", argv[i]); return 1; }
   }
 #if defined(IGNIS_WITH_VULKAN_BACKEND)

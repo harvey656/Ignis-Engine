@@ -119,21 +119,104 @@ int main() {
     auto ls = gather_lights(w, env, true);
     CHECK(ls.size() == 2);
     const SceneLight& sp = ls[0].type == uint32_t(LightType::Spot) ? ls[0] : ls[1];
-    CHECK(near(sp.position[1], 3) && near(sp.direction[2], -1) && near(sp.radiance[0], 2) && near(sp.radiance[1], 1) && !sp.shadow);
+    CHECK(near(sp.position[1], 3) && near(sp.direction[2], -1) && near(sp.radiance[0], 2) && near(sp.radiance[1], 1) && sp.shadow);  // spots shadow by default
     CHECK(near(sp.spot_scale, 1.f / (std::cos(0.2f) - std::cos(0.4f)), 1e-2f));
     const SceneLight& dir = ls[0].type == 0 ? ls[0] : ls[1];
     CHECK(!dir.shadow);  // cast_shadows = 0
     CHECK(build_shadow_casters(w, assets).size() == 1);
-    // shadow matrix: the caster's centre lands inside the light's clip volume, depth in [0,1]
-    Mat4 vp;
-    const float down[3] = {0.2f, -1.f, 0.1f}, cam[3] = {0, 2, 8};
-    CHECK(compute_shadow_matrix(w, assets, down, cam, &vp));
-    const float v[4] = {2, 0, 0, 1};
-    float clip[4] = {0, 0, 0, 0};
-    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += vp.at(r, c) * v[c];
-    CHECK(near(clip[3], 1.f) && std::fabs(clip[0]) < 1 && std::fabs(clip[1]) < 1 && clip[2] > 0 && clip[2] < 1);
+    // cascades: three slices of the camera frustum, each fitted so slice points land inside the light's clip volume
+    Transform ct; ct.position[1] = 2; ct.position[2] = 8;
+    Camera camc; camc.far_plane = 200;
+    Entity camera = w.create(ct, camc);
+    propagate_transforms(w);
+    ViewSpec vs;
+    CHECK(view_from_camera(w, camera, 16.f / 9.f, &vs));
+    const float down[3] = {0.2f, -1.f, 0.1f};
+    ShadowSetup ss;
+    CHECK(compute_cascades(w, assets, down, vs, 3, 60.f, &ss));
+    CHECK(ss.tiles.size() == 3 && ss.cascades == 3 && ss.splits[0] < ss.splits[1] && ss.splits[1] < ss.splits[2] && near(ss.splits[2], 60.f, 1e-2f));
+    for (size_t ci = 0; ci < 3; ++ci) {
+      // a point on the view axis in the middle of the slice (camera looks down -Z from z = 8)
+      const float d0 = ci ? ss.splits[ci - 1] : 0.1f, d1 = ss.splits[ci], dm = 0.5f * (d0 + d1);
+      const float v[4] = {0, 2, 8 - dm, 1};
+      float clip[4] = {0, 0, 0, 0};
+      for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += ss.tiles[ci].view_proj.at(r, c) * v[c];
+      CHECK(near(clip[3], 1.f) && std::fabs(clip[0]) < 1 && std::fabs(clip[1]) < 1 && clip[2] > 0 && clip[2] < 1);
+      CHECK(ss.tiles[ci].perspective == 0 && ss.tiles[ci].texel > 0 && ss.tiles[ci].far_plane > ss.tiles[ci].near_plane);
+      if (ci) CHECK(ss.tiles[ci].texel > ss.tiles[ci - 1].texel);  // farther cascades are coarser
+    }
+    // the box at x = 2 is a caster and survives culling against the first cascade; something far away does not
+    const auto casters = build_shadow_casters(w, assets);
+    CHECK(casters.size() == 1 && cull_casters(casters, assets, ss.tiles[0].view_proj).size() == 1);
+    Mat4 behind = ss.tiles[0].view_proj;
+    behind.at(0, 3) += 50.f;  // slide the clip volume away from the box
+    CHECK(cull_casters(casters, assets, behind).empty());
     World empty;
-    CHECK(!compute_shadow_matrix(empty, assets, down, cam, &vp));
+    ShadowSetup none_setup;
+    CHECK(!compute_cascades(empty, assets, down, vs, 3, 60.f, &none_setup));
+    // build_shadow_setup: the sun (cast_shadows = 0 here) is skipped, the spot gets the next tile
+    {
+      std::vector<SceneLight> ls2 = gather_lights(w, env, true);
+      ShadowSetup bs = build_shadow_setup(w, assets, ls2, vs, casters, true);
+      CHECK(bs.sun_light < 0 && bs.spot_light >= 0 && bs.spot_tile == 0 && bs.tiles.size() == 1);
+      // spot tile: a point 5 m down the axis projects to the centre, linear depth recovers 5 m
+      const SceneLight& sl = ls2[size_t(bs.spot_light)];
+      const float p[4] = {sl.position[0] + sl.direction[0] * 5.f, sl.position[1] + sl.direction[1] * 5.f, sl.position[2] + sl.direction[2] * 5.f, 1};
+      float clip[4] = {0, 0, 0, 0};
+      for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += bs.tiles[0].view_proj.at(r, c) * p[c];
+      const float z = clip[2] / clip[3], n = bs.tiles[0].near_plane, f = bs.tiles[0].far_plane;
+      CHECK(std::fabs(clip[0] / clip[3]) < 1e-3f && std::fabs(clip[1] / clip[3]) < 1e-3f && bs.tiles[0].perspective == 1);
+      CHECK(near(n * f / (f - z * (f - n)), 5.f, 1e-2f));
+      ShadowSetup off = build_shadow_setup(w, assets, ls2, vs, casters, false);
+      CHECK(off.empty());
+    }
+  }
+  // ---- environment map: prefilter, SH, half floats ----
+  {
+    CHECK(half_to_float(float_to_half(1.f)) == 1.f && half_to_float(float_to_half(-2.5f)) == -2.5f && half_to_float(float_to_half(0.f)) == 0.f);
+    CHECK(near(half_to_float(float_to_half(0.1f)), 0.1f, 1e-3f) && half_to_float(float_to_half(1e9f)) == 65504.f);
+    float d[3], u, v;
+    for (float uu : {0.1f, 0.5f, 0.75f, 0.93f}) {
+      equirect_to_dir(uu, 0.3f, d);
+      dir_to_equirect(d, &u, &v);
+      CHECK(near(u, uu, 1e-4f) && near(v, 0.3f, 1e-4f) && near(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), 1.f));
+    }
+    const float fwd[3] = {0, 0, -1}, px[3] = {1, 0, 0};
+    dir_to_equirect(fwd, &u, &v); CHECK(near(u, 0.5f) && near(v, 0.5f));
+    dir_to_equirect(px, &u, &v); CHECK(near(u, 0.75f));
+    // uniform radiance L: irradiance/pi is L in every direction and every roughness level stays L
+    const float L[3] = {0.5f, 1.f, 2.f};
+    std::vector<float> flat = make_gradient_equirect(128, L, L, L);
+    auto env = make_environment_map(flat.data(), 128, 64, "flat");
+    CHECK(env->mips() >= 5 && env->texture.half_float && env->texture.mips[0].size() == 128 * 64 * 8);
+    const float dirs[3][3] = {{0, 1, 0}, {1, 0, 0}, {0, -0.6f, 0.8f}};
+    for (auto& n : dirs) {
+      float e[3];
+      eval_sh_irradiance(*env, n, e);
+      CHECK(near(e[0], 0.5f, 0.02f) && near(e[1], 1.f, 0.04f) && near(e[2], 2.f, 0.08f));
+    }
+    for (uint32_t m = 0; m < env->mips(); ++m) {
+      const auto* hp = reinterpret_cast<const uint16_t*>(env->texture.mips[m].data());
+      const size_t mid = (size_t(env->texture.mip_height(m) / 2) * env->texture.mip_width(m) + env->texture.mip_width(m) / 2) * 4;
+      CHECK(near(half_to_float(hp[mid]), 0.5f, 0.02f) && near(half_to_float(hp[mid + 2]), 2.f, 0.08f));
+    }
+    CHECK(env->id != 0 && make_environment_map(flat.data(), 128, 64, "b")->id != env->id);
+    // a sun: diffuse irradiance is larger facing the sun than away from it, and a rough mip spreads the peak out
+    const float dark[3] = {0.05f, 0.05f, 0.05f}, sun_dir[3] = {1, 0.5f, 0}, sun_rad[3] = {200, 200, 200};
+    std::vector<float> sunpx = make_gradient_equirect(256, dark, dark, dark, sun_dir, sun_rad, 0.998f);
+    auto senv = make_environment_map(sunpx.data(), 256, 128, "sun");
+    const float toward[3] = {0.894f, 0.447f, 0}, away[3] = {-0.894f, -0.447f, 0};
+    float et[3], ea[3];
+    eval_sh_irradiance(*senv, toward, et);
+    eval_sh_irradiance(*senv, away, ea);
+    CHECK(et[0] > 4.f * ea[0] && et[0] > 0.3f);
+    auto peak = [&](uint32_t m) {
+      float best = 0;
+      const auto* hp = reinterpret_cast<const uint16_t*>(senv->texture.mips[m].data());
+      for (size_t i = 0; i < senv->texture.mips[m].size() / 8; ++i) best = std::max(best, half_to_float(hp[i * 4]));
+      return best;
+    }; 
+    CHECK(peak(0) > 100.f && peak(3) < peak(0) * 0.5f && peak(5) < peak(3));
   }
   // ---- draw constants: normal matrix with non-uniform scale, flags ----
   {

@@ -459,6 +459,7 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
+    ImGui::MenuItem("Shadows", nullptr, &shadows_);
     ImGui::SliderFloat("Field of view", &fov_deg_, 20.f, 110.f, "%.0f deg");
     ImGui::Separator();
     if (ImGui::BeginMenu("Environment")) {
@@ -469,8 +470,34 @@ void EditorUi::main_menu() {
       ch |= ImGui::ColorEdit3("Ground", env.ground, ImGuiColorEditFlags_Float);
       ch |= ImGui::SliderFloat("Intensity", &env.intensity, 0.f, 4.f, "%.2f");
       ch |= ImGui::Checkbox("Default sun when no lights", &env.implicit_sun);
+      ch |= ImGui::Checkbox("Show as background", &env.draw_background);
+      ImGui::Separator();
+      const std::string& mp = doc_.environment_map_path();
+      ImGui::TextDisabled("HDR map: %s", mp.empty() ? "(none: gradient sky)" : mp.substr(mp.find_last_of("/\\") == std::string::npos ? 0 : mp.find_last_of("/\\") + 1).c_str());
+      if (ImGui::Button("Load HDR...")) {
+        dialog_.open(FileDialog::Mode::Open, "Load HDR environment", files_.dir(), {".hdr"}, "", [this](const std::string& p) {
+          std::string err;
+          if (doc_.set_environment_map(p, &err)) log("environment " + p);
+          else error(err);
+        });
+      }
+      if (doc_.environment.map) {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) doc_.clear_environment_map();
+        float deg = env.rotation * 57.29578f;
+        if (ImGui::SliderFloat("Rotation", &deg, -180.f, 180.f, "%.0f deg")) { env.rotation = deg / 57.29578f; ch = true; }
+      }
       if (ch) doc_.environment_changed();
-      if (ImGui::Button("Reset")) { env = Environment{}; doc_.environment_changed(); }
+      if (ImGui::Button("Reset colours")) {
+        const EnvironmentMap* keep = env.map;
+        const float rot = env.rotation;
+        const bool bg = env.draw_background;
+        env = Environment{};
+        env.map = keep;
+        env.rotation = rot;
+        env.draw_background = bg;
+        doc_.environment_changed();
+      }
       ImGui::EndMenu();
     }
     ImGui::Separator();
@@ -724,7 +751,7 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
       l->outer_cone = outer / 57.29578f;
       l->inner_cone = std::min(inner, outer) / 57.29578f;
     }
-    if (l->type == uint32_t(LightType::Directional)) {
+    if (l->type != uint32_t(LightType::Point)) {
       bool sh = l->cast_shadows != 0;
       if (ImGui::Checkbox("Cast shadows", &sh)) { l->cast_shadows = sh ? 1u : 0u; tr.changed = true; tr.begin = tr.end = true; }
     }

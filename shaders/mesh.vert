@@ -9,7 +9,8 @@ layout(push_constant) uniform PC {
   float model[12];
   float nm[9];
   uint material;
-  uint pad0, pad1;
+  uint tile;
+  uint pad;
 } pc;
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vNormal;

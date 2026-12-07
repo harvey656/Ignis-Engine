@@ -140,6 +140,14 @@ int main() {
   d.environment.sky_top[1] = 0.75f;
   d.environment.implicit_sun = false;
   d.environment_changed();
+  {
+    std::string herr;
+    CHECK(!d.set_environment_map((tmp / "missing.hdr").string(), &herr) && !herr.empty() && d.environment.map == nullptr);
+    CHECK(d.set_environment_map(std::string(IGNIS_SAMPLE_ASSETS) + "/sky.hdr", &herr));
+    CHECK(d.environment.map != nullptr && d.environment.map->mips() >= 5 && d.environment.draw_background && !d.environment_map_path().empty());
+    d.environment.rotation = 0.5f;
+    d.environment_changed();
+  }
 
   // ---- project round trip incl. glTF import -------------------------------------------------------------------------------------------
   uint64_t imp = d.import_gltf(std::string(IGNIS_SAMPLE_ASSETS) + "/checker_cubes.gltf", 0, &err);
@@ -165,6 +173,10 @@ int main() {
   CHECK(e.imported().size() == 1 && e.imported()[0].mesh_base == Document::kBuiltinMeshCount);
   CHECK(e.world.has<Light>(e.find(sunuid)) && e.world.get<Light>(e.find(lampuid))->color[2] == 0.25f);
   CHECK(e.environment.intensity == 2.5f && e.environment.sky_top[1] == 0.75f && !e.environment.implicit_sun);
+  CHECK(e.environment.map != nullptr && e.environment.map->mips() == d.environment.map->mips() && e.environment.rotation == 0.5f);
+  CHECK(e.environment.draw_background && e.environment_map_path() == d.environment_map_path());
+  e.clear_environment_map();
+  CHECK(e.environment.map == nullptr && e.environment_map_path().empty() && e.dirty());
   // uids keep counting past the loaded ones
   uint64_t fresh = e.create_entity("Fresh");
   for (uint64_t u : e.all_uids()) CHECK(u == fresh || u < fresh);

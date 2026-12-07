@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "asset/gltf.h"
+#include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
 
@@ -692,6 +693,29 @@ void Document::reset_world() {
   selection_.clear();
 }
 
+bool Document::set_environment_map(const std::string& path, std::string* error) {
+  try {
+    std::shared_ptr<EnvironmentMap> m = load_environment_file(path);
+    env_map_ = std::move(m);
+    env_map_path_ = fs::absolute(fs::path(path)).generic_string();
+    environment.map = env_map_.get();
+    environment.draw_background = true;
+    env_dirty_ = true;
+    return true;
+  } catch (const std::exception& e) {
+    if (error) *error = std::string("environment map: ") + e.what();
+    return false;
+  }
+}
+
+void Document::clear_environment_map() {
+  if (!env_map_) return;
+  env_map_.reset();
+  env_map_path_.clear();
+  environment.map = nullptr;
+  env_dirty_ = true;
+}
+
 void Document::new_project() {
   reset_world();
   make_builtin(assets, mesh_names);
@@ -700,6 +724,8 @@ void Document::new_project() {
   project_path_.clear();
   warnings_.clear();
   environment = Environment{};
+  env_map_.reset();
+  env_map_path_.clear();
   env_dirty_ = false;
   next_uid_ = 1;
   ++assets_revision_;
@@ -747,6 +773,8 @@ bool Document::load_project(const std::string& path, std::string* error) {
   SceneAssets staged_assets;
   std::vector<std::string> staged_names, staged_warnings;
   Environment staged_env;
+  std::shared_ptr<EnvironmentMap> staged_map;
+  std::string staged_map_path;
   std::vector<ImportedAsset> staged_imported;
   std::vector<Entity> fresh;
   try {
@@ -794,6 +822,21 @@ bool Document::load_project(const std::string& path, std::string* error) {
       vec3(ev->find("ground"), staged_env.ground);
       if (const json::Value* v = ev->find("intensity")) if (v->is_number()) staged_env.intensity = float(v->as_number());
       if (const json::Value* v = ev->find("implicit_sun")) if (v->is_bool()) staged_env.implicit_sun = v->as_bool();
+      if (const json::Value* v = ev->find("rotation")) if (v->is_number()) staged_env.rotation = float(v->as_number());
+      if (const json::Value* v = ev->find("background")) if (v->is_bool()) staged_env.draw_background = v->as_bool();
+      if (const json::Value* v = ev->find("map")) {
+        if (v->is_string() && !v->as_string().empty()) {
+          fs::path mp = fs::path(v->as_string());
+          if (mp.is_relative()) mp = dir / mp;
+          mp = mp.lexically_normal();
+          try {
+            staged_map = load_environment_file(mp.string());
+            staged_map_path = mp.generic_string();
+          } catch (const std::exception& e) {
+            staged_warnings.push_back("environment map " + mp.string() + ": " + e.what());  // not fatal: the gradient is used
+          }
+        }
+      }
     }
     json::Value scene = json::Value::object();
     if (const json::Value* s = doc.find("scene")) scene = *s;
@@ -820,6 +863,9 @@ bool Document::load_project(const std::string& path, std::string* error) {
   clear_history();
   finish_loaded(fresh);
   environment = staged_env;
+  env_map_ = std::move(staged_map);
+  env_map_path_ = staged_map_path;
+  environment.map = env_map_.get();
   env_dirty_ = false;
   project_path_ = path;
   ++assets_revision_;
@@ -862,6 +908,17 @@ bool Document::save_project(const std::string& path, std::string* error) {
       ev.set("ground", vec3(environment.ground));
       ev.set("intensity", double(environment.intensity));
       ev.set("implicit_sun", environment.implicit_sun);
+      ev.set("rotation", double(environment.rotation));
+      ev.set("background", environment.draw_background);
+      if (!env_map_path_.empty()) {
+        std::string mp = env_map_path_;
+        try {
+          const fs::path rel = fs::relative(fs::path(env_map_path_), dir);
+          if (!rel.empty()) mp = rel.generic_string();
+        } catch (...) {
+        }
+        ev.set("map", mp);
+      }
       doc.set("environment", std::move(ev));
     }
     SaveOptions so;

@@ -2,10 +2,11 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO
-#define STBI_NO_LINEAR
-#define STBI_NO_HDR
 #define STBI_MAX_DIMENSIONS 16384
 #include <stb_image.h>
+
+#include <fstream>
+#include <iterator>
 
 namespace ignis {
 
@@ -20,6 +21,34 @@ DecodedImage decode_image(const uint8_t* data, size_t size) {
   out.rgba.assign(px, px + size_t(w) * size_t(h) * 4);
   stbi_image_free(px);
   return out;
+}
+
+DecodedHdr decode_hdr(const uint8_t* data, size_t size) {
+  if (!data || size == 0 || size > size_t(0x7fffffff)) throw gltf::GltfError("hdr: empty or oversized data");
+  if (!stbi_is_hdr_from_memory(data, int(size))) throw gltf::GltfError("hdr: not a Radiance .hdr image");
+  int w = 0, h = 0, comp = 0;
+  float* px = stbi_loadf_from_memory(data, int(size), &w, &h, &comp, 3);
+  if (!px) throw gltf::GltfError(std::string("hdr: cannot decode (") + stbi_failure_reason() + ")");
+  DecodedHdr out;
+  out.width = uint32_t(w);
+  out.height = uint32_t(h);
+  out.rgb.assign(px, px + size_t(w) * size_t(h) * 3);
+  stbi_image_free(px);
+  return out;
+}
+
+std::shared_ptr<EnvironmentMap> load_environment_file(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw gltf::GltfError("cannot open " + path);
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  DecodedHdr img = decode_hdr(bytes.data(), bytes.size());
+  const size_t slash = path.find_last_of("/\\");
+  const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+  try {
+    return make_environment_map(img.rgb.data(), img.width, img.height, name);
+  } catch (const std::exception& e) {
+    throw gltf::GltfError(std::string("environment ") + name + ": " + e.what());
+  }
 }
 
 }  // namespace ignis

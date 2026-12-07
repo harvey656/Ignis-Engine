@@ -96,7 +96,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   return out;
 }
 
-DrawConstants make_draw_constants(const DrawItem& item, uint32_t material) {
+DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint32_t tile) {
   DrawConstants c{};
   const Mat4& m = item.model;
   for (int col = 0; col < 4; ++col)
@@ -116,6 +116,7 @@ DrawConstants make_draw_constants(const DrawItem& item, uint32_t material) {
     c.normal[0] = c.normal[4] = c.normal[8] = 1;
   }
   c.material = material;
+  c.tile = tile;
   return c;
 }
 
@@ -123,6 +124,10 @@ DrawConstants make_draw_constants(const DrawItem& item, uint32_t material) {
 static void normalize3(float v[3]) {
   const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
   if (l > 1e-20f) for (int i = 0; i < 3; ++i) v[i] /= l;
+}
+static float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void cross3(const float a[3], const float b[3], float o[3]) {
+  o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0];
 }
 
 std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool want_shadows) {
@@ -139,13 +144,14 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
     normalize3(s.direction);
     s.range = std::max(l.range, 0.f);
     if (s.type == uint32_t(LightType::Spot)) {
-      const float outer = std::clamp(l.outer_cone, 0.01f, 1.5533f);
+      const float outer = std::clamp(l.outer_cone, 0.01f, 1.3f);
       const float inner = std::clamp(l.inner_cone, 0.f, outer - 0.001f);
       const float co = std::cos(outer), ci = std::cos(inner);
+      s.outer_cone = outer;
       s.spot_scale = 1.f / std::max(ci - co, 1e-4f);
       s.spot_offset = -co * s.spot_scale;
     }
-    s.shadow = want_shadows && l.cast_shadows && s.type == uint32_t(LightType::Directional);
+    s.shadow = want_shadows && l.cast_shadows && s.type != uint32_t(LightType::Point);
     out.push_back(s);
   });
   if (out.empty() && env.implicit_sun) {
@@ -179,62 +185,189 @@ std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& asse
   return out;
 }
 
-bool compute_shadow_matrix(World& world, const SceneAssets& assets, const float travel[3], const float cam[3], Mat4* out) {
-  float f[3] = {travel[0], travel[1], travel[2]};
-  normalize3(f);
+static void world_corners(const DrawItem& it, const SubMesh& sm, float c[8][3]) {
+  for (int k = 0; k < 8; ++k) {
+    const float p[3] = {(k & 1) ? sm.bmax[0] : sm.bmin[0], (k & 2) ? sm.bmax[1] : sm.bmin[1], (k & 4) ? sm.bmax[2] : sm.bmin[2]};
+    for (int a = 0; a < 3; ++a) c[k][a] = it.model.at(a, 0) * p[0] + it.model.at(a, 1) * p[1] + it.model.at(a, 2) * p[2] + it.model.at(a, 3);
+  }
+}
+
+std::vector<DrawItem> cull_casters(const std::vector<DrawItem>& casters, const SceneAssets& assets, const Mat4& vp) {
+  Plane planes[6];
+  frustum_planes(vp, planes);
+  std::vector<DrawItem> out;
+  for (const DrawItem& it : casters) {
+    if (it.mesh >= assets.meshes.size() || it.submesh >= assets.meshes[it.mesh].submeshes.size()) continue;
+    float c[8][3];
+    world_corners(it, assets.meshes[it.mesh].submeshes[it.submesh], c);
+    if (!aabb_outside(planes, c)) out.push_back(it);
+  }
+  return out;
+}
+
+// Light basis: view = rotation with rows (r, u, -f) + translation; returns the rotation only (translation set by callers).
+static Mat4 light_rotation(const float f[3]) {
   const float up[3] = {std::fabs(f[1]) > 0.99f ? 1.f : 0.f, std::fabs(f[1]) > 0.99f ? 0.f : 1.f, 0.f};
-  float r[3] = {f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]};
+  float r[3], u[3];
+  cross3(f, up, r);
   normalize3(r);
-  const float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
-  // light view: x = r, y = u, z = -f (looks down -Z)
+  cross3(r, f, u);
   Mat4 view;
-  const float* axes[3] = {r, u, nullptr};
   for (int c = 0; c < 3; ++c) {
     view.at(0, c) = r[c];
     view.at(1, c) = u[c];
     view.at(2, c) = -f[c];
   }
-  (void)axes;
-  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  return view;
+}
+
+static bool unproject(const Mat4& inv, float x, float y, float z, float out[3]) {
+  float v[4] = {x, y, z, 1}, r[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) r[i] += inv.at(i, j) * v[j];
+  if (std::fabs(r[3]) < 1e-20f) return false;
+  for (int i = 0; i < 3; ++i) out[i] = r[i] / r[3];
+  return true;
+}
+
+bool compute_cascades(World& world, const SceneAssets& assets, const float travel[3], const ViewSpec& view, uint32_t cascades, float max_distance,
+                      ShadowSetup* out) {
+  cascades = std::clamp(cascades, 1u, sceneblock::kMaxCascades);
+  float f[3] = {travel[0], travel[1], travel[2]};
+  normalize3(f);
+  Mat4 rot = light_rotation(f);
+  // light-space extent of all casters along the light axis (z) and the xy bounds (to avoid oversized slices)
+  float zmin = 1e30f, zmax = -1e30f;
   bool any = false;
   world.each<MeshRenderer, WorldMatrix>([&](Entity, MeshRenderer& mr, WorldMatrix& wm) {
     if (mr.mesh >= assets.meshes.size()) return;
-    for (const SubMesh& sm : assets.meshes[mr.mesh].submeshes)
+    for (const SubMesh& sm : assets.meshes[mr.mesh].submeshes) {
+      DrawItem it;
+      it.model = wm.m;
+      float c[8][3];
+      world_corners(it, sm, c);
       for (int k = 0; k < 8; ++k) {
-        const float p[3] = {(k & 1) ? sm.bmax[0] : sm.bmin[0], (k & 2) ? sm.bmax[1] : sm.bmin[1], (k & 4) ? sm.bmax[2] : sm.bmin[2]};
-        float w[3], l[3];
-        for (int a = 0; a < 3; ++a) w[a] = wm.m.at(a, 0) * p[0] + wm.m.at(a, 1) * p[1] + wm.m.at(a, 2) * p[2] + wm.m.at(a, 3);
-        for (int a = 0; a < 3; ++a) l[a] = view.at(a, 0) * w[0] + view.at(a, 1) * w[1] + view.at(a, 2) * w[2];
-        for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], l[a]); hi[a] = std::max(hi[a], l[a]); }
-        any = true;
+        const float z = rot.at(2, 0) * c[k][0] + rot.at(2, 1) * c[k][1] + rot.at(2, 2) * c[k][2];
+        zmin = std::min(zmin, z);
+        zmax = std::max(zmax, z);
       }
+      any = true;
+    }
   });
   if (!any) return false;
-  // keep the map sharp: cover at most a box around the camera in the light's xy plane
-  constexpr float kRange = 60.f;
-  float lc[2];
-  for (int a = 0; a < 2; ++a) lc[a] = view.at(a, 0) * cam[0] + view.at(a, 1) * cam[1] + view.at(a, 2) * cam[2];
-  for (int a = 0; a < 2; ++a) {
-    lo[a] = std::max(lo[a], lc[a] - kRange);
-    hi[a] = std::min(hi[a], lc[a] + kRange);
-    if (!(hi[a] > lo[a] + 0.01f)) { lo[a] = lc[a] - 1.f; hi[a] = lc[a] + 1.f; }
+
+  Mat4 vp = view.proj * view.view, inv;
+  if (!invert(vp, &inv)) return false;
+  float nc[4][3], fc[4][3];  // frustum corners at the near / far planes
+  const float xs[4] = {-1, 1, 1, -1}, ys[4] = {-1, -1, 1, 1};
+  for (int i = 0; i < 4; ++i)
+    if (!unproject(inv, xs[i], ys[i], 0.f, nc[i]) || !unproject(inv, xs[i], ys[i], 1.f, fc[i])) return false;
+  float fwd[3] = {-view.view.at(2, 0), -view.view.at(2, 1), -view.view.at(2, 2)};
+  float cn[3] = {0, 0, 0}, cf[3] = {0, 0, 0};
+  for (int i = 0; i < 4; ++i) for (int a = 0; a < 3; ++a) { cn[a] += nc[i][a] * 0.25f; cf[a] += fc[i][a] * 0.25f; }
+  const float dn = (cn[0] - view.position[0]) * fwd[0] + (cn[1] - view.position[1]) * fwd[1] + (cn[2] - view.position[2]) * fwd[2];
+  const float df = (cf[0] - view.position[0]) * fwd[0] + (cf[1] - view.position[1]) * fwd[1] + (cf[2] - view.position[2]) * fwd[2];
+  if (!(df > dn)) return false;
+  const float dmax = std::min(df, std::max(max_distance, dn + 0.5f));
+
+  out->tiles.clear();
+  out->cascades = cascades;
+  float prev = dn;
+  for (uint32_t ci = 0; ci < cascades; ++ci) {
+    // practical split: blend of logarithmic and uniform
+    const float t = float(ci + 1) / float(cascades);
+    const float lg = dn * std::pow(dmax / std::max(dn, 1e-3f), t), un = dn + (dmax - dn) * t;
+    const float split = ci + 1 == cascades ? dmax : 0.7f * lg + 0.3f * un;
+    out->splits[ci] = split;
+    // slice corners = lerp of the near/far corners at the slice's depth fractions
+    const float t0 = (prev - dn) / (df - dn), t1 = (split - dn) / (df - dn);
+    float pts[8][3];
+    for (int i = 0; i < 4; ++i)
+      for (int a = 0; a < 3; ++a) {
+        const float d = fc[i][a] - nc[i][a];
+        pts[i][a] = nc[i][a] + d * t0;
+        pts[i + 4][a] = nc[i][a] + d * t1;
+      }
+    prev = split;
+    // bounding sphere (rotation-stable) of the slice
+    float ctr[3] = {0, 0, 0};
+    for (auto& p : pts) for (int a = 0; a < 3; ++a) ctr[a] += p[a] * 0.125f;
+    float radius = 0;
+    for (auto& p : pts) {
+      const float d[3] = {p[0] - ctr[0], p[1] - ctr[1], p[2] - ctr[2]};
+      radius = std::max(radius, std::sqrt(dot3(d, d)));
+    }
+    radius = std::ceil(radius * 16.f) / 16.f;
+    radius = std::max(radius, 0.25f);
+    const float texel = 2.f * radius / float(sceneblock::kShadowTileSize);
+    float lc[3];
+    for (int a = 0; a < 3; ++a) lc[a] = rot.at(a, 0) * ctr[0] + rot.at(a, 1) * ctr[1] + rot.at(a, 2) * ctr[2];
+    lc[0] = std::floor(lc[0] / texel) * texel;  // snap to texel steps so the map does not shimmer
+    lc[1] = std::floor(lc[1] / texel) * texel;
+    // depth range along the light axis (view-space z is negative in front): reach back to the nearest caster
+    const float zfar_ls = lc[2] + radius, znear_ls = std::min(lc[2] - radius, std::max(zmin, lc[2] - 400.f));
+    const float n = -zfar_ls - 1.f, fa = -znear_ls + 1.f;  // distances along the light direction (positive)
+    (void)zmax;
+    Mat4 proj;
+    proj.at(0, 0) = 1.f / radius;
+    proj.at(0, 3) = -lc[0] / radius;
+    proj.at(1, 1) = 1.f / radius;
+    proj.at(1, 3) = -lc[1] / radius;
+    proj.at(2, 2) = -1.f / (fa - n);
+    proj.at(2, 3) = -n / (fa - n);
+    ShadowTile tile;
+    tile.view_proj = proj * rot;
+    tile.near_plane = n;
+    tile.far_plane = fa;
+    tile.perspective = 0;
+    tile.texel = texel;
+    out->tiles.push_back(tile);
   }
-  const float texel_x = (hi[0] - lo[0]) / float(sceneblock::kShadowMapSize), texel_y = (hi[1] - lo[1]) / float(sceneblock::kShadowMapSize);
-  lo[0] = std::floor(lo[0] / texel_x) * texel_x;  // snap so the map does not shimmer when the camera moves
-  lo[1] = std::floor(lo[1] / texel_y) * texel_y;
-  hi[0] = lo[0] + texel_x * float(sceneblock::kShadowMapSize);
-  hi[1] = lo[1] + texel_y * float(sceneblock::kShadowMapSize);
-  const float pad = 2.f;
-  const float n = -hi[2] - pad, fa = -lo[2] + pad;  // distances along the light direction
-  Mat4 proj;
-  proj.at(0, 0) = 2.f / (hi[0] - lo[0]);
-  proj.at(0, 3) = -(hi[0] + lo[0]) / (hi[0] - lo[0]);
-  proj.at(1, 1) = 2.f / (hi[1] - lo[1]);
-  proj.at(1, 3) = -(hi[1] + lo[1]) / (hi[1] - lo[1]);
-  proj.at(2, 2) = -1.f / (fa - n);
-  proj.at(2, 3) = -n / (fa - n);
-  *out = proj * view;
   return true;
+}
+
+ShadowTile compute_spot_tile(const SceneLight& l) {
+  float f[3] = {l.direction[0], l.direction[1], l.direction[2]};
+  normalize3(f);
+  Mat4 view = light_rotation(f);
+  for (int a = 0; a < 3; ++a) view.at(a, 3) = -(view.at(a, 0) * l.position[0] + view.at(a, 1) * l.position[1] + view.at(a, 2) * l.position[2]);
+  const float fov = std::clamp(2.f * l.outer_cone + 0.05f, 0.1f, 2.6f);
+  const float n = 0.1f, fa = l.range > 0 ? std::max(l.range, 1.f) : 60.f;
+  ShadowTile t;
+  t.view_proj = perspective(fov, 1.f, n, fa) * view;
+  t.near_plane = n;
+  t.far_plane = fa;
+  t.perspective = 1;
+  t.texel = 2.f * std::tan(fov * 0.5f) / float(sceneblock::kShadowTileSize);
+  return t;
+}
+
+ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const std::vector<SceneLight>& lights, const ViewSpec& view,
+                               const std::vector<DrawItem>& casters, bool want) {
+  ShadowSetup s;
+  if (!want || casters.empty()) return s;
+  for (size_t i = 0; i < lights.size(); ++i) {
+    if (!lights[i].shadow) continue;
+    if (lights[i].type == uint32_t(LightType::Directional) && s.sun_light < 0) {
+      ShadowSetup c;
+      if (compute_cascades(world, assets, lights[i].direction, view, sceneblock::kMaxCascades, 120.f, &c)) {
+        s.tiles = c.tiles;
+        s.cascades = c.cascades;
+        for (int k = 0; k < 3; ++k) s.splits[k] = c.splits[k];
+        s.sun_light = int(i);
+      }
+    } else if (lights[i].type == uint32_t(LightType::Spot) && s.spot_light < 0) {
+      s.spot_light = int(i);
+    }
+  }
+  if (s.spot_light >= 0) {
+    if (s.tiles.size() >= sceneblock::kMaxShadowTiles) {
+      s.spot_light = -1;
+    } else {
+      s.spot_tile = int(s.tiles.size());
+      s.tiles.push_back(compute_spot_tile(lights[size_t(s.spot_light)]));
+    }
+  }
+  return s;
 }
 
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& slot, std::vector<float>* out) {
@@ -245,22 +378,55 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   auto v4 = [&](uint32_t idx) { return b + size_t(idx) * 4; };
   auto put_u32 = [](float* dst, uint32_t v) { std::memcpy(dst, &v, 4); };
   std::memcpy(v4(kViewProj), in.list->view_proj.m, 64);
-  for (int i = 0; i < 3; ++i) v4(kCamera)[i] = in.list->camera_position[i];
+  Mat4 inv;
+  if (invert(in.list->view_proj, &inv)) std::memcpy(v4(kSkyInv), inv.m, 64);
+  for (int i = 0; i < 3; ++i) {
+    v4(kCamera)[i] = in.list->camera_position[i];
+    v4(kCameraFwd)[i] = -in.list->view.at(2, i);
+  }
   const Environment& e = *in.env;
+  v4(kCameraFwd)[3] = e.intensity;
   for (int i = 0; i < 3; ++i) {
     v4(kEnvTop)[i] = e.sky_top[i] * e.intensity;
     v4(kEnvHorizon)[i] = e.sky_horizon[i] * e.intensity;
     v4(kEnvGround)[i] = e.ground[i] * e.intensity;
   }
-  if (in.shadow) std::memcpy(v4(kShadowViewProj), in.shadow_view_proj.m, 64);
+  const ShadowSetup* sh = in.shadow && !in.shadow->empty() ? in.shadow : nullptr;
+  int spot_light = -1, sun_light = -1;
+  if (sh) {
+    sun_light = sh->sun_light;
+    spot_light = sh->spot_light;
+    for (size_t t = 0; t < sh->tiles.size() && t < kMaxShadowTiles; ++t) {
+      std::memcpy(v4(kShadowVP + uint32_t(t) * 4), sh->tiles[t].view_proj.m, 64);
+      float* tp = v4(kTileParams + uint32_t(t));
+      tp[0] = sh->tiles[t].near_plane;
+      tp[1] = sh->tiles[t].far_plane;
+      tp[2] = sh->tiles[t].perspective;
+      tp[3] = sh->tiles[t].texel;
+    }
+    float* sp = v4(kShadowParams);
+    sp[0] = float(sh->cascades);
+    sp[1] = float(kShadowTileSize);
+    sp[2] = sp[3] = float(kShadowAtlasSize);
+    for (int k = 0; k < 3; ++k) v4(kCascadeSplits)[k] = sh->splits[k];
+  }
   put_u32(v4(kCounts) + 0, uint32_t(in.lights->size()));
-  put_u32(v4(kCounts) + 1, in.shadow ? in.shadow_slot : ~0u);
-  put_u32(v4(kCounts) + 2, in.shadow_light);
-  float* sp = v4(kShadowParams);
-  sp[0] = 1.f / float(kShadowMapSize);
-  sp[1] = 0.0015f;  // depth bias (clip depth units)
-  sp[2] = 0.03f;    // normal offset (world units)
-  sp[3] = float(kShadowMapSize);
+  put_u32(v4(kCounts) + 1, sh ? in.shadow_slot : ~0u);
+  put_u32(v4(kCounts) + 2, sun_light >= 0 ? uint32_t(sun_light) : ~0u);
+  put_u32(v4(kCounts) + 3, spot_light >= 0 ? uint32_t(spot_light) : ~0u);
+  // environment
+  {
+    float* ep = v4(kEnvParams);
+    const bool map = e.map && in.env_slot != ~0u;
+    put_u32(ep + 0, map ? in.env_slot : ~0u);
+    ep[1] = map ? float(e.map->mips() - 1) : 0.f;
+    ep[2] = e.rotation;
+    put_u32(ep + 3, (map ? 1u : 0u) | (e.draw_background ? 2u : 0u));
+    if (map) {
+      float* shp = v4(kEnvSH);
+      for (int i = 0; i < 27; ++i) shp[i] = e.map->sh[i] * e.intensity;
+    }
+  }
   for (size_t i = 0; i < in.lights->size() && i < kMaxLights; ++i) {
     const SceneLight& l = (*in.lights)[i];
     float* p = v4(kLights + uint32_t(i) * kLightStride);
@@ -273,6 +439,7 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     p[7] = float(l.type);
     p[12] = l.spot_scale;
     p[13] = l.spot_offset;
+    p[14] = (sh && int(i) == spot_light) ? float(sh->spot_tile) : -1.f;
   }
   for (size_t i = 0; i < nmat; ++i) {
     const MaterialData& m = in.assets->materials[i];

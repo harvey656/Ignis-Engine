@@ -198,32 +198,47 @@ mip chain, averaged in linear light for sRGB; base-colour materials). `instantia
 Both renderers consume the same two blocks, so the GLSL (`shaders/mesh.*`, `shadow.*`) and HLSL (embedded in
 `d3d12_scene_renderer.cpp`) are line-for-line equivalents:
 
-* `DrawConstants` (96 bytes: 3x4 world matrix, 3x3 normal matrix, material index) as Vulkan push constants / D3D12 root
-  constants.
+* `DrawConstants` (96 bytes: 3x4 world matrix, 3x3 normal matrix, material index, shadow tile) as Vulkan push constants /
+  D3D12 root constants.
 * The per-frame **scene block**, an array of float4 built by `pack_scene_block` (layout documented in `scene_view.h`,
-  `namespace sceneblock`): view-projection, camera, procedural sky colours, shadow matrix + parameters, up to 16 lights and
-  the whole material table (factors, flags, bindless slots of the five textures). It lives in a ring of 4 host-visible
-  buffers (a storage buffer at set 1 on Vulkan; a root SRV, `ByteAddressBuffer` at t0/space1, on D3D12), so a draw is:
-  set constants, bind mesh if changed, `DrawIndexed`. Meshes are uploaded once; textures once with all mips and live in
-  the bindless table.
+  `namespace sceneblock`): view-projection and its inverse, camera, sky colours, environment-map parameters + 9 SH
+  coefficients, shadow tile matrices/parameters, up to 16 lights and the whole material table (factors, flags, bindless slots
+  of the five textures). It lives in a ring of 4 host-visible buffers (a storage buffer at set 1 on Vulkan; a root SRV,
+  `ByteAddressBuffer` at t0/space1, on D3D12), so a draw is: set constants, bind mesh if changed, `DrawIndexed`. Meshes are
+  uploaded once; textures once with all mips and live in the bindless table.
 
 Shading is metallic-roughness PBR (GGX, height-correlated Smith, Schlick Fresnel, Lambert diffuse) with base-colour,
 metal/rough, normal (derivative tangent frame, so no tangents are stored), occlusion (ambient only) and emissive maps.
 `Light` components (directional / point / spot, glTF `KHR_lights_punctual` semantics: radiance = colour x intensity, point
 and spot use inverse-square with a smooth range window, spot cone from inner/outer angle) are gathered from the world;
-a scene without lights gets an implicit sun unless `Environment::implicit_sun` is off. Ambient is a three-colour sky
-gradient (`Environment`: top / horizon / ground) used as diffuse irradiance and, with Karis' analytic environment BRDF,
-as glossy reflection (blurred towards the sky average with roughness). The first shadow-casting directional light gets a
-2048^2 shadow map: an orthographic fit around the casters near the camera, texel-snapped, rendered into a transient R32F
-colour target (+ D32) by a `shadow` pass and sampled with a 3x3 `texelFetch` PCF and a normal-offset bias. The graph
-per frame is `shadow` (optional) -> `forward` (RGBA16F colour + D32 depth) -> `tonemap` (ACES) into the target. Clip space is
-Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
+a scene without lights gets an implicit sun unless `Environment::implicit_sun` is off.
 
-Deliberate limits: one shadow-casting light (directional only; no cascades, point/spot shadows); no image-based lighting
-beyond the procedural sky; vertex colours, UV set 1, KHR_texture_transform and the other KHR_materials_* extensions are
-parsed but ignored; sampler filters other than trilinear are ignored (wrap mode follows `wrapS`); no instancing, no
-GPU-driven culling; no MSAA. The mesh vertex layout is fixed. The editor shows lights (create menu, inspector, viewport
-gizmos) and stores the `Environment` in the project file (`"environment"`).
+**Shadows.** All shadow maps share one 2048^2 R32F atlas (+ a D32 depth buffer) of 2x2 tiles of 1024^2, rendered by one
+`shadow` pass that loops over the tiles (viewport per tile, casters frustum-culled per tile on the CPU):
+* the first shadow-casting directional light gets **3 cascades** (practical log/uniform split up to 120 m or the camera far
+  plane; each slice is a bounding sphere fitted with a texel-snapped orthographic box reaching back to the nearest caster,
+  so maps do not shimmer when the camera moves); the receiver picks the cascade from its view depth;
+* the first shadow-casting **spot** light gets a perspective tile (fov from its outer cone, far = range or 60 m).
+Maps store clip depth; receivers convert both depths to linear units (per-tile near/far/perspective in the block) and compare
+with a texel-scaled bias plus a normal offset, 3x3 PCF with `texelFetch`. Point lights do not cast shadows.
+
+**Image-based lighting.** `Environment::map` (an `EnvironmentMap`, `render/env_map.h`) replaces the sky gradient: an HDR
+equirectangular image (Radiance `.hdr` via stb_image, `load_environment_file`) is prefiltered on the CPU once into an RGBA16F
+mip chain (mip m = GGX-convolved at roughness m/(mips-1), importance sampled from the image's own mip chain; mip 0 is the
+sharp image, up to 1024x512) plus 9 SH coefficients of cosine-convolved irradiance. The shader reads diffuse from the SH
+and glossy reflection from `textureLod` (roughness picks the mip) combined with Karis' analytic environment BRDF;
+`rotation` spins it about +Y and `draw_background` paints it (or the gradient) behind the scene with a far-plane fullscreen
+triangle drawn after the opaque geometry. GPU copies are cached by `EnvironmentMap::id`.
+
+The graph per frame is `shadow` (optional) -> `forward` (RGBA16F colour + D32 depth) -> `tonemap` (ACES) into the target.
+Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
+
+Deliberate limits: no point-light shadows, one shadowing sun and one shadowing spot, no cascade blending or contact
+shadows; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,
+KHR_texture_transform and the other KHR_materials_* extensions are parsed but ignored; sampler filters other than
+trilinear are ignored (wrap mode follows `wrapS`); no instancing, no GPU-driven culling; no MSAA. The mesh vertex layout is
+fixed. The editor shows lights (create menu, inspector, viewport gizmos), a Shadows toggle, and View -> Environment (sky
+colours, HDR map loading, rotation, background); the environment, including the map path, is stored in the project file.
 
 Tests: `scene_view` (CPU: culling, sorting, normal matrix, mips, glTF append), `vulkan_scene` and `d3d12_scene` (render
 the demo scene and `samples/assets/checker_cubes.gltf` headless and hold both backends to the same pixel probes:

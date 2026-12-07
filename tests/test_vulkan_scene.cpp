@@ -9,6 +9,7 @@
 #include "check.h"
 #include "demo_scene.h"
 #include "png_write.h"
+#include "lighting_checks.h"
 #include "scene_checks.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/gltf.h"
@@ -69,6 +70,7 @@ int main() {
     check_checker_cubes_render(px, w, h, gs);
   }
 #endif
+  check_lighting<VulkanBackend, VkSceneRenderer>(*be, "vulkan_");
   CHECK(be->validation_messages() == 0);
   std::puts("vulkan_scene OK");
 }

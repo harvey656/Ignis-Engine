@@ -8,6 +8,8 @@
 #include "mesh.frag.spv.h"
 #include "mesh.vert.spv.h"
 #include "shadow.frag.spv.h"
+#include "sky.frag.spv.h"
+#include "sky.vert.spv.h"
 #include "shadow.vert.spv.h"
 #include "tonemap.frag.spv.h"
 
@@ -85,7 +87,8 @@ void upload_buffer(VulkanBackend& be, BufferRef dst, const void* data, size_t si
 }
 
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
-                         VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull) {
+                         VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull, VkCompareOp depth_op = VK_COMPARE_OP_LESS,
+                         bool depth_write = true) {
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
   stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -114,8 +117,8 @@ VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs
   VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
   if (depth != VK_FORMAT_UNDEFINED) {
     dss.depthTestEnable = VK_TRUE;
-    dss.depthWriteEnable = blend ? VK_FALSE : VK_TRUE;
-    dss.depthCompareOp = VK_COMPARE_OP_LESS;
+    dss.depthWriteEnable = (blend || !depth_write) ? VK_FALSE : VK_TRUE;
+    dss.depthCompareOp = depth_op;
   }
   VkPipelineColorBlendAttachmentState cba{};
   cba.colorWriteMask = 0xF;
@@ -195,6 +198,7 @@ VkSceneRenderer::VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets) :
 
 VkSceneRenderer::~VkSceneRenderer() {
   release_content();
+  release_env();
   be_->wait_idle();
   for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
   vk::Context& ctx = be_->context();
@@ -209,6 +213,18 @@ VkSceneRenderer::~VkSceneRenderer() {
 void VkSceneRenderer::set_assets(const SceneAssets* assets) {
   release_content();
   assets_ = assets;
+}
+
+void VkSceneRenderer::release_env() {
+  if (!env_tex_.image) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  if (env_slot_ != ~0u) be_->bindless_remove_image(env_slot_);
+  vkDestroyImageView(ctx.device, env_tex_.view, nullptr);
+  vmaDestroyImage(ctx.vma, env_tex_.image, env_tex_.alloc);
+  env_tex_ = {};
+  env_slot_ = ~0u;
+  env_id_ = 0;
 }
 
 void VkSceneRenderer::release_content() {
@@ -266,7 +282,7 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t
   vk::Context& ctx = be.context();
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ii.imageType = VK_IMAGE_TYPE_2D;
-  ii.format = t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+  ii.format = t.half_float ? VK_FORMAT_R16G16B16A16_SFLOAT : (t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM);
   ii.extent = {t.width, t.height, 1};
   ii.mipLevels = uint32_t(t.mips.size());
   ii.arrayLayers = 1;
@@ -405,6 +421,11 @@ void VkSceneRenderer::make_pipelines() {
       pipelines_[blend][dbl] = make_pipeline(be, vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
                                              dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
 
+  {
+    VkShaderModule kvs = be.create_shader_module(spv_sky_vert, sizeof(spv_sky_vert));
+    VkShaderModule kfs = be.create_shader_module(spv_sky_frag, sizeof(spv_sky_frag));
+    sky_pipeline_ = make_pipeline(be, kvs, kfs, layout_, hdr_format_, depth_format_, false, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS_OR_EQUAL, false);
+  }
   shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
 
   VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -432,15 +453,20 @@ VkPipeline VkSceneRenderer::tonemap_pipeline(VkFormat fmt) {
 }
 
 SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity camera, const float clear[3]) {
+  SceneRenderOptions opt;
+  if (clear)
+    for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
+  return render(be, world, camera, opt);
+}
+
+SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity camera, const SceneRenderOptions& options) {
   const float aspect = float(be.width()) / float(std::max(be.height(), 1u));
   ViewSpec view;
   RenderGraph g;
   auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
-  SceneRenderStats stats;
-  SceneRenderOptions opt;
-  if (clear) for (int i = 0; i < 3; ++i) opt.clear_color[i] = clear[i];
+  SceneRenderOptions opt = options;
   opt.draw_scene = view_from_camera(world, camera, aspect, &view);  // no usable camera: just the cleared background
-  stats = add_passes(g, world, view, bb, be.width(), be.height(), opt);
+  SceneRenderStats stats = add_passes(g, world, view, bb, be.width(), be.height(), opt);
   be.bind_backbuffer(bb);
   CompiledGraph plan = g.compile();
   g.execute(plan, be);
@@ -452,76 +478,81 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   struct FrameState {
     DrawList dl;
     std::vector<SceneLight> lights;
-    std::vector<DrawItem> casters;
+    std::vector<std::vector<DrawItem>> tile_casters;  // per shadow-atlas tile
     Environment env;
-    bool shadow = false;
-    Mat4 shadow_vp;
-    uint32_t shadow_light = 0;
+    ShadowSetup shadow;
     uint32_t shadow_slot = ~0u;
+    uint32_t env_slot = ~0u;
     VkDescriptorSet block = VK_NULL_HANDLE;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
+  // HDR environment: (re)upload when the map changed
+  if (opt.env.map && opt.env.map->id != env_id_) {
+    release_env();
+    env_tex_ = upload_texture(opt.env.map->texture);
+    env_slot_ = be_->bindless_add_image(env_tex_.view, samplers_[0]);  // repeat: the map wraps horizontally
+    env_id_ = opt.env.map->id;
+  } else if (!opt.env.map && env_tex_.image) {
+    release_env();
+  }
+  st->env_slot = opt.env.map ? env_slot_ : ~0u;
   if (scene) {
     st->dl = build_draw_list(world, *assets_, view);
     st->lights = gather_lights(world, opt.env, opt.shadows);
-    if (opt.shadows) {
-      for (uint32_t i = 0; i < st->lights.size(); ++i)
-        if (st->lights[i].type == uint32_t(LightType::Directional) && st->lights[i].shadow) {
-          st->casters = build_shadow_casters(world, *assets_);
-          st->shadow = !st->casters.empty() &&
-                       compute_shadow_matrix(world, *assets_, st->lights[i].direction, view.position, &st->shadow_vp);
-          st->shadow_light = i;
-          break;
-        }
-    }
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
+    st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
+    for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
   SceneRenderStats stats;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
   stats.lights = uint32_t(st->lights.size());
-  stats.shadow = st->shadow;
+  stats.shadow = !st->shadow.empty();
+  stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
+  stats.ibl = opt.env.map != nullptr;
+  for (const auto& tc : st->tile_casters) stats.shadow_draws += uint32_t(tc.size());
   for (const auto* list : {&st->dl.opaque, &st->dl.blend})
     for (const DrawItem& it : *list)
       if (it.mesh < meshes_.size() && meshes_[it.mesh].vertices.buffer != VK_NULL_HANDLE) ++stats.draws;
   const float cc[3] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2]};
+  const bool background = scene && opt.env.draw_background;
+  const bool use_shadow = !st->shadow.empty();
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
-  if (st->shadow) {
-    sh_color = g.create_image("shadow_map", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::R32_FLOAT});
-    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::D32_FLOAT});
+  if (use_shadow) {
+    sh_color = g.create_image("shadow_atlas", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::R32_FLOAT});
+    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowAtlasSize, sceneblock::kShadowAtlasSize, Format::D32_FLOAT});
   }
 
   // Packs + uploads the scene block once per frame (the shadow pass needs it before the forward pass does).
-  auto ensure_block = [this, st](VulkanBackend& vkb, uint32_t shadow_slot) {
+  auto ensure_block = [this, st](uint32_t shadow_slot) {
     if (st->block != VK_NULL_HANDLE) return;
     SceneBlockInputs in;
     in.list = &st->dl;
     in.assets = assets_;
     in.lights = &st->lights;
     in.env = &st->env;
-    in.shadow = st->shadow;
-    in.shadow_view_proj = st->shadow_vp;
+    in.shadow = &st->shadow;
     in.shadow_slot = shadow_slot;
-    in.shadow_light = st->shadow_light;
+    in.env_slot = st->env_slot;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData& m, int t) { return texture_slot(m, t); }, &data);
     st->block = upload_block(data);
-    (void)vkb;
   };
 
-  auto set_viewport = [](VkCommandBuffer cb, uint32_t w, uint32_t h) {
+  auto set_viewport = [](VkCommandBuffer cb, int32_t x, int32_t y, uint32_t w, uint32_t h) {
     // Negative height flips Y so clip space is Y-up like D3D12 / GL (needs Vulkan 1.1+).
-    VkViewport vp{0, float(h), float(w), -float(h), 0, 1};
-    VkRect2D sc{{0, 0}, {w, h}};
+    VkViewport vp{float(x), float(y) + float(h), float(w), -float(h), 0, 1};
+    VkRect2D sc{{x, y}, {w, h}};
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
   };
-  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, bool shadow_pass, VkPipeline* bound_pipe) {
+  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, bool shadow_pass, uint32_t tile, VkPipeline* bound_pipe) {
     uint32_t bound_mesh = kNone;
     for (const DrawItem& it : items) {
       if (it.mesh >= meshes_.size()) continue;
@@ -537,19 +568,19 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         bound_mesh = it.mesh;
       }
-      DrawConstants dc = make_draw_constants(it, it.material);
+      DrawConstants dc = make_draw_constants(it, it.material, tile);
       vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
       vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
     }
   };
 
-  if (st->shadow) {
+  if (use_shadow) {
     g.add_pass("shadow", QueueType::Graphics, [=](PassBuilder& b) { b.write(sh_color, Usage::ColorTarget); b.write(sh_depth, Usage::DepthTarget); },
                [=, this](PassContext& c) {
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
                  ImageRef color = vkb.image(sh_color), dep = vkb.image(sh_depth);
                  st->shadow_slot = vkb.bindless_add_image(color.view, nearest_);
-                 ensure_block(vkb, st->shadow_slot);
+                 ensure_block(st->shadow_slot);
                  VkCommandBuffer cb = vkb.cmd();
                  VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                  ca.imageView = color.view;
@@ -570,11 +601,14 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  ri.pColorAttachments = &ca;
                  ri.pDepthAttachment = &da;
                  vkCmdBeginRendering(cb, &ri);
-                 set_viewport(cb, color.width, color.height);
                  VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
                  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
                  VkPipeline bound = VK_NULL_HANDLE;
-                 draw_items(cb, st->casters, 0, true, &bound);
+                 const uint32_t ts = sceneblock::kShadowTileSize;
+                 for (uint32_t t = 0; t < st->tile_casters.size(); ++t) {
+                   set_viewport(cb, int32_t((t & 1) * ts), int32_t((t >> 1) * ts), ts, ts);
+                   draw_items(cb, st->tile_casters[t], 0, true, t, &bound);
+                 }
                  vkCmdEndRendering(cb);
                });
   }
@@ -583,12 +617,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
              [=, this](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
                b.write(depth, Usage::DepthTarget);
-               if (st->shadow) b.read(sh_color, Usage::ShaderRead);
+               if (use_shadow) b.read(sh_color, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
                ImageRef color = vkb.image(hdr), dep = vkb.image(depth);
-               ensure_block(vkb, ~0u);
+               ensure_block(~0u);
                VkCommandBuffer cb = vkb.cmd();
                VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                ca.imageView = color.view;
@@ -609,12 +643,17 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                ri.pColorAttachments = &ca;
                ri.pDepthAttachment = &da;
                vkCmdBeginRendering(cb, &ri);
-               set_viewport(cb, color.width, color.height);
+               set_viewport(cb, 0, 0, color.width, color.height);
                VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
                VkPipeline bound = VK_NULL_HANDLE;
-               draw_items(cb, st->dl.opaque, 0, false, &bound);
-               draw_items(cb, st->dl.blend, 1, false, &bound);
+               draw_items(cb, st->dl.opaque, 0, false, 0, &bound);
+               if (background) {
+                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipeline_);
+                 vkCmdDraw(cb, 3, 1, 0, 0);
+                 bound = sky_pipeline_;
+               }
+               draw_items(cb, st->dl.blend, 1, false, 0, &bound);
                vkCmdEndRendering(cb);
                if (st->shadow_slot != ~0u) vkb.bindless_remove_image(st->shadow_slot);
              });

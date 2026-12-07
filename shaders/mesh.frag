@@ -16,35 +16,70 @@ layout(location = 2) in vec2 vUV;
 layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265359;
-const uint kCamera = 4u, kEnvTop = 5u, kEnvHorizon = 6u, kEnvGround = 7u, kShadowVP = 8u, kCounts = 12u, kShadowParams = 13u,
-           kLights = 14u, kLightStride = 4u, kMaterials = 80u, kMaterialStride = 5u;
+const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 40u, kLights = 44u, kLightStride = 4u, kMaterials = 108u,
+           kMaterialStride = 5u;
 
-vec3 sky(vec3 d, float rough) {
+vec3 envRotate(vec3 d) {
+  float rot = S[kEnvParams].z, c = cos(rot), s = sin(rot);
+  return vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+}
+vec2 equirect(vec3 d) { return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI); }
+float shc(uint i, uint c) { uint k = 3u * i + c; return S[kEnvSH + (k >> 2)][k & 3u]; }
+vec3 shCoef(uint i) { return vec3(shc(i, 0u), shc(i, 1u), shc(i, 2u)); }
+vec3 shIrradiance(vec3 n) {  // irradiance / pi
+  return shCoef(0u) * 0.282095 + shCoef(1u) * (0.488603 * n.y) + shCoef(2u) * (0.488603 * n.z) + shCoef(3u) * (0.488603 * n.x) +
+         shCoef(4u) * (1.092548 * n.x * n.y) + shCoef(5u) * (1.092548 * n.y * n.z) + shCoef(6u) * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
+         shCoef(7u) * (1.092548 * n.x * n.z) + shCoef(8u) * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+vec3 gradient(vec3 d, float rough) {
   float t = clamp(d.y, -1.0, 1.0);
   vec3 g = t >= 0.0 ? mix(S[kEnvHorizon].rgb, S[kEnvTop].rgb, sqrt(t)) : mix(S[kEnvHorizon].rgb, S[kEnvGround].rgb, sqrt(-t));
   vec3 avg = (S[kEnvTop].rgb + S[kEnvHorizon].rgb + S[kEnvGround].rgb) * (1.0 / 3.0);
   return mix(g, avg, rough * rough);
 }
+bool hasMap() { return (floatBitsToUint(S[kEnvParams]).w & 1u) != 0u; }
+vec3 envDiffuse(vec3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), vec3(0.0)) : gradient(n, 1.0); }
+vec3 envSpecular(vec3 r, float rough) {
+  if (!hasMap()) return gradient(r, rough);
+  uint slot = floatBitsToUint(S[kEnvParams]).x;
+  return textureLod(textures[nonuniformEXT(slot)], equirect(envRotate(r)), rough * S[kEnvParams].y).rgb * S[kCameraFwd].w;
+}
 
-float shadow(vec3 P, vec3 N, float ndl) {
-  uint slot = floatBitsToUint(S[kCounts].y);
-  if (slot == 0xFFFFFFFFu) return 1.0;
-  vec4 sp = S[kShadowParams];
-  vec3 Po = P + N * (sp.z * (1.0 - clamp(ndl, 0.0, 1.0) + 0.25));
-  vec4 c = mat4(S[kShadowVP], S[kShadowVP + 1u], S[kShadowVP + 2u], S[kShadowVP + 3u]) * vec4(Po, 1.0);
+// ---- shadows: atlas of 2x2 tiles (sun cascades, then one spot) ------------------------------------------------------------------------
+float linearDepth(vec4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
+float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
+  vec4 tp = S[kTileParams + tile];
+  uint vb = kShadowVP + tile * 4u;
+  mat4 M = mat4(S[vb], S[vb + 1u], S[vb + 2u], S[vb + 3u]);
+  float texel = tp.z > 0.5 ? tp.w * (M * vec4(P, 1.0)).w : tp.w;
+  vec3 Po = P + N * (texel * (1.5 * (1.0 - clamp(ndl, 0.0, 1.0)) + 0.75));
+  vec4 c = M * vec4(Po, 1.0);
   vec3 ndc = c.xyz / c.w;
   vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0) return 1.0;
-  int size = int(sp.w);
-  ivec2 base = ivec2(uv * sp.w);
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0 || ndc.z < 0.0) return 1.0;
+  vec4 sp = S[kShadowParams];
+  int tsz = int(sp.y);
+  ivec2 origin = ivec2(int(tile & 1u) * tsz, int(tile >> 1) * tsz);
+  ivec2 base = ivec2(uv * float(tsz));
+  float recv = linearDepth(tp, ndc.z) - texel * 1.5;
   float lit = 0.0;
   for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x) {
-      ivec2 p = clamp(base + ivec2(x, y), ivec2(0), ivec2(size - 1));
+      ivec2 p = origin + clamp(base + ivec2(x, y), ivec2(0), ivec2(tsz - 1));
       float d = texelFetch(textures[nonuniformEXT(slot)], p, 0).r;
-      lit += (ndc.z - sp.y <= d) ? 1.0 : 0.0;
+      lit += (recv <= linearDepth(tp, d)) ? 1.0 : 0.0;
     }
   return lit / 9.0;
+}
+float sunShadow(vec3 P, vec3 N, float ndl, uint slot) {
+  vec4 sp = S[kShadowParams];
+  float vd = dot(P - S[kCamera].xyz, S[kCameraFwd].xyz);
+  vec4 splits = S[kSplits];
+  uint count = uint(sp.x + 0.5);
+  for (uint ci = 0u; ci < count; ++ci)
+    if (vd < splits[ci]) return shadowTile(ci, P, N, ndl, slot);
+  return 1.0;
 }
 
 float distGGX(float nh, float a) { float a2 = a * a; float d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d); }
@@ -99,8 +134,9 @@ void main() {
 
   vec3 Lo = vec3(0.0);
   uint count = floatBitsToUint(S[kCounts].x);
-  uint shadowLight = floatBitsToUint(S[kCounts].z);
-  bool haveShadow = floatBitsToUint(S[kCounts].y) != 0xFFFFFFFFu;
+  uint shadowSlot = floatBitsToUint(S[kCounts].y);
+  uint sunLight = floatBitsToUint(S[kCounts].z);
+  bool haveShadow = shadowSlot != 0xFFFFFFFFu;
   for (uint i = 0u; i < count; ++i) {
     uint lb = kLights + i * kLightStride;
     vec4 l0 = S[lb], l1 = S[lb + 1u], l2 = S[lb + 2u], l3 = S[lb + 3u];
@@ -124,7 +160,11 @@ void main() {
     vec3 F = fresnel(f0, vh);
     vec3 spec = F * (distGGX(nh, a) * visSmith(nv, nl, a));
     vec3 diff = (1.0 - F) * diffuseColor / PI;
-    float sh = (haveShadow && i == shadowLight) ? shadow(vWorld, N, nl) : 1.0;
+    float sh = 1.0;
+    if (haveShadow) {
+      if (i == sunLight) sh = sunShadow(vWorld, N, nl, shadowSlot);
+      else if (l3.z >= 0.0) sh = shadowTile(uint(l3.z + 0.5), vWorld, N, nl, shadowSlot);
+    }
     Lo += (diff + spec) * l2.rgb * (att * nl * sh);
   }
 
@@ -134,7 +174,7 @@ void main() {
   vec4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
-  vec3 ambient = diffuseColor * sky(N, 1.0) * ao + sky(R, rough) * (f0 * AB.x + AB.y) * ao;
+  vec3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
 
   outColor = vec4(Lo + ambient + emissive, base.a);
 }
