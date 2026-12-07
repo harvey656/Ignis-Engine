@@ -157,6 +157,21 @@ int main() {
     CHECK(a.nodes[2].parent == 1 && a.nodes[0].parent == -1);
   }
 
+  // ---- KHR_lights_punctual ----
+  {
+    std::string doc = R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],
+      "extensions":{"KHR_lights_punctual":{"lights":[
+        {"type":"spot","color":[1,0.5,0.25],"intensity":7,"range":12,"spot":{"innerConeAngle":0.1,"outerConeAngle":0.5}},
+        {"type":"directional","name":"Sun"},{"type":"point","intensity":3}]}},
+      "scene":0,"scenes":[{"nodes":[0,1]}],
+      "nodes":[{"extensions":{"KHR_lights_punctual":{"light":0}}},{"extensions":{"KHR_lights_punctual":{"light":2}}}]})";
+    Asset a = load_memory(doc.data(), doc.size());
+    CHECK(a.lights.size() == 3 && a.lights[0].type == 2 && a.lights[1].type == 0 && a.lights[2].type == 1);
+    CHECK(a.lights[0].intensity == 7.f && a.lights[0].range == 12.f && a.lights[0].color[1] == 0.5f);
+    CHECK(std::fabs(a.lights[0].inner_cone - 0.1f) < 1e-6f && std::fabs(a.lights[0].outer_cone - 0.5f) < 1e-6f && a.lights[1].name == "Sun");
+    CHECK(a.nodes[0].light == 0 && a.nodes[1].light == 2);
+  }
+
   // ---- GLB ----
   std::vector<uint8_t> glb;
   {

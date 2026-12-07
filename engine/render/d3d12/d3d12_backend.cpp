@@ -590,13 +590,16 @@ void D3D12Backend::bindless_init() {
 
   D3D12_DESCRIPTOR_RANGE r0{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kBindlessImages, 0, 0, 0};
   D3D12_DESCRIPTOR_RANGE r1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kBindlessBuffers, 0, 1, 0};
-  D3D12_ROOT_PARAMETER params[3]{};
+  D3D12_ROOT_PARAMETER params[4]{};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   params[0].DescriptorTable = {1, &r0};
   params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   params[1].DescriptorTable = {1, &r1};
   params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   params[2].Constants = {0, 0, kBindlessMaxConstants};
+  // 3: root SRV (t0, space1) = the renderer's per-frame scene block (ByteAddressBuffer); unused by other bindless users
+  params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+  params[3].Descriptor = {0, 1};
   for (auto& p : params) p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   // s0 = linear clamp, s1 = linear repeat, s2 = linear mirror (all trilinear, no anisotropy)
   D3D12_STATIC_SAMPLER_DESC ss[3]{};
@@ -608,7 +611,7 @@ void D3D12Backend::bindless_init() {
     ss[i].ShaderRegister = i;
     ss[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   }
-  D3D12_ROOT_SIGNATURE_DESC rd{3, params, 3, ss, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+  D3D12_ROOT_SIGNATURE_DESC rd{4, params, 3, ss, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
   ComPtr<ID3DBlob> blob, err;
   HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err);
   if (FAILED(hr)) throw std::runtime_error(std::string("bindless root signature: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));

@@ -178,6 +178,7 @@ struct VulkanHost {
       vp = g.create_image("viewport", {vw, vh, Format::RGBA8_SRGB});
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
+      ro.env = doc.environment;
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
@@ -334,6 +335,7 @@ struct D3D12Host {
       vp = g.create_image("viewport", {vw, vh, Format::RGBA8_SRGB});
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
+      ro.env = doc.environment;
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();

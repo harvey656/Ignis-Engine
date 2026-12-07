@@ -96,6 +96,45 @@ int main() {
     for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += dl.view_proj.at(r, c) * v[c];
     CHECK(clip[3] > 0 && std::fabs(clip[0]) < clip[3] && clip[2] > 0 && clip[2] < clip[3]);
   }
+  // ---- lights + shadow matrix ----
+  {
+    SceneAssets assets;
+    assets.materials.resize(1);
+    assets.meshes.push_back(make_box_mesh(1.f, 1.f, 1.f, 0));
+    World w;
+    Environment env;
+    propagate_transforms(w);
+    auto none = gather_lights(w, env, true);
+    CHECK(none.size() == 1 && none[0].type == 0 && none[0].shadow && near(none[0].direction[1] < 0 ? 1.f : 0.f, 1.f));
+    env.implicit_sun = false;
+    CHECK(gather_lights(w, env, true).empty());
+    Light spot; spot.type = uint32_t(LightType::Spot); spot.intensity = 2; spot.color[1] = 0.5f; spot.inner_cone = 0.2f; spot.outer_cone = 0.4f;
+    Transform lt; lt.position[1] = 3;
+    w.create(lt, spot);
+    Light sun; sun.type = 0; sun.cast_shadows = 0;
+    w.create(Transform{}, sun);
+    Transform bt; bt.position[0] = 2;
+    w.create(bt, MeshRenderer{0, kNoAsset});
+    propagate_transforms(w);
+    auto ls = gather_lights(w, env, true);
+    CHECK(ls.size() == 2);
+    const SceneLight& sp = ls[0].type == uint32_t(LightType::Spot) ? ls[0] : ls[1];
+    CHECK(near(sp.position[1], 3) && near(sp.direction[2], -1) && near(sp.radiance[0], 2) && near(sp.radiance[1], 1) && !sp.shadow);
+    CHECK(near(sp.spot_scale, 1.f / (std::cos(0.2f) - std::cos(0.4f)), 1e-2f));
+    const SceneLight& dir = ls[0].type == 0 ? ls[0] : ls[1];
+    CHECK(!dir.shadow);  // cast_shadows = 0
+    CHECK(build_shadow_casters(w, assets).size() == 1);
+    // shadow matrix: the caster's centre lands inside the light's clip volume, depth in [0,1]
+    Mat4 vp;
+    const float down[3] = {0.2f, -1.f, 0.1f}, cam[3] = {0, 2, 8};
+    CHECK(compute_shadow_matrix(w, assets, down, cam, &vp));
+    const float v[4] = {2, 0, 0, 1};
+    float clip[4] = {0, 0, 0, 0};
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) clip[r] += vp.at(r, c) * v[c];
+    CHECK(near(clip[3], 1.f) && std::fabs(clip[0]) < 1 && std::fabs(clip[1]) < 1 && clip[2] > 0 && clip[2] < 1);
+    World empty;
+    CHECK(!compute_shadow_matrix(empty, assets, down, cam, &vp));
+  }
   // ---- draw constants: normal matrix with non-uniform scale, flags ----
   {
     SceneAssets assets;

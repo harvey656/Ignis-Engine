@@ -45,7 +45,9 @@ private:
   };
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
   ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size);
-  uint32_t texture_slot(const MaterialData& m) const;
+  uint32_t texture_slot(int texture) const;
+  // Copies the packed scene block into the next ring buffer (growing it if needed); returns its GPU address.
+  D3D12_GPU_VIRTUAL_ADDRESS upload_block(const std::vector<float>& data);
   ID3D12PipelineState* tonemap_pso(DXGI_FORMAT target_format);
 
   D3D12Backend* be_;
@@ -57,6 +59,15 @@ private:
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
+  ComPtr<ID3D12PipelineState> shadow_pso_;
+  struct BlockBuf {
+    ComPtr<ID3D12Resource> resource;
+    void* ptr = nullptr;
+    size_t capacity = 0;
+  };
+  static constexpr int kBlockRing = 4;
+  BlockBuf blocks_[kBlockRing];
+  uint32_t block_next_ = 0;
   ComPtr<ID3DBlob> tone_vs_, tone_ps_;
   std::unordered_map<int, ComPtr<ID3D12PipelineState>> tone_pso_;  // by DXGI_FORMAT
 };

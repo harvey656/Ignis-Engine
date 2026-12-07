@@ -1,6 +1,7 @@
 #include "editor/document.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -207,6 +208,7 @@ std::vector<std::byte> Document::default_component(ComponentId comp) const {
   if (comp == core.transform) return bytes_of(Transform{});
   if (comp == core.camera) return bytes_of(Camera{});
   if (comp == core.mesh_renderer) return bytes_of(MeshRenderer{});
+  if (comp == core.light) return bytes_of(Light{});
   if (comp == core.name) { Name n; fit_name("Entity", n); return bytes_of(n); }
   return std::vector<std::byte>(world.info(comp).size);  // zero; Entity fields = uid 0 = null
 }
@@ -375,7 +377,7 @@ void Document::redo() {
 bool Document::dirty() const {
   if (session_active_ && !session_.ops.empty()) return true;
   const uint64_t top = undo_.empty() ? 0 : undo_.back().id;
-  return top != saved_tx_id_;
+  return env_dirty_ || top != saved_tx_id_;
 }
 
 void Document::clear_history() {
@@ -422,6 +424,25 @@ uint64_t Document::create_mesh_entity(const std::string& name, uint32_t mesh, ui
 
 uint64_t Document::create_camera_entity(const std::string& name, uint64_t parent, const Transform* t) {
   return create_impl(name, parent, t, {{core.camera, bytes_of(Camera{})}});
+}
+
+uint64_t Document::create_light_entity(const std::string& name, LightType type, uint64_t parent, const Transform* t) {
+  Light l;
+  l.type = uint32_t(type);
+  if (type == LightType::Directional) l.intensity = 3.f;
+  else l.intensity = 40.f;  // point/spot: radiant intensity, roughly a bright room lamp at a few metres
+  if (type != LightType::Directional) l.range = 0.f;
+  Transform tr;
+  if (t) tr = *t;
+  if (type == LightType::Directional) {
+    // aim down and slightly forward (lights travel along -Z): pitch -50 degrees about X
+    const float a = -50.f * 0.5f * 3.14159265f / 180.f;
+    tr.rotation[0] = std::sin(a); tr.rotation[1] = 0; tr.rotation[2] = 0; tr.rotation[3] = std::cos(a);
+  } else if (type == LightType::Spot) {
+    const float a = -90.f * 0.5f * 3.14159265f / 180.f;  // straight down
+    tr.rotation[0] = std::sin(a); tr.rotation[1] = 0; tr.rotation[2] = 0; tr.rotation[3] = std::cos(a);
+  }
+  return create_impl(name, parent, &tr, {{core.light, bytes_of(l)}});
 }
 
 // ---- destroy / duplicate / reparent ----------------------------------------------------------------------------------------------
@@ -678,6 +699,8 @@ void Document::new_project() {
   clear_history();
   project_path_.clear();
   warnings_.clear();
+  environment = Environment{};
+  env_dirty_ = false;
   next_uid_ = 1;
   ++assets_revision_;
 }
@@ -723,6 +746,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   };
   SceneAssets staged_assets;
   std::vector<std::string> staged_names, staged_warnings;
+  Environment staged_env;
   std::vector<ImportedAsset> staged_imported;
   std::vector<Entity> fresh;
   try {
@@ -760,6 +784,17 @@ bool Document::load_project(const std::string& path, std::string* error) {
         staged_imported.push_back({ap.string(), base});
       }
     }
+    if (const json::Value* ev = doc.find("environment")) {
+      auto vec3 = [](const json::Value* v, float* out) {
+        if (!v || !v->is_array() || v->as_array().size() != 3) return;
+        for (int i = 0; i < 3; ++i) if (v->as_array()[size_t(i)].is_number()) out[i] = float(v->as_array()[size_t(i)].as_number());
+      };
+      vec3(ev->find("sky_top"), staged_env.sky_top);
+      vec3(ev->find("sky_horizon"), staged_env.sky_horizon);
+      vec3(ev->find("ground"), staged_env.ground);
+      if (const json::Value* v = ev->find("intensity")) if (v->is_number()) staged_env.intensity = float(v->as_number());
+      if (const json::Value* v = ev->find("implicit_sun")) if (v->is_bool()) staged_env.implicit_sun = v->as_bool();
+    }
     json::Value scene = json::Value::object();
     if (const json::Value* s = doc.find("scene")) scene = *s;
     fresh = scene_from_json(world, schema, scene);  // additive; leaves nothing behind on error
@@ -784,6 +819,8 @@ bool Document::load_project(const std::string& path, std::string* error) {
   selection_.clear();
   clear_history();
   finish_loaded(fresh);
+  environment = staged_env;
+  env_dirty_ = false;
   project_path_ = path;
   ++assets_revision_;
   return true;
@@ -813,6 +850,20 @@ bool Document::save_project(const std::string& path, std::string* error) {
       arr.push(std::move(o));
     }
     doc.set("assets", std::move(arr));
+    {
+      auto vec3 = [](const float* v) {
+        json::Value a = json::Value::array();
+        for (int i = 0; i < 3; ++i) a.push(double(v[i]));
+        return a;
+      };
+      json::Value ev = json::Value::object();
+      ev.set("sky_top", vec3(environment.sky_top));
+      ev.set("sky_horizon", vec3(environment.sky_horizon));
+      ev.set("ground", vec3(environment.ground));
+      ev.set("intensity", double(environment.intensity));
+      ev.set("implicit_sun", environment.implicit_sun);
+      doc.set("environment", std::move(ev));
+    }
     SaveOptions so;
     so.allow_unschematized = true;
     doc.set("scene", scene_to_json(world, schema, so));
@@ -837,6 +888,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
     return fail(std::string("save failed: ") + e.what());
   }
   project_path_ = path;
+  env_dirty_ = false;
   saved_tx_id_ = undo_.empty() ? 0 : undo_.back().id;
   return true;
 }

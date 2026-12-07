@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "render/scene_assets.h"
+#include "render/scene_view.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
 
@@ -72,6 +73,9 @@ public:
   // Meshes/materials/textures every entity can reference by index: the built-ins first (see kBuiltin*), then glTF files
   // in import order. Append-only while a document is open; new_project()/load_project() rebuild them.
   SceneAssets assets;
+  // Rendering environment (procedural sky + ambient). Saved with the project; edits are not undoable but mark it dirty.
+  Environment environment;
+  void environment_changed() { env_dirty_ = true; }
   std::vector<std::string> mesh_names;  // parallel to assets.meshes
   struct ImportedAsset { std::string path; uint32_t mesh_base = 0; };
   const std::vector<ImportedAsset>& imported() const { return imported_; }
@@ -103,6 +107,7 @@ public:
   // ---- edits (each is one undo step, or part of the open edit session) -------------------------------------------------------
   uint64_t create_entity(const std::string& name, uint64_t parent = 0, const Transform* transform = nullptr);
   uint64_t create_mesh_entity(const std::string& name, uint32_t mesh, uint64_t parent = 0, const Transform* transform = nullptr);
+  uint64_t create_light_entity(const std::string& name, LightType type, uint64_t parent = 0, const Transform* transform = nullptr);
   uint64_t create_camera_entity(const std::string& name, uint64_t parent = 0, const Transform* transform = nullptr);
   void destroy(const std::vector<uint64_t>& uids);                // with all descendants; references to them are cleared
   std::vector<uint64_t> duplicate(const std::vector<uint64_t>&);  // copies subtrees next to their originals; returns the new roots
@@ -171,6 +176,7 @@ private:
   Transaction session_;
   bool session_active_ = false;
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
+  bool env_dirty_ = false;
   uint64_t assets_revision_ = 1;
   std::vector<ImportedAsset> imported_;
   std::string project_path_;

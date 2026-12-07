@@ -131,6 +131,16 @@ int main() {
   d.redo();
   CHECK(!d.dirty());
 
+  // ---- lights + environment survive a project round trip ------------------------------------------------------------------------
+  const uint64_t sunuid = d.create_light_entity("Sun", LightType::Directional);
+  const uint64_t lampuid = d.create_light_entity("Lamp", LightType::Point);
+  CHECK(d.world.get<Light>(d.find(sunuid))->type == 0 && d.world.get<Light>(d.find(lampuid))->type == 1);
+  d.world.get<Light>(d.find(lampuid))->color[2] = 0.25f;
+  d.environment.intensity = 2.5f;
+  d.environment.sky_top[1] = 0.75f;
+  d.environment.implicit_sun = false;
+  d.environment_changed();
+
   // ---- project round trip incl. glTF import -------------------------------------------------------------------------------------------
   uint64_t imp = d.import_gltf(std::string(IGNIS_SAMPLE_ASSETS) + "/checker_cubes.gltf", 0, &err);
   CHECK(imp != 0);
@@ -153,6 +163,8 @@ int main() {
   CHECK(e.name_of(a) == "A" && e.parent_of(b) == a && e.exists(imp) && e.name_of(imp) == "checker_cubes");
   CHECK(e.world.get<Link>(e.find(other))->target == e.find(c));
   CHECK(e.imported().size() == 1 && e.imported()[0].mesh_base == Document::kBuiltinMeshCount);
+  CHECK(e.world.has<Light>(e.find(sunuid)) && e.world.get<Light>(e.find(lampuid))->color[2] == 0.25f);
+  CHECK(e.environment.intensity == 2.5f && e.environment.sky_top[1] == 0.75f && !e.environment.implicit_sun);
   // uids keep counting past the loaded ones
   uint64_t fresh = e.create_entity("Fresh");
   for (uint64_t u : e.all_uids()) CHECK(u == fresh || u < fresh);

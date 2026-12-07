@@ -65,6 +65,9 @@ void main() {
   uvec4 tex2 = floatBitsToUint(S[mb + 4u]);
   uint flags = tex2.y;
 
+  // derivatives first: they are undefined once neighbouring lanes have discarded
+  vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
+  vec2 du1 = dFdx(vUV), du2 = dFdy(vUV);
   vec4 base = baseF * texture(textures[nonuniformEXT(tex.x)], vUV);
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) { outColor = base; return; }
@@ -72,8 +75,6 @@ void main() {
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
   if ((flags & 4u) != 0u) {
-    vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
-    vec2 du1 = dFdx(vUV), du2 = dFdy(vUV);
     float det = du1.x * du2.y - du2.x * du1.y;
     if (abs(det) > 1e-20) {
       vec3 T = (dp1 * du2.y - dp2 * du1.y) / det;

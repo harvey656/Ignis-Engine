@@ -4,6 +4,7 @@
 //   --api vulkan|d3d12                 backend (default: vulkan, or d3d12 in a build without Vulkan)
 //   --frames N                         exit after N frames
 //   --headless OUT.png                 offscreen: render (N, default 1) frames and write the last as a PNG
+//   --lights                           add the PBR / lights showcase to the demo scene
 //   --validation                       enable the API's validation / debug layer
 // Controls: hold the right mouse button and move the mouse to look; W/A/S/D move, Q/E (or Ctrl/Space) down/up,
 // Shift = fast. Esc quits.
@@ -95,6 +96,7 @@ struct Options {
   std::string api, gltf, headless_png;
   int frames = -1;
   bool validation = false;
+  bool lights = false;
 };
 
 // World-space bounds of everything drawable, used to frame loaded models.
@@ -132,6 +134,7 @@ static int run(const Options& opt) {
   FlyCamera fly;
   if (opt.gltf.empty()) {
     scene = make_demo_scene(world);
+    if (opt.lights) add_pbr_showcase(world, scene.assets);
     fly.position[0] = 0; fly.position[1] = 3; fly.position[2] = 8;
     const float target[3] = {0, 0.5f, 0};
     fly.look_at(target);
@@ -223,6 +226,7 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) opt.frames = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--headless") && i + 1 < argc) opt.headless_png = argv[++i];
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
+    else if (!std::strcmp(argv[i], "--lights")) opt.lights = true;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/fly_camera/main.cpp)\n", argv[i]); return 1; }
   }
 #if defined(IGNIS_WITH_VULKAN_BACKEND)

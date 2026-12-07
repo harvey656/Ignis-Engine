@@ -194,6 +194,9 @@ void EditorUi::create_primitive(const std::string& name, int kind) {
     case 2: u = doc_.create_mesh_entity(name, Document::kBuiltinSphere, 0, &t); break;
     case 3: u = doc_.create_mesh_entity(name, Document::kBuiltinPlane, 0, &t); break;
     case 4: u = doc_.create_camera_entity(name, 0, &t); break;
+    case 5: u = doc_.create_light_entity(name, LightType::Directional, 0, &t); break;
+    case 6: t.position[1] += 2.f; u = doc_.create_light_entity(name, LightType::Point, 0, &t); break;
+    case 7: t.position[1] += 3.f; u = doc_.create_light_entity(name, LightType::Spot, 0, &t); break;
   }
   doc_.select(u);
 }
@@ -445,6 +448,10 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
     if (ImGui::MenuItem("Camera")) create_primitive("Camera", 4);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Directional Light")) create_primitive("Directional Light", 5);
+    if (ImGui::MenuItem("Point Light")) create_primitive("Point Light", 6);
+    if (ImGui::MenuItem("Spot Light")) create_primitive("Spot Light", 7);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("View")) {
@@ -453,6 +460,19 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
     ImGui::SliderFloat("Field of view", &fov_deg_, 20.f, 110.f, "%.0f deg");
+    ImGui::Separator();
+    if (ImGui::BeginMenu("Environment")) {
+      Environment& env = doc_.environment;
+      bool ch = false;
+      ch |= ImGui::ColorEdit3("Sky top", env.sky_top, ImGuiColorEditFlags_Float);
+      ch |= ImGui::ColorEdit3("Sky horizon", env.sky_horizon, ImGuiColorEditFlags_Float);
+      ch |= ImGui::ColorEdit3("Ground", env.ground, ImGuiColorEditFlags_Float);
+      ch |= ImGui::SliderFloat("Intensity", &env.intensity, 0.f, 4.f, "%.2f");
+      ch |= ImGui::Checkbox("Default sun when no lights", &env.implicit_sun);
+      if (ch) doc_.environment_changed();
+      if (ImGui::Button("Reset")) { env = Environment{}; doc_.environment_changed(); }
+      ImGui::EndMenu();
+    }
     ImGui::Separator();
     if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
     ImGui::EndMenu();
@@ -535,6 +555,10 @@ void EditorUi::hierarchy_panel() {
       if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
       if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
       if (ImGui::MenuItem("Camera")) create_primitive("Camera", 4);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Directional Light")) create_primitive("Directional Light", 5);
+    if (ImGui::MenuItem("Point Light")) create_primitive("Point Light", 6);
+    if (ImGui::MenuItem("Spot Light")) create_primitive("Spot Light", 7);
       ImGui::EndPopup();
     }
     ImGui::SameLine();
@@ -671,6 +695,38 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
       for (uint32_t i = 0; i < doc_.assets.materials.size(); ++i)
         if (ImGui::Selectable(("Material " + std::to_string(i)).c_str(), m->material == i)) { m->material = i; tr.changed = tr.begin = tr.end = true; }
       ImGui::EndCombo();
+    }
+  } else if (comp == cc.light) {
+    auto* l = reinterpret_cast<Light*>(buf.data());
+    const char* names[] = {"Directional", "Point", "Spot"};
+    const int ty = int(std::min<uint32_t>(l->type, 2));
+    if (ImGui::BeginCombo("Type", names[ty])) {
+      for (int i = 0; i < 3; ++i)
+        if (ImGui::Selectable(names[i], ty == i)) { l->type = uint32_t(i); tr.changed = true; tr.begin = tr.end = true; }
+      ImGui::EndCombo();
+    }
+    ImGui::ColorEdit3("Colour", l->color, ImGuiColorEditFlags_Float);
+    tr.widget(ImGui::IsItemEdited(), "colour");
+    ImGui::DragFloat("Intensity", &l->intensity, 0.05f, 0.f, 100000.f, "%.2f");
+    tr.widget(ImGui::IsItemEdited(), "intensity");
+    l->intensity = std::max(l->intensity, 0.f);
+    if (l->type != uint32_t(LightType::Directional)) {
+      ImGui::DragFloat("Range", &l->range, 0.05f, 0.f, 10000.f, l->range > 0.f ? "%.2f m" : "unlimited");
+      tr.widget(ImGui::IsItemEdited(), "range");
+      l->range = std::max(l->range, 0.f);
+    }
+    if (l->type == uint32_t(LightType::Spot)) {
+      float inner = l->inner_cone * 57.29578f, outer = l->outer_cone * 57.29578f;
+      ImGui::SliderFloat("Outer cone", &outer, 1.f, 89.f, "%.1f deg");
+      tr.widget(ImGui::IsItemEdited(), "outer");
+      ImGui::SliderFloat("Inner cone", &inner, 0.f, outer, "%.1f deg");
+      tr.widget(ImGui::IsItemEdited(), "inner");
+      l->outer_cone = outer / 57.29578f;
+      l->inner_cone = std::min(inner, outer) / 57.29578f;
+    }
+    if (l->type == uint32_t(LightType::Directional)) {
+      bool sh = l->cast_shadows != 0;
+      if (ImGui::Checkbox("Cast shadows", &sh)) { l->cast_shadows = sh ? 1u : 0u; tr.changed = true; tr.begin = tr.end = true; }
     }
   } else if (comp == cc.parent) {
     auto* p = reinterpret_cast<Parent*>(buf.data());
@@ -834,6 +890,56 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
         pj.line(dl, w[k], w[k % 4 + 1], col);
       }
       continue;
+    }
+    if (auto* lt = doc_.world.get<Light>(e)) {
+      float fwd[3] = {-wm->m.at(0, 2), -wm->m.at(1, 2), -wm->m.at(2, 2)};
+      const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+      if (fl > 1e-6f) for (float& f : fwd) f /= fl;
+      auto world_pt = [&](float x, float y, float z, float* out) { const float lp[3] = {x, y, z}; xform_point(wm->m, lp, out); };
+      const ImU32 lcol = sel ? col : C(1.f, 0.9f, 0.4f, 0.75f);
+      if (lt->type == uint32_t(LightType::Directional)) {
+        float tip[3];
+        world_pt(0, 0, -1.5f, tip);
+        pj.line(dl, origin, tip, lcol, 2.f);
+        for (int k = 0; k < 4; ++k) {  // arrow head + a ring of rays around the shaft
+          const float a = float(k) * 1.5707963f, r = 0.25f;
+          float b0[3], b1[3];
+          world_pt(std::cos(a) * r, std::sin(a) * r, 0, b0);
+          world_pt(std::cos(a) * r, std::sin(a) * r, -1.5f, b1);
+          pj.line(dl, b0, b1, lcol, 1.f);
+          float h[3];
+          world_pt(std::cos(a) * 0.12f, std::sin(a) * 0.12f, -1.2f, h);
+          pj.line(dl, tip, h, lcol, 1.5f);
+        }
+      } else if (lt->type == uint32_t(LightType::Point)) {
+        const float r = lt->range > 0.f ? std::min(lt->range, 50.f) : 0.4f;
+        for (int plane = 0; plane < 3; ++plane) {
+          float prev[3];
+          for (int k = 0; k <= 24; ++k) {
+            const float a = float(k) * 6.2831853f / 24.f, cx = std::cos(a) * r, cy = std::sin(a) * r;
+            float cur[3];
+            if (plane == 0) world_pt(cx, cy, 0, cur);
+            else if (plane == 1) world_pt(cx, 0, cy, cur);
+            else world_pt(0, cx, cy, cur);
+            if (k) pj.line(dl, prev, cur, lcol, 1.f);
+            std::memcpy(prev, cur, sizeof prev);
+          }
+        }
+      } else {
+        const float len = lt->range > 0.f ? std::min(lt->range, 20.f) : 2.5f;
+        const float rad = std::tan(std::min(lt->outer_cone, 1.5f)) * len;
+        float apex[3];
+        world_pt(0, 0, 0, apex);
+        float prev[3];
+        for (int k = 0; k <= 24; ++k) {
+          const float a = float(k) * 6.2831853f / 24.f;
+          float cur[3];
+          world_pt(std::cos(a) * rad, std::sin(a) * rad, -len, cur);
+          if (k) pj.line(dl, prev, cur, lcol, 1.f);
+          if (k % 6 == 0 && k < 24) pj.line(dl, apex, cur, lcol, 1.f);
+          std::memcpy(prev, cur, sizeof prev);
+        }
+      }
     }
     // plain entity: a small cross marker with a constant on-screen size
     ImVec2 s;
