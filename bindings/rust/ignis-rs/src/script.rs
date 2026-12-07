@@ -23,15 +23,6 @@ impl Input {
     pub fn pressed(&self, k: Key) -> bool { self.key_pressed[k as usize] != 0 }
 }
 
-/// Mirrors `IgnisRenderSettings`; change fields freely, the host reads them every frame.
-#[derive(Clone, Copy, Debug)] #[repr(C)]
-pub struct RenderSettings {
-    pub shadows: u32, pub shadow_softness: f32, pub ssao: u32, pub ssao_radius: f32, pub ssao_strength: f32,
-    pub bloom: u32, pub bloom_threshold: f32, pub bloom_intensity: f32, pub taa: u32, pub taa_blend: f32,
-    pub sky_top: [f32; 3], pub sky_horizon: [f32; 3], pub ground: [f32; 3], pub env_intensity: f32,
-    pub implicit_sun: u32, pub draw_background: u32,
-}
-
 /// Mirrors `IgnisMaterialDesc`.
 #[derive(Clone, Copy, Debug)] #[repr(C)]
 pub struct MaterialDesc { pub base_color: [f32; 4], pub metallic: f32, pub roughness: f32, pub emissive: [f32; 3] }

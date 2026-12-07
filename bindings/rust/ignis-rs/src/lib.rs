@@ -205,6 +205,15 @@ pub struct Light { pub kind: u32, pub color: [f32; 3], pub intensity: f32, pub r
 unsafe impl Component for Light {}
 impl Light { pub const DIRECTIONAL: u32 = 0; pub const POINT: u32 = 1; pub const SPOT: u32 = 2; }
 
+/// Mirrors `IgnisRenderSettings` (also travels in scene files, see `World::save_file_with_render`); change fields freely, the host reads them every frame.
+#[derive(Clone, Copy, Debug)] #[repr(C)]
+pub struct RenderSettings {
+    pub shadows: u32, pub shadow_softness: f32, pub ssao: u32, pub ssao_radius: f32, pub ssao_strength: f32,
+    pub bloom: u32, pub bloom_threshold: f32, pub bloom_intensity: f32, pub taa: u32, pub taa_blend: f32,
+    pub sky_top: [f32; 3], pub sky_horizon: [f32; 3], pub ground: [f32; 3], pub env_intensity: f32,
+    pub implicit_sun: u32, pub draw_background: u32,
+}
+
 #[cfg(feature = "plugin")]
 mod script;
 #[cfg(feature = "plugin")]
@@ -368,6 +377,34 @@ mod tests {
 
     #[test]
     fn version() { assert_eq!(abi_version(), (0, 4)); }
+
+    #[test]
+    fn render_settings_travel_in_scene_files() {
+        let fields = [Field::new("hp", FieldType::F32, 0), Field::new("lvl", FieldType::U32, 4)];
+        let mut w = World::new();
+        let h = w.register_scene::<Health>("Health", &fields).unwrap();
+        let e = w.spawn().unwrap();
+        w.add(e, h, Health(1.0, 2)).unwrap();
+        let rs = RenderSettings {
+            shadows: 1, shadow_softness: 1.5, ssao: 1, ssao_radius: 0.6, ssao_strength: 1.0, bloom: 1, bloom_threshold: 2.5,
+            bloom_intensity: 0.35, taa: 0, taa_blend: 0.1, sky_top: [0.1, 0.2, 0.3], sky_horizon: [0.7, 0.8, 0.9], ground: [0.2, 0.2, 0.2],
+            env_intensity: 1.0, implicit_sun: 1, draw_background: 0,
+        };
+        let path = std::env::temp_dir().join(format!("ignis_rs_render_{}.json", std::process::id()));
+        let path = path.to_str().unwrap();
+        w.save_file_with_render(path, &rs).unwrap();
+        let mut back = RenderSettings { ssao: 0, bloom: 0, bloom_threshold: 1.0, ..rs };
+        let mut w2 = World::new();
+        w2.register_scene::<Health>("Health", &fields).unwrap();
+        let (n, found) = w2.load_file_with_render(path, &mut back).unwrap();
+        assert_eq!((n, found), (1, true));
+        assert_eq!((back.ssao, back.bloom, back.bloom_threshold, back.sky_top), (1, 1, 2.5, [0.1, 0.2, 0.3]));
+        // a bad block is rejected and nothing is loaded
+        std::fs::write(path, r#"{"version":1,"entities":[{}],"render":{"bloom":7}}"#).unwrap();
+        let mut again = back;
+        assert!(w2.load_file_with_render(path, &mut again).is_err() && w2.len() == 1);
+        std::fs::remove_file(path).ok();
+    }
 
     #[test]
     fn ecs_roundtrip() {
