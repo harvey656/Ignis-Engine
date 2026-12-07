@@ -89,4 +89,9 @@ indices into the file's `entities` array and remapped on load (forward reference
 Loading is additive and strict: unknown components/fields, wrong types, out-of-range ints and bad references throw
 `SceneError`, and the world is left unchanged. Floats print as their shortest round-tripping decimal. Limits: 64-bit
 integers beyond 2^53 are rejected (JSON numbers are doubles); entity names, prefabs and the C ABI/Rust bindings for
-schemas are not implemented yet; entities are written grouped by archetype, not in creation order.
+schemas: see below; entities are written grouped by archetype, not in creation order.
+
+Bindings (ABI v0.2): `ignis_scene_register` / `ignis_scene_to_json` / `ignis_scene_from_json` / `ignis_scene_save_file` /
+`ignis_scene_load_file` / `ignis_last_error` in `include/ignis/ignis.h`; Rust gets `World::register_scene`, `to_json`,
+`load_json`, `save_file`, `load_file`, `Field`/`FieldType` and `Entity::NONE` (`Entity` is `repr(transparent)`, so it can sit
+inside components as a `FieldType::Entity` field). Errors carry the engine's message (`SceneError`).

@@ -4,20 +4,30 @@
 
 #include "core/ecs.h"
 #include "core/jobs.h"
+#include "scene/scene.h"
 
 struct IgnisJobs { ignis::JobSystem js; explicit IgnisJobs(uint32_t n) : js(n) {} };
-struct IgnisWorld { ignis::World w; };
+struct IgnisWorld { ignis::World w; ignis::SceneSchema schema; };
 
 namespace {
+thread_local std::string g_last_error;
 ignis::Entity to_cpp(IgnisEntity e) { return {e.index, e.generation}; }
 IgnisEntity to_c(ignis::Entity e) { return {e.index, e.generation}; }
 template <class F>
 IgnisResult guarded(F&& f) {
   try {
     return f();
-  } catch (const std::invalid_argument&) {
+  } catch (const ignis::SceneError& e) {
+    g_last_error = e.what();
+    return IGNIS_ERR_SCENE;
+  } catch (const std::invalid_argument& e) {
+    g_last_error = e.what();
     return IGNIS_ERR_INVALID_ARG;
+  } catch (const std::exception& e) {
+    g_last_error = e.what();
+    return IGNIS_ERR_INTERNAL;
   } catch (...) {
+    g_last_error = "unknown error";
     return IGNIS_ERR_INTERNAL;
   }
 }
@@ -78,5 +88,59 @@ IgnisResult ignis_component_remove(IgnisWorld* w, IgnisEntity e, IgnisComponentI
 void* ignis_component_get(IgnisWorld* w, IgnisEntity e, IgnisComponentId id) {
   return w ? w->w.get_raw(to_cpp(e), id) : nullptr;
 }
+
+IgnisResult ignis_scene_register(IgnisWorld* w, const char* name, uint32_t size, uint32_t align,
+                                 const IgnisFieldDesc* fields, size_t n, IgnisComponentId* out) {
+  if (!w || !name || !out || (n && !fields)) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    std::vector<ignis::FieldDesc> fs;
+    for (size_t i = 0; i < n; ++i) {
+      if (!fields[i].name || fields[i].type > IGNIS_FIELD_ENTITY) throw ignis::SceneError("scene schema: bad field declaration");
+      fs.push_back({fields[i].name, static_cast<ignis::FieldType>(fields[i].type), fields[i].offset, fields[i].count});
+    }
+    *out = w->schema.add(w->w, name, size, align, std::move(fs));
+    return IGNIS_OK;
+  });
+}
+
+IgnisResult ignis_scene_to_json(IgnisWorld* w, char* buf, size_t cap, size_t* needed) {
+  if (!w || (cap && !buf)) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    std::string s = ignis::scene_to_string(w->w, w->schema);
+    if (needed) *needed = s.size() + 1;
+    if (cap < s.size() + 1) return IGNIS_ERR_BUFFER_TOO_SMALL;
+    std::memcpy(buf, s.c_str(), s.size() + 1);
+    return IGNIS_OK;
+  });
+}
+
+IgnisResult ignis_scene_from_json(IgnisWorld* w, const char* json, size_t len, IgnisEntity* out, size_t cap, size_t* count) {
+  if (!w || !json || (cap && !out)) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    auto ents = ignis::scene_from_string(w->w, w->schema, std::string(json, len));
+    if (count) *count = ents.size();
+    for (size_t i = 0; i < ents.size() && i < cap; ++i) out[i] = to_c(ents[i]);
+    return IGNIS_OK;
+  });
+}
+
+IgnisResult ignis_scene_save_file(IgnisWorld* w, const char* path) {
+  if (!w || !path) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    if (!ignis::save_scene_file(w->w, w->schema, path)) throw ignis::SceneError(std::string("scene: cannot write ") + path);
+    return IGNIS_OK;
+  });
+}
+
+IgnisResult ignis_scene_load_file(IgnisWorld* w, const char* path, size_t* count) {
+  if (!w || !path) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    auto ents = ignis::load_scene_file(w->w, w->schema, path);
+    if (count) *count = ents.size();
+    return IGNIS_OK;
+  });
+}
+
+const char* ignis_last_error(void) { return g_last_error.c_str(); }
 
 }  // extern "C"

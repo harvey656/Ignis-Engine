@@ -22,13 +22,15 @@ extern "C" {
 #endif
 
 #define IGNIS_ABI_VERSION_MAJOR 0
-#define IGNIS_ABI_VERSION_MINOR 1
+#define IGNIS_ABI_VERSION_MINOR 2
 
 typedef enum IgnisResult {
   IGNIS_OK = 0,
   IGNIS_ERR_INVALID_ARG = 1,
   IGNIS_ERR_STALE_ENTITY = 2,
-  IGNIS_ERR_INTERNAL = 3
+  IGNIS_ERR_INTERNAL = 3,
+  IGNIS_ERR_SCENE = 4,            /* malformed/invalid scene or schema; see ignis_last_error() */
+  IGNIS_ERR_BUFFER_TOO_SMALL = 5  /* output buffer too small; required size was still reported */
 } IgnisResult;
 
 typedef struct IgnisJobs IgnisJobs;
@@ -65,6 +67,41 @@ IGNIS_API IgnisResult ignis_component_add(IgnisWorld*, IgnisEntity, IgnisCompone
 IGNIS_API IgnisResult ignis_component_remove(IgnisWorld*, IgnisEntity, IgnisComponentId);
 /* Returns a pointer valid until the next structural change, or NULL. */
 IGNIS_API void* ignis_component_get(IgnisWorld*, IgnisEntity, IgnisComponentId);
+
+/* --- JSON scenes ---------------------------------------------------------
+ * Components are raw bytes, so serializable components declare a schema: typed fields at byte offsets.
+ * Entity-typed fields must be IgnisEntity (8 bytes, 4-aligned); they are stored as indices into the file's
+ * entity array. Loading is additive and strict; on failure the world is unchanged. */
+typedef enum IgnisFieldType {
+  IGNIS_FIELD_BOOL = 0, /* 1 byte, 0/1 */
+  IGNIS_FIELD_I8, IGNIS_FIELD_U8, IGNIS_FIELD_I16, IGNIS_FIELD_U16, IGNIS_FIELD_I32, IGNIS_FIELD_U32,
+  IGNIS_FIELD_I64, IGNIS_FIELD_U64, IGNIS_FIELD_F32, IGNIS_FIELD_F64,
+  IGNIS_FIELD_ENTITY
+} IgnisFieldType;
+
+typedef struct IgnisFieldDesc {
+  const char* name;
+  uint32_t type;   /* IgnisFieldType */
+  uint32_t offset; /* bytes from start of the component */
+  uint32_t count;  /* 1 for a scalar, >1 for a fixed-size array */
+} IgnisFieldDesc;
+
+/* Registers the component (like ignis_register_component) and its scene schema. Idempotent; re-registering
+ * replaces the field list. Fields must be in range, naturally aligned and non-overlapping. */
+IGNIS_API IgnisResult ignis_scene_register(IgnisWorld*, const char* name, uint32_t size, uint32_t align,
+                                           const IgnisFieldDesc* fields, size_t field_count, IgnisComponentId* out_id);
+/* Writes the world as NUL-terminated JSON into buf (cap bytes incl. the NUL). *needed (optional) always receives the
+ * required size incl. the NUL; returns IGNIS_ERR_BUFFER_TOO_SMALL if cap was insufficient (buf may be NULL to
+ * query). Fails with IGNIS_ERR_SCENE if a component has no schema. */
+IGNIS_API IgnisResult ignis_scene_to_json(IgnisWorld*, char* buf, size_t cap, size_t* needed);
+/* Parses and instantiates a scene. New entities are written to out[0..min(cap,n)) (out may be NULL);
+ * *count (optional) receives the total number created. */
+IGNIS_API IgnisResult ignis_scene_from_json(IgnisWorld*, const char* json, size_t len, IgnisEntity* out, size_t cap,
+                                            size_t* count);
+IGNIS_API IgnisResult ignis_scene_save_file(IgnisWorld*, const char* path);
+IGNIS_API IgnisResult ignis_scene_load_file(IgnisWorld*, const char* path, size_t* count);
+/* Message for the last failed call on this thread (valid until the next ignis_* call on this thread). */
+IGNIS_API const char* ignis_last_error(void);
 
 #ifdef __cplusplus
 }
