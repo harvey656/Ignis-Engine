@@ -1736,6 +1736,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const float kt = dot(jr.ua, mul(A.inv_I, jr.ua)) + dot(jr.ua, mul(B.inv_I, jr.ua));
           jr.twist_mass = kt > 0 ? 1.f / kt : 0.f;
         }
+      } else if (type == JointType::Gear) {
+        const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+        const float k = dot(jr.ua, mul(A.inv_I, jr.ua)) + ratio * ratio * dot(jr.ub, mul(B.inv_I, jr.ub));
+        jr.twist_mass = k > 0 ? 1.f / k : 0.f;
       } else if (type == JointType::Pulley) {
         const V3 gA = v3(j.axis_a), gB = v3(j.axis_b), qa = pa - gA, qb = pb - gB;
         const float la = len(qa), lb = len(qb), ratio = j.limit_max > 0 ? j.limit_max : 1.f;
@@ -1803,6 +1807,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         apply_lin(A, B, jr.rA, jr.rB, jr.t1 * jr.acc.p[0] + jr.t2 * jr.acc.p[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
       } else if (type == JointType::Distance) {
         apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
+      } else if (type == JointType::Gear) {
+        const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+        A.w += mul(A.inv_I, jr.ua * jr.acc.dist);
+        B.w += mul(B.inv_I, jr.ub * (jr.acc.dist * ratio));
       } else if (type == JointType::Pulley) {
         const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
         const V3 PA = jr.uA * -jr.acc.dist, PB = jr.uB * (-jr.acc.dist * ratio);
@@ -1817,6 +1825,14 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         Body &A = bodies[jr.a], &B = bodies[jr.b];
         const Joint& j = jr.j;
         const JointType type = JointType(j.type);
+        if (type == JointType::Gear) {
+          const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+          const float d = -(dot(jr.ua, A.w) + ratio * dot(jr.ub, B.w)) * jr.twist_mass;
+          jr.acc.dist += d;
+          A.w += mul(A.inv_I, jr.ua * d);
+          B.w += mul(B.inv_I, jr.ub * (d * ratio));
+          continue;
+        }
         if (type == JointType::Pulley) {  // a rope over two pulleys: lenA + ratio * lenB <= length; the tension never pushes
           const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
           const V3 va = A.v + cross(A.w, jr.rA), vb = B.v + cross(B.w, jr.rB);

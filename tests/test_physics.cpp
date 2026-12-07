@@ -1188,6 +1188,22 @@ int main() {
     }
   }
   {
+    // gear: two hinged wheels, spinning one at 4 rad/s drives the other at 2 rad/s the opposite way for ratio 2
+    World w; PhysicsWorld p;
+    Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+    RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Entity frame = make(w, ft, fc, &fr);
+    Entity a = box_at(w, -1, 0, 0, 0.3f), b = box_at(w, 1, 0, 0, 0.3f);
+    for (Entity e : {a, b}) { Joint h; h.type = uint32_t(JointType::Hinge); h.a = frame; h.b = e; h.anchor_a[0] = T(w, e).position[0]; h.axis_a[2] = h.axis_b[2] = 1; make_joint(w, h); }
+    Joint g; g.type = uint32_t(JointType::Gear); g.a = a; g.b = b; g.axis_a[2] = g.axis_b[2] = 1; g.limit_max = 2.f;
+    make_joint(w, g);
+    w.get<RigidBody>(a)->angular_velocity[2] = 4;
+    w.get<RigidBody>(a)->angular_damping = 0; w.get<RigidBody>(b)->angular_damping = 0;
+    run(p, w, 0.5f);
+    const float wa = w.get<RigidBody>(a)->angular_velocity[2], wb = w.get<RigidBody>(b)->angular_velocity[2];
+    CHECK(std::fabs(wa + 2.f * wb) < 0.1f && wa > 0.5f && wb < -0.2f);
+  }
+  {
     // rolling resistance: a ball rolling on the floor coasts on, or comes to rest with resistance
     for (int rr = 0; rr < 2; ++rr) {
       World w; PhysicsWorld p; floor_box(w);

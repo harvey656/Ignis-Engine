@@ -92,7 +92,7 @@ typedef struct IgnisRayHit {
   float point[3], normal[3];
 } IgnisRayHit;
 
-enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3, IGNIS_JOINT_SLIDER = 4, IGNIS_JOINT_CONE = 5, IGNIS_JOINT_PULLEY = 6 };
+enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3, IGNIS_JOINT_SLIDER = 4, IGNIS_JOINT_CONE = 5, IGNIS_JOINT_PULLEY = 6, IGNIS_JOINT_GEAR = 7 };
 typedef struct IgnisJointDesc {
   uint32_t type;
   IgnisEntity a, b;       /* index IGNIS_NO_ENTITY (0xFFFFFFFF) = the world (anchors and axes are then world-space) */

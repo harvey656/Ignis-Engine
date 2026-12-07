@@ -128,6 +128,11 @@ impl JointDesc {
     pub fn pulley(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], pulley_a: [f32; 3], pulley_b: [f32; 3], ratio: f32) -> Self {
         Self { axis_a: pulley_a, axis_b: pulley_b, limit_max: ratio, ..Self::base(6, a, b, anchor_a, anchor_b) }
     }
+    /// Gear: `w_a . axis_a + ratio * w_b . axis_b = 0` (local axes; same-direction axes spin opposite ways, like meshed gears). Velocity-level, so the
+    /// angle relationship can drift slowly under heavy load.
+    pub fn gear(a: Entity, b: Entity, axis_a: [f32; 3], axis_b: [f32; 3], ratio: f32) -> Self {
+        Self { axis_a, axis_b, limit_max: ratio, ..Self::base(7, a, b, [0.0; 3], [0.0; 3]) }
+    }
     pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
     pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
     pub fn spring(self, frequency: f32, damping_ratio: f32) -> Self { Self { frequency, damping_ratio, ..self } }
