@@ -17,10 +17,35 @@ jobs:
       - name: Rust bindings
         run: cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
   windows-core:
-    # Core only for now: Vulkan/SDL3 path is not yet validated on Windows CI.
+    # Core only (no GPU backends, no SDL3): fastest signal that the engine core builds with MSVC.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF
+      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF -DIGNIS_D3D12=OFF
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
+  windows-d3d12:
+    # Direct3D 12 backend + SDL3 window, MSVC. GitHub-hosted runners have no GPU, so the backend runs on the WARP
+    # software adapter. That still runs real HLSL (d3dcompiler_47), the pipeline library and bindless (tier 3), which
+    # the Wine-based local tests cannot. The D3D12 debug layer needs "Graphics Tools" (an optional Windows feature);
+    # the tests fall back to running without it and say so in the log.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON
+      - run: cmake --build build --config Release
+      - name: "Tests (d3d12, d3d12_window, and the core suites)"
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+      - name: "Headless demo with a persisted pipeline cache, run cold then warm"
+        shell: bash
+        run: |
+          mkdir -p out
+          ./build/Release/d3d12_triangle.exe --headless out/cold.ppm --particles --pso-cache out/pso.cache
+          ./build/Release/d3d12_triangle.exe --headless out/warm.ppm --particles --pso-cache out/pso.cache
+          cmp out/cold.ppm out/warm.ppm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d3d12-demo
+          path: out/

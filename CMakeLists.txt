@@ -94,6 +94,7 @@ if(IGNIS_D3D12)
   add_library(ignis_d3d12 STATIC engine/render/d3d12/d3d12_backend.cpp)
   target_include_directories(ignis_d3d12 PUBLIC engine)
   target_link_libraries(ignis_d3d12 PUBLIC ignis_render d3d12 dxgi d3dcompiler dxguid)
+  target_compile_definitions(ignis_d3d12 PUBLIC NOMINMAX)  # windows.h min/max macros break std::min/max
   if(MSVC)
     target_compile_options(ignis_d3d12 PRIVATE /W4)
   else()
