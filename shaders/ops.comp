@@ -1,0 +1,13 @@
+#version 450
+// Tiny integer pipeline used to verify buffer + async-compute plumbing.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer In { uint in_data[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { uint out_data[]; };
+layout(push_constant) uniform PC { uint mode; uint count; } pc;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.count) return;
+  if (pc.mode == 0u)      out_data[i] = i * 3u + 7u;       // generate
+  else if (pc.mode == 1u) out_data[i] = in_data[i] * 2u;   // double
+  else                    out_data[i] = in_data[i] + 1u;   // increment
+}

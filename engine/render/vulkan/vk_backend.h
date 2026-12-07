@@ -35,6 +35,18 @@ struct ImageRef {
   uint32_t height = 0;
 };
 
+struct BufferRef {
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceSize size = 0;
+};
+
+// Persistently mapped host-visible buffer owned by the backend (readback / upload staging).
+struct HostBuffer {
+  VkBuffer buffer = VK_NULL_HANDLE;
+  void* ptr = nullptr;
+  VkDeviceSize size = 0;
+};
+
 class VulkanBackend final : public IRenderBackend {
 public:
   static constexpr uint32_t kFramesInFlight = 2;
@@ -55,7 +67,7 @@ public:
   void realize(const RenderGraph& g, const CompiledGraph& plan) override;
   void begin_frame(uint64_t heap) override;
   void transition(uint32_t resource, Usage from, Usage to) override;
-  void begin_pass(const std::string& name, bool async_compute) override;
+  void begin_pass(const PassInfo& pass) override;
   void end_pass() override;
   void end_frame() override;
   BackendStats stats() const override { return stats_; }
@@ -63,7 +75,14 @@ public:
   // ---- access for pass implementations ------------------------------------------
   vk::Context& context() { return *ctx_; }
   VkDevice device() const { return ctx_->device; }
-  VkCommandBuffer cmd() const { return frames_[frame_].cmd; }
+  // Command buffer of the queue the current pass runs on (graphics or async compute). Pending barriers
+  // for the pass are flushed into it first, so always record through this accessor.
+  VkCommandBuffer cmd();
+  vk::ComputeMode compute_mode() const { return ctx_->compute_mode; }
+  VkQueue queue(QueueType q) const { return q == QueueType::Graphics ? ctx_->queue : ctx_->compute_queue; }
+  BufferRef buffer(ResourceHandle h) const;
+  HostBuffer create_host_buffer(VkDeviceSize size);
+  void wait_idle() { vkDeviceWaitIdle(ctx_->device); }
   ImageRef image(ResourceHandle h) const;
   ImageRef backbuffer() const { return backbuffer_; }
   // Color format of the presentable target; valid right after create() (before the first acquire()).
@@ -88,9 +107,21 @@ public:
   bool validation_active() const { return ctx_->validation_active; }
 
 private:
-  struct Frame {
+  // Per-frame, per-logical-queue command storage. Each batch (submission) takes one command buffer.
+  struct QueueFrame {
     VkCommandPool pool = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> bufs;
+    uint32_t used = 0;
+  };
+  // One queue submission: its commands, the timeline values it waits for / signals.
+  struct Batch {
+    uint32_t queue = 0;  // 0 = graphics, 1 = async compute
     VkCommandBuffer cmd = VK_NULL_HANDLE;
+    std::vector<VkSemaphoreSubmitInfo> waits;
+    std::vector<VkSemaphoreSubmitInfo> signals;
+  };
+  struct Frame {
+    QueueFrame q[2];
     VkFence fence = VK_NULL_HANDLE;
     VkSemaphore image_available = VK_NULL_HANDLE;
     VkDescriptorPool dpool = VK_NULL_HANDLE;
@@ -100,11 +131,18 @@ private:
     VkImageView view = VK_NULL_HANDLE;
     ImageDesc desc;
   };
+  struct TransientBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+  };
   VulkanBackend() = default;
   void init(const VulkanBackendDesc& desc);
   void shutdown();
   void destroy_transients();
   void flush_barriers();
+  VkCommandBuffer open_batch(uint32_t q);
+  void close_batch(uint32_t q, bool signal, uint64_t* signal_value = nullptr);
+  void add_wait(uint32_t q, uint64_t value);
   void recreate_swapchain(uint32_t w, uint32_t h);
 
   std::unique_ptr<vk::Context> ctx_;
@@ -132,10 +170,28 @@ private:
   uint64_t realized_sig_ = 0;
   bool realized_ = false;
   std::vector<TransientImage> transient_;  // by graph resource id
+  std::vector<TransientBuffer> transient_buffers_;
+  std::vector<uint8_t> res_last_queue_;     // by resource id: queue of the last transition (0/1), 0xFF = none
   std::vector<VmaAllocation> slot_allocs_;
   std::unordered_map<uint32_t, ImageRef> imports_;
 
   std::vector<VkImageMemoryBarrier2> pending_;
+  std::vector<VkBufferMemoryBarrier2> pending_buf_;
+
+  // timeline semaphore ordering work between the two logical queues
+  VkSemaphore timeline_ = VK_NULL_HANDLE;
+  uint64_t timeline_value_ = 0;
+  std::vector<Batch> batches_;                 // this frame, in creation (= submission) order
+  int open_[2] = {-1, -1};                     // index into batches_ of the open batch per queue
+  bool first_gfx_batch_ = true;
+  uint64_t waited_[2] = {0, 0};                // highest timeline value already waited on, per queue
+  std::unordered_map<uint32_t, uint64_t> pass_signal_;  // pass index -> timeline value
+  uint32_t cur_queue_ = 0;
+  bool cur_signals_ = false;
+  uint32_t cur_pass_ = 0;
+  bool compute_used_ = false;
+  std::vector<HostBuffer> host_buffers_;
+  std::vector<VmaAllocation> host_allocs_;
   VkSampler sampler_ = VK_NULL_HANDLE;
   std::vector<std::function<void(VkDevice)>> deferred_;
   BackendStats stats_;

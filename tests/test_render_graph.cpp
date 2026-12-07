@@ -21,9 +21,9 @@ int main() {
 
   g.add_pass("gbuffer", QueueType::Graphics, [&](PassBuilder& b) { b.write(gbufA); b.write(gbufB); }, exec);
   g.add_pass("deadShadow", QueueType::Graphics, [&](PassBuilder& b) { b.write(unused); }, exec);  // culled
-  g.add_pass("ssao", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(gbufA); b.write(ssao); }, exec);
+  g.add_pass("ssao", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(gbufA); b.write(ssao, Usage::StorageWrite); }, exec);
   g.add_pass("lighting", QueueType::Graphics, [&](PassBuilder& b) { b.read(gbufA); b.read(gbufB); b.read(ssao); b.write(lit); }, exec);
-  g.add_pass("bloom", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(lit); b.write(bloom); }, exec);
+  g.add_pass("bloom", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(lit); b.write(bloom, Usage::StorageWrite); }, exec);
   g.add_pass("tonemap", QueueType::Graphics, [&](PassBuilder& b) { b.read(lit); b.read(bloom); b.write(backbuffer); }, exec);
 
   CompiledGraph plan = g.compile();
@@ -75,6 +75,80 @@ int main() {
     pg2.add_pass("a", QueueType::Graphics, [&](PassBuilder& b) { b.write(img2, Usage::ColorTarget); }, nullptr);
     pg2.add_pass("b", QueueType::Graphics, [&](PassBuilder& b) { b.read(img2); b.write(sc2, Usage::ColorTarget); }, nullptr);
     CHECK(pg2.compile().signature != pp.signature);
+  }
+
+  // ---- buffers + async compute rules ----
+  {
+    auto throws = [](auto&& fn) { try { fn(); } catch (const std::runtime_error&) { return true; } return false; };
+    // compute passes may not use graphics-only usages, imported resources, or buffers with image usages
+    CHECK(throws([] {
+      RenderGraph x; auto i = x.create_image("i", {4, 4, Format::RGBA8_UNORM}); auto bb = x.import_resource("bb");
+      x.add_pass("c", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(i, Usage::ColorTarget); }, nullptr);
+      x.add_pass("g", QueueType::Graphics, [&](PassBuilder& b) { b.read(i); b.write(bb, Usage::ColorTarget); }, nullptr);
+      x.compile(); }));
+    CHECK(throws([] {
+      RenderGraph x; auto bb = x.import_resource("bb");
+      x.add_pass("c", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(bb, Usage::StorageWrite); }, nullptr);
+      x.compile(); }));
+    CHECK(throws([] {
+      RenderGraph x; auto buf = x.create_buffer("b", 64); auto bb = x.import_resource("bb");
+      x.add_pass("w", QueueType::Graphics, [&](PassBuilder& b) { b.write(buf, Usage::ColorTarget); b.write(bb, Usage::ColorTarget); }, nullptr);
+      x.compile(); }));
+
+    // compute -> graphics dependency produces a cross-queue barrier and wait_on/signals via the null backend
+    RenderGraph x;
+    auto bb = x.import_resource("bb", Usage::Undefined, Usage::Present);
+    auto buf = x.create_buffer("particles", 4096);
+    auto other = x.create_buffer("other", 4096);
+    x.add_pass("sim", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(buf, Usage::StorageWrite); }, nullptr);
+    x.add_pass("indep", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(other, Usage::StorageWrite); }, nullptr);
+    x.add_pass("draw", QueueType::Graphics, [&](PassBuilder& b) { b.read(buf, Usage::StorageRead); b.write(bb, Usage::ColorTarget); }, nullptr);
+    x.add_pass("use_other", QueueType::Graphics, [&](PassBuilder& b) { b.read(other, Usage::StorageRead); b.write(bb, Usage::ColorTarget); }, nullptr);
+    auto xp = x.compile();
+    int cross_count = 0;
+    for (auto& b : xp.barriers) cross_count += b.cross_queue;
+    CHECK(cross_count == 2);
+    CHECK(xp.resource_queues[buf.id] == 3);  // both queues touch it
+    std::unique_ptr<IRenderBackend> nb(create_null_backend());
+    x.execute(xp, *nb);
+    CHECK(nb->stats().cross_queue_waits == 2);
+
+    // alias safety across queues: t1 (graphics) and t2 (compute) are adjacent in order but
+    // independent => they run concurrently and MUST NOT share memory.
+    RenderGraph y;
+    auto bb2 = y.import_resource("bb", Usage::Undefined, Usage::Present);
+    auto t1 = y.create_buffer("t1", 1024), t2 = y.create_buffer("t2", 1024);
+    y.add_pass("g1", QueueType::Graphics, [&](PassBuilder& b) { b.write(t1, Usage::StorageWrite); }, nullptr);
+    y.add_pass("c1", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(t2, Usage::StorageWrite); }, nullptr);
+    y.add_pass("g2", QueueType::Graphics, [&](PassBuilder& b) { b.read(t1, Usage::StorageRead); b.read(t2, Usage::StorageRead); b.write(bb2, Usage::ColorTarget); }, nullptr);
+    auto yp = y.compile();
+    CHECK(yp.resource_slot[t1.id] != yp.resource_slot[t2.id]);
+
+    // ...but same-queue sequential use may alias: u1 [c1,c2], u3 [c2,c3], u2 [c3,g] => u1 and u2 share a slot
+    RenderGraph z;
+    auto bb3 = z.import_resource("bb", Usage::Undefined, Usage::Present);
+    auto u1 = z.create_buffer("u1", 1024), u2 = z.create_buffer("u2", 1024), u3 = z.create_buffer("u3", 1024);
+    z.add_pass("c1", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(u1, Usage::StorageWrite); }, nullptr);
+    z.add_pass("c2", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(u1, Usage::StorageRead); b.write(u3, Usage::StorageWrite); }, nullptr);
+    z.add_pass("c3", QueueType::AsyncCompute, [&](PassBuilder& b) { b.read(u3, Usage::StorageRead); b.write(u2, Usage::StorageWrite); }, nullptr);
+    z.add_pass("g", QueueType::Graphics, [&](PassBuilder& b) { b.read(u2, Usage::StorageRead); b.write(bb3, Usage::ColorTarget); }, nullptr);
+    auto zp = z.compile();
+    CHECK(zp.slots.size() == 2);
+    CHECK(zp.resource_slot[u1.id] == zp.resource_slot[u2.id]);
+
+    // write-after-read creates a dependency: the later writer must follow the earlier reader
+    RenderGraph w;
+    auto bb4 = w.import_resource("bb", Usage::Undefined, Usage::Present);
+    auto buf4 = w.create_buffer("buf", 64);
+    w.add_pass("init", QueueType::Graphics, [&](PassBuilder& b) { b.write(buf4, Usage::StorageWrite); }, nullptr);
+    w.add_pass("reader", QueueType::Graphics, [&](PassBuilder& b) { b.read(buf4, Usage::StorageRead); b.write(bb4, Usage::ColorTarget); }, nullptr);
+    w.add_pass("rewriter", QueueType::AsyncCompute, [&](PassBuilder& b) { b.write(buf4, Usage::StorageWrite); }, nullptr);
+    w.add_pass("final", QueueType::Graphics, [&](PassBuilder& b) { b.read(buf4, Usage::StorageRead); b.write(bb4, Usage::ColorTarget); }, nullptr);
+    auto wp = w.compile();
+    bool war = false;
+    for (auto& b : wp.barriers)
+      if (b.resource == buf4.id && w.pass_name(b.from_pass) == "reader" && w.pass_name(b.to_pass) == "rewriter" && b.cross_queue) war = true;
+    CHECK(war);
   }
 
   // invalid graph: read before write

@@ -62,6 +62,14 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
       const char* kVal = "VK_LAYER_KHRONOS_validation";
       bool layer_ok = std::any_of(lp.begin(), lp.end(), [&](auto& l) { return !std::strcmp(l.layerName, kVal); });
       if (layer_ok && has_instance_ext(avail_ext, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        // Also validate synchronization hazards (barriers, semaphores, cross-queue ordering).
+        if (!std::getenv("VK_LAYER_ENABLES")) {
+#ifdef _WIN32
+          _putenv_s("VK_LAYER_ENABLES", "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT");
+#else
+          setenv("VK_LAYER_ENABLES", "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT", 0);
+#endif
+        }
         layers.push_back(kVal);
         exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         ctx->validation_active = true;
@@ -111,10 +119,11 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
       vkGetPhysicalDeviceProperties(pd, &props);
       if (props.apiVersion < VK_API_VERSION_1_3) continue;
 
-      VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+      VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+      VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
       VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
       vkGetPhysicalDeviceFeatures2(pd, &f2);
-      if (!f13.dynamicRendering || !f13.synchronization2) continue;
+      if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore) continue;
 
       if (ctx->surface) {
         uint32_t en = 0;
@@ -148,16 +157,47 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
         ctx->props = props;
       }
     }
-    if (!ctx->phys) throw std::runtime_error("no suitable GPU (needs Vulkan 1.3 with dynamic rendering + synchronization2)");
+    if (!ctx->phys) throw std::runtime_error("no suitable GPU (needs Vulkan 1.3 with dynamic rendering, synchronization2 and timeline semaphores)");
 
-    // ---- logical device ----
-    float prio = 1.0f;
+    // ---- queues: graphics + (ideally) a separate async-compute queue ----
+    uint32_t qn = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qn, nullptr);
+    std::vector<VkQueueFamilyProperties> qf(qn);
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qn, qf.data());
+    ComputeMode mode = ComputeMode::Shared;
+    uint32_t compute_family = ctx->family;
+    const char* forced = std::getenv("IGNIS_COMPUTE_MODE");  // "shared" | "separate" | "dedicated" (tests / debugging)
+    auto allowed = [&](const char* m) { return !forced || !std::strcmp(forced, m); };
+    if (allowed("dedicated")) {
+      for (uint32_t i = 0; i < qn; ++i)
+        if ((qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+          mode = ComputeMode::Dedicated;
+          compute_family = i;
+          break;
+        }
+    }
+    if (mode == ComputeMode::Shared && allowed("separate") && qf[ctx->family].queueCount >= 2) mode = ComputeMode::SeparateQueue;
+    ctx->compute_mode = mode;
+    ctx->compute_family = compute_family;
+
+    float prio[2] = {1.0f, 0.8f};
+    std::vector<VkDeviceQueueCreateInfo> qcis;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = ctx->family;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &prio;
+    qci.queueCount = (mode == ComputeMode::SeparateQueue) ? 2 : 1;
+    qci.pQueuePriorities = prio;
+    qcis.push_back(qci);
+    if (mode == ComputeMode::Dedicated) {
+      VkDeviceQueueCreateInfo c = qci;
+      c.queueFamilyIndex = compute_family;
+      c.queueCount = 1;
+      qcis.push_back(c);
+    }
 
-    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    // ---- logical device ----
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    f12.timelineSemaphore = VK_TRUE;
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
@@ -166,13 +206,16 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
     if (ctx->surface) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qci;
+    dci.queueCreateInfoCount = static_cast<uint32_t>(qcis.size());
+    dci.pQueueCreateInfos = qcis.data();
     dci.enabledExtensionCount = static_cast<uint32_t>(dev_exts.size());
     dci.ppEnabledExtensionNames = dev_exts.data();
     IGNIS_VK(vkCreateDevice(ctx->phys, &dci, nullptr, &ctx->device));
     volkLoadDevice(ctx->device);
     vkGetDeviceQueue(ctx->device, ctx->family, 0, &ctx->queue);
+    if (mode == ComputeMode::Dedicated) vkGetDeviceQueue(ctx->device, compute_family, 0, &ctx->compute_queue);
+    else if (mode == ComputeMode::SeparateQueue) vkGetDeviceQueue(ctx->device, ctx->family, 1, &ctx->compute_queue);
+    else ctx->compute_queue = ctx->queue;
 
     // ---- allocator ----
     VmaVulkanFunctions fns{};

@@ -7,7 +7,10 @@ public:
   const char* name() const override { return "null"; }
   void begin_frame(uint64_t heap) override { s_.heap_bytes = heap; }
   void transition(uint32_t, Usage, Usage) override { ++s_.barriers; }
-  void begin_pass(const std::string&, bool) override { ++s_.passes; }
+  void begin_pass(const PassInfo& p) override {
+    ++s_.passes;
+    s_.cross_queue_waits += static_cast<uint32_t>(p.wait_on.size());
+  }
   void end_pass() override {}
   void end_frame() override { ++s_.frames; }
   BackendStats stats() const override { return s_; }

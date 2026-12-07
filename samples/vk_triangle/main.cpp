@@ -3,6 +3,8 @@
 //   vk_triangle --frames N         windowed, exit after N frames
 //   vk_triangle --headless OUT.ppm offscreen render of one frame, written as PPM (no display needed)
 //   --resize-test                  windowed: resize the window mid-run to exercise swapchain recreation
+//   --particles                    add a GPU particle simulation (compute) drawn as additive points
+//   --sync-compute                 with --particles: run the simulation on the graphics queue instead of async compute
 //   --validation                   enable Vulkan validation layers
 #include <cstdio>
 #include <cstring>
@@ -15,12 +17,14 @@
 using namespace ignis;
 
 int main(int argc, char** argv) {
-  bool validation = false, headless = false, resize_test = false;
+  bool validation = false, headless = false, resize_test = false, particles = false, async_compute = true;
   int max_frames = -1;
   std::string out_path;
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--validation")) validation = true;
     else if (!std::strcmp(argv[i], "--resize-test")) resize_test = true;
+    else if (!std::strcmp(argv[i], "--particles")) particles = true;
+    else if (!std::strcmp(argv[i], "--sync-compute")) async_compute = false;
     else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--headless") && i + 1 < argc) { headless = true; out_path = argv[++i]; }
   }
@@ -42,9 +46,11 @@ int main(int argc, char** argv) {
 
   auto be = VulkanBackend::create(desc, &err);
   if (!be) { std::fprintf(stderr, "vulkan: %s\n", err.c_str()); return 1; }
-  std::printf("device: %s (%s)\n", be->device_name(), headless ? "headless" : window->video_driver());
+  static const char* kModes[] = {"dedicated queue family", "separate queue", "shared queue"};
+  std::printf("device: %s (%s), async compute: %s\n", be->device_name(), headless ? "headless" : window->video_driver(),
+              kModes[int(be->compute_mode())]);
 
-  DemoRenderer renderer(*be);
+  DemoRenderer renderer(*be, DemoOptions{particles, async_compute});
 
   if (headless) {
     be->acquire();
@@ -71,8 +77,10 @@ int main(int argc, char** argv) {
     ++frame;
   }
   const auto& plan = renderer.last_plan();
-  std::printf("%d frames; last graph: %zu passes, %zu transitions, aliased %llu / naive %llu bytes; validation messages: %u\n",
-              frame, plan.order.size(), plan.transitions.size(), (unsigned long long)plan.aliased_bytes,
-              (unsigned long long)plan.naive_bytes, be->validation_messages());
+  const auto st = be->stats();
+  std::printf("%d frames; last graph: %zu passes, %zu transitions, %zu async-overlap pairs, aliased %llu / naive %llu bytes; "
+              "%u submissions, %u cross-queue waits; validation messages: %u\n",
+              frame, plan.order.size(), plan.transitions.size(), plan.async_overlap.size(), (unsigned long long)plan.aliased_bytes,
+              (unsigned long long)plan.naive_bytes, st.submissions, st.cross_queue_waits, be->validation_messages());
   return 0;
 }

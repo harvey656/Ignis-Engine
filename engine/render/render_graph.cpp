@@ -44,6 +44,15 @@ ResourceHandle RenderGraph::create_image(const std::string& name, const ImageDes
   return {static_cast<uint32_t>(resources_.size() - 1)};
 }
 
+ResourceHandle RenderGraph::create_buffer(const std::string& name, uint64_t size) {
+  ResourceInfo r;
+  r.name = name;
+  r.is_buffer = true;
+  r.size = size;
+  resources_.push_back(std::move(r));
+  return {static_cast<uint32_t>(resources_.size() - 1)};
+}
+
 void RenderGraph::add_pass(const std::string& name, QueueType queue, SetupFn setup, ExecFn exec) {
   PassBuilder b;
   if (setup) setup(b);
@@ -63,20 +72,52 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
     size[r] = (resources_[r].is_image && size_of) ? size_of(resources_[r].image) : resources_[r].size;
 
   // --- validate usages ---
+  auto allowed_on_compute = [](Usage u) {
+    switch (u) {
+      case Usage::ShaderRead: case Usage::StorageRead: case Usage::StorageWrite: case Usage::UniformRead:
+      case Usage::IndirectRead: case Usage::TransferSrc: case Usage::TransferDst: return true;
+      default: return false;
+    }
+  };
+  auto allowed_on_buffer = [](Usage u) {
+    switch (u) {
+      case Usage::StorageRead: case Usage::StorageWrite: case Usage::UniformRead: case Usage::VertexRead:
+      case Usage::IndirectRead: case Usage::TransferSrc: case Usage::TransferDst: return true;
+      default: return false;
+    }
+  };
+  auto allowed_on_image = [](Usage u) {
+    switch (u) {
+      case Usage::ShaderRead: case Usage::ColorTarget: case Usage::DepthTarget: case Usage::StorageRead:
+      case Usage::StorageWrite: case Usage::TransferSrc: case Usage::TransferDst: case Usage::Present: return true;
+      default: return false;
+    }
+  };
   for (const Pass& p : passes_) {
-    for (auto& a : p.reads) {
-      if (a.h.id >= nr) throw std::runtime_error("pass '" + p.name + "' reads an invalid resource");
-      if (is_write_usage(a.usage)) throw std::runtime_error("pass '" + p.name + "' reads with a write usage");
-    }
-    for (auto& a : p.writes) {
-      if (a.h.id >= nr) throw std::runtime_error("pass '" + p.name + "' writes an invalid resource");
-      if (!is_write_usage(a.usage)) throw std::runtime_error("pass '" + p.name + "' writes with a read usage");
-    }
+    auto check_access = [&](const Access& a, bool is_write) {
+      if (a.h.id >= nr) throw std::runtime_error("pass '" + p.name + "' uses an invalid resource");
+      if (is_write_usage(a.usage) != is_write)
+        throw std::runtime_error("pass '" + p.name + "' " + (is_write ? "writes with a read usage" : "reads with a write usage"));
+      const ResourceInfo& ri = resources_[a.h.id];
+      if (ri.is_buffer && !allowed_on_buffer(a.usage))
+        throw std::runtime_error("pass '" + p.name + "': usage not valid for buffer '" + ri.name + "'");
+      if (!ri.is_buffer && !allowed_on_image(a.usage) && (ri.is_image || ri.imported))
+        throw std::runtime_error("pass '" + p.name + "': usage not valid for image '" + ri.name + "'");
+      if (p.queue == QueueType::AsyncCompute) {
+        if (!allowed_on_compute(a.usage))
+          throw std::runtime_error("async compute pass '" + p.name + "' uses a graphics-only usage on '" + ri.name + "'");
+        if (ri.imported)
+          throw std::runtime_error("async compute pass '" + p.name + "' may not touch imported resource '" + ri.name + "'");
+      }
+    };
+    for (auto& a : p.reads) check_access(a, false);
+    for (auto& a : p.writes) check_access(a, true);
   }
 
-  // --- dependency edges: reader depends on the most recent earlier writer (declaration order) ---
+  // --- dependency edges (declaration order): RAW, WAW and WAR against earlier passes ---
   std::vector<std::vector<uint32_t>> deps(np);  // deps[p] = passes p must run after
   std::vector<int64_t> last_writer(nr, -1);
+  std::vector<std::vector<uint32_t>> readers(nr);  // readers since the last write
   for (uint32_t p = 0; p < np; ++p) {
     for (auto a : passes_[p].reads) {
       const uint32_t r = a.h.id;
@@ -87,11 +128,15 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
       } else if (static_cast<uint32_t>(last_writer[r]) != p) {
         deps[p].push_back(static_cast<uint32_t>(last_writer[r]));
       }
+      readers[r].push_back(p);
     }
     for (auto a : passes_[p].writes) {
       const uint32_t r = a.h.id;
       if (last_writer[r] >= 0 && static_cast<uint32_t>(last_writer[r]) != p)
-        deps[p].push_back(static_cast<uint32_t>(last_writer[r]));  // write-after-write keeps order
+        deps[p].push_back(static_cast<uint32_t>(last_writer[r]));
+      for (uint32_t rd : readers[r])
+        if (rd != p) deps[p].push_back(rd);  // write-after-read
+      readers[r].clear();
       last_writer[r] = p;
     }
   }
@@ -128,24 +173,48 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
     }
   }
 
-  // --- per-resource usage masks over live passes ---
+  // --- per-resource usage / queue masks over live passes ---
+  out.resource_queues.assign(nr, 0);
+  std::vector<std::vector<uint32_t>> uses(nr);  // live passes touching each resource, in order
   for (uint32_t p : out.order) {
-    for (auto a : passes_[p].reads) out.resource_usage[a.h.id] |= usage_bit(a.usage);
-    for (auto a : passes_[p].writes) out.resource_usage[a.h.id] |= usage_bit(a.usage);
+    const uint8_t qbit = passes_[p].queue == QueueType::Graphics ? 1 : 2;
+    auto note = [&](const Access& a) {
+      out.resource_usage[a.h.id] |= usage_bit(a.usage);
+      out.resource_queues[a.h.id] |= qbit;
+      if (uses[a.h.id].empty() || uses[a.h.id].back() != p) uses[a.h.id].push_back(p);
+    };
+    for (auto& a : passes_[p].reads) note(a);
+    for (auto& a : passes_[p].writes) note(a);
   }
 
-  // --- dependency barriers (RAW / WAW between live passes) ---
+  // --- reachability over live passes: reach[p][d] = p transitively depends on d ---
+  std::vector<std::vector<bool>> reach(np, std::vector<bool>(np, false));
+  for (uint32_t p : out.order) {
+    for (uint32_t d : deps[p]) {
+      if (!live[d]) continue;
+      reach[p][d] = true;
+      for (uint32_t x = 0; x < np; ++x)
+        if (reach[d][x]) reach[p][x] = true;
+    }
+  }
+
+  // --- dependency barriers (RAW / WAW / WAR between live passes); cross-queue ones become semaphores ---
   std::set<std::tuple<uint32_t, uint32_t, uint32_t>> seen;
   last_writer.assign(nr, -1);
+  for (auto& v : readers) v.clear();
   for (uint32_t p : out.order) {
     auto add_barrier = [&](uint32_t res, uint32_t from) {
       if (from == p || !seen.insert({res, from, p}).second) return;
       out.barriers.push_back({res, from, p, passes_[from].queue != passes_[p].queue});
     };
-    for (auto a : passes_[p].reads)
+    for (auto a : passes_[p].reads) {
       if (last_writer[a.h.id] >= 0) add_barrier(a.h.id, static_cast<uint32_t>(last_writer[a.h.id]));
+      readers[a.h.id].push_back(p);
+    }
     for (auto a : passes_[p].writes) {
       if (last_writer[a.h.id] >= 0) add_barrier(a.h.id, static_cast<uint32_t>(last_writer[a.h.id]));
+      for (uint32_t rd : readers[a.h.id]) add_barrier(a.h.id, rd);
+      readers[a.h.id].clear();
       last_writer[a.h.id] = p;
     }
   }
@@ -172,56 +241,44 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
         out.transitions.push_back({kFinalPass, r, state[r], resources_[r].final});
   }
 
-  // --- transient lifetimes [first,last] in execution order, then greedy interval aliasing ---
-  struct Life { uint32_t res; int32_t first, last; };
-  std::vector<Life> lives;
-  for (uint32_t r = 0; r < nr; ++r) {
-    if (resources_[r].imported) continue;
-    int32_t first = INT32_MAX, last = -1;
-    for (uint32_t p : out.order) {
-      auto touches = [&](const std::vector<Access>& v) {
-        return std::any_of(v.begin(), v.end(), [&](const Access& a) { return a.h.id == r; });
-      };
-      if (touches(passes_[p].reads) || touches(passes_[p].writes)) {
-        first = std::min(first, pos[p]);
-        last = std::max(last, pos[p]);
-      }
-    }
-    if (last >= 0) lives.push_back({r, first, last});
-  }
-  std::sort(lives.begin(), lives.end(), [](const Life& a, const Life& b) { return a.first < b.first; });
-  std::vector<int32_t> slot_free_after;  // slot is reusable by a resource with first > this
-  for (const Life& l : lives) {
-    const uint64_t sz = size[l.res];
+  // --- transient aliasing. Resource B may reuse A's memory only if every use of A happens-before every
+  //     use of B: same queue + earlier in order, or a dependency path (=> semaphore chain) across queues. ---
+  auto happens_before = [&](uint32_t u, uint32_t v) {
+    if (pos[u] >= pos[v]) return false;
+    return passes_[u].queue == passes_[v].queue || reach[v][u];
+  };
+  auto all_before = [&](uint32_t a, uint32_t b) {
+    for (uint32_t u : uses[a])
+      for (uint32_t v : uses[b])
+        if (!happens_before(u, v)) return false;
+    return true;
+  };
+  std::vector<uint32_t> trans;  // used transient resources, ordered by first use
+  for (uint32_t r = 0; r < nr; ++r)
+    if (!resources_[r].imported && !uses[r].empty()) trans.push_back(r);
+  std::sort(trans.begin(), trans.end(), [&](uint32_t a, uint32_t b) { return pos[uses[a].front()] < pos[uses[b].front()]; });
+  for (uint32_t r : trans) {
+    const uint64_t sz = size[r];
     out.naive_bytes += sz;
     int best = -1;
     for (size_t s = 0; s < out.slots.size(); ++s) {
-      if (slot_free_after[s] >= l.first) continue;
+      bool ok = true;
+      for (uint32_t m : out.slots[s].resources) ok = ok && all_before(m, r);
+      if (!ok) continue;
       auto cost = [&](size_t i) { return out.slots[i].size >= sz ? out.slots[i].size - sz : sz - out.slots[i].size; };
       if (best < 0 || cost(s) < cost(static_cast<size_t>(best))) best = static_cast<int>(s);
     }
     if (best < 0) {
       out.slots.push_back({});
-      slot_free_after.push_back(-1);
       best = static_cast<int>(out.slots.size() - 1);
     }
     out.slots[best].size = std::max(out.slots[best].size, sz);
-    out.slots[best].resources.push_back(l.res);
-    slot_free_after[best] = l.last;
-    out.resource_slot[l.res] = best;
+    out.slots[best].resources.push_back(r);
+    out.resource_slot[r] = best;
   }
   for (auto& s : out.slots) out.aliased_bytes += s.size;
 
   // --- async-compute overlap: compute pass and graphics pass with no dependency path either way ---
-  std::vector<std::vector<bool>> reach(np, std::vector<bool>(np, false));
-  for (uint32_t p : out.order) {
-    for (uint32_t d : deps[p]) {
-      if (!live[d]) continue;
-      reach[p][d] = true;
-      for (uint32_t x = 0; x < np; ++x)
-        if (reach[d][x]) reach[p][x] = true;
-    }
-  }
   for (uint32_t c : out.order) {
     if (passes_[c].queue != QueueType::AsyncCompute) continue;
     for (uint32_t g : out.order)
@@ -234,6 +291,8 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
     const auto& ri = resources_[r];
     h = hash_combine(h, ri.imported);
     h = hash_combine(h, ri.is_image);
+    h = hash_combine(h, ri.is_buffer);
+    h = hash_combine(h, out.resource_queues[r]);
     h = hash_combine(h, (uint64_t(ri.image.width) << 32) | ri.image.height);
     h = hash_combine(h, static_cast<uint64_t>(ri.image.format));
     h = hash_combine(h, size[r]);
@@ -245,13 +304,23 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
 }
 
 void RenderGraph::execute(const CompiledGraph& plan, IRenderBackend& be) const {
+  // Cross-queue synchronisation derived from the dependency barriers.
+  std::vector<std::vector<uint32_t>> wait_on(passes_.size());
+  std::vector<bool> signals(passes_.size(), false);
+  for (const Barrier& b : plan.barriers)
+    if (b.cross_queue) {
+      auto& w = wait_on[b.to_pass];
+      if (std::find(w.begin(), w.end(), b.from_pass) == w.end()) w.push_back(b.from_pass);
+      signals[b.from_pass] = true;
+    }
+
   be.realize(*this, plan);
   be.begin_frame(plan.aliased_bytes);
   for (uint32_t p : plan.order) {
+    const Pass& pass = passes_[p];
+    be.begin_pass(PassInfo{p, pass.name, pass.queue, wait_on[p], signals[p]});
     for (const Transition& t : plan.transitions)
       if (t.pass == p) be.transition(t.resource, t.from, t.to);
-    const Pass& pass = passes_[p];
-    be.begin_pass(pass.name, pass.queue == QueueType::AsyncCompute);
     if (pass.exec) {
       PassContext ctx{pass.name, be};
       pass.exec(ctx);

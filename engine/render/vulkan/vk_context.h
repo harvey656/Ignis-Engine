@@ -17,6 +17,13 @@ struct ContextDesc {
   std::function<VkSurfaceKHR(VkInstance)> create_surface;
 };
 
+// How the async-compute queue maps onto hardware.
+enum class ComputeMode {
+  Dedicated,      // separate compute-only queue family (true async compute; resources shared CONCURRENT)
+  SeparateQueue,  // second queue in the graphics family
+  Shared          // one queue: compute work is still recorded/submitted separately and ordered by semaphores
+};
+
 class Context {
 public:
   // Throws std::runtime_error with a readable message on failure.
@@ -31,6 +38,9 @@ public:
   VkDevice device = VK_NULL_HANDLE;
   VkQueue queue = VK_NULL_HANDLE;
   uint32_t family = 0;
+  VkQueue compute_queue = VK_NULL_HANDLE;
+  uint32_t compute_family = 0;
+  ComputeMode compute_mode = ComputeMode::Shared;
   VmaAllocator vma = nullptr;
   VkPhysicalDeviceProperties props{};
   bool validation_active = false;

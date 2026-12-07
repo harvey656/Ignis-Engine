@@ -33,11 +33,17 @@ struct State {
   VkAccessFlags2 access;
 };
 
-State state_of(Usage u, bool headless) {
+constexpr VkPipelineStageFlags2 kShaderStagesGfx = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+// `queue`: 0 = graphics, 1 = async compute (compute-only families reject graphics stages).
+State state_of(Usage u, bool headless, uint32_t queue) {
+  const bool gfx = queue == 0;
   switch (u) {
     case Usage::ShaderRead:
       return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+              gfx ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
     case Usage::ColorTarget:
       return {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
               VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
@@ -46,10 +52,12 @@ State state_of(Usage u, bool headless) {
               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
     case Usage::StorageRead:
-      return {VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+      return {VK_IMAGE_LAYOUT_GENERAL,
+              gfx ? (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
               VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
     case Usage::StorageWrite:
-      return {VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+      return {VK_IMAGE_LAYOUT_GENERAL,
+              gfx ? (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
     case Usage::TransferSrc:
       return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
@@ -58,10 +66,50 @@ State state_of(Usage u, bool headless) {
     case Usage::Present:
       if (headless)  // offscreen target: "presented" means readable by the readback copy
         return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
-      return {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_NONE, 0};
+      return {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0};
     default:
       return {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0};
   }
+}
+
+struct BufState {
+  VkPipelineStageFlags2 stage;
+  VkAccessFlags2 access;
+};
+
+BufState buffer_state_of(Usage u, uint32_t queue) {
+  const bool gfx = queue == 0;
+  switch (u) {
+    case Usage::StorageRead:
+      return {gfx ? kShaderStagesGfx : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+    case Usage::StorageWrite:
+      return {gfx ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+    case Usage::UniformRead:
+      return {gfx ? kShaderStagesGfx : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_UNIFORM_READ_BIT};
+    case Usage::VertexRead:
+      return {VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT};
+    case Usage::IndirectRead:
+      return {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT};
+    case Usage::TransferSrc:
+      return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+    case Usage::TransferDst:
+      return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+    default:
+      return {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0};
+  }
+}
+
+VkBufferUsageFlags buffer_usage_from_mask(uint32_t mask) {
+  VkBufferUsageFlags f = 0;
+  auto has = [&](Usage u) { return (mask & usage_bit(u)) != 0; };
+  if (has(Usage::StorageRead) || has(Usage::StorageWrite)) f |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  if (has(Usage::UniformRead)) f |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+  if (has(Usage::VertexRead)) f |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+  if (has(Usage::IndirectRead)) f |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  if (has(Usage::TransferSrc)) f |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (has(Usage::TransferDst)) f |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  return f;
 }
 
 VkImageUsageFlags image_usage_from_mask(uint32_t mask) {
@@ -145,27 +193,30 @@ void VulkanBackend::init(const VulkanBackendDesc& desc) {
   }
 
   for (Frame& f : frames_) {
-    VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    pi.queueFamilyIndex = ctx_->family;
-    IGNIS_VK(vkCreateCommandPool(dev, &pi, nullptr, &f.pool));
-    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    ai.commandPool = f.pool;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
-    IGNIS_VK(vkAllocateCommandBuffers(dev, &ai, &f.cmd));
+    for (uint32_t q = 0; q < 2; ++q) {
+      VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+      pi.queueFamilyIndex = (q == 0) ? ctx_->family : ctx_->compute_family;
+      IGNIS_VK(vkCreateCommandPool(dev, &pi, nullptr, &f.q[q].pool));
+    }
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     IGNIS_VK(vkCreateFence(dev, &fi, nullptr, &f.fence));
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     IGNIS_VK(vkCreateSemaphore(dev, &si, nullptr, &f.image_available));
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64},
-                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}};
+                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = 128;
-    dp.poolSizeCount = 3;
+    dp.poolSizeCount = 4;
     dp.pPoolSizes = sizes;
     IGNIS_VK(vkCreateDescriptorPool(dev, &dp, nullptr, &f.dpool));
   }
+
+  VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+  tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+  tci.initialValue = 0;
+  VkSemaphoreCreateInfo tsi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci};
+  IGNIS_VK(vkCreateSemaphore(dev, &tsi, nullptr, &timeline_));
 
   VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
@@ -187,8 +238,12 @@ void VulkanBackend::shutdown() {
     if (f.dpool) vkDestroyDescriptorPool(dev, f.dpool, nullptr);
     if (f.image_available) vkDestroySemaphore(dev, f.image_available, nullptr);
     if (f.fence) vkDestroyFence(dev, f.fence, nullptr);
-    if (f.pool) vkDestroyCommandPool(dev, f.pool, nullptr);
+    for (auto& q : f.q)
+      if (q.pool) vkDestroyCommandPool(dev, q.pool, nullptr);
   }
+  if (timeline_) vkDestroySemaphore(dev, timeline_, nullptr);
+  for (size_t i = 0; i < host_buffers_.size(); ++i) vmaDestroyBuffer(ctx_->vma, host_buffers_[i].buffer, host_allocs_[i]);
+  host_buffers_.clear();
   swapchain_.reset();
   if (readback_buf_) vmaDestroyBuffer(ctx_->vma, readback_buf_, readback_alloc_);
   if (headless_.view) vkDestroyImageView(dev, headless_.view, nullptr);
@@ -203,6 +258,9 @@ void VulkanBackend::destroy_transients() {
     if (t.image) vkDestroyImage(dev, t.image, nullptr);
   }
   transient_.clear();
+  for (auto& b : transient_buffers_)
+    if (b.buffer) vkDestroyBuffer(dev, b.buffer, nullptr);
+  transient_buffers_.clear();
   for (auto a : slot_allocs_) vmaFreeMemory(ctx_->vma, a);
   slot_allocs_.clear();
   realized_ = false;
@@ -262,7 +320,10 @@ bool VulkanBackend::acquire() {
   }
 
   IGNIS_VK(vkResetFences(ctx_->device, 1, &f.fence));
-  IGNIS_VK(vkResetCommandPool(ctx_->device, f.pool, 0));
+  for (auto& q : f.q) {
+    IGNIS_VK(vkResetCommandPool(ctx_->device, q.pool, 0));
+    q.used = 0;
+  }
   IGNIS_VK(vkResetDescriptorPool(ctx_->device, f.dpool, 0));
   acquired_ = true;
   return true;
@@ -279,54 +340,107 @@ ImageRef VulkanBackend::image(ResourceHandle h) const {
   throw std::runtime_error("VulkanBackend::image: resource has no GPU image bound");
 }
 
+BufferRef VulkanBackend::buffer(ResourceHandle h) const {
+  if (h.id < transient_buffers_.size() && transient_buffers_[h.id].buffer) return {transient_buffers_[h.id].buffer, transient_buffers_[h.id].size};
+  throw std::runtime_error("VulkanBackend::buffer: resource has no GPU buffer bound");
+}
+
+HostBuffer VulkanBackend::create_host_buffer(VkDeviceSize size) {
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size = size;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo ac{};
+  ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+  ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  HostBuffer hb;
+  VmaAllocation alloc;
+  VmaAllocationInfo info{};
+  IGNIS_VK(vmaCreateBuffer(ctx_->vma, &bi, &ac, &hb.buffer, &alloc, &info));
+  hb.ptr = info.pMappedData;
+  hb.size = size;
+  host_buffers_.push_back(hb);
+  host_allocs_.push_back(alloc);
+  return hb;
+}
+
 void VulkanBackend::realize(const RenderGraph& g, const CompiledGraph& plan) {
-  if (realized_ && plan.signature == realized_sig_) return;
+  if (realized_ && plan.signature == realized_sig_) {
+    res_last_queue_.assign(g.resource_count(), 0xFF);
+    return;
+  }
   vkDeviceWaitIdle(ctx_->device);
   destroy_transients();
   VkDevice dev = ctx_->device;
   transient_.assign(g.resource_count(), {});
+  transient_buffers_.assign(g.resource_count(), {});
+  res_last_queue_.assign(g.resource_count(), 0xFF);
+
+  const uint32_t families[2] = {ctx_->family, ctx_->compute_family};
 
   for (const AliasSlot& slot : plan.slots) {
     VkMemoryRequirements need{};
     need.memoryTypeBits = ~0u;
-    std::vector<uint32_t> made;
+    std::vector<uint32_t> made_images, made_buffers;
     for (uint32_t r : slot.resources) {
       const ResourceInfo& ri = g.resource(r);
-      if (!ri.is_image) continue;
-      VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-      ii.imageType = VK_IMAGE_TYPE_2D;
-      ii.format = to_vk(ri.image.format);
-      ii.extent = {ri.image.width, ri.image.height, 1};
-      ii.mipLevels = 1;
-      ii.arrayLayers = 1;
-      ii.samples = VK_SAMPLE_COUNT_1_BIT;
-      ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-      ii.usage = image_usage_from_mask(plan.resource_usage[r]);
-      ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      TransientImage& t = transient_[r];
-      IGNIS_VK(vkCreateImage(dev, &ii, nullptr, &t.image));
-      t.desc = ri.image;
+      if (!ri.is_image && !ri.is_buffer) continue;
+      // Used by both queues of a dedicated compute family => share without ownership transfers.
+      const bool concurrent = ctx_->compute_mode == vk::ComputeMode::Dedicated && plan.resource_queues[r] == 3;
       VkMemoryRequirements mr;
-      vkGetImageMemoryRequirements(dev, t.image, &mr);
+      if (ri.is_image) {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = to_vk(ri.image.format);
+        ii.extent = {ri.image.width, ri.image.height, 1};
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = image_usage_from_mask(plan.resource_usage[r]);
+        ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (concurrent) {
+          ii.sharingMode = VK_SHARING_MODE_CONCURRENT;
+          ii.queueFamilyIndexCount = 2;
+          ii.pQueueFamilyIndices = families;
+        }
+        TransientImage& t = transient_[r];
+        IGNIS_VK(vkCreateImage(dev, &ii, nullptr, &t.image));
+        t.desc = ri.image;
+        vkGetImageMemoryRequirements(dev, t.image, &mr);
+        made_images.push_back(r);
+      } else {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = std::max<uint64_t>(ri.size, 4);
+        bi.usage = buffer_usage_from_mask(plan.resource_usage[r]);
+        if (concurrent) {
+          bi.sharingMode = VK_SHARING_MODE_CONCURRENT;
+          bi.queueFamilyIndexCount = 2;
+          bi.pQueueFamilyIndices = families;
+        }
+        TransientBuffer& t = transient_buffers_[r];
+        IGNIS_VK(vkCreateBuffer(dev, &bi, nullptr, &t.buffer));
+        t.size = bi.size;
+        vkGetBufferMemoryRequirements(dev, t.buffer, &mr);
+        made_buffers.push_back(r);
+      }
       need.size = std::max(need.size, mr.size);
       need.alignment = std::max(need.alignment, mr.alignment);
       need.memoryTypeBits &= mr.memoryTypeBits;
-      made.push_back(r);
     }
-    if (made.empty()) {
+    if (made_images.empty() && made_buffers.empty()) {
       slot_allocs_.push_back(nullptr);
       continue;
     }
-    if (need.memoryTypeBits == 0) throw std::runtime_error("aliased images have no common memory type");
+    if (need.memoryTypeBits == 0) throw std::runtime_error("aliased resources have no common memory type");
     VmaAllocationCreateInfo ac{};
     // vmaAllocateMemory cannot infer intent from a bare requirement: be explicit.
     ac.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     VmaAllocation alloc = nullptr;
     IGNIS_VK(vmaAllocateMemory(ctx_->vma, &need, &ac, &alloc, nullptr));
     slot_allocs_.push_back(alloc);
-    for (uint32_t r : made) {
+    for (uint32_t r : made_images) {
       TransientImage& t = transient_[r];
-      IGNIS_VK(vmaBindImageMemory(ctx_->vma, alloc, t.image));  // every image at the slot's base => aliasing
+      IGNIS_VK(vmaBindImageMemory(ctx_->vma, alloc, t.image));  // every resource at the slot's base => aliasing
       VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
       vi.image = t.image;
       vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -334,65 +448,199 @@ void VulkanBackend::realize(const RenderGraph& g, const CompiledGraph& plan) {
       vi.subresourceRange = {aspect_of(t.desc.format), 0, 1, 0, 1};
       IGNIS_VK(vkCreateImageView(dev, &vi, nullptr, &t.view));
     }
+    for (uint32_t r : made_buffers) IGNIS_VK(vmaBindBufferMemory(ctx_->vma, alloc, transient_buffers_[r].buffer));
   }
   realized_sig_ = plan.signature;
   realized_ = true;
 }
 
+// ---- batching ------------------------------------------------------------------------------------------------
+
+VkCommandBuffer VulkanBackend::open_batch(uint32_t q) {
+  if (open_[q] >= 0) return batches_[open_[q]].cmd;
+  QueueFrame& qf = frames_[frame_].q[q];
+  if (qf.used == qf.bufs.size()) {
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = qf.pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkCommandBuffer c;
+    IGNIS_VK(vkAllocateCommandBuffers(ctx_->device, &ai, &c));
+    qf.bufs.push_back(c);
+  }
+  VkCommandBuffer c = qf.bufs[qf.used++];
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  IGNIS_VK(vkBeginCommandBuffer(c, &bi));
+  Batch b;
+  b.queue = q;
+  b.cmd = c;
+  if (q == 0 && first_gfx_batch_ && swapchain_) {  // the first graphics batch consumes the acquired image
+    VkSemaphoreSubmitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    w.semaphore = frames_[frame_].image_available;
+    w.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.waits.push_back(w);
+  }
+  if (q == 0) first_gfx_batch_ = false;
+  batches_.push_back(std::move(b));
+  open_[q] = static_cast<int>(batches_.size() - 1);
+  return c;
+}
+
+void VulkanBackend::close_batch(uint32_t q, bool signal, uint64_t* signal_value) {
+  if (open_[q] < 0) return;
+  Batch& b = batches_[open_[q]];
+  IGNIS_VK(vkEndCommandBuffer(b.cmd));
+  if (signal) {
+    VkSemaphoreSubmitInfo s{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    s.semaphore = timeline_;
+    s.value = ++timeline_value_;
+    s.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.signals.push_back(s);
+    if (signal_value) *signal_value = s.value;
+  }
+  open_[q] = -1;
+}
+
+// Make queue `q` wait for a timeline value before its next batch (skipped if already implied).
+void VulkanBackend::add_wait(uint32_t q, uint64_t value) {
+  if (value <= waited_[q]) return;
+  open_batch(q);
+  Batch& b = batches_[open_[q]];
+  VkSemaphoreSubmitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+  w.semaphore = timeline_;
+  w.value = value;
+  w.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+  b.waits.push_back(w);
+  waited_[q] = value;
+  ++stats_.cross_queue_waits;
+}
+
+VkCommandBuffer VulkanBackend::cmd() {
+  VkCommandBuffer c = open_batch(cur_queue_);
+  flush_barriers();
+  return c;
+}
+
 void VulkanBackend::begin_frame(uint64_t heap) {
   if (!acquired_) throw std::runtime_error("VulkanBackend::begin_frame without a successful acquire()");
   stats_.heap_bytes = heap;
-  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  IGNIS_VK(vkBeginCommandBuffer(cmd(), &bi));
-}
-
-void VulkanBackend::transition(uint32_t resource, Usage from, Usage to) {
-  ImageRef img = image(ResourceHandle{resource});
-  State s = state_of(from, headless());
-  State d = state_of(to, headless());
-  VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-  b.srcStageMask = s.stage;
-  // From Undefined (first use, possibly aliased memory): depend on everything earlier in the queue.
-  b.srcAccessMask = (from == Usage::Undefined) ? VK_ACCESS_2_MEMORY_WRITE_BIT : s.access;
-  b.dstStageMask = d.stage;
-  b.dstAccessMask = d.access;
-  b.oldLayout = s.layout;
-  b.newLayout = d.layout;
-  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.image = img.image;
-  b.subresourceRange = {is_depth_vk(img.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  pending_.push_back(b);
-  ++stats_.barriers;
-}
-
-void VulkanBackend::flush_barriers() {
-  if (pending_.empty()) return;
-  VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-  di.imageMemoryBarrierCount = static_cast<uint32_t>(pending_.size());
-  di.pImageMemoryBarriers = pending_.data();
-  vkCmdPipelineBarrier2(cmd(), &di);
+  batches_.clear();
+  open_[0] = open_[1] = -1;
+  first_gfx_batch_ = true;
+  waited_[0] = waited_[1] = 0;
+  pass_signal_.clear();
+  compute_used_ = false;
+  cur_queue_ = 0;
   pending_.clear();
+  pending_buf_.clear();
 }
 
-void VulkanBackend::begin_pass(const std::string& name, bool) {
-  flush_barriers();
+void VulkanBackend::begin_pass(const PassInfo& pass) {
+  const uint32_t q = pass.queue == QueueType::Graphics ? 0u : 1u;
+  cur_queue_ = q;
+  cur_signals_ = pass.signals;
+  cur_pass_ = pass.index;
+  if (q == 1) compute_used_ = true;
+
+  // Inter-queue dependencies: a new batch on this queue that waits for the producers' timeline values.
+  uint64_t need = 0;
+  for (uint32_t p : pass.wait_on) {
+    auto it = pass_signal_.find(p);
+    if (it == pass_signal_.end()) throw std::runtime_error("cross-queue wait on a pass that has not signalled");
+    need = std::max(need, it->second);  // timeline values are monotonic: waiting on the max covers the rest
+  }
+  if (need > waited_[q]) {
+    flush_barriers();
+    close_batch(q, false);  // work recorded so far must not be delayed by the new wait
+    add_wait(q, need);
+  }
+  open_batch(q);
   ++stats_.passes;
   if (ctx_->validation_active) {
     VkDebugUtilsLabelEXT l{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
-    l.pLabelName = name.c_str();
+    l.pLabelName = pass.name.c_str();
     vkCmdBeginDebugUtilsLabelEXT(cmd(), &l);
   }
 }
 
 void VulkanBackend::end_pass() {
-  if (ctx_->validation_active) vkCmdEndDebugUtilsLabelEXT(cmd());
+  VkCommandBuffer c = cmd();  // flushes barriers still pending for this pass
+  if (ctx_->validation_active) vkCmdEndDebugUtilsLabelEXT(c);
+  if (cur_signals_) {
+    uint64_t v = 0;
+    close_batch(cur_queue_, true, &v);
+    pass_signal_[cur_pass_] = v;
+  }
+  cur_signals_ = false;
+  cur_queue_ = 0;  // trailing commands (final transitions, readback) belong to graphics
+}
+
+void VulkanBackend::transition(uint32_t resource, Usage from, Usage to) {
+  const uint32_t q = cur_queue_;
+  // Previous access on a different queue (or unknown): rely on the semaphore for ordering and use a
+  // queue-agnostic source scope, since the producing stage may not exist on this queue family.
+  const uint8_t last = resource < res_last_queue_.size() ? res_last_queue_[resource] : uint8_t(0xFF);
+  const bool crossing = (last != 0xFF && last != q) || from == Usage::Undefined;
+  if (resource < res_last_queue_.size()) res_last_queue_[resource] = static_cast<uint8_t>(q);
+
+  const bool is_buffer = resource < transient_buffers_.size() && transient_buffers_[resource].buffer != VK_NULL_HANDLE;
+  if (is_buffer) {
+    BufState s = buffer_state_of(from, q), d = buffer_state_of(to, q);
+    VkBufferMemoryBarrier2 b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    if (crossing) {
+      b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    } else {
+      b.srcStageMask = s.stage;
+      b.srcAccessMask = s.access;
+    }
+    b.dstStageMask = d.stage;
+    b.dstAccessMask = d.access;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.buffer = transient_buffers_[resource].buffer;
+    b.offset = 0;
+    b.size = VK_WHOLE_SIZE;
+    pending_buf_.push_back(b);
+  } else {
+    ImageRef img = image(ResourceHandle{resource});
+    State s = state_of(from, headless(), q), d = state_of(to, headless(), q);
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    if (crossing) {
+      b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    } else {
+      b.srcStageMask = s.stage;
+      b.srcAccessMask = s.access;
+    }
+    b.dstStageMask = d.stage;
+    b.dstAccessMask = d.access;
+    b.oldLayout = s.layout;
+    b.newLayout = d.layout;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img.image;
+    b.subresourceRange = {is_depth_vk(img.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    pending_.push_back(b);
+  }
+  ++stats_.barriers;
+}
+
+void VulkanBackend::flush_barriers() {
+  if (pending_.empty() && pending_buf_.empty()) return;
+  VkCommandBuffer c = open_batch(cur_queue_);
+  VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  di.imageMemoryBarrierCount = static_cast<uint32_t>(pending_.size());
+  di.pImageMemoryBarriers = pending_.data();
+  di.bufferMemoryBarrierCount = static_cast<uint32_t>(pending_buf_.size());
+  di.pBufferMemoryBarriers = pending_buf_.data();
+  vkCmdPipelineBarrier2(c, &di);
+  pending_.clear();
+  pending_buf_.clear();
 }
 
 void VulkanBackend::end_frame() {
-  flush_barriers();  // final transitions (e.g. -> Present)
-  VkCommandBuffer c = cmd();
-  Frame& f = frames_[frame_];
+  cur_queue_ = 0;
+  VkCommandBuffer c = cmd();  // final transitions (e.g. -> Present) go to graphics
 
   if (headless() && readback_requested_) {
     VkBufferImageCopy region{};
@@ -402,8 +650,9 @@ void VulkanBackend::end_frame() {
     VkBufferMemoryBarrier2 hb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
     hb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     hb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-    hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    // host read, and also order against the next frame's copy into the same buffer (WAW across frames)
+    hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
     hb.srcQueueFamilyIndex = hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     hb.buffer = readback_buf_;
     hb.size = VK_WHOLE_SIZE;
@@ -413,31 +662,55 @@ void VulkanBackend::end_frame() {
     vkCmdPipelineBarrier2(c, &di);
     readback_requested_ = false;
   }
-  IGNIS_VK(vkEndCommandBuffer(c));
 
-  VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-  VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-  VkCommandBufferSubmitInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-  ci.commandBuffer = c;
-  VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-  si.commandBufferInfoCount = 1;
-  si.pCommandBufferInfos = &ci;
-  if (swapchain_) {
-    wait.semaphore = f.image_available;
-    wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    signal.semaphore = swapchain_->render_done(image_index_);
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    si.waitSemaphoreInfoCount = 1;
-    si.pWaitSemaphoreInfos = &wait;
-    si.signalSemaphoreInfoCount = 1;
-    si.pSignalSemaphoreInfos = &signal;
+  // Join: the frame fence lives on the last graphics submission, so it must (transitively) wait for all
+  // async compute work of this frame.
+  if (compute_used_) {
+    uint64_t vc = 0;
+    close_batch(1, true, &vc);
+    if (vc == 0) {  // compute batch had already been closed with a signal; its value is the last one issued
+      vc = timeline_value_;
+    }
+    if (vc > waited_[0]) {
+      close_batch(0, false);
+      add_wait(0, vc);  // opens a fresh (join) batch that carries the wait
+    }
   }
-  IGNIS_VK(vkQueueSubmit2(ctx_->queue, 1, &si, f.fence));
+  close_batch(0, false);
+
+  // Submit in creation order (dependencies always point at earlier batches).
+  int last_gfx = -1;
+  for (int i = 0; i < static_cast<int>(batches_.size()); ++i)
+    if (batches_[i].queue == 0) last_gfx = i;
+  if (last_gfx < 0) throw std::runtime_error("frame recorded no graphics work");
+
+  Frame& f = frames_[frame_];
+  VkSemaphoreSubmitInfo present_signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+  for (int i = 0; i < static_cast<int>(batches_.size()); ++i) {
+    Batch& b = batches_[i];
+    VkCommandBufferSubmitInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    ci.commandBuffer = b.cmd;
+    std::vector<VkSemaphoreSubmitInfo> signals = b.signals;
+    if (i == last_gfx && swapchain_) {
+      present_signal.semaphore = swapchain_->render_done(image_index_);
+      present_signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      signals.push_back(present_signal);
+    }
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.waitSemaphoreInfoCount = static_cast<uint32_t>(b.waits.size());
+    si.pWaitSemaphoreInfos = b.waits.data();
+    si.commandBufferInfoCount = 1;
+    si.pCommandBufferInfos = &ci;
+    si.signalSemaphoreInfoCount = static_cast<uint32_t>(signals.size());
+    si.pSignalSemaphoreInfos = signals.data();
+    IGNIS_VK(vkQueueSubmit2(b.queue == 0 ? ctx_->queue : ctx_->compute_queue, 1, &si, i == last_gfx ? f.fence : VK_NULL_HANDLE));
+    ++stats_.submissions;
+  }
   last_submitted_frame_ = frame_;
   have_submitted_ = true;
 
   if (swapchain_) {
-    VkResult r = swapchain_->present(image_index_, signal.semaphore);
+    VkResult r = swapchain_->present(image_index_, present_signal.semaphore);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) needs_recreate_ = true;
     else check(r, "vkQueuePresentKHR");
   }

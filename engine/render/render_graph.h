@@ -13,8 +13,6 @@
 
 namespace ignis {
 
-enum class QueueType : uint8_t { Graphics, AsyncCompute };
-
 struct ResourceHandle {
   uint32_t id = ~0u;
   bool valid() const { return id != ~0u; }
@@ -76,6 +74,7 @@ struct CompiledGraph {
   std::vector<AliasSlot> slots;
   std::vector<int32_t> resource_slot;      // per resource: slot index or -1 (imported / unused)
   std::vector<uint32_t> resource_usage;    // per resource: bitmask of usage_bit() over live passes
+  std::vector<uint8_t> resource_queues;    // per resource: bit0 = graphics queue uses it, bit1 = async compute
   uint64_t naive_bytes = 0;            // sum of transient sizes
   uint64_t aliased_bytes = 0;          // sum of slot sizes
   uint64_t signature = 0;              // hash of everything a backend allocates from; equal => reusable
@@ -87,6 +86,7 @@ struct ResourceInfo {
   uint64_t size = 0;      // bytes (declared, or estimated from desc)
   bool imported = false;
   bool is_image = false;
+  bool is_buffer = false;
   ImageDesc image;
   Usage initial = Usage::Undefined;  // imported: state on entry
   Usage final = Usage::Undefined;    // imported: required state on exit (Undefined = leave as is)
@@ -104,6 +104,7 @@ public:
   // Transient = lives only inside the frame; memory is aliased by compile().
   ResourceHandle create_transient(const std::string& name, uint64_t size_bytes);
   ResourceHandle create_image(const std::string& name, const ImageDesc& desc);
+  ResourceHandle create_buffer(const std::string& name, uint64_t size_bytes);
 
   void add_pass(const std::string& name, QueueType queue, SetupFn setup, ExecFn exec);
 

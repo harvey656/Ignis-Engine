@@ -4,6 +4,8 @@
 
 namespace ignis {
 
+enum class QueueType : uint8_t { Graphics, AsyncCompute };
+
 enum class Format : uint8_t { Undefined, RGBA8_UNORM, RGBA8_SRGB, BGRA8_UNORM, BGRA8_SRGB, RGBA16_FLOAT, R32_FLOAT, D32_FLOAT };
 
 // How a pass touches a resource. The graph derives layout/barrier transitions from these.
@@ -12,8 +14,11 @@ enum class Usage : uint8_t {
   ShaderRead,     // sampled / read-only in shaders
   ColorTarget,    // color attachment (write)
   DepthTarget,    // depth attachment (write)
-  StorageRead,
-  StorageWrite,
+  StorageRead,    // storage image / storage buffer, read
+  StorageWrite,   // storage image / storage buffer, write
+  UniformRead,    // buffers only
+  VertexRead,     // buffers only (graphics queue)
+  IndirectRead,   // buffers only
   TransferSrc,
   TransferDst,
   Present,        // final state of a presentable image

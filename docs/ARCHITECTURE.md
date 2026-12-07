@@ -39,7 +39,9 @@ Each subsystem is its own CMake target (`ignis_core`, `ignis_render`, `ignis`) t
 
 Resources are typed (`ImageDesc`, `Usage`); `compile()` also produces per-pass state `transitions` (Undefined -> ColorTarget -> ShaderRead -> Present ...) and a `signature` backends use to cache allocations.
 
-Known gaps: no write-after-read hazards or read-only sharing analysis, images only (no buffers), no mips/arrays/MSAA/subresource states, no pass merging.
+Buffers are first-class (`create_buffer`, usages `StorageRead/Write`, `UniformRead`, `VertexRead`, `IndirectRead`, transfers). Hazard tracking covers RAW, WAW and WAR. **Async compute rules** (validated in `compile()`): a compute pass may only use compute-legal usages and may not touch imported resources. **Aliasing is queue-aware:** two transients share memory only if every use of the first *happens-before* every use of the second, i.e. same queue and earlier in order, or a dependency path that carries a cross-queue semaphore. Order position alone is not enough once two queues run concurrently.
+
+Known gaps: no read-only sharing analysis, no mips/arrays/MSAA/subresource states, no pass merging, imported buffers.
 
 ## Vulkan backend
 
@@ -49,11 +51,17 @@ Known gaps: no write-after-read hazards or read-only sharing analysis, images on
 * Headless mode renders to an offscreen sRGB image with host readback (used by CI and the PPM screenshot path).
 * Validation layers via `IGNIS_VALIDATION=1` or `VulkanBackendDesc::validation`; tests assert zero validation messages (the harness was verified to catch a deliberately illegal draw).
 
-Limitations: everything executes on the graphics queue (async-compute overlap is computed but not scheduled onto a compute queue); no buffers or bindless yet; no pipeline cache; the demo shaders are GLSL (Slang is the long-term plan); only tested on Mesa llvmpipe (software) so far, **not on real GPU hardware**, and not on Windows.
+### Async compute
+
+`PassInfo` tells the backend which passes on the other queue a pass must wait for (`wait_on`) and whether others wait for it (`signals`). The backend keeps one open command buffer per logical queue and cuts **batches** (submissions): a batch that must wait is started fresh so earlier work is not delayed; a signalling pass closes its batch and gets a value on one **timeline semaphore**. Submission is in creation order, which is always dependency order. Waits already implied by a higher value already waited on are skipped. The frame fence rides on the last graphics batch, which first joins any outstanding compute work.
+
+The compute queue maps to hardware as: **dedicated** compute-only family (resources used by both queues are created `CONCURRENT`, so no ownership transfers), **separate** second queue in the graphics family, or **shared** single queue (still separate batches and semaphores, so the logic is identical). Cross-queue barriers use an `ALL_COMMANDS` source scope since the producing stage may not exist on the consuming family.
+
+Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes one queue), so real concurrency, `CONCURRENT` sharing and the dedicated family are implemented but **untested on hardware**; no bindless yet; no pipeline cache; the demo shaders are GLSL (Slang is the long-term plan); only tested on Mesa llvmpipe (software) so far, **not on real GPU hardware**, and not on Windows.
 
 ## Roadmap (suggested order)
 
-1. Render graph buffers + compute queue scheduling (timeline semaphores) so async compute is real; pipeline cache; bindless descriptors.
+1. Verify async compute on real GPUs (dedicated + separate queues); imported buffers; pipeline cache; bindless descriptors.
 2. D3D12 backend behind `IRenderBackend`, then validate on real Windows / GPU hardware.
 3. Deferred ECS command buffers; scene-graph layer.
 4. JSON scene/prefab serialization (deterministic output), reflection layer, `[IgnisExport]`.

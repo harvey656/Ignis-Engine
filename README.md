@@ -13,7 +13,7 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Render graph (culling, ordering, barriers, transient aliasing, async-compute overlap analysis) | working, backend-neutral; headless `null` backend |
 | C ABI (`include/ignis/ignis.h`) | jobs + ECS exposed, versioned |
 | Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI, tests pass |
-| Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, real transient-image aliasing. Single graphics queue (async compute is analysis-only) |
+| Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, transient image **and buffer** aliasing, **async compute** (second queue, timeline-semaphore sync) |
 | SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |
 | D3D12 backend, editor, Lumina GI, scripting, JSON scenes | **not started** |
 
@@ -27,10 +27,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/hello                                  # headless ECS/jobs/graph smoke demo
 ./build/vk_triangle                            # windowed Vulkan demo (Esc to quit)
+./build/vk_triangle --particles                # + GPU particle sim on the async-compute queue
 ./build/vk_triangle --headless out.ppm         # offscreen render, no display required
 ```
 
-The Vulkan test (`vulkan_headless`) runs on any Vulkan 1.3 device, including software ones (Mesa lavapipe), with validation layers on, and reports SKIP if none exists. Set `IGNIS_VALIDATION=1` to enable validation in any program.
+The Vulkan tests (`vulkan_headless`, `vulkan_async`) run on any Vulkan 1.3 device, including software ones (Mesa lavapipe), with validation layers **and synchronization validation** on, and report SKIP if no device exists. `IGNIS_COMPUTE_MODE=shared|separate|dedicated` forces how async compute maps to queues (for testing). Set `IGNIS_VALIDATION=1` to enable validation in any program.
 
 ```bash
 # Rust bindings (needs the CMake build above)
