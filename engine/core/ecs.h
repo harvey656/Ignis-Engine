@@ -142,6 +142,11 @@ public:
 
   size_t archetype_count() const { return archetypes_.size(); }
 
+  // Visit every live entity / list the components of one (used by serialization). Not for use during each().
+  void for_each_entity(const std::function<void(Entity)>& fn) const;
+  std::vector<ComponentId> components_of(Entity e) const;
+  size_t component_count() const { return infos_.size(); }
+
 private:
   struct Record {
     Archetype* arch = nullptr;

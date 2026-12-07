@@ -1,10 +1,99 @@
-Start testing: Dec 07 01:42 UTC
+Start testing: Dec 07 01:46 UTC
 ----------------------------------------------------------
-5/5 Testing: d3d12
-5/5 Test: d3d12
+1/6 Testing: jobs
+1/6 Test: jobs
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_jobs.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"jobs" start time: Dec 07 01:46 UTC
+Output:
+----------------------------------------------------------
+jobs OK
+X connection to :99 broken (explicit kill or server shutdown).
+XIO:  fatal IO error 61 (No data available) on X server ":99"
+      after 141 requests (129 known processed) with 0 events remaining.
+<end of output>
+Test time =   1.56 sec
+----------------------------------------------------------
+Test Passed.
+"jobs" end time: Dec 07 01:46 UTC
+"jobs" time elapsed: 00:00:01
+----------------------------------------------------------
+
+2/6 Testing: ecs
+2/6 Test: ecs
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_ecs.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"ecs" start time: Dec 07 01:46 UTC
+Output:
+----------------------------------------------------------
+ecs OK
+X connection to :99 broken (explicit kill or server shutdown).
+<end of output>
+Test time =   1.54 sec
+----------------------------------------------------------
+Test Passed.
+"ecs" end time: Dec 07 01:46 UTC
+"ecs" time elapsed: 00:00:01
+----------------------------------------------------------
+
+3/6 Testing: scene
+3/6 Test: scene
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_scene.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"scene" start time: Dec 07 01:46 UTC
+Output:
+----------------------------------------------------------
+scene OK
+X connection to :99 broken (explicit kill or server shutdown).
+<end of output>
+Test time =   1.51 sec
+----------------------------------------------------------
+Test Passed.
+"scene" end time: Dec 07 01:46 UTC
+"scene" time elapsed: 00:00:01
+----------------------------------------------------------
+
+4/6 Testing: render_graph
+4/6 Test: render_graph
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_render_graph.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"render_graph" start time: Dec 07 01:46 UTC
+Output:
+----------------------------------------------------------
+render_graph OK
+X connection to :99 broken (explicit kill or server shutdown).
+XIO:  fatal IO error 2 (No such file or directory) on X server ":99"
+      after 137 requests (129 known processed) with 0 events remaining.
+<end of output>
+Test time =   1.51 sec
+----------------------------------------------------------
+Test Passed.
+"render_graph" end time: Dec 07 01:46 UTC
+"render_graph" time elapsed: 00:00:01
+----------------------------------------------------------
+
+5/6 Testing: abi
+5/6 Test: abi
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_abi.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"abi" start time: Dec 07 01:46 UTC
+Output:
+----------------------------------------------------------
+abi OK
+X connection to :99 broken (explicit kill or server shutdown).
+<end of output>
+Test time =   1.54 sec
+----------------------------------------------------------
+Test Passed.
+"abi" end time: Dec 07 01:46 UTC
+"abi" time elapsed: 00:00:01
+----------------------------------------------------------
+
+6/6 Testing: d3d12
+6/6 Test: d3d12
 Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_d3d12.exe"
 Directory: /home/user/Ignis-Engine/build-win
-"d3d12" start time: Dec 07 01:42 UTC
+"d3d12" start time: Dec 07 01:46 UTC
 Output:
 ----------------------------------------------------------
 [ignis] validation requested but the D3D12 debug layer is unavailable (install Graphics Tools)
@@ -15,11 +104,11 @@ d3d12 OK (shader-free subset)
 X connection to :99 broken (explicit kill or server shutdown).
 X connection to :99 broken (explicit kill or server shutdown).
 <end of output>
-Test time =   2.31 sec
+Test time =   2.29 sec
 ----------------------------------------------------------
 Test Passed.
-"d3d12" end time: Dec 07 01:42 UTC
+"d3d12" end time: Dec 07 01:46 UTC
 "d3d12" time elapsed: 00:00:02
 ----------------------------------------------------------
 
-End testing: Dec 07 01:42 UTC
+End testing: Dec 07 01:46 UTC

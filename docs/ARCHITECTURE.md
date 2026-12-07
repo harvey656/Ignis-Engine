@@ -80,3 +80,13 @@ sampler). Barriers a compute list cannot perform (e.g. RENDER_TARGET -> SRV) are
 `test_d3d12` runs a shader-free subset there (clears, copies, state transitions, graphics<->compute queue sync, readback).
 The HLSL demo (triangle, tonemap, compute chain, particles) is written but **unexecuted**; it needs a real Windows D3D12
 driver. The Microsoft debug layer, MSVC builds, windowed swapchains and real GPUs are untested.
+
+## JSON scenes (`engine/scene`)
+
+`scene.h` saves/loads a `World` as JSON. Components are raw bytes, so each serializable component registers a schema
+(`SceneSchema::add`): named, typed fields at byte offsets, with optional fixed-size arrays. Entity fields are stored as
+indices into the file's `entities` array and remapped on load (forward references work; `null`/omitted = invalid).
+Loading is additive and strict: unknown components/fields, wrong types, out-of-range ints and bad references throw
+`SceneError`, and the world is left unchanged. Floats print as their shortest round-tripping decimal. Limits: 64-bit
+integers beyond 2^53 are rejected (JSON numbers are doubles); entity names, prefabs and the C ABI/Rust bindings for
+schemas are not implemented yet; entities are written grouped by archetype, not in creation order.

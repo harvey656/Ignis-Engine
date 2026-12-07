@@ -4,6 +4,7 @@
 /home/user/Ignis-Engine/build-win/CMakeFiles/ignis_d3d12.dir
 /home/user/Ignis-Engine/build-win/CMakeFiles/test_jobs.dir
 /home/user/Ignis-Engine/build-win/CMakeFiles/test_ecs.dir
+/home/user/Ignis-Engine/build-win/CMakeFiles/test_scene.dir
 /home/user/Ignis-Engine/build-win/CMakeFiles/test_render_graph.dir
 /home/user/Ignis-Engine/build-win/CMakeFiles/test_abi.dir
 /home/user/Ignis-Engine/build-win/CMakeFiles/test_d3d12.dir

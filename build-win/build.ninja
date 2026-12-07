@@ -55,8 +55,6 @@ build CMakeFiles/ignis_core.dir/engine/core/jobs.cpp.obj: CXX_COMPILER__ignis_co
   INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/tests
   OBJECT_DIR = CMakeFiles/ignis_core.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis_core.dir/engine/core
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_core.dir/ignis_core.pdb
-  TARGET_PDB = libignis_core.pdb
 
 build CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj: CXX_COMPILER__ignis_core_unscanned_Release /home/user/Ignis-Engine/engine/core/ecs.cpp || cmake_object_order_depends_target_ignis_core
   DEP_FILE = CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj.d
@@ -64,8 +62,20 @@ build CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj: CXX_COMPILER__ignis_cor
   INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/tests
   OBJECT_DIR = CMakeFiles/ignis_core.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis_core.dir/engine/core
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_core.dir/ignis_core.pdb
-  TARGET_PDB = libignis_core.pdb
+
+build CMakeFiles/ignis_core.dir/engine/scene/json.cpp.obj: CXX_COMPILER__ignis_core_unscanned_Release /home/user/Ignis-Engine/engine/scene/json.cpp || cmake_object_order_depends_target_ignis_core
+  DEP_FILE = CMakeFiles/ignis_core.dir/engine/scene/json.cpp.obj.d
+  FLAGS = -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/tests
+  OBJECT_DIR = CMakeFiles/ignis_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/ignis_core.dir/engine/scene
+
+build CMakeFiles/ignis_core.dir/engine/scene/scene.cpp.obj: CXX_COMPILER__ignis_core_unscanned_Release /home/user/Ignis-Engine/engine/scene/scene.cpp || cmake_object_order_depends_target_ignis_core
+  DEP_FILE = CMakeFiles/ignis_core.dir/engine/scene/scene.cpp.obj.d
+  FLAGS = -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/tests
+  OBJECT_DIR = CMakeFiles/ignis_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/ignis_core.dir/engine/scene
 
 
 # =============================================================================
@@ -75,14 +85,13 @@ build CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj: CXX_COMPILER__ignis_cor
 #############################################
 # Link the static library libignis_core.a
 
-build libignis_core.a: CXX_STATIC_LIBRARY_LINKER__ignis_core_Release CMakeFiles/ignis_core.dir/engine/core/jobs.cpp.obj CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj
+build libignis_core.a: CXX_STATIC_LIBRARY_LINKER__ignis_core_Release CMakeFiles/ignis_core.dir/engine/core/jobs.cpp.obj CMakeFiles/ignis_core.dir/engine/core/ecs.cpp.obj CMakeFiles/ignis_core.dir/engine/scene/json.cpp.obj CMakeFiles/ignis_core.dir/engine/scene/scene.cpp.obj
   LANGUAGE_COMPILE_FLAGS = -O3 -DNDEBUG
   OBJECT_DIR = CMakeFiles/ignis_core.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_core.dir/ignis_core.pdb
   TARGET_FILE = libignis_core.a
-  TARGET_PDB = libignis_core.pdb
+  TARGET_PDB = ignis_core.a.dbg
 
 # =============================================================================
 # Object build statements for STATIC_LIBRARY target ignis_render
@@ -99,8 +108,6 @@ build CMakeFiles/ignis_render.dir/engine/render/render_graph.cpp.obj: CXX_COMPIL
   INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include
   OBJECT_DIR = CMakeFiles/ignis_render.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis_render.dir/engine/render
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_render.dir/ignis_render.pdb
-  TARGET_PDB = libignis_render.pdb
 
 build CMakeFiles/ignis_render.dir/engine/render/null_backend.cpp.obj: CXX_COMPILER__ignis_render_unscanned_Release /home/user/Ignis-Engine/engine/render/null_backend.cpp || cmake_object_order_depends_target_ignis_render
   DEP_FILE = CMakeFiles/ignis_render.dir/engine/render/null_backend.cpp.obj.d
@@ -108,8 +115,6 @@ build CMakeFiles/ignis_render.dir/engine/render/null_backend.cpp.obj: CXX_COMPIL
   INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include
   OBJECT_DIR = CMakeFiles/ignis_render.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis_render.dir/engine/render
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_render.dir/ignis_render.pdb
-  TARGET_PDB = libignis_render.pdb
 
 
 # =============================================================================
@@ -124,9 +129,8 @@ build libignis_render.a: CXX_STATIC_LIBRARY_LINKER__ignis_render_Release CMakeFi
   OBJECT_DIR = CMakeFiles/ignis_render.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_render.dir/ignis_render.pdb
   TARGET_FILE = libignis_render.a
-  TARGET_PDB = libignis_render.pdb
+  TARGET_PDB = ignis_render.a.dbg
 
 # =============================================================================
 # Object build statements for STATIC_LIBRARY target ignis
@@ -143,8 +147,6 @@ build CMakeFiles/ignis.dir/engine/abi/abi.cpp.obj: CXX_COMPILER__ignis_unscanned
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/ignis.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis.dir/engine/abi
-  TARGET_COMPILE_PDB = CMakeFiles/ignis.dir/ignis.pdb
-  TARGET_PDB = libignis.pdb
 
 
 # =============================================================================
@@ -159,9 +161,8 @@ build libignis.a: CXX_STATIC_LIBRARY_LINKER__ignis_Release CMakeFiles/ignis.dir/
   OBJECT_DIR = CMakeFiles/ignis.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/ignis.dir/ignis.pdb
   TARGET_FILE = libignis.a
-  TARGET_PDB = libignis.pdb
+  TARGET_PDB = ignis.a.dbg
 
 # =============================================================================
 # Object build statements for STATIC_LIBRARY target ignis_d3d12
@@ -178,8 +179,6 @@ build CMakeFiles/ignis_d3d12.dir/engine/render/d3d12/d3d12_backend.cpp.obj: CXX_
   INCLUDES = -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include
   OBJECT_DIR = CMakeFiles/ignis_d3d12.dir
   OBJECT_FILE_DIR = CMakeFiles/ignis_d3d12.dir/engine/render/d3d12
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_d3d12.dir/ignis_d3d12.pdb
-  TARGET_PDB = libignis_d3d12.pdb
 
 
 # =============================================================================
@@ -194,9 +193,8 @@ build libignis_d3d12.a: CXX_STATIC_LIBRARY_LINKER__ignis_d3d12_Release CMakeFile
   OBJECT_DIR = CMakeFiles/ignis_d3d12.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/ignis_d3d12.dir/ignis_d3d12.pdb
   TARGET_FILE = libignis_d3d12.a
-  TARGET_PDB = libignis_d3d12.pdb
+  TARGET_PDB = ignis_d3d12.a.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_jobs
@@ -213,8 +211,6 @@ build CMakeFiles/test_jobs.dir/tests/test_jobs.cpp.obj: CXX_COMPILER__test_jobs_
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/test_jobs.dir
   OBJECT_FILE_DIR = CMakeFiles/test_jobs.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/test_jobs.dir/
-  TARGET_PDB = test_jobs.pdb
 
 
 # =============================================================================
@@ -231,10 +227,9 @@ build test_jobs.exe: CXX_EXECUTABLE_LINKER__test_jobs_Release CMakeFiles/test_jo
   OBJECT_DIR = CMakeFiles/test_jobs.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_jobs.dir/
   TARGET_FILE = test_jobs.exe
   TARGET_IMPLIB = libtest_jobs.dll.a
-  TARGET_PDB = test_jobs.pdb
+  TARGET_PDB = test_jobs.exe.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_ecs
@@ -251,8 +246,6 @@ build CMakeFiles/test_ecs.dir/tests/test_ecs.cpp.obj: CXX_COMPILER__test_ecs_uns
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/test_ecs.dir
   OBJECT_FILE_DIR = CMakeFiles/test_ecs.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/test_ecs.dir/
-  TARGET_PDB = test_ecs.pdb
 
 
 # =============================================================================
@@ -269,10 +262,44 @@ build test_ecs.exe: CXX_EXECUTABLE_LINKER__test_ecs_Release CMakeFiles/test_ecs.
   OBJECT_DIR = CMakeFiles/test_ecs.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_ecs.dir/
   TARGET_FILE = test_ecs.exe
   TARGET_IMPLIB = libtest_ecs.dll.a
-  TARGET_PDB = test_ecs.pdb
+  TARGET_PDB = test_ecs.exe.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_scene
+
+
+#############################################
+# Order-only phony target for test_scene
+
+build cmake_object_order_depends_target_test_scene: phony || cmake_object_order_depends_target_ignis cmake_object_order_depends_target_ignis_core cmake_object_order_depends_target_ignis_render
+
+build CMakeFiles/test_scene.dir/tests/test_scene.cpp.obj: CXX_COMPILER__test_scene_unscanned_Release /home/user/Ignis-Engine/tests/test_scene.cpp || cmake_object_order_depends_target_test_scene
+  DEP_FILE = CMakeFiles/test_scene.dir/tests/test_scene.cpp.obj.d
+  FLAGS = -O3 -DNDEBUG -std=c++23
+  INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
+  OBJECT_DIR = CMakeFiles/test_scene.dir
+  OBJECT_FILE_DIR = CMakeFiles/test_scene.dir/tests
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_scene
+
+
+#############################################
+# Link the executable test_scene.exe
+
+build test_scene.exe: CXX_EXECUTABLE_LINKER__test_scene_Release CMakeFiles/test_scene.dir/tests/test_scene.cpp.obj | libignis.a libignis_render.a libignis_core.a || libignis.a libignis_core.a libignis_render.a
+  FLAGS = -O3 -DNDEBUG
+  LINK_FLAGS = -static -static-libgcc -static-libstdc++
+  LINK_LIBRARIES = libignis.a  libignis_render.a  libignis_core.a  -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32
+  OBJECT_DIR = CMakeFiles/test_scene.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = test_scene.exe
+  TARGET_IMPLIB = libtest_scene.dll.a
+  TARGET_PDB = test_scene.exe.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_render_graph
@@ -289,8 +316,6 @@ build CMakeFiles/test_render_graph.dir/tests/test_render_graph.cpp.obj: CXX_COMP
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/test_render_graph.dir
   OBJECT_FILE_DIR = CMakeFiles/test_render_graph.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/test_render_graph.dir/
-  TARGET_PDB = test_render_graph.pdb
 
 
 # =============================================================================
@@ -307,10 +332,9 @@ build test_render_graph.exe: CXX_EXECUTABLE_LINKER__test_render_graph_Release CM
   OBJECT_DIR = CMakeFiles/test_render_graph.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_render_graph.dir/
   TARGET_FILE = test_render_graph.exe
   TARGET_IMPLIB = libtest_render_graph.dll.a
-  TARGET_PDB = test_render_graph.pdb
+  TARGET_PDB = test_render_graph.exe.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_abi
@@ -327,8 +351,6 @@ build CMakeFiles/test_abi.dir/tests/test_abi.cpp.obj: CXX_COMPILER__test_abi_uns
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/test_abi.dir
   OBJECT_FILE_DIR = CMakeFiles/test_abi.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/test_abi.dir/
-  TARGET_PDB = test_abi.pdb
 
 
 # =============================================================================
@@ -345,10 +367,9 @@ build test_abi.exe: CXX_EXECUTABLE_LINKER__test_abi_Release CMakeFiles/test_abi.
   OBJECT_DIR = CMakeFiles/test_abi.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_abi.dir/
   TARGET_FILE = test_abi.exe
   TARGET_IMPLIB = libtest_abi.dll.a
-  TARGET_PDB = test_abi.pdb
+  TARGET_PDB = test_abi.exe.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_d3d12
@@ -365,8 +386,6 @@ build CMakeFiles/test_d3d12.dir/tests/test_d3d12.cpp.obj: CXX_COMPILER__test_d3d
   INCLUDES = -I/home/user/Ignis-Engine/samples/common -I/home/user/Ignis-Engine/engine -I/home/user/Ignis-Engine/include
   OBJECT_DIR = CMakeFiles/test_d3d12.dir
   OBJECT_FILE_DIR = CMakeFiles/test_d3d12.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/test_d3d12.dir/
-  TARGET_PDB = test_d3d12.pdb
 
 
 # =============================================================================
@@ -383,10 +402,9 @@ build test_d3d12.exe: CXX_EXECUTABLE_LINKER__test_d3d12_Release CMakeFiles/test_
   OBJECT_DIR = CMakeFiles/test_d3d12.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_d3d12.dir/
   TARGET_FILE = test_d3d12.exe
   TARGET_IMPLIB = libtest_d3d12.dll.a
-  TARGET_PDB = test_d3d12.pdb
+  TARGET_PDB = test_d3d12.exe.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target hello
@@ -403,8 +421,6 @@ build CMakeFiles/hello.dir/samples/hello/main.cpp.obj: CXX_COMPILER__hello_unsca
   INCLUDES = -I/home/user/Ignis-Engine/include -I/home/user/Ignis-Engine/engine
   OBJECT_DIR = CMakeFiles/hello.dir
   OBJECT_FILE_DIR = CMakeFiles/hello.dir/samples/hello
-  TARGET_COMPILE_PDB = CMakeFiles/hello.dir/
-  TARGET_PDB = hello.pdb
 
 
 # =============================================================================
@@ -421,10 +437,9 @@ build hello.exe: CXX_EXECUTABLE_LINKER__hello_Release CMakeFiles/hello.dir/sampl
   OBJECT_DIR = CMakeFiles/hello.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/hello.dir/
   TARGET_FILE = hello.exe
   TARGET_IMPLIB = libhello.dll.a
-  TARGET_PDB = hello.pdb
+  TARGET_PDB = hello.exe.dbg
 
 
 #############################################
@@ -484,6 +499,8 @@ build test_jobs: phony test_jobs.exe
 
 build test_render_graph: phony test_render_graph.exe
 
+build test_scene: phony test_scene.exe
+
 # =============================================================================
 # Folder targets.
 
@@ -492,7 +509,7 @@ build test_render_graph: phony test_render_graph.exe
 #############################################
 # Folder: /home/user/Ignis-Engine/build-win
 
-build all: phony libignis_core.a libignis_render.a libignis.a libignis_d3d12.a test_jobs.exe test_ecs.exe test_render_graph.exe test_abi.exe test_d3d12.exe hello.exe
+build all: phony libignis_core.a libignis_render.a libignis.a libignis_d3d12.a test_jobs.exe test_ecs.exe test_scene.exe test_render_graph.exe test_abi.exe test_d3d12.exe hello.exe
 
 # =============================================================================
 # Built-in targets
@@ -501,14 +518,14 @@ build all: phony libignis_core.a libignis_render.a libignis.a libignis_d3d12.a t
 #############################################
 # Re-run CMake if any of its inputs changed.
 
-build build.ninja: RERUN_CMAKE | /home/user/Ignis-Engine/CMakeLists.txt /home/user/Ignis-Engine/cmake/toolchain-mingw-w64.cmake /usr/share/cmake-3.28/Modules/CMakeCCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCCompilerABI.c /usr/share/cmake-3.28/Modules/CMakeCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineRCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.28/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.28/Modules/CMakeRCCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeRCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.28/Modules/CMakeTestRCCompiler.cmake /usr/share/cmake-3.28/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Bruce-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CrayClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-C-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OrangeC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SDCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Tasking-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TinyCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Determine-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-windres.cmake /usr/share/cmake-3.28/Modules/Platform/Windows.cmake /usr/share/cmake-3.28/Modules/Platform/WindowsPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCCompiler.cmake CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeRCCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake
+build build.ninja: RERUN_CMAKE | /home/user/Ignis-Engine/CMakeLists.txt /home/user/Ignis-Engine/cmake/toolchain-mingw-w64.cmake /usr/share/cmake-3.28/Modules/CMakeCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeRCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-windres.cmake /usr/share/cmake-3.28/Modules/Platform/Windows.cmake /usr/share/cmake-3.28/Modules/Platform/WindowsPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCCompiler.cmake CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeRCCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake
   pool = console
 
 
 #############################################
 # A missing CMake input file is not an error.
 
-build /home/user/Ignis-Engine/CMakeLists.txt /home/user/Ignis-Engine/cmake/toolchain-mingw-w64.cmake /usr/share/cmake-3.28/Modules/CMakeCCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCCompilerABI.c /usr/share/cmake-3.28/Modules/CMakeCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineRCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.28/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.28/Modules/CMakeRCCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeRCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.28/Modules/CMakeTestRCCompiler.cmake /usr/share/cmake-3.28/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Bruce-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CrayClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-C-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OrangeC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SDCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Tasking-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TinyCC-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-C-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Determine-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-windres.cmake /usr/share/cmake-3.28/Modules/Platform/Windows.cmake /usr/share/cmake-3.28/Modules/Platform/WindowsPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCCompiler.cmake CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeRCCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake: phony
+build /home/user/Ignis-Engine/CMakeLists.txt /home/user/Ignis-Engine/cmake/toolchain-mingw-w64.cmake /usr/share/cmake-3.28/Modules/CMakeCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeRCInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-C.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX-ABI.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Windows-windres.cmake /usr/share/cmake-3.28/Modules/Platform/Windows.cmake /usr/share/cmake-3.28/Modules/Platform/WindowsPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCCompiler.cmake CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeRCCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake: phony
 
 
 #############################################

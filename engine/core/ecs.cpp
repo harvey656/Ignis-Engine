@@ -168,3 +168,14 @@ bool World::has_raw(Entity e, ComponentId id) const {
 }
 
 }  // namespace ignis
+
+namespace ignis {
+void World::for_each_entity(const std::function<void(Entity)>& fn) const {
+  for (auto& [k, a] : archetypes_)
+    for (Entity e : a->entities()) fn(e);
+}
+std::vector<ComponentId> World::components_of(Entity e) const {
+  const Record* r = rec_checked(e);
+  return r ? r->arch->key() : std::vector<ComponentId>{};
+}
+}  // namespace ignis

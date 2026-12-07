@@ -21,7 +21,7 @@ option(IGNIS_SANITIZE      "Enable ASan/UBSan"           OFF)
 find_package(Threads REQUIRED)
 
 # Pay-for-what-you-use: each subsystem is its own target.
-add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp)
+add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp engine/scene/json.cpp engine/scene/scene.cpp)
 target_include_directories(ignis_core PUBLIC engine include)
 target_include_directories(ignis_core PRIVATE tests)
 target_link_libraries(ignis_core PUBLIC Threads::Threads)
@@ -92,7 +92,7 @@ endif()
 
 if(IGNIS_BUILD_TESTS)
   enable_testing()
-  foreach(name jobs ecs render_graph abi)
+  foreach(name jobs ecs scene render_graph abi)
     add_executable(test_${name} tests/test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE ignis)
     add_test(NAME ${name} COMMAND test_${name})

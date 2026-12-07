@@ -8,6 +8,8 @@ add_test([=[jobs]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Igni
 set_tests_properties([=[jobs]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;98;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
 add_test([=[ecs]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_ecs.exe")
 set_tests_properties([=[ecs]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;98;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
+add_test([=[scene]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_scene.exe")
+set_tests_properties([=[scene]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;98;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
 add_test([=[render_graph]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_render_graph.exe")
 set_tests_properties([=[render_graph]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;98;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
 add_test([=[abi]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_abi.exe")
