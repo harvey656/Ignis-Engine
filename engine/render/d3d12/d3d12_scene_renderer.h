@@ -44,6 +44,8 @@ private:
     ComPtr<ID3D12Resource> vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
     D3D12_VERTEX_BUFFER_VIEW vbv{}, skin_vbv{};
     D3D12_INDEX_BUFFER_VIEW ibv{};
+    uint32_t revision = 0;  // MeshData::revision the vertex buffer reflects (morphing meshes are uploaded again when it changes)
+    size_t vertex_count = 0;
   };
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
   ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size);

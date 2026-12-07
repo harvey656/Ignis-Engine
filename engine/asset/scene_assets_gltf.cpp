@@ -95,8 +95,27 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
           mesh.skin.push_back(SkinVertex{{0, 0, 0, 0}, {1.f, 0.f, 0.f, 0.f}});
         }
       }
+      if (!p.targets.empty()) {  // morph deltas live in whole-mesh arrays (zero outside this primitive's vertices)
+        if (mesh.morphs.size() != p.targets.size()) mesh.morphs.resize(p.targets.size());
+        for (size_t t = 0; t < p.targets.size(); ++t) {
+          MorphTargetData& md = mesh.morphs[t];
+          md.dpos.resize(mesh.vertices.size() * 3, 0.f);
+          if (!p.targets[t].positions.empty()) std::copy(p.targets[t].positions.begin(), p.targets[t].positions.end(), md.dpos.begin() + std::ptrdiff_t(sm.base_vertex) * 3);
+          if (!p.targets[t].normals.empty()) {
+            md.dnorm.resize(mesh.vertices.size() * 3, 0.f);
+            std::copy(p.targets[t].normals.begin(), p.targets[t].normals.end(), md.dnorm.begin() + std::ptrdiff_t(sm.base_vertex) * 3);
+          }
+        }
+      }
       mesh.indices.insert(mesh.indices.end(), p.indices.begin(), p.indices.end());
       mesh.submeshes.push_back(sm);
+    }
+    if (!mesh.morphs.empty()) {  // (primitives without targets in a morphing mesh do not exist: counts must match)
+      for (MorphTargetData& md : mesh.morphs) {
+        md.dpos.resize(mesh.vertices.size() * 3, 0.f);
+        if (!md.dnorm.empty()) md.dnorm.resize(mesh.vertices.size() * 3, 0.f);
+      }
+      mesh.base = mesh.vertices;
     }
     out.meshes.push_back(std::move(mesh));
   }

@@ -33,7 +33,21 @@ std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scen
     }
     Entity e = world.create(t);
     if (node.parent >= 0 && out[size_t(node.parent)].valid()) world.add(e, Parent{out[size_t(node.parent)]});
-    if (node.mesh >= 0) world.add(e, MeshRenderer{opt.mesh_base + uint32_t(node.mesh), kNoAsset});
+    if (node.mesh >= 0) {
+      uint32_t mesh_index = opt.mesh_base + uint32_t(node.mesh);
+      const gltf::Mesh& gm = asset.meshes[size_t(node.mesh)];
+      if (opt.assets && gm.target_count() > 0 && mesh_index < opt.assets->meshes.size() && !opt.assets->meshes[mesh_index].morphs.empty()) {
+        // a morphing node gets its own copy of the mesh: its vertices are rewritten per entity
+        opt.assets->meshes.push_back(opt.assets->meshes[mesh_index]);
+        mesh_index = uint32_t(opt.assets->meshes.size() - 1);
+        MorphWeights mw;
+        const std::vector<float>& w = node.weights.empty() ? gm.weights : node.weights;
+        mw.count = uint32_t(std::min<size_t>(gm.target_count(), kMaxMorphTargets));
+        for (size_t i = 0; i < mw.count && i < w.size(); ++i) mw.w[i] = w[i];
+        world.add(e, mw);
+      }
+      world.add(e, MeshRenderer{mesh_index, kNoAsset});
+    }
     if (node.camera >= 0) {
       const gltf::Camera& gc = asset.cameras[size_t(node.camera)];
       Camera c;

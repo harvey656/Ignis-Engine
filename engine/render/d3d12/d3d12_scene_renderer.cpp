@@ -750,6 +750,16 @@ void D3D12SceneRenderer::set_assets(const SceneAssets* assets) {
 void D3D12SceneRenderer::sync() {
   if (!assets_) return;
   D3D12Backend& be = *be_;
+  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes: a fresh vertex buffer (the upload waits for the GPU, so the old one is idle)
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh& g = meshes_[i];
+    if (g.revision == m.revision) continue;
+    g.revision = m.revision;
+    if (!g.vertices || m.vertices.size() != g.vertex_count) continue;
+    const size_t vb = m.vertices.size() * sizeof(Vertex);
+    g.vertices = upload_buffer(be, m.vertices.data(), vb);
+    g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
+  }
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
@@ -765,6 +775,8 @@ void D3D12SceneRenderer::sync() {
         g.skin_vbv = {g.skin->GetGPUVirtualAddress(), UINT(sb), UINT(sizeof(SkinVertex))};
       }
     }
+    g.revision = m.revision;
+    g.vertex_count = m.vertices.size();
     meshes_.push_back(std::move(g));
   }
   for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(be, assets_->textures[i]));

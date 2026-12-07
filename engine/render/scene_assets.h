@@ -32,12 +32,29 @@ struct SubMesh {
   bool skinned = false;  // vertices carry SkinVertex data (MeshData::skin) and follow the joints of the entity's SkinRef
 };
 
+// One morph target of a whole mesh: deltas for every vertex of MeshData::vertices (xyz each; normals may be empty = unchanged).
+struct MorphTargetData {
+  std::vector<float> dpos, dnorm;
+};
+
 struct MeshData {
   std::vector<Vertex> vertices;
   std::vector<SkinVertex> skin;   // empty, or one per vertex (valid for the submeshes flagged `skinned`)
   std::vector<uint32_t> indices;  // triangle list, CCW front faces
   std::vector<SubMesh> submeshes;
+  // Morphing (CPU): with targets present, `vertices` is rewritten by update_morphs() from `base` (the unmorphed vertices) and the
+  // weights of the entity's MorphWeights; every rewrite bumps `revision`, which makes the renderers upload the vertices again.
+  std::vector<MorphTargetData> morphs;
+  std::vector<Vertex> base;
+  std::vector<float> morph_applied;  // the weights `vertices` currently reflect (empty: none applied yet)
+  uint32_t revision = 0;
 };
+
+// Applies every entity's MorphWeights to its mesh (MeshRenderer::mesh must be a mesh with morph targets; instantiate() makes one per
+// such node). Meshes whose weights did not change are left alone. Returns how many meshes were rewritten. Call once per frame before
+// rendering. Bounds of the submeshes follow the morphed vertices.
+struct SceneAssets;
+uint32_t update_morphs(World& world, SceneAssets& assets);
 
 struct TextureData {
   uint32_t width = 0, height = 0;

@@ -92,7 +92,7 @@ typedef struct IgnisRayHit {
   float point[3], normal[3];
 } IgnisRayHit;
 
-enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3, IGNIS_JOINT_SLIDER = 4, IGNIS_JOINT_CONE = 5 };
+enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3, IGNIS_JOINT_SLIDER = 4, IGNIS_JOINT_CONE = 5, IGNIS_JOINT_PULLEY = 6 };
 typedef struct IgnisJointDesc {
   uint32_t type;
   IgnisEntity a, b;       /* index IGNIS_NO_ENTITY (0xFFFFFFFF) = the world (anchors and axes are then world-space) */
@@ -173,6 +173,9 @@ typedef struct IgnisHost {
   uint32_t (*mesh_create)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count);
   /* member exists only if `size` covers it (offsetof(IgnisHost, physics_set_rolling_resistance) + sizeof(void*)) */
   IgnisResult (*physics_set_rolling_resistance)(void* user, IgnisEntity e, float resistance); /* metres: a torque of this times the normal force resists rolling (0 = free) */
+  /* member exists only if `size` covers it (offsetof(IgnisHost, set_morph_weights) + sizeof(void*)) */
+  /* sets the morph target weights of an entity that has a MorphWeights component (glTF nodes with morph targets get one): count values, at most 32 */
+  IgnisResult (*set_morph_weights)(void* user, IgnisEntity e, const float* weights, uint32_t count);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

@@ -7,9 +7,9 @@
 //
 // Supported extensions: KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
 // KHR_mesh_quantization, KHR_lights_punctual. A model that *requires* any other extension is rejected.
-// Animations (node translation / rotation / scale channels; LINEAR, STEP, CUBICSPLINE) and skins (JOINTS_0 / WEIGHTS_0, inverse bind
+// Animations (node translation / rotation / scale / morph-weight channels; LINEAR, STEP, CUBICSPLINE) and skins (JOINTS_0 / WEIGHTS_0, inverse bind
 // matrices) are parsed into plain data here; asset/animation.h plays them. Not supported yet (reported in Asset::warnings, never
-// silently wrong): morph targets / weight animation, a second set of joint influences (JOINTS_1), cameras'
+// silently wrong): morph target TANGENT deltas, a second set of joint influences (JOINTS_1), cameras'
 // effect on rendering, points/lines primitives, KHR_draco_mesh_compression, KTX2/WebP textures.
 //
 // Images are kept encoded (PNG/JPEG bytes); decode_image() in asset/image.h turns them into RGBA8.
@@ -54,6 +54,12 @@ struct Material {
   TextureRef base_color_tex, metal_rough_tex, normal_tex, occlusion_tex, emissive_tex;
 };
 
+// One morph target of a primitive: per-vertex deltas added (times the target's weight) to the base attributes. Empty = no change.
+struct MorphTarget {
+  std::vector<float> positions;  // xyz per vertex (POSITION deltas), empty or vertex_count * 3
+  std::vector<float> normals;    // xyz per vertex (NORMAL deltas), empty or vertex_count * 3
+};
+
 struct Primitive {
   std::vector<float> positions;  // xyz
   std::vector<float> normals;    // xyz (generated flat if the file has none)
@@ -63,6 +69,7 @@ struct Primitive {
   std::vector<uint16_t> joints;  // JOINTS_0: 4 indices into Skin::joints per vertex, empty if the primitive is not skinned
   std::vector<float> weights;    // WEIGHTS_0: 4 per vertex, renormalised to sum 1 (all-zero vertices get weight 1 on joint 0)
   std::vector<uint32_t> indices; // triangle list; always present (generated 0..n-1 for non-indexed input)
+  std::vector<MorphTarget> targets;  // morph targets (every primitive of a mesh has the same number)
   int material = -1;             // -1 = default material
   bool normals_generated = false;
   size_t vertex_count() const { return positions.size() / 3; }
@@ -71,6 +78,8 @@ struct Primitive {
 struct Mesh {
   std::string name;
   std::vector<Primitive> primitives;
+  std::vector<float> weights;  // default morph weights, one per target (empty = all zero)
+  size_t target_count() const { return primitives.empty() ? 0 : primitives[0].targets.size(); }
 };
 
 struct Sampler {
@@ -109,6 +118,7 @@ struct Node {
   std::string name;
   int mesh = -1;
   int skin = -1;  // index into Asset::skins (only meaningful together with `mesh`)
+  std::vector<float> weights;  // morph weights overriding the mesh's defaults (empty = use the mesh's)
   int camera = -1;
   int light = -1;
   int parent = -1;
@@ -127,11 +137,12 @@ struct Skin {
   int skeleton = -1;                // optional root node
 };
 
-enum class AnimPath : uint8_t { Translation, Rotation, Scale };
+enum class AnimPath : uint8_t { Translation, Rotation, Scale, Weights };
 enum class AnimInterp : uint8_t { Linear, Step, CubicSpline };
 struct AnimSampler {
   AnimInterp interp = AnimInterp::Linear;
-  int comps = 3;               // 3 (translation, scale) or 4 (rotation quaternion xyzw)
+  int comps = 3;               // 3 (translation, scale), 4 (rotation quaternion xyzw) or the target count (weights)
+  bool weights = false;        // a morph-weight sampler: comps values that are plain numbers even when comps == 4
   std::vector<float> times;    // seconds, strictly increasing
   std::vector<float> values;   // comps per key; CubicSpline: 3 * comps per key (in-tangent, value, out-tangent)
 };

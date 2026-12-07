@@ -161,8 +161,8 @@ samplers, encoded images, cameras, and the node hierarchy (`world_matrices(scene
   `allow_external_files=false` disables file access). All failures throw `GltfError`.
   `tests/test_gltf.cpp` includes a mutation fuzz pass; run it under ASan for full effect.
 - Extensions: KHR_lights_punctual (-> `Light` components), KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
-  KHR_mesh_quantization. An unknown `extensionsRequired` entry is an error. Skins, animations,
-  morph targets and non-triangle primitives are skipped with an entry in `Asset::warnings`.
+  KHR_mesh_quantization. An unknown `extensionsRequired` entry is an error. Skins, animations
+  and morph targets are loaded; non-triangle primitives, morph tangents and a second joint set are skipped with an entry in `Asset::warnings`.
 - `decode_image` (stb_image, 16384px cap) turns an embedded/external image into RGBA8.
 - Not yet done: GPU upload of these meshes/textures and a renderer that draws them.
 
@@ -269,8 +269,8 @@ plumbing; transient images get bindless slots for the frame and are freed after 
   after the materials (`kPost.w` / `kPost.x` hold the two bases). Skinned submeshes read a second vertex stream (`SkinVertex`: 4 x u16
   joints + 4 x float weights) through variant vertex stages (`*_skin.vert`, HLSL `*VSSkin`) in the forward, shadow and pre-pass; the
   entity's own matrix is ignored (glTF semantics), skinned geometry is never frustum-culled (bind-pose bounds are meaningless), and the
-  per-draw palette offset travels in `DrawConstants.tile` (forward), `.aux` (shadow) or `PrepassConstants.skin`. Not covered: morph targets,
-  more than 4 influences.
+  per-draw palette offset travels in `DrawConstants.tile` (forward), `.aux` (shadow) or `PrepassConstants.skin`. Not covered: more than 4 influences.
+* **Morph targets (blend shapes).** `gltf::Primitive::targets` holds per-vertex POSITION / NORMAL deltas, `Mesh::weights` and `Node::weights` the defaults, and a `weights` animation channel (`AnimPath::Weights`, `AnimSampler::weights`) drives them. `append_gltf` flattens the deltas into `MeshData::morphs` (whole-mesh arrays) with the unmorphed vertices in `MeshData::base`; `instantiate` gives every morphing node its own mesh copy (so two entities sharing a glTF mesh pose independently) plus a `MorphWeights` component (up to 32 targets; JSON-serializable). `update_morphs(world, assets)` (once per frame) rewrites `MeshData::vertices` = base + sum(w * delta) (normals renormalised, submesh bounds recomputed) only for meshes whose weights changed and bumps `MeshData::revision`; `sync()` of both renderers then uploads the vertex buffer again (a blocking upload, so it suits a few small meshes, not hundreds of faces per frame). The work is on the CPU, so it composes with skinning (morph first, then skin) and needs no shader variants. `PoseBlender` / the animation graph ignore weights channels: play such clips with an `Animator`, or set weights from a script (`set_morph_weights`).
 * **Blending and state machines.** `PoseBlender` (`asset/animation_graph.h`) accumulates weighted clip samples per node and channel
   (translation/scale lerp, rotation nlerp with hemisphere correction) and resolves against the rig's rest pose, so channels a clip does not
   animate are left alone. `AnimationController` is a parameterised state machine (states -> clips, transitions with conditions, optional

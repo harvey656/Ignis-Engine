@@ -1340,6 +1340,9 @@ struct JointRT {
   float theta = 0, dist_c = 0, k_dist = 0, gamma = 0, bias_d = 0;
   float lim_mass = 0, ang_mass[2] = {0, 0}, lin_mass[2] = {0, 0};
   float slide = 0;  // slider: translation along the axis relative to the initial pose
+  float phi = 0, twist_mass = 0;  // cone: twist angle about the axis and its effective mass
+  V3 uA, uB, gA, gB;  // pulley: unit vectors from the pulley points to the anchors
+  float pul_c = 0, pul_k = 0;  // pulley: rope excess (length - rest) and effective mass inverse
   M3 Kang;
   bool kang_ok = false;
 };
@@ -1489,7 +1492,11 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
           j.ref_b[0] = dot(pb - pa, mul(A.R, norm(v3(j.axis_a))));
         }
-        if (j.rest_length <= 0) {
+        if (j.rest_length <= 0 && JointType(j.type) == JointType::Pulley) {
+          const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
+          const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+          j.rest_length = len(pa - v3(j.axis_a)) + ratio * len(pb - v3(j.axis_b));
+        } else if (j.rest_length <= 0) {
           const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
           j.rest_length = len(pb - pa);
         }
@@ -1720,6 +1727,24 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         jr.n = sn > 1e-5f ? w * (1.f / sn) : V3{0, 0, 0};
         const float k = dot(jr.n, mul(A.inv_I, jr.n)) + dot(jr.n, mul(B.inv_I, jr.n));
         jr.lim_mass = k > 0 ? 1.f / k : 0.f;
+        if (j.limit_min > 0) {  // twist: B's rotation since the initial pose, in A's frame, split into swing * twist about the axis
+          const Quat ca = {-A.q.x, -A.q.y, -A.q.z, A.q.w};
+          const Quat r0c = {-j.ref_rot[0], -j.ref_rot[1], -j.ref_rot[2], j.ref_rot[3]};
+          Quat R = qmul(qmul(ca, B.q), r0c);
+          if (R.w < 0) R = {-R.x, -R.y, -R.z, -R.w};
+          jr.phi = 2.f * std::atan2(dot(V3{R.x, R.y, R.z}, norm(v3(j.axis_a))), R.w);
+          const float kt = dot(jr.ua, mul(A.inv_I, jr.ua)) + dot(jr.ua, mul(B.inv_I, jr.ua));
+          jr.twist_mass = kt > 0 ? 1.f / kt : 0.f;
+        }
+      } else if (type == JointType::Pulley) {
+        const V3 gA = v3(j.axis_a), gB = v3(j.axis_b), qa = pa - gA, qb = pb - gB;
+        const float la = len(qa), lb = len(qb), ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+        jr.uA = la > 1e-6f ? qa * (1.f / la) : V3{0, 1, 0};
+        jr.uB = lb > 1e-6f ? qb * (1.f / lb) : V3{0, 1, 0};
+        jr.pul_c = la + ratio * lb - j.rest_length;
+        const V3 ra = cross(jr.rA, jr.uA), rb = cross(jr.rB, jr.uB);
+        const float k = A.inv_m + dot(ra, mul(A.inv_I, ra)) + ratio * ratio * (B.inv_m + dot(rb, mul(B.inv_I, rb)));
+        jr.pul_k = k > 0 ? 1.f / k : 0.f;
       } else if (type == JointType::Fixed || type == JointType::Slider) {
         const Quat ref = {j.ref_rot[0], j.ref_rot[1], j.ref_rot[2], j.ref_rot[3]};
         const Quat target = qmul(A.q, ref);
@@ -1772,11 +1797,17 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         apply_ang(A, B, v3(jr.acc.ang));
       } else if (type == JointType::Cone) {
         jr.acc.lim_lo = 0;  // (the swing axis changes from step to step, so the limit impulse is not warm started)
+        if (j.limit_min > 0) apply_ang(A, B, jr.ua * (jr.acc.ang[0] + jr.acc.ang[1]));  // (the twist axis is stable)
       } else if (type == JointType::Slider) {
         apply_ang(A, B, v3(jr.acc.ang));
         apply_lin(A, B, jr.rA, jr.rB, jr.t1 * jr.acc.p[0] + jr.t2 * jr.acc.p[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
       } else if (type == JointType::Distance) {
         apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
+      } else if (type == JointType::Pulley) {
+        const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+        const V3 PA = jr.uA * -jr.acc.dist, PB = jr.uB * (-jr.acc.dist * ratio);
+        A.v += PA * A.inv_m; A.w += mul(A.inv_I, cross(jr.rA, PA));
+        B.v += PB * B.inv_m; B.w += mul(B.inv_I, cross(jr.rB, PB));
       }
     }
 
@@ -1786,6 +1817,19 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         Body &A = bodies[jr.a], &B = bodies[jr.b];
         const Joint& j = jr.j;
         const JointType type = JointType(j.type);
+        if (type == JointType::Pulley) {  // a rope over two pulleys: lenA + ratio * lenB <= length; the tension never pushes
+          const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+          const V3 va = A.v + cross(A.w, jr.rA), vb = B.v + cross(B.w, jr.rB);
+          const float cdot = dot(jr.uA, va) + ratio * dot(jr.uB, vb);
+          const float bias = jr.pul_c > 0 ? jbeta * jr.pul_c : jr.pul_c / dt;
+          const float old = jr.acc.dist;
+          jr.acc.dist = std::max(old + (cdot + bias) * jr.pul_k, 0.f);
+          const float d = jr.acc.dist - old;
+          const V3 PA = jr.uA * -d, PB = jr.uB * (-d * ratio);
+          A.v += PA * A.inv_m; A.w += mul(A.inv_I, cross(jr.rA, PA));
+          B.v += PB * B.inv_m; B.w += mul(B.inv_I, cross(jr.rB, PB));
+          continue;
+        }
         if (type == JointType::Distance) {
           const V3 dv = B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA);
           const float lam = -(dot(dv, jr.n) + jr.bias_d + jr.gamma * jr.acc.dist) / (jr.k_dist + jr.gamma);
@@ -1877,6 +1921,20 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const float old = jr.acc.lim_lo;
           jr.acc.lim_lo = std::max(old + (-c * k - cdot2) * jr.lim_mass, 0.f);
           apply_ang(A, B, jr.n * (jr.acc.lim_lo - old));
+        }
+        if (type == JointType::Cone && j.limit_min > 0 && jr.twist_mass > 0) {  // twist: |phi| <= limit_min, like a hinge's two limits
+          {
+            const float cdot = dot(B.w - A.w, jr.ua), c = jr.phi + j.limit_min, k = c >= 0 ? 1.f / dt : jbeta;
+            const float old = jr.acc.ang[0];
+            jr.acc.ang[0] = std::max(old + (-c * k - cdot) * jr.twist_mass, 0.f);
+            apply_ang(A, B, jr.ua * (jr.acc.ang[0] - old));
+          }
+          {
+            const float cdot = dot(B.w - A.w, jr.ua), c = j.limit_min - jr.phi, k = c >= 0 ? 1.f / dt : jbeta;
+            const float old = jr.acc.ang[1];
+            jr.acc.ang[1] = std::min(old + (c * k - cdot) * jr.twist_mass, 0.f);
+            apply_ang(A, B, jr.ua * (jr.acc.ang[1] - old));
+          }
         }
       }
       for (Manifold& m : ms) {

@@ -460,6 +460,17 @@ IgnisResult host_phys_set_rolling(void* user, IgnisEntity e, float r) {
   rb->rolling_resistance = r > 0 ? r : 0;
   return IGNIS_OK;
 }
+IgnisResult host_set_morph_weights(void* user, IgnisEntity e, const float* w, uint32_t count) {
+  HostState* hs = static_cast<HostState*>(user);
+  World& world = cpp_world(hs->cworld);
+  const Entity ent{e.index, e.generation};
+  if (!w || count > kMaxMorphTargets || !world.alive(ent)) return IGNIS_ERR_INVALID_ARG;
+  MorphWeights* mw = world.get<MorphWeights>(ent);
+  if (!mw) return IGNIS_ERR_INVALID_ARG;
+  for (uint32_t i = 0; i < count; ++i) mw->w[i] = w[i];
+  mw->count = count;
+  return IGNIS_OK;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -561,6 +572,7 @@ int run(const Options& opt) {
   host.physics_add_compound_body = host_phys_add_compound_body;
   host.mesh_create = host_mesh_create;
   host.physics_set_rolling_resistance = host_phys_set_rolling;
+  host.set_morph_weights = host_set_morph_weights;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);
@@ -648,7 +660,8 @@ int run(const Options& opt) {
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
-    if (assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
+    const uint32_t morphed = update_morphs(world, assets);
+    if (morphed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
       synced_meshes = assets.meshes.size();
       synced_materials = assets.materials.size();

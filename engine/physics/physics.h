@@ -64,19 +64,20 @@ struct Collider {
   uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh; shape Hull: id returned by PhysicsWorld::add_hull; shape Compound: id from add_compound / add_convex_decomposition
 };
 
-enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3, Slider = 4, Cone = 5 };
+enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3, Slider = 4, Cone = 5, Pulley = 6 };
 
 struct Joint {
   uint32_t type = uint32_t(JointType::Ball);
   Entity a, b;  // invalid (or dead) = the world
   float anchor_a[3] = {0, 0, 0};  // local to the entity (world-space if the endpoint is the world)
   float anchor_b[3] = {0, 0, 0};
-  float axis_a[3] = {0, 1, 0};    // hinge axis, local (the engine normalises; zero = +Y)
-  float axis_b[3] = {0, 1, 0};
+  float axis_a[3] = {0, 1, 0};    // hinge axis, local (the engine normalises; zero = +Y). pulley: the WORLD position of the pulley on a's side
+  float axis_b[3] = {0, 1, 0};    // (pulley: the world position of the pulley on b's side)
   float limit_min = 0, limit_max = 0;  // hinge: radians of b relative to a about the axis, measured from the initial pose; equal = no limit.
-                                       // slider: metres of b relative to a along axis_a from the initial pose; equal = no limit. cone: limit_max = swing half-angle in radians (<= 0: unlimited)
+                                       // slider: metres of b relative to a along axis_a from the initial pose; equal = no limit. cone: limit_max = swing half-angle in radians (<= 0: unlimited), limit_min = twist half-angle about the axis in radians, measured from the initial pose (<= 0: unlimited).
+                                       // pulley: limit_max = ratio (<= 0 means 1)
   float motor_speed = 0, motor_torque = 0;  // hinge: target relative angular speed and the most torque to reach it (0 = no motor); slider: speed in m/s and the most force
-  float rest_length = 0;                // distance: <= 0 takes the initial distance
+  float rest_length = 0;                // distance: <= 0 takes the initial distance. pulley: the rope length lenA + ratio * lenB (<= 0 takes the initial one)
   float frequency = 0, damping_ratio = 0;  // distance: frequency > 0 makes it a spring (Hz)
   float break_force = 0;                // > 0: the joint is removed when it needs more force than this
   uint32_t collide_connected = 0;       // 1: the two bodies still collide with each other

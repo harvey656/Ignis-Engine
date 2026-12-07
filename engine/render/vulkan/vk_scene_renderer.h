@@ -29,7 +29,7 @@ public:
 
   // Switches to another asset set (frees the previous content). Call sync() afterwards.
   void set_assets(const SceneAssets* assets);
-  // Uploads whatever was appended since the last sync (blocking).
+  // Uploads whatever was appended since the last sync (blocking), and the vertices of meshes whose MeshData::revision changed (morph targets).
   void sync();
   void release_content();
 
@@ -47,6 +47,7 @@ public:
 private:
   struct GpuMesh {
     BufferRef vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
+    uint32_t revision = 0;              // MeshData::revision the vertex buffer reflects (morphing meshes are uploaded again when it changes)
   };
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;

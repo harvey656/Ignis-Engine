@@ -81,6 +81,7 @@ struct RawHost {
     physics_add_compound_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32, f32, f32, f32) -> i32>,
     mesh_create: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32) -> u32>,
     physics_set_rolling_resistance: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32) -> i32>,
+    set_morph_weights: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, u32) -> i32>,
 }
 #[repr(C)] struct TriggerEventRaw { trigger: ffi::IgnisEntity, other: ffi::IgnisEntity, enter: u32 }
 /// A body started (`enter`) or stopped overlapping a trigger collider; see [`Context::trigger_events`].
@@ -119,6 +120,13 @@ impl JointDesc {
     /// Cone (ball-and-socket with a swing limit): the angle between `axis_a` and `axis_b` stays within `half_angle` radians.
     pub fn cone(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], axis_a: [f32; 3], axis_b: [f32; 3], half_angle: f32) -> Self {
         Self { axis_a, axis_b, limit_max: half_angle, ..Self::base(5, a, b, anchor_a, anchor_b) }
+    }
+    /// Twist limit for a cone joint: rotation about the axis stays within `half_angle` radians of the initial pose.
+    pub fn twist_limit(self, half_angle: f32) -> Self { Self { limit_min: half_angle, ..self } }
+    /// Pulley: a rope of `lenA + ratio * lenB` (its initial length unless `.rest_length(..)` says otherwise) runs from `a` over the world point
+    /// `pulley_a` and from `b` over `pulley_b`; it never pushes. A world-side body is not supported.
+    pub fn pulley(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], pulley_a: [f32; 3], pulley_b: [f32; 3], ratio: f32) -> Self {
+        Self { axis_a: pulley_a, axis_b: pulley_b, limit_max: ratio, ..Self::base(6, a, b, anchor_a, anchor_b) }
     }
     pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
     pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
@@ -268,7 +276,8 @@ impl Context<'_> {
     fn has_hull_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_filter) } }
     fn has_filter_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, mesh_create) } }
     fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_rolling_resistance) } }
-    fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, set_morph_weights) } }
+    fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -391,6 +400,12 @@ impl Context<'_> {
         let (n, _) = self.world.load_file_with_render(path, &mut r)?;
         self.render = r;
         Ok(n)
+    }
+    /// Sets the morph target weights of an entity that has morph targets (glTF nodes with targets do; at most 32 weights).
+    /// Weights set here stay until a glTF weights animation or your next call changes them.
+    pub fn set_morph_weights(&mut self, e: Entity, weights: &[f32]) -> Result<(), Error> {
+        let h = self.host();
+        match h.set_morph_weights { Some(f) if self.has_morph_api() => check(unsafe { f(h.user, e.into(), weights.as_ptr(), weights.len() as u32) }), _ => Err(Error::InvalidArg) }
     }
     pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
     pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }

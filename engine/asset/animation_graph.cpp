@@ -37,6 +37,7 @@ void PoseBlender::add(const gltf::Animation& clip, float time, float weight) {
   if (!(weight > 0.f)) return;
   for (const gltf::AnimChannel& ch : clip.channels) {
     if (ch.node < 0 || size_t(ch.node) >= acc_.size() || ch.sampler < 0 || size_t(ch.sampler) >= clip.samplers.size()) continue;
+    if (ch.path == gltf::AnimPath::Weights) continue;  // morph weights are not blended by the graph (play the clip with an Animator)
     Acc& a = acc_[size_t(ch.node)];
     float v[4];
     sample_animation(clip.samplers[size_t(ch.sampler)], time, v);
@@ -49,6 +50,7 @@ void PoseBlender::add(const gltf::Animation& clip, float time, float weight) {
         for (int i = 0; i < 3; ++i) a.s[i] += weight * v[i];
         a.sw += weight;
         break;
+      case gltf::AnimPath::Weights: break;
       case gltf::AnimPath::Rotation: {
         // q and -q are the same rotation: flip into the hemisphere of what has accumulated so far
         const float d = a.r[0] * v[0] + a.r[1] * v[1] + a.r[2] * v[2] + a.r[3] * v[3];

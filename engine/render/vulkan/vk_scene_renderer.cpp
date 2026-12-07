@@ -303,6 +303,16 @@ void VkSceneRenderer::release_content() {
 void VkSceneRenderer::sync() {
   if (!assets_) return;
   VulkanBackend& be = *be_;
+  for (size_t i = 0; i < meshes_.size() && i < assets_->meshes.size(); ++i) {  // morphed meshes: same buffer, new vertices (the upload waits for the GPU)
+    const MeshData& m = assets_->meshes[i];
+    GpuMesh& g = meshes_[i];
+    if (g.revision == m.revision) continue;
+    g.revision = m.revision;
+    if (g.vertices.buffer && !m.vertices.empty()) {
+      vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
+      upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
+    }
+  }
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
@@ -318,6 +328,7 @@ void VkSceneRenderer::sync() {
         upload_buffer(be, g.skin, m.skin.data(), sb);
       }
     }
+    g.revision = m.revision;
     meshes_.push_back(g);
   }
   for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(assets_->textures[i]));

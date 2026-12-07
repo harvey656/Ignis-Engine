@@ -66,6 +66,16 @@ struct SkinRef {
   uint32_t skin = kNoAsset;
 };
 
+// Morph target weights of a mesh entity (glTF morph targets / blend shapes): the rendered vertices are the mesh's base vertices plus
+// sum(w[i] * delta[i]). `count` is how many entries are meaningful (the mesh's target count, capped at kMaxMorphTargets). Weights are
+// not limited to 0..1. Animated by glTF "weights" channels; instantiate() gives such an entity its own copy of the mesh, so entities
+// that share a glTF mesh can be posed independently. See update_morphs() (render/scene_assets.h).
+constexpr uint32_t kMaxMorphTargets = 32;
+struct MorphWeights {
+  float w[kMaxMorphTargets] = {};
+  uint32_t count = 0;
+};
+
 // Punctual light. Position and direction come from the entity's world matrix (it shines along its -Z axis, like cameras).
 // Colour is linear RGB. Intensity: directional = irradiance multiplier (about 3 is bright daylight in this engine's
 // exposure); point/spot = intensity, irradiance falls off as intensity / distance^2. `range` (0 = unlimited) fades the

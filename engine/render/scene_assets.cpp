@@ -18,6 +18,52 @@ uint8_t linear_to_srgb(float c) {
 }
 }  // namespace
 
+uint32_t update_morphs(World& world, SceneAssets& assets) {
+  uint32_t rewritten = 0;
+  world.each<MeshRenderer, MorphWeights>([&](Entity, MeshRenderer& mr, MorphWeights& mw) {
+    if (mr.mesh >= assets.meshes.size()) return;
+    MeshData& m = assets.meshes[mr.mesh];
+    const size_t nt = m.morphs.size();
+    if (nt == 0 || m.base.size() != m.vertices.size()) return;
+    std::vector<float> w(nt, 0.f);
+    for (size_t i = 0; i < nt && i < mw.count && i < kMaxMorphTargets; ++i) w[i] = std::isfinite(mw.w[i]) ? mw.w[i] : 0.f;
+    if (m.morph_applied == w) return;
+    const size_t nv = m.base.size();
+    m.vertices = m.base;
+    bool normals = false;
+    for (size_t t = 0; t < nt; ++t) {
+      if (w[t] == 0.f) continue;
+      const MorphTargetData& mt = m.morphs[t];
+      if (mt.dpos.size() == nv * 3)
+        for (size_t v = 0; v < nv; ++v)
+          for (size_t a = 0; a < 3; ++a) m.vertices[v].pos[a] += w[t] * mt.dpos[v * 3 + a];
+      if (mt.dnorm.size() == nv * 3) {
+        normals = true;
+        for (size_t v = 0; v < nv; ++v)
+          for (size_t a = 0; a < 3; ++a) m.vertices[v].normal[a] += w[t] * mt.dnorm[v * 3 + a];
+      }
+    }
+    if (normals)
+      for (Vertex& v : m.vertices) {
+        const float l = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+        if (l > 1e-8f) for (float& c : v.normal) c /= l;
+        else { v.normal[0] = 0; v.normal[1] = 1; v.normal[2] = 0; }
+      }
+    for (SubMesh& sm : m.submeshes) {  // object-space bounds follow the morphed positions
+      for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
+      for (uint32_t i = 0; i < sm.index_count; ++i) {
+        const size_t vi = size_t(int64_t(sm.base_vertex) + int64_t(m.indices[sm.first_index + i]));
+        if (vi >= nv) continue;
+        for (int a = 0; a < 3; ++a) { sm.bmin[a] = std::min(sm.bmin[a], m.vertices[vi].pos[a]); sm.bmax[a] = std::max(sm.bmax[a], m.vertices[vi].pos[a]); }
+      }
+    }
+    m.morph_applied = std::move(w);
+    ++m.revision;
+    ++rewritten;
+  });
+  return rewritten;
+}
+
 TextureData make_texture(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb) {
   TextureData t;
   t.width = width;

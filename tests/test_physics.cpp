@@ -1146,6 +1146,48 @@ int main() {
     }
   }
   {
+    // cone twist: spinning a hanging box about the joint axis stops at limit_min; without it the box keeps turning
+    for (int limited = 0; limited < 2; ++limited) {
+      World w; PhysicsWorld p;
+      Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+      RigidBody fr; fr.type = uint32_t(BodyType::Static);
+      Entity frame = make(w, ft, fc, &fr);
+      Entity b = box_at(w, 0, -1, 0, 0.1f);
+      Joint j; j.type = uint32_t(JointType::Cone); j.a = frame; j.b = b; j.anchor_b[1] = 1;
+      j.axis_a[1] = -1; j.axis_b[1] = -1; j.limit_max = 0.5f; j.limit_min = limited ? 0.4f : 0.f;
+      make_joint(w, j);
+      w.get<RigidBody>(b)->angular_velocity[1] = 3;
+      float worst = 0;
+      for (int i = 0; i < 240; ++i) {
+        p.step(w, 1.f / 120);
+        const Transform t = T(w, b);
+        worst = std::max(worst, std::fabs(2.f * std::atan2(t.rotation[1], t.rotation[3])));
+      }
+      if (limited) CHECK(worst < 0.55f && worst > 0.3f);
+      else CHECK(worst > 1.5f);
+    }
+  }
+  {
+    // pulley: two weights on a rope over two pulleys; the heavy one falls and lifts the light one, at ratio 1 it rises as far as the heavy one falls
+    {
+      World w; PhysicsWorld p;
+      Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+      RigidBody fr; fr.type = uint32_t(BodyType::Static);
+      Entity frame = make(w, ft, fc, &fr);
+      Entity a = box_at(w, -2, 0, 0, 0.2f), b = box_at(w, 2, 0, 0, 0.2f);
+      w.get<RigidBody>(a)->mass = 4.f;
+      Joint j; j.type = uint32_t(JointType::Pulley); j.a = a; j.b = b;
+      j.axis_a[0] = -2; j.axis_a[1] = 3; j.axis_a[2] = 0; j.axis_b[0] = 2; j.axis_b[1] = 3; j.axis_b[2] = 0;
+      (void)frame;
+      make_joint(w, j);
+      run(p, w, 1.5f);
+      // the rope is taut: lenA + lenB stays at its initial value, so one weight rises exactly as far as the other falls
+      const float la = std::fabs(3.f - T(w, a).position[1]), lb = std::fabs(3.f - T(w, b).position[1]);
+      CHECK(std::fabs((la + lb) - 6.f) < 0.15f);
+      CHECK(T(w, a).position[1] < -0.5f && T(w, b).position[1] > 0.5f);
+    }
+  }
+  {
     // rolling resistance: a ball rolling on the floor coasts on, or comes to rest with resistance
     for (int rr = 0; rr < 2; ++rr) {
       World w; PhysicsWorld p; floor_box(w);

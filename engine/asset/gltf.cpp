@@ -517,7 +517,6 @@ struct Loader {
           out.warnings.push_back("mesh " + std::to_string(mi) + ": skipped a points/lines primitive");
           continue;
         }
-        if (get(pv, "targets")) out.warnings.push_back("mesh " + std::to_string(mi) + ": morph targets are ignored");
         const Value& attrs = need(pv, "attributes", "primitive");
         if (!attrs.is_object()) fail("primitive.attributes must be an object");
         Primitive p;
@@ -575,6 +574,28 @@ struct Loader {
             }
           }
         }
+        if (const Value* tv = get(pv, "targets")) {
+          for (const Value& t : array(*tv, "primitive.targets")) {
+            if (!t.is_object()) fail("primitive.targets entries must be objects");
+            MorphTarget mt;
+            auto delta = [&](const char* name, std::vector<float>& dst) {
+              const Value* v = get(t, name);
+              if (!v) return;
+              Acc a = accessor(integer(*v, name));
+              if (a.count != vc) fail(std::string("morph target ") + name + " count differs from POSITION");
+              dst = read_float(a, 3, name);
+              for (float f : dst) if (!std::isfinite(f)) fail(std::string("morph target ") + name + ": non-finite value");
+            };
+            delta("POSITION", mt.positions);
+            delta("NORMAL", mt.normals);
+            if (get(t, "TANGENT")) out.warnings.push_back("mesh " + std::to_string(mi) + ": morph target tangents are ignored");
+            p.targets.push_back(std::move(mt));
+          }
+          if (!mesh.primitives.empty() && mesh.primitives[0].targets.size() != p.targets.size()) fail("primitives of one mesh have different morph target counts");
+          if (p.targets.size() > 64) fail("too many morph targets (limit 64)");
+        } else if (!mesh.primitives.empty() && !mesh.primitives[0].targets.empty()) {
+          fail("primitives of one mesh have different morph target counts");
+        }
         // indices -> triangle list
         std::vector<uint32_t> idx;
         if (const Value* iv = get(pv, "indices")) idx = read_indices(accessor(integer(*iv, "indices")));
@@ -596,6 +617,11 @@ struct Loader {
         int64_t mat = int_or(pv, "material", -1, "primitive.material");
         p.material = mat < 0 ? -1 : int(index_in(mat, out.materials.size(), "primitive.material"));
         mesh.primitives.push_back(std::move(p));
+      }
+      if (const Value* wv = get(m, "weights")) {
+        for (const Value& w : array(*wv, "mesh.weights")) mesh.weights.push_back(float(number(w, "mesh.weights")));
+        if (mesh.weights.size() > mesh.target_count()) fail("mesh.weights has more entries than the mesh has morph targets");
+        mesh.weights.resize(mesh.target_count(), 0.f);
       }
       out.meshes.push_back(std::move(mesh));
       ++mi;
@@ -662,6 +688,9 @@ struct Loader {
             int64_t li = int_or(*kl, "light", -1, "node.light");
             if (li >= 0) node.light = int(index_in(li, out.lights.size(), "node.light"));
           }
+        if (const Value* wv = get(n, "weights")) {
+          for (const Value& w : array(*wv, "node.weights")) node.weights.push_back(float(number(w, "node.weights")));
+        }
         node.skin = int(int_or(n, "skin", -1, "node.skin"));  // validated against the skin list once that is loaded
         if (const Value* m = get(n, "matrix")) {
           floats(*m, node.local, 16, "node.matrix");
@@ -765,20 +794,29 @@ struct Loader {
         if (path == "translation") ch.path = AnimPath::Translation;
         else if (path == "rotation") ch.path = AnimPath::Rotation;
         else if (path == "scale") ch.path = AnimPath::Scale;
+        else if (path == "weights") ch.path = AnimPath::Weights;
         else {
           out.warnings.push_back("animation " + std::to_string(ai) + ": '" + path + "' channels are not supported (ignored)");
           continue;
         }
-        const int comps = ch.path == AnimPath::Rotation ? 4 : 3;
-        if (sampler_slot[si] >= 0 && an.samplers[size_t(sampler_slot[si])].comps != comps) sampler_slot[si] = -1;  // shared across path kinds: decode again
+        int comps = ch.path == AnimPath::Rotation ? 4 : 3;
+        if (ch.path == AnimPath::Weights) {
+          const Node& tn = out.nodes[size_t(ch.node)];
+          const size_t nt = tn.mesh >= 0 ? out.meshes[size_t(tn.mesh)].target_count() : 0;
+          if (nt == 0) { out.warnings.push_back("animation " + std::to_string(ai) + ": a weights channel on a node without morph targets is ignored"); continue; }
+          comps = int(nt);
+        }
+        const bool wsamp = ch.path == AnimPath::Weights;
+        if (sampler_slot[si] >= 0 && (an.samplers[size_t(sampler_slot[si])].comps != comps || an.samplers[size_t(sampler_slot[si])].weights != wsamp)) sampler_slot[si] = -1;  // shared across path kinds: decode again
         if (sampler_slot[si] < 0) {
           AnimSampler s;
           s.interp = rs[si].interp;
           s.comps = comps;
+          s.weights = wsamp;
           Acc ia = accessor(rs[si].in);
           s.times = read_float(ia, 1, "animation input");
           Acc oa = accessor(rs[si].out);
-          s.values = read_float(oa, comps, "animation output");
+          s.values = read_float(oa, wsamp ? 1 : comps, "animation output");
           const size_t per_key = s.interp == AnimInterp::CubicSpline ? 3 : 1;
           if (s.times.empty()) fail("animation sampler without keyframes");
           if (s.values.size() != s.times.size() * per_key * size_t(comps)) fail("animation sampler: output count does not match the keyframes");
@@ -822,6 +860,12 @@ struct Loader {
     load_materials();
     load_meshes();
     load_nodes_and_scenes();
+    for (Node& n : out.nodes) {
+      for (float w : n.weights) if (!std::isfinite(w)) fail("node.weights: non-finite value");
+      if (n.weights.empty()) continue;
+      const size_t nt = n.mesh >= 0 ? out.meshes[size_t(n.mesh)].target_count() : 0;
+      if (n.weights.size() != nt) fail("node.weights must have one entry per morph target of the node's mesh");
+    }
     load_skins();
     load_animations();
     return std::move(out);
