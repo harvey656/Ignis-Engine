@@ -5,6 +5,7 @@
 //                                           runtime's tables: primitives get created on demand by scripts)
 //   --gltf FILE                             instantiate a .gltf/.glb into the world before the script starts
 //   --graph FILE.json [--param name=value]  drive model 0 of --gltf with an animation graph (blending + state machine)
+//   --collide                               also give every --gltf model a static triangle-mesh collider (physics)
 //   --play                                  start every animation clip of the --gltf model (looping) without a script
 //   --fly                                   free-fly camera (WASD, Q/E, mouse with the right button) before the script runs
 //   --api vulkan|d3d12                      backend (default: vulkan, or d3d12 in a build without Vulkan)
@@ -48,7 +49,7 @@ struct Options {
   int frames = -1;
   std::string graph;
   std::vector<std::pair<std::string, float>> params;
-  bool validation = false, fly = false, hot_reload = true, play = false;
+  bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
 };
 
 // What the script's IgnisHost callbacks act on.
@@ -68,15 +69,17 @@ struct HostState {
   IgnisWorld* cworld = nullptr;
   PhysicsWorld physics;
   bool quit = false;
-  uint32_t primitive[3] = {kNoAsset, kNoAsset, kNoAsset};
+  uint32_t primitive[4] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset};
+  bool collide_gltf = false;
 };
 
 uint32_t host_primitive(void* user, uint32_t kind) {
   auto* h = static_cast<HostState*>(user);
-  if (kind > 2) return kNoAsset;
+  if (kind > 3) return kNoAsset;
   if (h->primitive[kind] == kNoAsset) {
     h->assets->meshes.push_back(kind == IGNIS_PRIMITIVE_CUBE     ? make_box_mesh(0.5f, 0.5f, 0.5f, 0)
                                 : kind == IGNIS_PRIMITIVE_SPHERE ? make_sphere_mesh(0.5f, 32, 0)
+                                : kind == IGNIS_PRIMITIVE_CAPSULE ? make_capsule_mesh(0.5f, 0.5f, 32, 0)
                                                                   : make_plane_mesh(1.f, 1.f, 1.f, 0));
     h->primitive[kind] = uint32_t(h->assets->meshes.size() - 1);
   }
@@ -108,6 +111,25 @@ IgnisResult host_gltf(void* user, const char* path) {
     io.mesh_base = base.mesh_base;
     io.assets = h->assets;
     const std::vector<Entity> nodes = instantiate(cpp_world(h->cworld), asset, -1, io);
+    if (h->collide_gltf) {
+      std::vector<float> xyz;
+      std::vector<uint32_t> idx;
+      collision_triangles(asset, -1, &xyz, &idx);
+      if (!idx.empty()) {
+        const uint32_t id = h->physics.add_mesh(xyz.data(), xyz.size() / 3, idx.data(), idx.size() / 3);
+        World& w = cpp_world(h->cworld);
+        const Entity e = w.create();
+        w.add(e, Transform{});
+        Collider c;
+        c.shape = uint32_t(ColliderShape::Mesh);
+        c.mesh = id;
+        w.add(e, c);
+        RigidBody rb;
+        rb.type = uint32_t(BodyType::Static);
+        rb.friction = 0.6f;
+        w.add(e, rb);
+      }
+    }
     const uint32_t first = h->anims.add_asset(asset, nodes);
     if (!asset.animations.empty()) {
       HostState::Model m;
@@ -207,7 +229,7 @@ IgnisResult host_phys_add(void* user, IgnisEntity ie, const IgnisBodyDesc* d) {
   const Entity e{ie.index, ie.generation};
   if (!d || !w.alive(e) || !w.has<Transform>(e)) return IGNIS_ERR_INVALID_ARG;
   Collider c;
-  c.shape = d->shape == IGNIS_SHAPE_SPHERE ? uint32_t(ColliderShape::Sphere) : uint32_t(ColliderShape::Box);
+  c.shape = d->shape == IGNIS_SHAPE_SPHERE ? uint32_t(ColliderShape::Sphere) : d->shape == IGNIS_SHAPE_CAPSULE ? uint32_t(ColliderShape::Capsule) : uint32_t(ColliderShape::Box);
   for (int i = 0; i < 3; ++i) { c.size[i] = d->size[i]; c.offset[i] = d->offset[i]; }
   w.add(e, c);
   if (d->type != IGNIS_BODY_STATIC) {
@@ -284,6 +306,29 @@ uint32_t host_phys_is_sleeping(void* user, IgnisEntity e) {
   auto* h = static_cast<HostState*>(user);
   return h->physics.is_sleeping(cpp_world(h->cworld), Entity{e.index, e.generation}) ? 1 : 0;
 }
+IgnisResult host_phys_add_mesh(void* user, const float* xyz, uint32_t nv, const uint32_t* idx, uint32_t nt, uint32_t* out) {
+  if (!xyz || !idx || !out || nv == 0 || nt == 0) return IGNIS_ERR_INVALID_ARG;
+  for (uint64_t i = 0; i < uint64_t(nt) * 3; ++i) if (idx[i] >= nv) return IGNIS_ERR_INVALID_ARG;
+  *out = static_cast<HostState*>(user)->physics.add_mesh(xyz, nv, idx, nt);
+  return IGNIS_OK;
+}
+IgnisResult host_phys_add_mesh_body(void* user, IgnisEntity ie, uint32_t mesh, float friction, float restitution) {
+  auto* h = static_cast<HostState*>(user);
+  World& w = cpp_world(h->cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.has<Transform>(e) || mesh >= h->physics.mesh_count()) return IGNIS_ERR_INVALID_ARG;
+  Collider c;
+  c.shape = uint32_t(ColliderShape::Mesh);
+  c.mesh = mesh;
+  w.add(e, c);
+  RigidBody rb;
+  rb.type = uint32_t(BodyType::Static);
+  rb.friction = friction;
+  rb.restitution = restitution;
+  w.add(e, rb);
+  return IGNIS_OK;
+}
+void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
 
@@ -370,6 +415,9 @@ int run(const Options& opt) {
   host.physics_add_joint = host_phys_add_joint;
   host.physics_wake = host_phys_wake;
   host.physics_is_sleeping = host_phys_is_sleeping;
+  host.physics_add_mesh = host_phys_add_mesh;
+  host.physics_add_mesh_body = host_phys_add_mesh_body;
+  host.physics_collide_gltf = host_phys_collide_gltf;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);
@@ -383,7 +431,9 @@ int run(const Options& opt) {
       return 1;
     }
   }
+  hs.collide_gltf = opt.collide;
   if (!opt.gltf.empty() && host_gltf(&hs, opt.gltf.c_str()) != IGNIS_OK) return 1;
+  hs.collide_gltf = false;
 #ifdef IGNIS_WITH_ASSETS
   if (!opt.graph.empty()) {
     if (host_graph_load(&hs, 0, opt.graph.c_str()) != IGNIS_OK) return 1;
@@ -493,6 +543,7 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
     else if (!std::strcmp(argv[i], "--fly")) opt.fly = true;
     else if (!std::strcmp(argv[i], "--play")) opt.play = true;
+    else if (!std::strcmp(argv[i], "--collide")) opt.collide = true;
     else if (!std::strcmp(argv[i], "--graph") && i + 1 < argc) opt.graph = argv[++i];
     else if (!std::strcmp(argv[i], "--param") && i + 1 < argc) {
       const std::string kv = argv[++i];

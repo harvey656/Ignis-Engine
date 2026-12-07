@@ -2,7 +2,10 @@
 //
 //   Collider   shape + size + local offset. Sizes are in the entity's local units and are multiplied by its Transform scale
 //              (box: half extents, so the unit cube primitive is {0.5,0.5,0.5}; sphere: radius in size[0], times the largest
-//              scale component). No RigidBody => a static collider.
+//              scale component; capsule: radius in size[0] (times the larger of the x / z scales) and the half length of its
+//              cylindrical part in size[1] (times the y scale), axis = local Y; mesh: a triangle mesh registered with
+//              PhysicsWorld::add_mesh, `mesh` = its id, scaled by the full Transform scale). No RigidBody => a static collider.
+//              Mesh colliders are immovable (static); dynamic bodies collide with them but a mesh cannot be dynamic.
 //   RigidBody  type (static / dynamic / kinematic), mass, material (restitution, friction), damping, and the velocities.
 //
 //   Joint      lives on its own entity and ties two bodies (or one body and the world) together: ball-socket, hinge (limits,
@@ -21,6 +24,7 @@
 // (Joint anchors are relative to the entity's origin, in its local axes.)
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -30,7 +34,7 @@
 namespace ignis {
 
 enum class BodyType : uint32_t { Static = 0, Dynamic = 1, Kinematic = 2 };
-enum class ColliderShape : uint32_t { Box = 0, Sphere = 1 };
+enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3 };
 
 struct RigidBody {
   uint32_t type = uint32_t(BodyType::Dynamic);
@@ -50,6 +54,7 @@ struct Collider {
   uint32_t shape = uint32_t(ColliderShape::Box);
   float size[3] = {0.5f, 0.5f, 0.5f};
   float offset[3] = {0, 0, 0};  // local, before scale
+  uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh
 };
 
 enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3 };
@@ -98,6 +103,8 @@ struct RayHit {
   float normal[3] = {0, 0, 0};
 };
 
+struct PhysicsMeshData;  // vertices + BVH (physics.cpp)
+
 class PhysicsWorld {
 public:
   struct JointImpulses { float p[3] = {0, 0, 0}; float ang[3] = {0, 0, 0}; float lim_lo = 0, lim_hi = 0, motor = 0, dist = 0; };  // solver warm-start state
@@ -107,6 +114,11 @@ public:
   void update(World& world, float dt);
   // One fixed step of exactly `dt` seconds (tests and stepping tools).
   void step(World& world, float dt);
+
+  // Registers a triangle mesh (xyz vertices, 3 indices per triangle; counter-clockwise or not, both faces collide) and returns its id for
+  // Collider::mesh. Builds a bounding-volume hierarchy; meshes live as long as the PhysicsWorld.
+  uint32_t add_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count);
+  size_t mesh_count() const { return meshes_.size(); }
 
   // Contacts of the most recent update().
   const std::vector<ContactEvent>& contacts() const { return events_; }
@@ -122,6 +134,7 @@ private:
   struct PairImpulses { float p[4][3]; float pos[4][3]; int count = 0; };
   struct Sleeper { uint32_t island = 0; std::vector<uint32_t> partners, members; };  // partners: entity indices it rests on / hangs from
   struct Pose { float p[3]; float q[4]; };
+  std::vector<std::shared_ptr<const PhysicsMeshData>> meshes_;
   std::unordered_map<uint32_t, JointImpulses> jprev_;  // by joint entity index
   std::unordered_map<uint32_t, Sleeper> sleepers_;     // by body entity index
   std::unordered_map<uint32_t, Pose> poses_;           // where the simulation left each body (to notice teleports)

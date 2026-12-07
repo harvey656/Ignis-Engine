@@ -80,13 +80,13 @@ typedef struct IgnisRenderSettings {
 typedef struct IgnisMaterialDesc {
   float base_color[4]; float metallic; float roughness; float emissive[3];
 } IgnisMaterialDesc;
-enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ */
+enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2, IGNIS_PRIMITIVE_CAPSULE = 3 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ, capsule radius 0.5 and cylinder half length 0.5 along Y (height 2) */
 
 /* Rigid bodies (see docs/PHYSICS.md): boxes and spheres. Sizes are in the entity's local units, multiplied by its Transform scale (box:
  * half extents, so the unit cube primitive is {0.5,0.5,0.5}; sphere: radius in size[0]). The Transform is the source of truth; the host
  * steps the simulation after the script's update and writes the Transform of dynamic and kinematic bodies. */
 enum { IGNIS_BODY_STATIC = 0, IGNIS_BODY_DYNAMIC = 1, IGNIS_BODY_KINEMATIC = 2 };
-enum { IGNIS_SHAPE_BOX = 0, IGNIS_SHAPE_SPHERE = 1 };
+enum { IGNIS_SHAPE_BOX = 0, IGNIS_SHAPE_SPHERE = 1, IGNIS_SHAPE_CAPSULE = 2 };  /* capsule: size[0] = radius, size[1] = half length of the cylinder part, axis Y */
 typedef struct IgnisBodyDesc {
   uint32_t type, shape;
   float mass, restitution, friction;
@@ -155,6 +155,11 @@ typedef struct IgnisHost {
   IgnisResult (*physics_add_joint)(void* user, const IgnisJointDesc* desc, IgnisEntity* out_joint);
   IgnisResult (*physics_wake)(void* user, IgnisEntity e);   /* wakes the body and its island */
   uint32_t (*physics_is_sleeping)(void* user, IgnisEntity e);
+  /* Triangle-mesh colliders; members below exist only if `size` covers them (check against offsetof(IgnisHost, physics_collide_gltf) + sizeof(void*)).
+   * Mesh colliders are immovable (static): use them for levels, not for bodies that move. */
+  IgnisResult (*physics_add_mesh)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count, uint32_t* out_mesh);
+  IgnisResult (*physics_add_mesh_body)(void* user, IgnisEntity e, uint32_t mesh, float friction, float restitution); /* e needs a Transform (scale applies) */
+  void (*physics_collide_gltf)(void* user, uint32_t enable);  /* while enabled, load_gltf also adds one static mesh collider for the model's (unskinned) meshes */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

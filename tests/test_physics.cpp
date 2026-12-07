@@ -440,6 +440,194 @@ int main() {
     run(p2, w2, 1);
     CHECK(T(w2, b2).position[0] > 0.6f || T(w2, a2).position[0] < -0.3f);  // pushed apart (the joint fights it, so only partially)
   }
+  // ---- capsules ----
+  auto capsule_at = [](World& w, float x, float y, float z, float r = 0.4f, float h = 0.6f) {
+    Transform t; t.position[0] = x; t.position[1] = y; t.position[2] = z;
+    Collider c; c.shape = uint32_t(ColliderShape::Capsule); c.size[0] = r; c.size[1] = h;
+    RigidBody rb;
+    return make(w, t, c, &rb);
+  };
+  auto axis_y = [](const Transform& t) { return 1 - 2 * (t.rotation[0] * t.rotation[0] + t.rotation[2] * t.rotation[2]); };  // y component of the local Y axis
+  {
+    // an upright capsule rests at half_len + radius; a tilted one lies down
+    World w; PhysicsWorld p; floor_box(w);
+    Entity up = capsule_at(w, -3, 3, 0), tilt = capsule_at(w, 3, 3, 0);
+    const float a = 0.8f;
+    w.get<Transform>(tilt)->rotation[2] = std::sin(a / 2); w.get<Transform>(tilt)->rotation[3] = std::cos(a / 2);
+    run(p, w, 6);
+    CHECK(std::fabs(T(w, up).position[1] - 1.0f) < 0.02f && axis_y(T(w, up)) > 0.999f);
+    CHECK(std::fabs(T(w, tilt).position[1] - 0.4f) < 0.03f && std::fabs(axis_y(T(w, tilt))) < 0.05f);  // lying flat on its side
+    CHECK(speed(w, up) < 0.05f);
+  }
+  {
+    // capsules crossing in an X, and a sphere on a capsule
+    World w; PhysicsWorld p; floor_box(w);
+    Entity lower = capsule_at(w, 0, 0.4f, 0), upper = capsule_at(w, 0, 1.6f, 0);
+    auto lay = [&](Entity e, float yaw, float roll) {  // capsule axis horizontal: roll 90 deg about Z, then yaw about Y
+      const float cr = std::cos(roll / 2), sr = std::sin(roll / 2), cy = std::cos(yaw / 2), sy = std::sin(yaw / 2);
+      Transform* t = w.get<Transform>(e);
+      t->rotation[0] = sy * sr; t->rotation[1] = sy * cr; t->rotation[2] = cy * sr; t->rotation[3] = cy * cr;  // q = qy(yaw) * qz(roll)
+    };
+    lay(lower, 0, 1.5707963f);
+    lay(upper, 1.5707963f, 1.5707963f);
+    run(p, w, 4);
+    CHECK(std::fabs(axis_y(T(w, lower))) < 0.1f && std::fabs(axis_y(T(w, upper))) < 0.1f);
+    CHECK(std::fabs(T(w, upper).position[1] - 1.2f) < 0.06f && std::fabs(T(w, lower).position[1] - 0.4f) < 0.04f);
+    Entity ball = ball_at(w, 0, 3, 0, 0.3f);
+    run(p, w, 4);
+    CHECK(T(w, ball).position[1] > 0.28f);  // it ended up somewhere sensible (rolled off or on top)
+    CHECK(std::isfinite(T(w, ball).position[0]));
+  }
+  {
+    // a capsule lying on a box stays on it with both end contacts (no spinning around)
+    World w; PhysicsWorld p; floor_box(w);
+    Entity bx = box_at(w, 0, 0.5f, 0, 0.5f, 5.f);
+    w.get<Collider>(bx)->size[0] = 2.0f;
+    Entity cap = capsule_at(w, 0, 1.45f, 0, 0.4f, 0.6f);
+    Transform* t = w.get<Transform>(cap);
+    t->rotation[2] = std::sin(0.7853982f); t->rotation[3] = std::cos(0.7853982f);  // axis along x
+    run(p, w, 4);
+    CHECK(std::fabs(T(w, cap).position[1] - 1.4f) < 0.03f && std::fabs(T(w, cap).position[0]) < 0.1f);
+    CHECK(p.is_sleeping(w, cap));
+  }
+  {
+    // raycast against a capsule: side, and a cap
+    World w; PhysicsWorld p;
+    Entity c = capsule_at(w, 0, 0, 0, 0.4f, 0.6f);
+    w.get<RigidBody>(c)->type = uint32_t(BodyType::Static);
+    RayHit h;
+    const float o[3] = {5, 0.2f, 0}, d[3] = {-1, 0, 0};
+    CHECK(p.raycast(w, o, d, 100, &h) && std::fabs(h.distance - 4.6f) < 1e-3f && h.normal[0] > 0.99f);
+    const float o2[3] = {0, 5, 0}, d2[3] = {0, -1, 0};
+    CHECK(p.raycast(w, o2, d2, 100, &h) && std::fabs(h.distance - 4.0f) < 1e-3f && h.normal[1] > 0.99f);  // top of the cap at y = 1.0
+    const float o3[3] = {5, 1.2f, 0};
+    CHECK(!p.raycast(w, o3, d, 100, &h));
+  }
+  // ---- triangle meshes ----
+  auto grid = [](PhysicsWorld& p, int n, float size, auto height) {
+    std::vector<float> v;
+    std::vector<uint32_t> idx;
+    for (int j = 0; j <= n; ++j)
+      for (int i = 0; i <= n; ++i) {
+        const float x = (float(i) / n - 0.5f) * size, z = (float(j) / n - 0.5f) * size;
+        v.push_back(x); v.push_back(height(x, z)); v.push_back(z);
+      }
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i) {
+        const uint32_t a = uint32_t(j * (n + 1) + i), b = a + 1, c = a + uint32_t(n + 1), d = c + 1;
+        for (uint32_t k : {a, c, b, b, c, d}) idx.push_back(k);
+      }
+    return p.add_mesh(v.data(), v.size() / 3, idx.data(), idx.size() / 3);
+  };
+  auto mesh_at = [](World& w, uint32_t id, Transform t = {}) {
+    Collider c; c.shape = uint32_t(ColliderShape::Mesh); c.mesh = id;
+    return make(w, t, c, nullptr);
+  };
+  {
+    // flat mesh floor: a sphere, box and capsule come to rest at the right heights and fall asleep
+    World w; PhysicsWorld p;
+    const uint32_t id = grid(p, 12, 30.f, [](float, float) { return 0.f; });
+    mesh_at(w, id);
+    Entity sp = ball_at(w, -3, 3, 0), bx = box_at(w, 0, 3, 0), cp = capsule_at(w, 3, 3, 0);
+    w.get<Transform>(bx)->rotation[0] = std::sin(0.3f); w.get<Transform>(bx)->rotation[3] = std::cos(0.3f);
+    run(p, w, 6);
+    CHECK(std::fabs(T(w, sp).position[1] - 0.5f) < 0.03f);
+    CHECK(std::fabs(T(w, bx).position[1] - 0.5f) < 0.04f && speed(w, bx) < 0.05f);
+    CHECK(std::fabs(T(w, cp).position[1] - 1.0f) < 0.05f);  // upright: half length + radius
+    CHECK(p.is_sleeping(w, bx));
+    // a box slid across the seams of the triangles keeps going straight (no snagging on internal edges)
+    Entity slider = box_at(w, -8, 0.5f, 1.3f);
+    w.get<RigidBody>(slider)->linear_velocity[0] = 6;
+    w.get<RigidBody>(slider)->friction = 0.05f;
+    run(p, w, 1.0f);
+    CHECK(T(w, slider).position[0] > -8 + 4.0f);
+    CHECK(std::fabs(T(w, slider).position[2] - 1.3f) < 0.15f && std::fabs(T(w, slider).position[1] - 0.5f) < 0.05f);
+  }
+  {
+    // a bowl: things dropped inside roll to the bottom and stay inside
+    World w; PhysicsWorld p;
+    const uint32_t id = grid(p, 40, 12.f, [](float x, float z) { return 0.25f * (x * x + z * z) * 0.25f; });
+    mesh_at(w, id);
+    Entity sp = ball_at(w, 2.5f, 3, 0.3f, 0.4f), bx = box_at(w, -2, 3, -1, 0.3f), cp = capsule_at(w, 0.5f, 4, 2.f, 0.3f, 0.4f);
+    for (Entity e : {sp, bx, cp}) w.get<RigidBody>(e)->linear_damping = 0.4f;
+    run(p, w, 14);
+    for (Entity e : {sp, bx, cp}) {
+      const Transform t = T(w, e);
+      CHECK(std::isfinite(t.position[1]) && t.position[1] > -0.1f && t.position[1] < 1.5f);
+      CHECK(std::sqrt(t.position[0] * t.position[0] + t.position[2] * t.position[2]) < 3.0f);  // gathered near the bottom
+    }
+  }
+  {
+    // ramp: low friction slides, high friction holds a box; a sphere rolls
+    World w; PhysicsWorld p;
+    const float slope = 0.36397f;  // 20 degrees
+    const uint32_t id = grid(p, 8, 40.f, [&](float x, float) { return -x * slope; });  // descends towards +x
+    mesh_at(w, id);
+    const float cs = 1 / std::sqrt(1 + slope * slope), sn = slope * cs;
+    auto on = [&](float z) { return std::pair<float, float>{-sn * 0.0f, z}; };
+    (void)on;
+    auto place = [&](Entity e, float z) {  // resting on the slope at x = 0: surface point (0,0,z), normal (sn, cs, 0)
+      Transform* t = w.get<Transform>(e);
+      t->position[0] = sn * 0.52f; t->position[1] = cs * 0.52f; t->position[2] = z;
+      const float a = -std::atan(slope);  // rotate about Z so the box's top is along the normal
+      t->rotation[2] = std::sin(a / 2); t->rotation[3] = std::cos(a / 2);
+    };
+    Entity slide = box_at(w, 0, 0, 0), hold = box_at(w, 0, 0, 0);
+    place(slide, -4); place(hold, 4);
+    w.get<RigidBody>(slide)->friction = 0.1f;
+    w.get<RigidBody>(hold)->friction = 0.9f;
+    run(p, w, 3);
+    CHECK(speed(w, slide) > 2.0f && T(w, slide).position[0] > 2.0f);
+    CHECK(speed(w, hold) < 0.1f && std::fabs(T(w, hold).position[0] - sn * 0.52f) < 0.1f);
+  }
+  {
+    // the mesh follows its Transform (scale + rotation + position); raycasts see it
+    World w; PhysicsWorld p;
+    const uint32_t id = grid(p, 6, 10.f, [](float, float) { return 0.f; });
+    Transform mt; mt.position[1] = 3; mt.scale[0] = 3; mt.scale[2] = 3; mt.scale[1] = 1;
+    Entity m = mesh_at(w, id, mt);
+    (void)m;
+    Entity sp = ball_at(w, 10, 6, 0);
+    run(p, w, 2.0f);
+    CHECK(std::fabs(T(w, sp).position[1] - 3.5f) < 0.05f);  // the 30 x 30 m plate, 3 m up
+    RayHit h;
+    const float o[3] = {4, 8, 4}, d[3] = {0, -1, 0};
+    CHECK(p.raycast(w, o, d, 100, &h) && std::fabs(h.distance - 5.0f) < 1e-3f && h.normal[1] > 0.99f);
+    const float o2[3] = {40, 8, 4};
+    CHECK(!p.raycast(w, o2, d, 100, &h));
+    // a dynamic body with a mesh collider does not move; an unknown mesh id is ignored
+    Collider mc; mc.shape = uint32_t(ColliderShape::Mesh); mc.mesh = id;
+    RigidBody rb; Transform dt; dt.position[1] = 50;
+    Entity dyn = make(w, dt, mc, &rb);
+    Collider bad; bad.shape = uint32_t(ColliderShape::Mesh); bad.mesh = 999;
+    make(w, Transform{}, bad, nullptr);
+    run(p, w, 1);
+    CHECK(T(w, dyn).position[1] == 50.f);
+  }
+  {
+    // a 120-body pile in a bowl: finite, inside, settled
+    World w; PhysicsWorld p;
+    const uint32_t id = grid(p, 48, 16.f, [](float x, float z) { return 0.06f * (x * x + z * z); });
+    mesh_at(w, id);
+    std::vector<Entity> es;
+    unsigned seed = 777;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1 << 24); };
+    for (int i = 0; i < 120; ++i) {
+      const float x = (rnd() - 0.5f) * 3, z = (rnd() - 0.5f) * 3, y = 1.5f + i * 0.3f;
+      Entity e = i % 3 == 0 ? ball_at(w, x, y, z, 0.25f) : i % 3 == 1 ? box_at(w, x, y, z, 0.22f) : capsule_at(w, x, y, z, 0.2f, 0.3f);
+      w.get<RigidBody>(e)->linear_damping = 0.3f;
+      es.push_back(e);
+    }
+    run(p, w, 15);
+    int slow = 0;
+    for (Entity e : es) {
+      const Transform t = T(w, e);
+      CHECK(std::isfinite(t.position[0]) && std::isfinite(t.position[1]));
+      CHECK(t.position[1] > -0.2f && std::sqrt(t.position[0] * t.position[0] + t.position[2] * t.position[2]) < 6.0f);
+      if (speed(w, e) < 0.3f) ++slow;
+    }
+    CHECK(slow >= 100);
+  }
   // scene round trip of the components
   {
     World w; SceneSchema schema; CoreComponents core = register_core_components(w, schema); (void)core;

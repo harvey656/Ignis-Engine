@@ -80,4 +80,36 @@ std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scen
   return out;
 }
 
+void collision_triangles(const gltf::Asset& asset, int scene, std::vector<float>* xyz, std::vector<uint32_t>* indices) {
+  if (scene < 0) scene = asset.default_scene >= 0 ? asset.default_scene : 0;
+  if (scene >= int(asset.scenes.size())) return;
+  const std::vector<float> wm = asset.world_matrices(scene);
+  std::vector<char> seen(asset.nodes.size(), 0);
+  std::vector<int> stack(asset.scenes[size_t(scene)].roots.begin(), asset.scenes[size_t(scene)].roots.end());
+  while (!stack.empty()) {
+    const int n = stack.back();
+    stack.pop_back();
+    if (n < 0 || n >= int(asset.nodes.size()) || seen[size_t(n)]) continue;
+    seen[size_t(n)] = 1;
+    const gltf::Node& node = asset.nodes[size_t(n)];
+    for (int c : node.children) stack.push_back(c);
+    if (node.mesh < 0 || node.mesh >= int(asset.meshes.size()) || node.skin >= 0) continue;
+    const float* m = &wm[size_t(n) * 16];
+    for (const gltf::Primitive& prim : asset.meshes[size_t(node.mesh)].primitives) {
+      const uint32_t base = uint32_t(xyz->size() / 3);
+      for (size_t i = 0; i + 2 < prim.positions.size(); i += 3) {
+        const float x = prim.positions[i], y = prim.positions[i + 1], z = prim.positions[i + 2];
+        xyz->push_back(m[0] * x + m[4] * y + m[8] * z + m[12]);
+        xyz->push_back(m[1] * x + m[5] * y + m[9] * z + m[13]);
+        xyz->push_back(m[2] * x + m[6] * y + m[10] * z + m[14]);
+      }
+      for (size_t i = 0; i + 2 < prim.indices.size(); i += 3) {
+        indices->push_back(base + prim.indices[i]);
+        indices->push_back(base + prim.indices[i + 1]);
+        indices->push_back(base + prim.indices[i + 2]);
+      }
+    }
+  }
+}
+
 }  // namespace ignis

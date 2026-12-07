@@ -5,6 +5,16 @@
 #include <cmath>
 
 namespace ignis {
+
+// A triangle mesh with a bounding-volume hierarchy (median split on the longest axis, leaves of up to 4 triangles).
+struct PhysicsMeshData {
+  struct Node { float lo[3], hi[3]; int32_t left = -1, right = -1; uint32_t first = 0, count = 0; };
+  std::vector<float> v;         // xyz
+  std::vector<uint32_t> idx;    // 3 per triangle, ordered so every leaf covers a contiguous range of triangles
+  std::vector<Node> nodes;
+  float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+};
+
 namespace {
 
 struct V3 {
@@ -73,6 +83,10 @@ struct Body {
   bool asleep = false, keep_awake = false, moved = false, moving = false;
   uint32_t island = 0;
   float sleep_t = 0;
+  float half_len = 0;                  // capsule / sphere: half length of the segment (0 for a sphere)
+  V3 scale{1, 1, 1};
+  const PhysicsMeshData* mesh = nullptr;
+  V3 mesh_center;                      // local centre of the mesh bounds
 };
 
 void update_derived(Body& b) {
@@ -94,31 +108,58 @@ void update_derived(Body& b) {
     b.inv_I = M3{{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}};
   }
   V3 ext;
-  if (b.shape == ColliderShape::Box) {
+  V3 centre = b.pos;
+  if (b.shape == ColliderShape::Mesh) {
+    centre = b.pos + mul(b.R, V3{b.mesh_center.x * b.scale.x, b.mesh_center.y * b.scale.y, b.mesh_center.z * b.scale.z});
+    ext = {std::fabs(b.R.c[0].x) * b.half.x + std::fabs(b.R.c[1].x) * b.half.y + std::fabs(b.R.c[2].x) * b.half.z,
+           std::fabs(b.R.c[0].y) * b.half.x + std::fabs(b.R.c[1].y) * b.half.y + std::fabs(b.R.c[2].y) * b.half.z,
+           std::fabs(b.R.c[0].z) * b.half.x + std::fabs(b.R.c[1].z) * b.half.y + std::fabs(b.R.c[2].z) * b.half.z};
+  } else if (b.shape == ColliderShape::Capsule) {
+    ext = {std::fabs(b.R.c[1].x) * b.half_len + b.radius, std::fabs(b.R.c[1].y) * b.half_len + b.radius, std::fabs(b.R.c[1].z) * b.half_len + b.radius};
+  } else if (b.shape == ColliderShape::Box) {
     ext = {std::fabs(b.R.c[0].x) * b.half.x + std::fabs(b.R.c[1].x) * b.half.y + std::fabs(b.R.c[2].x) * b.half.z,
            std::fabs(b.R.c[0].y) * b.half.x + std::fabs(b.R.c[1].y) * b.half.y + std::fabs(b.R.c[2].y) * b.half.z,
            std::fabs(b.R.c[0].z) * b.half.x + std::fabs(b.R.c[1].z) * b.half.y + std::fabs(b.R.c[2].z) * b.half.z};
   } else {
     ext = {b.radius, b.radius, b.radius};
   }
-  b.lo = b.pos - ext;
-  b.hi = b.pos + ext;
+  b.lo = centre - ext;
+  b.hi = centre + ext;
 }
 
 // Fills a Body's collider geometry from an entity's Transform + Collider (no dynamics).
-Body make_body(Entity e, const Transform& t, const Collider& c) {
-  Body b;
+// Returns false for a mesh collider whose mesh id is unknown.
+bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const std::vector<std::shared_ptr<const PhysicsMeshData>>& meshes) {
+  b = Body{};
   b.e = e;
-  b.shape = c.shape == uint32_t(ColliderShape::Sphere) ? ColliderShape::Sphere : ColliderShape::Box;
+  b.shape = c.shape == uint32_t(ColliderShape::Sphere) ? ColliderShape::Sphere : c.shape == uint32_t(ColliderShape::Capsule) ? ColliderShape::Capsule
+            : c.shape == uint32_t(ColliderShape::Mesh) ? ColliderShape::Mesh : ColliderShape::Box;
   b.q = qnorm({t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]});
   b.R = to_matrix(b.q);
   const V3 sc = {std::fabs(t.scale[0]), std::fabs(t.scale[1]), std::fabs(t.scale[2])};
   b.half = {std::fabs(c.size[0]) * sc.x, std::fabs(c.size[1]) * sc.y, std::fabs(c.size[2]) * sc.z};
   b.radius = std::fabs(c.size[0]) * std::max({sc.x, sc.y, sc.z});
+  b.scale = sc;
+  if (b.shape == ColliderShape::Capsule) {
+    b.radius = std::fabs(c.size[0]) * std::max(sc.x, sc.z);
+    b.half_len = std::fabs(c.size[1]) * sc.y;
+  } else if (b.shape == ColliderShape::Mesh) {
+    if (c.mesh >= meshes.size()) return false;
+    b.mesh = meshes[c.mesh].get();
+    const PhysicsMeshData& md = *b.mesh;
+    b.mesh_center = {(md.lo[0] + md.hi[0]) * 0.5f, (md.lo[1] + md.hi[1]) * 0.5f, (md.lo[2] + md.hi[2]) * 0.5f};
+    b.half = {(md.hi[0] - md.lo[0]) * 0.5f * sc.x, (md.hi[1] - md.lo[1]) * 0.5f * sc.y, (md.hi[2] - md.lo[2]) * 0.5f * sc.z};
+  }
   b.local_offset = {c.offset[0] * sc.x, c.offset[1] * sc.y, c.offset[2] * sc.z};
   b.pos = v3(t.position) + mul(b.R, b.local_offset);
   update_derived(b);
-  return b;
+  return true;
+}
+
+inline void tangents(V3 n, V3& t1, V3& t2) {
+  t1 = std::fabs(n.x) >= 0.57735f ? V3{n.y, -n.x, 0} : V3{0, n.z, -n.y};
+  t1 = norm(t1);
+  t2 = cross(n, t1);
 }
 
 constexpr float kMargin = 0.01f;  // contacts are generated this far before surfaces touch (speculative)
@@ -133,7 +174,7 @@ struct Contact {
 };
 struct Manifold {
   int a = 0, b = 0;
-  uint64_t key = 0;
+  uint64_t key = 0, pair = 0;
   V3 n, t1, t2;  // n: from a to b
   float e = 0, mu = 0;
   int count = 0;
@@ -187,26 +228,11 @@ bool box_sphere(const Body& A, const Body& B, Manifold& m) {
   return true;
 }
 
-// Clips the incident face of `inc` against the side planes of the reference face (axis `ri` of `ref`, outward normal nr).
-void clip_face(const Body& ref, int ri, V3 nr, const Body& inc, Manifold& m, bool ref_is_a) {
-  // incident face: the one of `inc` most anti-parallel to nr
-  int ii = 0;
-  float best = -1;
-  for (int i = 0; i < 3; ++i) {
-    const float d = std::fabs(dot(inc.R.c[i], nr));
-    if (d > best) { best = d; ii = i; }
-  }
-  const float s = dot(inc.R.c[ii], nr) > 0 ? -1.f : 1.f;
-  const int j = (ii + 1) % 3, k = (ii + 2) % 3;
-  const V3 fc = inc.pos + inc.R.c[ii] * (s * at(inc.half, ii));
-  const V3 uj = inc.R.c[j] * at(inc.half, j), uk = inc.R.c[k] * at(inc.half, k);
+// Clips `poly` (n points) against the side planes of the reference face (axis `ri` of `ref`, outward normal nr), keeps the points not
+// above the face (plus the margin), and adds up to 4 of them as contacts (depth = distance below the face).
+bool clip_poly_face(const Body& ref, int ri, V3 nr, V3* poly_in, int n, Manifold& m) {
   std::array<V3, 16> poly{}, tmp{};
-  int n = 4;
-  poly[0] = fc + uj + uk;
-  poly[1] = fc - uj + uk;
-  poly[2] = fc - uj - uk;
-  poly[3] = fc + uj - uk;
-  // side planes of the reference face
+  for (int i = 0; i < n; ++i) poly[i] = poly_in[i];
   for (int side = 1; side <= 2 && n > 0; ++side) {
     const int ax = (ri + side) % 3;
     for (int sg = -1; sg <= 1; sg += 2) {
@@ -234,7 +260,7 @@ void clip_face(const Body& ref, int ri, V3 nr, const Body& inc, Manifold& m, boo
     const float sep = dot(poly[i] - refc, nr);
     if (sep <= kMargin) pts[pc++] = {poly[i] - nr * (sep * 0.5f), -sep};
   }
-  if (pc == 0) return;
+  if (pc == 0) return false;
   // keep at most 4: deepest, farthest from it, then the two that span the largest area
   int pick[4], np = 0;
   if (pc <= 4) {
@@ -258,8 +284,24 @@ void clip_face(const Body& ref, int ri, V3 nr, const Body& inc, Manifold& m, boo
     if (c >= 0) pick[np++] = c;
     if (d4 >= 0) pick[np++] = d4;
   }
-  (void)ref_is_a;
   for (int i = 0; i < np; ++i) add_contact(m, pts[pick[i]].p, pts[pick[i]].depth);
+  return true;
+}
+
+// The incident face of `inc` (the one most anti-parallel to nr) clipped against the reference face of `ref`.
+void clip_face(const Body& ref, int ri, V3 nr, const Body& inc, Manifold& m, bool) {
+  int ii = 0;
+  float best = -1;
+  for (int i = 0; i < 3; ++i) {
+    const float d = std::fabs(dot(inc.R.c[i], nr));
+    if (d > best) { best = d; ii = i; }
+  }
+  const float s = dot(inc.R.c[ii], nr) > 0 ? -1.f : 1.f;
+  const int j = (ii + 1) % 3, k = (ii + 2) % 3;
+  const V3 fc = inc.pos + inc.R.c[ii] * (s * at(inc.half, ii));
+  const V3 uj = inc.R.c[j] * at(inc.half, j), uk = inc.R.c[k] * at(inc.half, k);
+  V3 poly[4] = {fc + uj + uk, fc - uj + uk, fc - uj - uk, fc + uj - uk};
+  clip_poly_face(ref, ri, nr, poly, 4, m);
 }
 
 bool box_box(const Body& A, const Body& B, Manifold& m) {
@@ -310,22 +352,329 @@ bool box_box(const Body& A, const Body& B, Manifold& m) {
   return true;
 }
 
-bool collide(const Body& A, const Body& B, Manifold& m) {
-  const bool as = A.shape == ColliderShape::Sphere, bs = B.shape == ColliderShape::Sphere;
-  if (as && bs) return sphere_sphere(A, B, m);
-  if (!as && bs) return box_sphere(A, B, m);
-  if (as && !bs) {
-    if (!box_sphere(B, A, m)) return false;
-    m.n = -m.n;
-    return true;
-  }
-  return box_box(A, B, m);
+// ---- capsules --------------------------------------------------------------------------------------------------------
+void closest_seg_seg(V3 p1, V3 q1, V3 p2, V3 q2, float& s, float& t) {  // Ericson, Real-Time Collision Detection 5.1.9
+  const V3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+  const float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+  const float eps = 1e-10f;
+  if (a <= eps && e <= eps) { s = t = 0; return; }
+  if (a <= eps) { s = 0; t = std::clamp(f / e, 0.f, 1.f); return; }
+  const float c = dot(d1, r);
+  if (e <= eps) { t = 0; s = std::clamp(-c / a, 0.f, 1.f); return; }
+  const float b = dot(d1, d2), denom = a * e - b * b;
+  s = denom > 1e-12f ? std::clamp((b * f - c * e) / denom, 0.f, 1.f) : 0.f;
+  t = (b * s + f) / e;
+  if (t < 0) { t = 0; s = std::clamp(-c / a, 0.f, 1.f); }
+  else if (t > 1) { t = 1; s = std::clamp((b - c) / a, 0.f, 1.f); }
 }
 
-inline void tangents(V3 n, V3& t1, V3& t2) {
-  t1 = std::fabs(n.x) >= 0.57735f ? V3{n.y, -n.x, 0} : V3{0, n.z, -n.y};
-  t1 = norm(t1);
-  t2 = cross(n, t1);
+bool capsule_capsule(const Body& A, const Body& B, Manifold& m) {  // also sphere-capsule (a sphere is a capsule of zero length)
+  const V3 ax = A.R.c[1], bx = B.R.c[1];
+  const V3 a0 = A.pos - ax * A.half_len, a1 = A.pos + ax * A.half_len, b0 = B.pos - bx * B.half_len, b1 = B.pos + bx * B.half_len;
+  float s, t;
+  closest_seg_seg(a0, a1, b0, b1, s, t);
+  const V3 qa = a0 + (a1 - a0) * s, qb = b0 + (b1 - b0) * t;
+  const V3 d = qb - qa;
+  const float dist = len(d), R = A.radius + B.radius;
+  if (dist >= R + kMargin) return false;
+  V3 n;
+  if (dist > 1e-6f) n = d * (1.f / dist);
+  else {
+    const V3 c = cross(ax, bx);
+    if (len(c) > 1e-4f) n = norm(c);
+    else { V3 t1, t2; tangents(ax, t1, t2); n = t1; }
+  }
+  m.n = n;
+  const float depth = R - dist;
+  if (A.half_len > 1e-4f && B.half_len > 1e-4f && len(cross(ax, bx)) < 0.03f) {
+    // parallel: two contacts at the ends of the overlap of the two segments
+    const float sb0 = dot(b0 - A.pos, ax), sb1 = dot(b1 - A.pos, ax);
+    const float olo = std::max(-A.half_len, std::min(sb0, sb1)), ohi = std::min(A.half_len, std::max(sb0, sb1));
+    if (ohi - olo > 1e-4f) {
+      for (const float sv : {olo, ohi}) {
+        const V3 pa = A.pos + ax * sv;
+        const float tb = std::clamp(dot(pa - B.pos, bx), -B.half_len, B.half_len);
+        const V3 pb = B.pos + bx * tb;
+        const float dd = len(pb - pa);
+        if (dd < R + kMargin) add_contact(m, pa + n * (A.radius - (R - dd) * 0.5f), R - dd);
+      }
+      return m.count > 0;
+    }
+  }
+  add_contact(m, qa + n * (A.radius - depth * 0.5f), depth);
+  return true;
+}
+
+// Closest feature of a convex obstacle to a point: surface point `p`, outward normal `n` (from the obstacle towards the point) and the
+// signed distance (negative inside).
+struct Probe { V3 n, p; float dist; };
+
+Probe probe_box(const Body& B, V3 q) {
+  const V3 c = mul_t(B.R, q - B.pos), h = B.half;
+  V3 cl = {std::clamp(c.x, -h.x, h.x), std::clamp(c.y, -h.y, h.y), std::clamp(c.z, -h.z, h.z)};
+  const V3 diff = c - cl;
+  const float d2 = dot(diff, diff);
+  Probe r;
+  if (d2 > 1e-10f) {
+    const float d = std::sqrt(d2);
+    r.n = mul(B.R, diff * (1.f / d));
+    r.p = B.pos + mul(B.R, cl);
+    r.dist = d;
+    return r;
+  }
+  float best = 1e30f;
+  int axis = 0;
+  for (int i = 0; i < 3; ++i) {
+    const float pen = at(h, i) - std::fabs(at(c, i));
+    if (pen < best) { best = pen; axis = i; }
+  }
+  const float sg = at(c, axis) >= 0 ? 1.f : -1.f;
+  V3 nl = axis == 0 ? V3{sg, 0, 0} : axis == 1 ? V3{0, sg, 0} : V3{0, 0, sg};
+  cl = c;
+  (axis == 0 ? cl.x : axis == 1 ? cl.y : cl.z) = sg * at(h, axis);
+  r.n = mul(B.R, nl);
+  r.p = B.pos + mul(B.R, cl);
+  r.dist = -best;
+  return r;
+}
+
+V3 closest_point_triangle(V3 p, V3 a, V3 b, V3 c) {  // Ericson 5.1.5
+  const V3 ab = b - a, ac = c - a, ap = p - a;
+  const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return a;
+  const V3 bp = p - b;
+  const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return b;
+  const float vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + ab * (d1 / (d1 - d3));
+  const V3 cp = p - c;
+  const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return c;
+  const float vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + ac * (d2 / (d2 - d6));
+  const float va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+  const float denom = 1.f / (va + vb + vc);
+  return a + ab * (vb * denom) + ac * (vc * denom);
+}
+
+Probe probe_tri(V3 a, V3 b, V3 c, V3 N, V3 q) {
+  Probe r;
+  r.p = closest_point_triangle(q, a, b, c);
+  const V3 d = q - r.p;
+  r.dist = len(d);
+  r.n = r.dist > 1e-6f ? d * (1.f / r.dist) : N;
+  return r;
+}
+
+// Capsule (or sphere) against a convex obstacle described by `probe`: the signed distance along the capsule's segment is convex, so a
+// ternary search finds the closest point; the segment ends add contacts when the capsule lies along a flat face. m.n points from the
+// obstacle towards the capsule.
+template <class P>
+bool capsule_probe(const Body& C, P&& probe, Manifold& m) {
+  const V3 ax = C.R.c[1];
+  const V3 p0 = C.pos - ax * C.half_len, p1 = C.pos + ax * C.half_len;
+  auto at_t = [&](float t) { return p0 + (p1 - p0) * t; };
+  float ts = 0.5f;
+  if (C.half_len > 1e-6f) {
+    float lo = 0, hi = 1;
+    for (int i = 0; i < 24; ++i) {
+      const float m1 = lo + (hi - lo) / 3.f, m2 = hi - (hi - lo) / 3.f;
+      if (probe(at_t(m1)).dist < probe(at_t(m2)).dist) hi = m2; else lo = m1;
+    }
+    ts = 0.5f * (lo + hi);
+  }
+  const Probe best = probe(at_t(ts));
+  if (best.dist >= C.radius + kMargin) return false;
+  m.n = best.n;
+  add_contact(m, best.p, C.radius - best.dist);
+  if (C.half_len > 1e-6f) {
+    for (const float t : {0.f, 1.f}) {
+      if (std::fabs(t - ts) < 0.02f) continue;
+      const Probe pr = probe(at_t(t));
+      if (pr.dist < C.radius + kMargin && dot(pr.n, best.n) > 0.9f) add_contact(m, pr.p, C.radius - pr.dist);
+    }
+  }
+  return true;
+}
+
+bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m);  // defined below
+
+bool collide(const Body& A, const Body& B, Manifold& m) {
+  const bool a_box = A.shape == ColliderShape::Box, b_box = B.shape == ColliderShape::Box;
+  const bool a_sph = A.shape == ColliderShape::Sphere, b_sph = B.shape == ColliderShape::Sphere;
+  if (a_box && b_box) return box_box(A, B, m);
+  if (a_sph && b_sph) return sphere_sphere(A, B, m);
+  if (!a_box && !b_box) return capsule_capsule(A, B, m);
+  // box against a round shape (sphere or capsule): the normal is wanted from the box to the round shape
+  const Body& box = a_box ? A : B;
+  const Body& round = a_box ? B : A;
+  bool hit;
+  if (round.shape == ColliderShape::Sphere) hit = a_box ? box_sphere(A, B, m) : box_sphere(B, A, m);
+  else hit = capsule_probe(round, [&](V3 q) { return probe_box(box, q); }, m);
+  if (!hit) return false;
+  if (!a_box) m.n = -m.n;
+  return true;
+}
+
+// ---- triangle meshes ---------------------------------------------------------------------------------------------------
+inline V3 mesh_vertex(const PhysicsMeshData& md, uint32_t i) { return {md.v[i * 3], md.v[i * 3 + 1], md.v[i * 3 + 2]}; }
+
+template <class F>
+void mesh_query(const PhysicsMeshData& md, V3 lo, V3 hi, F&& fn) {
+  if (md.nodes.empty()) return;
+  int stack[96];
+  int sp = 0;
+  stack[sp++] = 0;
+  while (sp > 0) {
+    const PhysicsMeshData::Node& n = md.nodes[size_t(stack[--sp])];
+    if (n.lo[0] > hi.x || n.hi[0] < lo.x || n.lo[1] > hi.y || n.hi[1] < lo.y || n.lo[2] > hi.z || n.hi[2] < lo.z) continue;
+    if (n.left < 0) {
+      for (uint32_t t = n.first; t < n.first + n.count; ++t) fn(t);
+    } else if (sp < 94) {
+      stack[sp++] = n.right;
+      stack[sp++] = n.left;
+    }
+  }
+}
+
+// Box against one (world-space) triangle by SAT; m.n points from the triangle towards the box.
+bool box_triangle(const Body& X, V3 a, V3 b, V3 c, Manifold& m) {
+  const V3 N0 = norm(cross(b - a, c - a));
+  const V3 edges[3] = {b - a, c - b, a - c};
+  float best_face = 1e30f, best_edge = 1e30f;
+  int face_axis = -1, edge_i = -1, edge_j = -1;
+  V3 face_n, edge_n;
+  auto test = [&](V3 L, float& pen, V3& out) {
+    float boxc = dot(X.pos, L);
+    const float boxr = at(X.half, 0) * std::fabs(dot(X.R.c[0], L)) + at(X.half, 1) * std::fabs(dot(X.R.c[1], L)) + at(X.half, 2) * std::fabs(dot(X.R.c[2], L));
+    float mn = std::min({dot(a, L), dot(b, L), dot(c, L)}), mx = std::max({dot(a, L), dot(b, L), dot(c, L)});
+    if (boxc < 0.5f * (mn + mx)) { L = -L; boxc = -boxc; const float t = mn; mn = -mx; mx = -t; }
+    pen = mx - (boxc - boxr);
+    out = L;
+    return pen >= -kMargin;
+  };
+  float pen;
+  V3 L;
+  if (!test(N0, pen, L)) return false;
+  best_face = pen; face_axis = 0; face_n = L;
+  const V3 plane_n = L;  // the triangle's normal pointing at the box
+  const float pen_n = pen;
+  for (int k = 0; k < 3; ++k) {
+    if (!test(X.R.c[k], pen, L)) return false;
+    if (pen < best_face - 1e-4f) { best_face = pen; face_axis = 1 + k; face_n = L; }  // (ties go to the triangle normal)
+  }
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      V3 E = cross(edges[i], X.R.c[j]);
+      const float l = len(E);
+      if (l < 1e-4f * len(edges[i])) continue;
+      E = E * (1.f / l);
+      if (!test(E, pen, L)) return false;
+      if (pen < best_edge) { best_edge = pen; edge_i = i; edge_j = j; edge_n = L; }
+    }
+  // An edge-edge normal is only trusted when it leans out of the triangle's plane: near-horizontal edge normals appear when the box merely
+  // grazes the border of a triangle and would deflect a body sliding over the seams of a flat mesh ("ghost" contacts).
+  // A triangle is a thin sheet, not a solid: a box resting on (or sliding over) it only ever feels the plane normal, however little of the
+  // box overlaps the triangle sideways. So when the penetration along that normal is shallow, the triangle's normal wins outright.
+  const float min_half = std::min({X.half.x, X.half.y, X.half.z});
+  if (pen_n < 0.5f * min_half) { face_axis = 0; face_n = plane_n; best_face = pen_n; }
+  const bool use_edge = pen_n >= 0.5f * min_half && edge_i >= 0 && best_edge < best_face * 0.9f - 0.002f && dot(edge_n, plane_n) > 0.25f;
+  if (use_edge) {
+    m.n = edge_n;
+    V3 pb = X.pos;
+    for (int k = 0; k < 3; ++k)
+      if (k != edge_j) pb += X.R.c[k] * ((dot(X.R.c[k], edge_n) >= 0 ? -1.f : 1.f) * at(X.half, k));
+    const V3 tv[3] = {a, b, c};
+    const V3 e0 = tv[edge_i], e1 = tv[(edge_i + 1) % 3];
+    const V3 d0 = X.R.c[edge_j] * at(X.half, edge_j);
+    float s, t;
+    closest_seg_seg(e0, e1, pb - d0, pb + d0, s, t);
+    const V3 qa = e0 + (e1 - e0) * s, qb = (pb - d0) + d0 * (2.f * t);
+    add_contact(m, (qa + qb) * 0.5f, std::max(best_edge, 0.f));
+    return true;
+  }
+  m.n = face_n;
+  // contacts from the box corners that are below the triangle plane and over the triangle
+  auto corner_contacts = [&]() {
+    const float da = dot(a, face_n);
+    struct C { V3 p; float depth; };
+    C found[8];
+    int nf = 0;
+    for (int sx = -1; sx <= 1; sx += 2)
+      for (int sy = -1; sy <= 1; sy += 2)
+        for (int sz = -1; sz <= 1; sz += 2) {
+          const V3 v = X.pos + X.R.c[0] * (sx * X.half.x) + X.R.c[1] * (sy * X.half.y) + X.R.c[2] * (sz * X.half.z);
+          const float d = dot(v, face_n) - da;
+          if (d > kMargin) continue;
+          const V3 pp = v - face_n * d;
+          const float tol = -0.01f;
+          if (dot(cross(b - a, pp - a), N0) * (dot(face_n, N0) >= 0 ? 1.f : -1.f) < tol * len(b - a) ||
+              dot(cross(c - b, pp - b), N0) * (dot(face_n, N0) >= 0 ? 1.f : -1.f) < tol * len(c - b) ||
+              dot(cross(a - c, pp - c), N0) * (dot(face_n, N0) >= 0 ? 1.f : -1.f) < tol * len(a - c)) continue;
+          found[nf++] = {v - face_n * (d * 0.5f), -d};
+        }
+    for (int i = 0; i < nf && m.count < 4; ++i) {  // at most 4: the deepest first
+      int bi = i;
+      for (int k = i + 1; k < nf; ++k) if (found[k].depth > found[bi].depth) bi = k;
+      std::swap(found[i], found[bi]);
+      add_contact(m, found[i].p, found[i].depth);
+    }
+    return nf > 0;
+  };
+  V3 poly[3] = {a, b, c};
+  if (face_axis == 0) {
+    if (corner_contacts()) return true;
+    // no corner is over the triangle (it pokes into a face or an edge of the box): clip the triangle against the most aligned box face
+    int k = 0;
+    float bd = -1;
+    for (int i = 0; i < 3; ++i) { const float d = std::fabs(dot(X.R.c[i], face_n)); if (d > bd) { bd = d; k = i; } }
+    const V3 nr = X.R.c[k] * (dot(X.R.c[k], face_n) > 0 ? -1.f : 1.f);
+    return clip_poly_face(X, k, nr, poly, 3, m);
+  }
+  if (clip_poly_face(X, face_axis - 1, -face_n, poly, 3, m)) return true;
+  if (corner_contacts()) return true;  // (the triangle covers the whole box face, so clipping left nothing)
+  // fallback: the triangle vertex deepest below the box face
+  const V3 tv[3] = {a, b, c};
+  int bi = 0;
+  float bdp = -1e30f;
+  for (int i = 0; i < 3; ++i) { const float depth = dot(X.pos - tv[i], face_n); if (depth > bdp) { bdp = depth; bi = i; } }
+  add_contact(m, tv[bi], std::max(best_face, 0.f));
+  return true;
+}
+
+// Collides a (non-mesh) body X with every triangle of mesh body M near it. For each touched triangle one manifold is appended to `out`
+// together with the triangle index; the normal points from the triangle towards X.
+void collide_mesh(const Body& M, const Body& X, std::vector<std::pair<uint32_t, Manifold>>& out) {
+  const PhysicsMeshData& md = *M.mesh;
+  // X's AABB in the mesh's local frame
+  V3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+  const V3 inv_s = {M.scale.x > 1e-9f ? 1.f / M.scale.x : 0.f, M.scale.y > 1e-9f ? 1.f / M.scale.y : 0.f, M.scale.z > 1e-9f ? 1.f / M.scale.z : 0.f};
+  for (int i = 0; i < 8; ++i) {
+    const V3 corner = {(i & 1) ? X.hi.x : X.lo.x, (i & 2) ? X.hi.y : X.lo.y, (i & 4) ? X.hi.z : X.lo.z};
+    const V3 l = mul_t(M.R, corner - M.pos);
+    const V3 ls = {l.x * inv_s.x, l.y * inv_s.y, l.z * inv_s.z};
+    lo = {std::min(lo.x, ls.x), std::min(lo.y, ls.y), std::min(lo.z, ls.z)};
+    hi = {std::max(hi.x, ls.x), std::max(hi.y, ls.y), std::max(hi.z, ls.z)};
+  }
+  const float slack = kMargin * 2;
+  lo = lo - V3{slack, slack, slack};
+  hi = hi + V3{slack, slack, slack};
+  auto world = [&](uint32_t vi) {
+    const V3 v = mesh_vertex(md, vi);
+    return M.pos + mul(M.R, V3{v.x * M.scale.x, v.y * M.scale.y, v.z * M.scale.z});
+  };
+  mesh_query(md, lo, hi, [&](uint32_t tri) {
+    const V3 a = world(md.idx[tri * 3]), b = world(md.idx[tri * 3 + 1]), c = world(md.idx[tri * 3 + 2]);
+    const V3 N = cross(b - a, c - a);
+    if (dot(N, N) < 1e-16f) return;
+    const V3 Nn = norm(N);
+    Manifold m;
+    bool hit;
+    if (X.shape == ColliderShape::Box) hit = box_triangle(X, a, b, c, m);
+    else hit = capsule_probe(X, [&](V3 q) { return probe_tri(a, b, c, Nn, q); }, m);
+    if (hit && m.count > 0) out.push_back({tri, m});
+  });
 }
 
 }  // namespace
@@ -401,7 +750,8 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   const ComponentId rb_id = world.component<RigidBody>();
   for (Entity e : ents) {
     const Transform& tr = *world.get<Transform>(e);
-    Body b = make_body(e, tr, *world.get<Collider>(e));
+    Body b;
+    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_)) continue;  // mesh collider with an unknown mesh id
     if (const auto pit = poses_.find(e.index); pit != poses_.end()) {
       const Pose& po = pit->second;
       const float dq = std::fabs(po.q[0] * tr.rotation[0] + po.q[1] * tr.rotation[1] + po.q[2] * tr.rotation[2] + po.q[3] * tr.rotation[3]);
@@ -424,6 +774,15 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (b.shape == ColliderShape::Sphere) {
           const float i = 0.4f * m * b.radius * b.radius;
           b.inv_I_local = {1.f / i, 1.f / i, 1.f / i};
+        } else if (b.shape == ColliderShape::Capsule) {
+          // cylinder + two hemispheres, mass split by volume
+          const float r = b.radius, h = b.half_len, L = 2 * h;
+          const float vc = 3.14159265f * r * r * L, vh = 2.f / 3.f * 3.14159265f * r * r * r;
+          const float mc = m * vc / (vc + 2 * vh), mh = m * 2 * vh / (vc + 2 * vh);
+          const float iy = mc * r * r * 0.5f + mh * 0.4f * r * r;
+          const float d = h + 3.f * r / 8.f;
+          const float ix = mc * (r * r * 0.25f + L * L / 12.f) + mh * (83.f / 320.f * r * r + d * d);
+          b.inv_I_local = {1.f / ix, 1.f / iy, 1.f / ix};
         } else {
           const V3 f = b.half * 2.f;
           b.inv_I_local = {12.f / (m * (f.y * f.y + f.z * f.z)), 12.f / (m * (f.x * f.x + f.z * f.z)), 12.f / (m * (f.x * f.x + f.y * f.y))};
@@ -431,6 +790,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       } else if (b.type == BodyType::Dynamic) {
         b.type = BodyType::Static;  // zero mass: immovable
       }
+      if (b.type == BodyType::Dynamic && b.shape == ColliderShape::Mesh) { b.type = BodyType::Static; b.inv_m = 0; }  // meshes cannot be dynamic
       b.real_inv_m = b.inv_m;
       if (b.type == BodyType::Dynamic && rb.sleeping) {
         const auto it = sleepers_.find(e.index);
@@ -549,6 +909,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     for (int i = 0; i < nreal; ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](int a, int c) { return bodies[a].lo.x < bodies[c].lo.x; });
     std::vector<Manifold> ms;
+    std::vector<std::pair<uint32_t, Manifold>> mesh_hits;
     for (size_t oi = 0; oi < order.size(); ++oi) {
       for (size_t oj = oi + 1; oj < order.size(); ++oj) {
         int ia = order[oi], ib = order[oj];
@@ -559,13 +920,36 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) continue;
         if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
         if (connected(A.e.index, B.e.index)) continue;
+        const uint64_t pair = (uint64_t(A.e.index) << 32) | B.e.index;
+        const float e_mix = std::max(A.restitution, B.restitution), mu_mix = std::sqrt(std::max(A.friction, 0.f) * std::max(B.friction, 0.f));
+        if (A.shape == ColliderShape::Mesh || B.shape == ColliderShape::Mesh) {
+          if (A.shape == B.shape) continue;
+          const bool a_is_mesh = A.shape == ColliderShape::Mesh;
+          const Body& M = a_is_mesh ? A : B;
+          const Body& X = a_is_mesh ? B : A;
+          if (X.type != BodyType::Dynamic) continue;
+          mesh_hits.clear();
+          collide_mesh(M, X, mesh_hits);
+          for (auto& [tri, mm] : mesh_hits) {
+            if (a_is_mesh) { /* n already from the triangle (A) to X (B) */ } else mm.n = -mm.n;
+            mm.a = ia;
+            mm.b = ib;
+            mm.pair = pair;
+            mm.key = (pair * 0x9E3779B97F4A7C15ull) ^ (uint64_t(tri + 1) * 0xC2B2AE3D27D4EB4Full);
+            mm.e = e_mix;
+            mm.mu = mu_mix;
+            tangents(mm.n, mm.t1, mm.t2);
+            ms.push_back(mm);
+          }
+          continue;
+        }
         Manifold m;
         if (!collide(A, B, m)) continue;
         m.a = ia;
         m.b = ib;
-        m.key = (uint64_t(A.e.index) << 32) | B.e.index;
-        m.e = std::max(A.restitution, B.restitution);
-        m.mu = std::sqrt(std::max(A.friction, 0.f) * std::max(B.friction, 0.f));
+        m.key = m.pair = pair;
+        m.e = e_mix;
+        m.mu = mu_mix;
         tangents(m.n, m.t1, m.t2);
         ms.push_back(m);
       }
@@ -816,7 +1200,8 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       put(ev.normal, m.n);
       ev.depth = deepest;
       ev.impulse = total;
-      events[m.key] = ev;
+      const auto old = events.find(m.pair);
+      if (old == events.end() || ev.impulse > old->second.impulse) events[m.pair] = ev;
     }
     prev_.swap(next);
     next.clear();
@@ -929,6 +1314,61 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   });
 }
 
+uint32_t PhysicsWorld::add_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count) {
+  auto md = std::make_shared<PhysicsMeshData>();
+  md->v.assign(xyz, xyz + vertex_count * 3);
+  struct Tri { uint32_t i[3]; float c[3]; };
+  std::vector<Tri> tris;
+  tris.reserve(triangle_count);
+  for (size_t t = 0; t < triangle_count; ++t) {
+    Tri tr;
+    bool ok = true;
+    for (int k = 0; k < 3; ++k) { tr.i[k] = indices[t * 3 + k]; if (tr.i[k] >= vertex_count) ok = false; }
+    if (!ok) continue;
+    for (int a = 0; a < 3; ++a) tr.c[a] = (md->v[tr.i[0] * 3 + a] + md->v[tr.i[1] * 3 + a] + md->v[tr.i[2] * 3 + a]) / 3.f;
+    tris.push_back(tr);
+  }
+  for (int a = 0; a < 3; ++a) { md->lo[a] = 1e30f; md->hi[a] = -1e30f; }
+  for (const Tri& t : tris)
+    for (int k = 0; k < 3; ++k)
+      for (int a = 0; a < 3; ++a) { md->lo[a] = std::min(md->lo[a], md->v[t.i[k] * 3 + a]); md->hi[a] = std::max(md->hi[a], md->v[t.i[k] * 3 + a]); }
+  if (tris.empty()) { for (int a = 0; a < 3; ++a) md->lo[a] = md->hi[a] = 0; }
+  struct Builder {
+    PhysicsMeshData& md;
+    std::vector<Tri>& tris;
+    int32_t build(size_t first, size_t last) {
+      const int32_t id = int32_t(md.nodes.size());
+      md.nodes.emplace_back();
+      PhysicsMeshData::Node n;
+      for (int a = 0; a < 3; ++a) { n.lo[a] = 1e30f; n.hi[a] = -1e30f; }
+      float clo[3] = {1e30f, 1e30f, 1e30f}, chi[3] = {-1e30f, -1e30f, -1e30f};
+      for (size_t t = first; t < last; ++t) {
+        for (int k = 0; k < 3; ++k)
+          for (int a = 0; a < 3; ++a) { n.lo[a] = std::min(n.lo[a], md.v[tris[t].i[k] * 3 + a]); n.hi[a] = std::max(n.hi[a], md.v[tris[t].i[k] * 3 + a]); }
+        for (int a = 0; a < 3; ++a) { clo[a] = std::min(clo[a], tris[t].c[a]); chi[a] = std::max(chi[a], tris[t].c[a]); }
+      }
+      if (last - first <= 4) {
+        n.first = uint32_t(first);
+        n.count = uint32_t(last - first);
+      } else {
+        int axis = 0;
+        for (int a = 1; a < 3; ++a) if (chi[a] - clo[a] > chi[axis] - clo[axis]) axis = a;
+        const size_t mid = (first + last) / 2;
+        std::nth_element(tris.begin() + long(first), tris.begin() + long(mid), tris.begin() + long(last), [axis](const Tri& x, const Tri& y) { return x.c[axis] < y.c[axis]; });
+        n.left = build(first, mid);
+        n.right = build(mid, last);
+      }
+      md.nodes[size_t(id)] = n;
+      return id;
+    }
+  } builder{*md, tris};
+  if (!tris.empty()) builder.build(0, tris.size());
+  md->idx.reserve(tris.size() * 3);
+  for (const Tri& t : tris) for (int k = 0; k < 3; ++k) md->idx.push_back(t.i[k]);
+  meshes_.push_back(std::move(md));
+  return uint32_t(meshes_.size() - 1);
+}
+
 void PhysicsWorld::wake(World& world, Entity e) {
   if (!world.alive(e) || !world.has<RigidBody>(e)) return;
   const auto it = sleepers_.find(e.index);
@@ -954,20 +1394,122 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
   RayHit out;
   std::vector<Entity> ents;
   world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { ents.push_back(e); });
+  auto sphere_hit = [&](V3 centre, float r, float& t, V3& n) {
+    const V3 oc = o - centre;
+    const float bq = dot(oc, d), cq = dot(oc, oc) - r * r;
+    const float disc = bq * bq - cq;
+    if (disc < 0) return false;
+    const float sq = std::sqrt(disc);
+    t = -bq - sq;
+    if (t < 0) t = -bq + sq;
+    if (t < 0 || t > best) return false;
+    n = norm(o + d * t - centre);
+    return true;
+  };
   for (Entity e : ents) {
-    const Body b = make_body(e, *world.get<Transform>(e), *world.get<Collider>(e));
+    Body b;
+    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_)) continue;
     float t = 0;
     V3 n;
     if (b.shape == ColliderShape::Sphere) {
-      const V3 oc = o - b.pos;
-      const float bq = dot(oc, d), cq = dot(oc, oc) - b.radius * b.radius;
-      const float disc = bq * bq - cq;
-      if (disc < 0) continue;
-      const float sq = std::sqrt(disc);
-      t = -bq - sq;
-      if (t < 0) t = -bq + sq;
-      if (t < 0 || t > best) continue;
-      n = norm(o + d * t - b.pos);
+      if (!sphere_hit(b.pos, b.radius, t, n)) continue;
+    } else if (b.shape == ColliderShape::Capsule) {
+      // local frame: axis = Y. Cylinder (|y| <= half_len) plus the two end spheres.
+      const V3 lo = mul_t(b.R, o - b.pos), ld = mul_t(b.R, d);
+      bool hit_any = false;
+      float tb = best;
+      V3 nb;
+      const float qa = ld.x * ld.x + ld.z * ld.z, qb = lo.x * ld.x + lo.z * ld.z, qc = lo.x * lo.x + lo.z * lo.z - b.radius * b.radius;
+      if (qa > 1e-12f) {
+        const float disc = qb * qb - qa * qc;
+        if (disc >= 0) {
+          const float sq = std::sqrt(disc);
+          for (const float tt : {(-qb - sq) / qa, (-qb + sq) / qa}) {
+            if (tt < 0 || tt > tb) continue;
+            const float y = lo.y + ld.y * tt;
+            if (std::fabs(y) <= b.half_len) {
+              tb = tt;
+              nb = mul(b.R, V3{lo.x + ld.x * tt, 0, lo.z + ld.z * tt} * (1.f / b.radius));
+              hit_any = true;
+              break;
+            }
+          }
+        }
+      }
+      for (const float sg : {-1.f, 1.f}) {
+        const V3 centre = b.pos + b.R.c[1] * (sg * b.half_len);
+        const V3 oc = o - centre;
+        const float bq = dot(oc, d), cq = dot(oc, oc) - b.radius * b.radius, disc = bq * bq - cq;
+        if (disc < 0) continue;
+        const float sq = std::sqrt(disc);
+        float tt = -bq - sq;
+        if (tt < 0) tt = -bq + sq;
+        if (tt < 0 || tt > tb) continue;
+        const V3 hp = o + d * tt;
+        if (dot(hp - b.pos, b.R.c[1]) * sg < 0) continue;  // only the outer hemisphere
+        tb = tt;
+        nb = norm(hp - centre);
+        hit_any = true;
+      }
+      if (!hit_any || tb > best) continue;
+      t = tb;
+      n = nb;
+    } else if (b.shape == ColliderShape::Mesh) {
+      const PhysicsMeshData& md = *b.mesh;
+      const V3 inv_s = {b.scale.x > 1e-9f ? 1.f / b.scale.x : 0.f, b.scale.y > 1e-9f ? 1.f / b.scale.y : 0.f, b.scale.z > 1e-9f ? 1.f / b.scale.z : 0.f};
+      const V3 l0 = mul_t(b.R, o - b.pos), ld0 = mul_t(b.R, d);
+      const V3 lo = {l0.x * inv_s.x, l0.y * inv_s.y, l0.z * inv_s.z}, ld = {ld0.x * inv_s.x, ld0.y * inv_s.y, ld0.z * inv_s.z};
+      // ray (local, t in world units) against the BVH
+      float tb = best;
+      V3 nb;
+      bool hit_any = false;
+      if (!md.nodes.empty()) {
+        int stack[96];
+        int sp = 0;
+        stack[sp++] = 0;
+        while (sp > 0) {
+          const PhysicsMeshData::Node& nd = md.nodes[size_t(stack[--sp])];
+          float t0 = 0, t1 = tb;
+          bool miss = false;
+          for (int a = 0; a < 3 && !miss; ++a) {
+            const float oa = at(lo, a), da = at(ld, a);
+            if (std::fabs(da) < 1e-12f) { if (oa < nd.lo[a] || oa > nd.hi[a]) miss = true; continue; }
+            float ta = (nd.lo[a] - oa) / da, tc = (nd.hi[a] - oa) / da;
+            if (ta > tc) std::swap(ta, tc);
+            t0 = std::max(t0, ta);
+            t1 = std::min(t1, tc);
+            if (t0 > t1) miss = true;
+          }
+          if (miss) continue;
+          if (nd.left >= 0) { if (sp < 94) { stack[sp++] = nd.right; stack[sp++] = nd.left; } continue; }
+          for (uint32_t tri = nd.first; tri < nd.first + nd.count; ++tri) {
+            const V3 a = mesh_vertex(md, md.idx[tri * 3]), bb = mesh_vertex(md, md.idx[tri * 3 + 1]), c = mesh_vertex(md, md.idx[tri * 3 + 2]);
+            // Moller-Trumbore (two-sided)
+            const V3 e1 = bb - a, e2 = c - a, pv = cross(ld, e2);
+            const float det = dot(e1, pv);
+            if (std::fabs(det) < 1e-12f) continue;
+            const float inv = 1.f / det;
+            const V3 tv = lo - a;
+            const float u = dot(tv, pv) * inv;
+            if (u < 0 || u > 1) continue;
+            const V3 qv = cross(tv, e1);
+            const float v = dot(ld, qv) * inv;
+            if (v < 0 || u + v > 1) continue;
+            const float tt = dot(e2, qv) * inv;
+            if (tt < 0 || tt > tb) continue;
+            tb = tt;
+            hit_any = true;
+            const V3 wa = b.pos + mul(b.R, V3{a.x * b.scale.x, a.y * b.scale.y, a.z * b.scale.z});
+            const V3 wb = b.pos + mul(b.R, V3{bb.x * b.scale.x, bb.y * b.scale.y, bb.z * b.scale.z});
+            const V3 wc = b.pos + mul(b.R, V3{c.x * b.scale.x, c.y * b.scale.y, c.z * b.scale.z});
+            nb = norm(cross(wb - wa, wc - wa));
+            if (dot(nb, d) > 0) nb = -nb;  // facing the ray origin
+          }
+        }
+      }
+      if (!hit_any) continue;
+      t = tb;
+      n = nb;
     } else {
       const V3 lo = mul_t(b.R, o - b.pos), ld = mul_t(b.R, d);
       float t0 = 0, t1 = best;

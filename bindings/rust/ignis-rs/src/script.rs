@@ -39,7 +39,7 @@ impl Default for MaterialDesc { fn default() -> Self { MaterialDesc { base_color
 
 /// Built-in primitive meshes (unit size).
 #[derive(Clone, Copy, Debug)] #[repr(u32)]
-pub enum Primitive { Cube = 0, Sphere = 1, Plane = 2 }
+pub enum Primitive { Cube = 0, Sphere = 1, Plane = 2, Capsule = 3 }
 
 #[repr(C)]
 struct RawHost {
@@ -73,6 +73,10 @@ struct RawHost {
     physics_add_joint: Option<unsafe extern "C" fn(*mut c_void, *const JointDesc, *mut ffi::IgnisEntity) -> i32>,
     physics_wake: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> i32>,
     physics_is_sleeping: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> u32>,
+    // triangle-mesh colliders: present only if `size` covers them
+    physics_add_mesh: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32, *mut u32) -> i32>,
+    physics_add_mesh_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, f32, f32) -> i32>,
+    physics_collide_gltf: Option<unsafe extern "C" fn(*mut c_void, u32)>,
 }
 /// A joint between two bodies (or a body and the world: pass [`Entity::NONE`], then anchors and axes are world-space).
 /// Anchors are local to each entity's origin and axes. Build with [`JointDesc::ball`] / [`hinge`](JointDesc::hinge) /
@@ -107,13 +111,15 @@ impl JointDesc {
 }
 /// Body kinds and shapes of a [`BodyDesc`].
 pub struct BodyType; impl BodyType { pub const STATIC: u32 = 0; pub const DYNAMIC: u32 = 1; pub const KINEMATIC: u32 = 2; }
-pub struct Shape; impl Shape { pub const BOX: u32 = 0; pub const SPHERE: u32 = 1; }
+pub struct Shape; impl Shape { pub const BOX: u32 = 0; pub const SPHERE: u32 = 1; pub const CAPSULE: u32 = 2; }
 /// A rigid body + collider. Sizes are in local units times the entity's scale (box: half extents, so the unit cube is 0.5; sphere: radius in `size[0]`).
 #[derive(Clone, Copy, Debug)] #[repr(C)]
 pub struct BodyDesc { pub kind: u32, pub shape: u32, pub mass: f32, pub restitution: f32, pub friction: f32, pub size: [f32; 3], pub offset: [f32; 3] }
 impl BodyDesc {
     pub fn cube(half: f32) -> Self { Self { kind: BodyType::DYNAMIC, shape: Shape::BOX, mass: 1.0, restitution: 0.2, friction: 0.5, size: [half; 3], offset: [0.0; 3] } }
     pub fn sphere(radius: f32) -> Self { Self { shape: Shape::SPHERE, size: [radius, 0.0, 0.0], ..Self::cube(0.5) } }
+    /// Capsule along the local Y axis: `radius`, and `half_length` of its cylindrical part (the primitive capsule is 0.5 / 0.5).
+    pub fn capsule(radius: f32, half_length: f32) -> Self { Self { shape: Shape::CAPSULE, size: [radius, half_length, 0.0], ..Self::cube(0.5) } }
     pub fn fixed(self) -> Self { Self { kind: BodyType::STATIC, ..self } }
     pub fn kinematic(self) -> Self { Self { kind: BodyType::KINEMATIC, ..self } }
     pub fn mass(self, mass: f32) -> Self { Self { mass, ..self } }
@@ -240,7 +246,26 @@ impl Context<'_> {
         if unsafe { f(h.user, origin.as_ptr(), dir.as_ptr(), max_distance, &mut r) } == 0 { return None; }
         Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
     }
-    fn has_joint_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_joint_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_mesh) } }
+    fn has_mesh_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
+    pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
+        let h = self.host();
+        let f = match h.physics_add_mesh { Some(f) if self.has_mesh_api() => f, _ => return Err(Error::InvalidArg) };
+        let mut id = 0u32;
+        check(unsafe { f(h.user, positions.as_ptr() as *const f32, positions.len() as u32, indices.as_ptr(), (indices.len() / 3) as u32, &mut id) })?;
+        Ok(id)
+    }
+    /// Makes `e` (which needs a `Transform`; its scale applies) a static collider using mesh `mesh`.
+    pub fn add_mesh_body(&mut self, e: Entity, mesh: u32, friction: f32, restitution: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_add_mesh_body { Some(f) if self.has_mesh_api() => check(unsafe { f(h.user, e.into(), mesh, friction, restitution) }), _ => Err(Error::InvalidArg) }
+    }
+    /// While enabled, [`load_gltf`](Self::load_gltf) also adds one static triangle-mesh collider for the model's meshes.
+    pub fn collide_gltf(&mut self, enable: bool) {
+        let h = self.host();
+        if let Some(f) = h.physics_collide_gltf { if self.has_mesh_api() { unsafe { f(h.user, enable as u32) } } }
+    }
     /// Creates a joint (an entity of its own: `ctx.world.despawn(joint)` removes it). Both endpoints need colliders ([`add_body`](Self::add_body)).
     pub fn add_joint(&mut self, d: &JointDesc) -> Result<Entity, Error> {
         let h = self.host();

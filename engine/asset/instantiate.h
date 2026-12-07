@@ -18,4 +18,9 @@ struct InstantiateOptions {
 // camera (orthographic cameras use ymag*2 as height). Run propagate_transforms() afterwards to get world matrices.
 std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scene = -1, const InstantiateOptions& = {});
 
+// The triangles of every unskinned mesh node reachable from `scene` (-1: the default scene), with the node transforms baked in (world space,
+// before any transform you give the entity that carries the collider). Appends to `xyz` / `indices` (3 indices per triangle). Feed it to
+// PhysicsWorld::add_mesh to get a static collider for a level.
+void collision_triangles(const gltf::Asset& asset, int scene, std::vector<float>* xyz, std::vector<uint32_t>* indices);
+
 }  // namespace ignis

@@ -121,6 +121,49 @@ MeshData make_sphere_mesh(float radius, uint32_t segments, uint32_t material) {
   return m;
 }
 
+MeshData make_capsule_mesh(float radius, float half_length, uint32_t segments, uint32_t material) {
+  MeshData m;
+  segments = std::max(segments, 3u);
+  const uint32_t rings = std::max(segments / 4, 2u);  // rings per hemisphere
+  const float pi = 3.14159265358979f;
+  // rows: the top hemisphere (pole to equator), then the bottom one (equator to pole); the cylinder is the strip between the two equators
+  const uint32_t rows = 2 * (rings + 1);
+  for (uint32_t r = 0; r < rows; ++r) {
+    const bool top = r <= rings;
+    const uint32_t k = top ? r : r - (rings + 1);
+    const float phi = (top ? 0.f : pi * 0.5f) + float(k) / float(rings) * pi * 0.5f;
+    const float shift = top ? half_length : -half_length;
+    const float v = (float(r) / float(rows - 1));
+    for (uint32_t s = 0; s <= segments; ++s) {
+      const float u = float(s) / float(segments), theta = u * 2 * pi;
+      Vertex vt{};
+      vt.normal[0] = std::sin(phi) * std::cos(theta);
+      vt.normal[1] = std::cos(phi);
+      vt.normal[2] = -std::sin(phi) * std::sin(theta);
+      vt.pos[0] = vt.normal[0] * radius;
+      vt.pos[1] = vt.normal[1] * radius + shift;
+      vt.pos[2] = vt.normal[2] * radius;
+      vt.uv[0] = u;
+      vt.uv[1] = v;
+      m.vertices.push_back(vt);
+    }
+  }
+  const uint32_t stride = segments + 1;
+  for (uint32_t r = 0; r + 1 < rows; ++r)
+    for (uint32_t s = 0; s < segments; ++s) {
+      const uint32_t a = r * stride + s, b = a + stride;
+      if (r != 0) for (uint32_t i : {a, b, a + 1}) m.indices.push_back(i);
+      if (r != rows - 2) for (uint32_t i : {a + 1, b, b + 1}) m.indices.push_back(i);
+    }
+  SubMesh sm;
+  sm.index_count = uint32_t(m.indices.size());
+  sm.material = material;
+  sm.bmin[0] = sm.bmin[2] = -radius; sm.bmax[0] = sm.bmax[2] = radius;
+  sm.bmin[1] = -radius - half_length; sm.bmax[1] = radius + half_length;
+  m.submeshes.push_back(sm);
+  return m;
+}
+
 MeshData make_plane_mesh(float width, float depth, float uv_repeat, uint32_t material) {
   MeshData m;
   const float hx = width * 0.5f, hz = depth * 0.5f;

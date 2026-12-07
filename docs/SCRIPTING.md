@@ -99,5 +99,5 @@ Include `ignis/script.h`, export the four functions (`IGNIS_SCRIPT_EXPORT`), and
 ## Limits (current)
 
 Scripts run on the main thread and are trusted native code (no sandbox). Asset handles are plain indices into the host's
-tables. Physics: see [PHYSICS.md](PHYSICS.md). Verified on Linux with software Vulkan; the D3D12 runner path is built and tested in
+tables. Physics: see [PHYSICS.md](PHYSICS.md) (`--collide` gives a loaded glTF a static mesh collider; the built-in primitives now include a capsule). Verified on Linux with software Vulkan; the D3D12 runner path is built and tested in
 CI only.

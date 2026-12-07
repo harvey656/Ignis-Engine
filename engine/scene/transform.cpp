@@ -322,7 +322,8 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
   schema.add<Collider>(world, "Collider",
                        {{"shape", FieldType::U32, offsetof(Collider, shape)},
                         {"size", FieldType::F32, offsetof(Collider, size), 3},
-                        {"offset", FieldType::F32, offsetof(Collider, offset), 3}});
+                        {"offset", FieldType::F32, offsetof(Collider, offset), 3},
+                        {"mesh", FieldType::U32, offsetof(Collider, mesh)}});
   return c;
 }
 
