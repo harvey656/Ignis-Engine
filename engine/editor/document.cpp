@@ -1,0 +1,918 @@
+#include "editor/document.h"
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+#include "asset/gltf.h"
+#include "asset/instantiate.h"
+#include "asset/scene_assets_gltf.h"
+
+namespace ignis::editor {
+namespace fs = std::filesystem;
+
+static_assert(sizeof(Entity) == 8, "portable snapshots store a uid in the bytes of an Entity");
+
+namespace {
+constexpr size_t kMaxUndo = 256;
+
+void fit_name(const std::string& in, Name& out) {
+  std::memset(out.text, 0, sizeof out.text);
+  size_t n = std::min(in.size(), sizeof(out.text) - 1);
+  while (n > 0 && n < in.size() && (uint8_t(in[n]) & 0xC0) == 0x80) --n;  // don't cut a UTF-8 sequence
+  std::memcpy(out.text, in.data(), n);
+}
+
+template <class T>
+std::vector<std::byte> bytes_of(const T& v) {
+  std::vector<std::byte> b(sizeof(T));
+  std::memcpy(b.data(), &v, sizeof(T));
+  return b;
+}
+
+void make_builtin(SceneAssets& a, std::vector<std::string>& names) {
+  a = SceneAssets{};
+  names.clear();
+  MaterialData def;
+  def.base_color[0] = def.base_color[1] = def.base_color[2] = 0.8f;
+  a.materials.push_back(def);
+  const uint8_t c0[4] = {200, 200, 200, 255}, c1[4] = {120, 120, 130, 255};
+  a.textures.push_back(make_checker_texture(64, 8, c0, c1));
+  MaterialData checker;
+  checker.texture = 0;
+  a.materials.push_back(checker);
+  a.meshes.push_back(make_box_mesh(0.5f, 0.5f, 0.5f, 0));
+  a.meshes.push_back(make_sphere_mesh(0.5f, 32, 0));
+  a.meshes.push_back(make_plane_mesh(10.f, 10.f, 10.f, 1));
+  names = {"Cube", "Sphere", "Plane"};
+}
+
+std::string mesh_label(const gltf::Mesh& m, const std::string& stem, size_t i) {
+  return m.name.empty() ? stem + " mesh " + std::to_string(i) : m.name;
+}
+}  // namespace
+
+Document::Document() {
+  core = register_core_components(world, schema);
+  uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
+  make_builtin(assets, mesh_names);
+}
+
+// ---- lookup ----------------------------------------------------------------------------------------------------------------
+Entity Document::find(uint64_t uid) const {
+  auto it = by_uid_.find(uid);
+  return it == by_uid_.end() ? Entity{} : it->second;
+}
+
+uint64_t Document::uid_of(Entity e) const {
+  if (!e.valid() || !world.alive(e)) return 0;
+  auto* w = const_cast<World*>(&world);
+  auto* u = static_cast<Uid*>(w->get_raw(e, uid_comp));
+  return u ? u->value : 0;
+}
+
+std::string Document::name_of(uint64_t uid) const {
+  Entity e = find(uid);
+  if (!e.valid()) return {};
+  auto* n = static_cast<Name*>(const_cast<World&>(world).get_raw(e, core.name));
+  if (!n) return {};
+  return std::string(n->text, strnlen(n->text, sizeof n->text));
+}
+
+uint64_t Document::parent_of(uint64_t uid) const {
+  Entity e = find(uid);
+  if (!e.valid()) return 0;
+  auto* p = static_cast<Parent*>(const_cast<World&>(world).get_raw(e, core.parent));
+  if (!p) return 0;
+  uint64_t pu = uid_of(p->entity);
+  return exists(pu) ? pu : 0;
+}
+
+bool Document::is_descendant(uint64_t uid, uint64_t ancestor) const {
+  if (ancestor == 0) return false;
+  uint64_t cur = parent_of(uid);
+  for (size_t guard = 0; cur != 0 && guard < 100000; ++guard) {
+    if (cur == ancestor) return true;
+    cur = parent_of(cur);
+  }
+  return false;
+}
+
+std::vector<uint64_t> Document::all_uids() const {
+  std::vector<uint64_t> v;
+  v.reserve(by_uid_.size());
+  for (auto& kv : by_uid_) v.push_back(kv.first);
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+Hierarchy Document::hierarchy() const {
+  Hierarchy h;
+  for (uint64_t u : all_uids()) {
+    uint64_t p = parent_of(u);
+    if (p == 0) h.roots.push_back(u);
+    else h.children[p].push_back(u);
+  }
+  return h;
+}
+
+std::vector<ComponentId> Document::components_of(uint64_t uid) const {
+  std::vector<ComponentId> out;
+  Entity e = find(uid);
+  if (!e.valid()) return out;
+  for (ComponentId c : world.components_of(e))
+    if (c != uid_comp && c != core.world_matrix && schema.fields(c)) out.push_back(c);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<ComponentId> Document::addable_components(uint64_t uid) const {
+  std::vector<ComponentId> out;
+  Entity e = find(uid);
+  if (!e.valid()) return out;
+  for (ComponentId c = 0; c < world.component_count(); ++c)
+    if (c != uid_comp && c != core.parent && c != core.world_matrix && schema.fields(c) && !world.has_raw(e, c)) out.push_back(c);
+  return out;
+}
+
+// ---- selection ---------------------------------------------------------------------------------------------------------------
+bool Document::is_selected(uint64_t uid) const { return std::find(selection_.begin(), selection_.end(), uid) != selection_.end(); }
+
+void Document::select(uint64_t uid, bool additive) {
+  if (uid == 0 || !exists(uid)) {
+    if (!additive) selection_.clear();
+    return;
+  }
+  auto it = std::find(selection_.begin(), selection_.end(), uid);
+  if (additive) {
+    if (it != selection_.end()) selection_.erase(it);
+    else selection_.push_back(uid);
+  } else {
+    selection_.assign(1, uid);
+  }
+}
+
+void Document::select_only(const std::vector<uint64_t>& uids) {
+  selection_.clear();
+  for (uint64_t u : uids)
+    if (exists(u) && !is_selected(u)) selection_.push_back(u);
+}
+
+void Document::prune_selection() {
+  selection_.erase(std::remove_if(selection_.begin(), selection_.end(), [&](uint64_t u) { return !exists(u); }), selection_.end());
+}
+
+// ---- portable conversion -----------------------------------------------------------------------------------------------
+void Document::to_portable(ComponentId comp, std::byte* bytes) const {
+  const auto* fields = schema.fields(comp);
+  if (!fields) return;
+  for (const FieldDesc& f : *fields) {
+    if (f.type != FieldType::Entity) continue;
+    for (uint32_t k = 0; k < f.count; ++k) {
+      Entity e;
+      std::memcpy(&e, bytes + f.offset + size_t(k) * 8, 8);
+      uint64_t u = uid_of(e);
+      std::memcpy(bytes + f.offset + size_t(k) * 8, &u, 8);
+    }
+  }
+}
+
+void Document::from_portable(ComponentId comp, std::byte* bytes) const {
+  const auto* fields = schema.fields(comp);
+  if (!fields) return;
+  for (const FieldDesc& f : *fields) {
+    if (f.type != FieldType::Entity) continue;
+    for (uint32_t k = 0; k < f.count; ++k) {
+      uint64_t u;
+      std::memcpy(&u, bytes + f.offset + size_t(k) * 8, 8);
+      Entity e = find(u);
+      std::memcpy(bytes + f.offset + size_t(k) * 8, &e, 8);
+    }
+  }
+}
+
+std::vector<std::byte> Document::portable_bytes(Entity e, ComponentId comp) const {
+  const uint32_t size = world.info(comp).size;
+  std::vector<std::byte> b(size);
+  const void* src = const_cast<World&>(world).get_raw(e, comp);
+  if (src && size) std::memcpy(b.data(), src, size);
+  to_portable(comp, b.data());
+  return b;
+}
+
+std::vector<std::byte> Document::default_component(ComponentId comp) const {
+  if (comp == core.transform) return bytes_of(Transform{});
+  if (comp == core.camera) return bytes_of(Camera{});
+  if (comp == core.mesh_renderer) return bytes_of(MeshRenderer{});
+  if (comp == core.name) { Name n; fit_name("Entity", n); return bytes_of(n); }
+  return std::vector<std::byte>(world.info(comp).size);  // zero; Entity fields = uid 0 = null
+}
+
+EntitySnapshot Document::snapshot(Entity e) const {
+  EntitySnapshot s;
+  s.uid = uid_of(e);
+  for (ComponentId c : world.components_of(e)) {
+    if (c == uid_comp || !schema.fields(c)) continue;
+    s.comps.push_back({c, portable_bytes(e, c)});
+  }
+  std::sort(s.comps.begin(), s.comps.end(), [](auto& a, auto& b) { return a.id < b.id; });
+  return s;
+}
+
+// ---- applying ops --------------------------------------------------------------------------------------------------------------
+void Document::apply_create(const std::vector<EntitySnapshot>& snaps) {
+  std::vector<Entity> made;
+  for (const auto& s : snaps) {
+    Entity e = world.create();
+    Uid u{s.uid};
+    world.add_raw(e, uid_comp, &u);
+    by_uid_[s.uid] = e;
+    next_uid_ = std::max(next_uid_, s.uid + 1);
+    made.push_back(e);
+  }
+  for (size_t i = 0; i < snaps.size(); ++i) {
+    for (const auto& b : snaps[i].comps) {
+      if (b.bytes.size() != world.info(b.id).size) continue;
+      std::vector<std::byte> bytes = b.bytes;
+      from_portable(b.id, bytes.data());
+      world.add_raw(made[i], b.id, bytes.data());
+    }
+  }
+}
+
+void Document::apply_destroy(const std::vector<EntitySnapshot>& snaps) {
+  for (const auto& s : snaps) {
+    Entity e = find(s.uid);
+    if (!e.valid()) continue;
+    world.destroy(e);
+    by_uid_.erase(s.uid);
+  }
+  prune_selection();
+}
+
+void Document::apply(const Op& op) {
+  switch (op.kind) {
+    case Op::Kind::Create: apply_create(op.snaps); break;
+    case Op::Kind::Destroy: apply_destroy(op.snaps); break;
+    case Op::Kind::Set: {
+      Entity e = find(op.uid);
+      if (!e.valid() || op.after.size() != world.info(op.comp).size) break;
+      std::vector<std::byte> b = op.after;
+      from_portable(op.comp, b.data());
+      if (world.has_raw(e, op.comp)) std::memcpy(world.get_raw(e, op.comp), b.data(), b.size());
+      else world.add_raw(e, op.comp, b.data());
+      break;
+    }
+    case Op::Kind::Add: {
+      Entity e = find(op.uid);
+      if (!e.valid() || op.after.size() != world.info(op.comp).size) break;
+      std::vector<std::byte> b = op.after;
+      from_portable(op.comp, b.data());
+      if (world.has_raw(e, op.comp)) std::memcpy(world.get_raw(e, op.comp), b.data(), b.size());
+      else world.add_raw(e, op.comp, b.data());
+      break;
+    }
+    case Op::Kind::Remove: {
+      Entity e = find(op.uid);
+      if (e.valid() && world.has_raw(e, op.comp)) world.remove_raw(e, op.comp);
+      break;
+    }
+  }
+}
+
+void Document::revert(const Op& op) {
+  Op inv = op;
+  switch (op.kind) {
+    case Op::Kind::Create: inv.kind = Op::Kind::Destroy; break;
+    case Op::Kind::Destroy: inv.kind = Op::Kind::Create; break;
+    case Op::Kind::Set: inv.after = op.before; break;
+    case Op::Kind::Add: inv.kind = Op::Kind::Remove; break;
+    case Op::Kind::Remove: inv.kind = Op::Kind::Add; inv.after = op.before; break;
+  }
+  apply(inv);
+}
+
+// ---- history ---------------------------------------------------------------------------------------------------------------------
+void Document::push_undo(Transaction tx) {
+  if (tx.ops.empty()) return;
+  tx.id = next_tx_id_++;
+  undo_.push_back(std::move(tx));
+  redo_.clear();
+  if (undo_.size() > kMaxUndo) {
+    if (saved_tx_id_ == 0) saved_tx_id_ = ~uint64_t(0);  // the saved (empty) state can no longer be reached
+    undo_.erase(undo_.begin());
+  }
+}
+
+void Document::record_done(Transaction tx) {
+  if (!session_active_) {
+    push_undo(std::move(tx));
+    return;
+  }
+  for (Op& op : tx.ops) {
+    if (op.kind == Op::Kind::Set) {
+      bool merged = false;
+      for (size_t i = session_.ops.size(); i-- > 0;) {
+        Op& prev = session_.ops[i];
+        if (prev.kind == Op::Kind::Set && prev.uid == op.uid && prev.comp == op.comp) {
+          prev.after = op.after;
+          merged = true;
+          break;
+        }
+        if (prev.uid == op.uid && prev.kind != Op::Kind::Set) break;  // structural change in between: keep ordering
+      }
+      if (merged) continue;
+    }
+    session_.ops.push_back(std::move(op));
+  }
+  redo_.clear();
+}
+
+void Document::exec(Transaction tx) {
+  for (const Op& op : tx.ops) apply(op);
+  record_done(std::move(tx));
+}
+
+void Document::begin_edit(const std::string& label) {
+  if (session_active_) end_edit();
+  session_active_ = true;
+  session_ = Transaction{};
+  session_.label = label;
+}
+
+void Document::end_edit() {
+  if (!session_active_) return;
+  session_active_ = false;
+  Transaction tx = std::move(session_);
+  session_ = Transaction{};
+  tx.ops.erase(std::remove_if(tx.ops.begin(), tx.ops.end(),
+                              [](const Op& o) { return o.kind == Op::Kind::Set && o.before == o.after; }),
+               tx.ops.end());
+  push_undo(std::move(tx));
+}
+
+void Document::undo() {
+  if (!can_undo()) return;
+  Transaction tx = std::move(undo_.back());
+  undo_.pop_back();
+  for (size_t i = tx.ops.size(); i-- > 0;) revert(tx.ops[i]);
+  redo_.push_back(std::move(tx));
+  prune_selection();
+}
+
+void Document::redo() {
+  if (!can_redo()) return;
+  Transaction tx = std::move(redo_.back());
+  redo_.pop_back();
+  for (const Op& op : tx.ops) apply(op);
+  undo_.push_back(std::move(tx));
+  prune_selection();
+}
+
+bool Document::dirty() const {
+  if (session_active_ && !session_.ops.empty()) return true;
+  const uint64_t top = undo_.empty() ? 0 : undo_.back().id;
+  return top != saved_tx_id_;
+}
+
+void Document::clear_history() {
+  undo_.clear();
+  redo_.clear();
+  session_ = Transaction{};
+  session_active_ = false;
+  saved_tx_id_ = 0;
+}
+
+void Document::update(JobSystem* jobs) { propagate_transforms(world, jobs); }
+
+// ---- creating --------------------------------------------------------------------------------------------------------------------
+uint64_t Document::create_impl(const std::string& name, uint64_t parent, const Transform* t, std::vector<ComponentBlob> extra) {
+  EntitySnapshot s;
+  s.uid = next_uid_++;
+  Name n;
+  fit_name(name, n);
+  s.comps.push_back({core.name, bytes_of(n)});
+  s.comps.push_back({core.transform, bytes_of(t ? *t : Transform{})});
+  if (parent != 0 && exists(parent)) s.comps.push_back({core.parent, bytes_of(parent)});
+  for (auto& b : extra) s.comps.push_back(std::move(b));
+  std::sort(s.comps.begin(), s.comps.end(), [](auto& a, auto& b) { return a.id < b.id; });
+  Transaction tx;
+  tx.label = "Create " + name;
+  Op op;
+  op.kind = Op::Kind::Create;
+  const uint64_t uid = s.uid;
+  op.snaps.push_back(std::move(s));
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  return uid;
+}
+
+uint64_t Document::create_entity(const std::string& name, uint64_t parent, const Transform* t) {
+  return create_impl(name, parent, t, {});
+}
+
+uint64_t Document::create_mesh_entity(const std::string& name, uint32_t mesh, uint64_t parent, const Transform* t) {
+  MeshRenderer mr;
+  mr.mesh = mesh;
+  return create_impl(name, parent, t, {{core.mesh_renderer, bytes_of(mr)}});
+}
+
+uint64_t Document::create_camera_entity(const std::string& name, uint64_t parent, const Transform* t) {
+  return create_impl(name, parent, t, {{core.camera, bytes_of(Camera{})}});
+}
+
+// ---- destroy / duplicate / reparent ----------------------------------------------------------------------------------------------
+static void collect(uint64_t root, const Hierarchy& h, std::vector<uint64_t>& out) {
+  out.push_back(root);
+  for (uint64_t c : h.kids(root)) collect(c, h, out);
+}
+
+void Document::null_references_to(const std::vector<uint64_t>& dead, Transaction& tx) const {
+  const std::set<uint64_t> dset(dead.begin(), dead.end());
+  const_cast<World&>(world).for_each_entity([&](Entity e) {
+    const uint64_t u = uid_of(e);
+    if (u == 0 || dset.count(u)) return;
+    for (ComponentId c : world.components_of(e)) {
+      const auto* fields = schema.fields(c);
+      if (!fields || c == uid_comp) continue;
+      std::vector<std::byte> before = portable_bytes(e, c), after = before;
+      bool changed = false;
+      for (const FieldDesc& f : *fields) {
+        if (f.type != FieldType::Entity) continue;
+        for (uint32_t k = 0; k < f.count; ++k) {
+          uint64_t r;
+          std::memcpy(&r, after.data() + f.offset + size_t(k) * 8, 8);
+          if (r != 0 && dset.count(r)) {
+            r = 0;
+            std::memcpy(after.data() + f.offset + size_t(k) * 8, &r, 8);
+            changed = true;
+          }
+        }
+      }
+      if (!changed) continue;
+      Op op;
+      op.kind = Op::Kind::Set;
+      op.uid = u;
+      op.comp = c;
+      op.before = std::move(before);
+      op.after = std::move(after);
+      tx.ops.push_back(std::move(op));
+    }
+  });
+}
+
+void Document::destroy(const std::vector<uint64_t>& uids) {
+  const Hierarchy h = hierarchy();
+  std::vector<uint64_t> dead;
+  std::set<uint64_t> seen;
+  for (uint64_t u : uids) {
+    if (!exists(u) || seen.count(u)) continue;
+    std::vector<uint64_t> sub;
+    collect(u, h, sub);
+    for (uint64_t d : sub)
+      if (seen.insert(d).second) dead.push_back(d);
+  }
+  if (dead.empty()) return;
+  Transaction tx;
+  tx.label = "Delete";
+  null_references_to(dead, tx);
+  Op op;
+  op.kind = Op::Kind::Destroy;
+  for (uint64_t d : dead) op.snaps.push_back(snapshot(find(d)));
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+}
+
+std::vector<uint64_t> Document::duplicate(const std::vector<uint64_t>& uids) {
+  const Hierarchy h = hierarchy();
+  std::set<uint64_t> want;
+  for (uint64_t u : uids)
+    if (exists(u)) want.insert(u);
+  std::vector<uint64_t> roots;
+  for (uint64_t u : uids) {
+    if (!want.count(u) || std::find(roots.begin(), roots.end(), u) != roots.end()) continue;
+    bool covered = false;
+    for (uint64_t a = parent_of(u); a != 0 && !covered; a = parent_of(a)) covered = want.count(a) != 0;
+    if (!covered) roots.push_back(u);
+  }
+  if (roots.empty()) return {};
+  std::vector<uint64_t> order;
+  for (uint64_t r : roots) collect(r, h, order);
+  std::unordered_map<uint64_t, uint64_t> remap;
+  for (uint64_t u : order) remap[u] = next_uid_++;
+
+  Op op;
+  op.kind = Op::Kind::Create;
+  for (uint64_t u : order) {
+    EntitySnapshot s = snapshot(find(u));
+    s.uid = remap[u];
+    for (auto& b : s.comps) {
+      const auto* fields = schema.fields(b.id);
+      if (fields)
+        for (const FieldDesc& f : *fields) {
+          if (f.type != FieldType::Entity) continue;
+          for (uint32_t k = 0; k < f.count; ++k) {
+            uint64_t r;
+            std::memcpy(&r, b.bytes.data() + f.offset + size_t(k) * 8, 8);
+            auto it = remap.find(r);
+            if (it != remap.end()) std::memcpy(b.bytes.data() + f.offset + size_t(k) * 8, &it->second, 8);
+          }
+        }
+      if (b.id == core.name && std::find(roots.begin(), roots.end(), u) != roots.end()) {
+        Name n;
+        std::memcpy(&n, b.bytes.data(), sizeof n);
+        fit_name(std::string(n.text, strnlen(n.text, sizeof n.text)) + " Copy", n);
+        std::memcpy(b.bytes.data(), &n, sizeof n);
+      }
+    }
+    op.snaps.push_back(std::move(s));
+  }
+  Transaction tx;
+  tx.label = "Duplicate";
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  std::vector<uint64_t> out;
+  for (uint64_t r : roots) out.push_back(remap[r]);
+  return out;
+}
+
+bool Document::reparent(uint64_t uid, uint64_t new_parent, bool keep_world, std::string* why) {
+  auto fail = [&](const char* m) {
+    if (why) *why = m;
+    return false;
+  };
+  Entity e = find(uid);
+  if (!e.valid()) return fail("no such entity");
+  if (new_parent != 0 && !exists(new_parent)) return fail("no such parent");
+  if (new_parent == uid || is_descendant(new_parent, uid)) return fail("cannot parent an entity under itself or its descendants");
+  if (parent_of(uid) == new_parent) return true;
+
+  Transaction tx;
+  tx.label = "Reparent";
+  if (keep_world) {
+    propagate_transforms(world);
+    auto* wm = world.get<WorldMatrix>(e);
+    Entity pe = find(new_parent);
+    Mat4 pw;
+    if (pe.valid())
+      if (auto* pwm = world.get<WorldMatrix>(pe)) pw = pwm->m;
+    Mat4 inv;
+    auto* t = world.get<Transform>(e);
+    if (wm && t && invert(pw, &inv)) {
+      Transform nt = decompose(inv * wm->m);
+      if (std::memcmp(&nt, t, sizeof nt) != 0) {
+        Op op;
+        op.kind = Op::Kind::Set;
+        op.uid = uid;
+        op.comp = core.transform;
+        op.before = bytes_of(*t);
+        op.after = bytes_of(nt);
+        tx.ops.push_back(std::move(op));
+      }
+    }
+  }
+  Op pop;
+  pop.uid = uid;
+  pop.comp = core.parent;
+  const bool has = world.has_raw(e, core.parent);
+  if (new_parent == 0) {
+    pop.kind = Op::Kind::Remove;
+    pop.before = portable_bytes(e, core.parent);
+  } else if (has) {
+    pop.kind = Op::Kind::Set;
+    pop.before = portable_bytes(e, core.parent);
+    pop.after = bytes_of(new_parent);
+  } else {
+    pop.kind = Op::Kind::Add;
+    pop.after = bytes_of(new_parent);
+  }
+  tx.ops.push_back(std::move(pop));
+  exec(std::move(tx));
+  return true;
+}
+
+// ---- component edits ---------------------------------------------------------------------------------------------------------------
+void Document::set_name(uint64_t uid, const std::string& name) {
+  Name n;
+  fit_name(name, n);
+  set_component(uid, core.name, &n);
+}
+
+bool Document::set_component(uint64_t uid, ComponentId comp, const void* live_bytes) {
+  Entity e = find(uid);
+  if (!e.valid() || comp == uid_comp || comp == core.world_matrix || !schema.fields(comp) || !world.has_raw(e, comp)) return false;
+  std::vector<std::byte> after(world.info(comp).size);
+  std::memcpy(after.data(), live_bytes, after.size());
+  to_portable(comp, after.data());
+  std::vector<std::byte> before = portable_bytes(e, comp);
+  if (before == after) return false;
+  Transaction tx;
+  tx.label = "Edit " + schema.name_of(comp);
+  Op op;
+  op.kind = Op::Kind::Set;
+  op.uid = uid;
+  op.comp = comp;
+  op.before = std::move(before);
+  op.after = std::move(after);
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  return true;
+}
+
+bool Document::add_component(uint64_t uid, ComponentId comp) {
+  Entity e = find(uid);
+  if (!e.valid() || comp == uid_comp || comp == core.world_matrix || !schema.fields(comp) || world.has_raw(e, comp)) return false;
+  Transaction tx;
+  tx.label = "Add " + schema.name_of(comp);
+  Op op;
+  op.kind = Op::Kind::Add;
+  op.uid = uid;
+  op.comp = comp;
+  op.after = default_component(comp);
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  return true;
+}
+
+bool Document::remove_component(uint64_t uid, ComponentId comp) {
+  Entity e = find(uid);
+  if (!e.valid() || comp == uid_comp || comp == core.name || comp == core.transform || comp == core.world_matrix ||
+      !world.has_raw(e, comp))
+    return false;
+  Transaction tx;
+  tx.label = "Remove " + schema.name_of(comp);
+  Op op;
+  op.kind = Op::Kind::Remove;
+  op.uid = uid;
+  op.comp = comp;
+  op.before = portable_bytes(e, comp);
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  return true;
+}
+
+// ---- projects ------------------------------------------------------------------------------------------------------------------------
+void Document::rebuild_uid_map() {
+  by_uid_.clear();
+  world.for_each_entity([&](Entity e) {
+    const uint64_t u = uid_of(e);
+    if (u) by_uid_[u] = e;
+  });
+}
+
+void Document::reset_world() {
+  std::vector<Entity> all;
+  world.for_each_entity([&](Entity e) { all.push_back(e); });
+  for (Entity e : all) world.destroy(e);
+  by_uid_.clear();
+  selection_.clear();
+}
+
+void Document::new_project() {
+  reset_world();
+  make_builtin(assets, mesh_names);
+  imported_.clear();
+  clear_history();
+  project_path_.clear();
+  warnings_.clear();
+  next_uid_ = 1;
+  ++assets_revision_;
+}
+
+// Fixes up freshly loaded entities: unique non-zero uids, Name/Transform present, asset indices in range.
+void Document::finish_loaded(const std::vector<Entity>& fresh) {
+  std::set<uint64_t> used;
+  uint64_t max_uid = 0;
+  std::vector<Entity> need;
+  for (Entity e : fresh) {
+    auto* u = static_cast<Uid*>(world.get_raw(e, uid_comp));
+    if (u && u->value != 0 && used.insert(u->value).second) max_uid = std::max(max_uid, u->value);
+    else need.push_back(e);
+  }
+  next_uid_ = max_uid + 1;
+  if (!need.empty()) warnings_.push_back(std::to_string(need.size()) + " entities had missing or duplicate ids; reassigned");
+  for (Entity e : need) {
+    Uid u{next_uid_++};
+    if (world.has_raw(e, uid_comp)) *static_cast<Uid*>(world.get_raw(e, uid_comp)) = u;
+    else world.add_raw(e, uid_comp, &u);
+  }
+  rebuild_uid_map();
+  size_t bad_assets = 0;
+  for (Entity e : fresh) {
+    if (!world.has_raw(e, core.name)) {
+      Name n;
+      fit_name("Entity", n);
+      world.add_raw(e, core.name, &n);
+    }
+    if (!world.has_raw(e, core.transform)) world.add(e, Transform{});
+    if (auto* mr = world.get<MeshRenderer>(e)) {
+      if (mr->mesh != kNoAsset && mr->mesh >= assets.meshes.size()) { mr->mesh = kNoAsset; ++bad_assets; }
+      if (mr->material != kNoAsset && mr->material >= assets.materials.size()) { mr->material = kNoAsset; ++bad_assets; }
+    }
+  }
+  if (bad_assets) warnings_.push_back(std::to_string(bad_assets) + " mesh/material references were out of range and cleared");
+}
+
+bool Document::load_project(const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& m) {
+    if (error) *error = m;
+    return false;
+  };
+  SceneAssets staged_assets;
+  std::vector<std::string> staged_names, staged_warnings;
+  std::vector<ImportedAsset> staged_imported;
+  std::vector<Entity> fresh;
+  try {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return fail("cannot open " + path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const json::Value doc = json::Value::parse(ss.str());
+    if (!doc.is_object()) return fail("not an ignis project");
+    const json::Value* fmt = doc.find("format");
+    if (!fmt || !fmt->is_string() || fmt->as_string() != "ignis-project") return fail("not an ignis project (format field)");
+    const json::Value* ver = doc.find("version");
+    if (!ver || !ver->is_number() || ver->as_number() != 1) return fail("unsupported project version");
+
+    const fs::path dir = fs::absolute(fs::path(path)).parent_path();
+    make_builtin(staged_assets, staged_names);
+    if (const json::Value* arr = doc.find("assets")) {
+      if (!arr->is_array()) return fail("'assets' must be an array");
+      for (const json::Value& a : arr->as_array()) {
+        const json::Value* type = a.is_object() ? a.find("type") : nullptr;
+        const json::Value* p = a.is_object() ? a.find("path") : nullptr;
+        if (!type || !type->is_string() || type->as_string() != "gltf" || !p || !p->is_string()) return fail("bad asset entry");
+        fs::path ap = fs::path(p->as_string());
+        if (ap.is_relative()) ap = dir / ap;
+        ap = ap.lexically_normal();
+        gltf::Asset ga;
+        try {
+          ga = gltf::load_file(ap.string());
+        } catch (const std::exception& e) {
+          return fail("asset " + p->as_string() + ": " + e.what());
+        }
+        const uint32_t base = uint32_t(staged_assets.meshes.size());
+        append_gltf(staged_assets, ga, &staged_warnings);
+        for (size_t i = 0; i < ga.meshes.size(); ++i) staged_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
+        staged_imported.push_back({ap.string(), base});
+      }
+    }
+    json::Value scene = json::Value::object();
+    if (const json::Value* s = doc.find("scene")) scene = *s;
+    fresh = scene_from_json(world, schema, scene);  // additive; leaves nothing behind on error
+  } catch (const std::exception& e) {
+    return fail(std::string("load failed: ") + e.what());
+  }
+
+  // Commit: everything that could fail has already succeeded.
+  std::vector<Entity> olds;
+  {
+    std::set<uint32_t> fresh_idx;
+    for (Entity e : fresh) fresh_idx.insert(e.index);
+    world.for_each_entity([&](Entity e) {
+      if (!fresh_idx.count(e.index)) olds.push_back(e);
+    });
+  }
+  for (Entity e : olds) world.destroy(e);
+  assets = std::move(staged_assets);
+  mesh_names = std::move(staged_names);
+  imported_ = std::move(staged_imported);
+  warnings_ = std::move(staged_warnings);
+  selection_.clear();
+  clear_history();
+  finish_loaded(fresh);
+  project_path_ = path;
+  ++assets_revision_;
+  return true;
+}
+
+bool Document::save_project(const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& m) {
+    if (error) *error = m;
+    return false;
+  };
+  try {
+    const fs::path dir = fs::absolute(fs::path(path)).parent_path();
+    json::Value doc = json::Value::object();
+    doc.set("format", "ignis-project");
+    doc.set("version", 1);
+    json::Value arr = json::Value::array();
+    for (const ImportedAsset& a : imported_) {
+      json::Value o = json::Value::object();
+      o.set("type", "gltf");
+      std::string p = a.path;
+      try {
+        p = fs::relative(fs::path(a.path), dir).generic_string();
+      } catch (...) {
+      }
+      o.set("path", p);
+      arr.push(std::move(o));
+    }
+    doc.set("assets", std::move(arr));
+    SaveOptions so;
+    so.allow_unschematized = true;
+    doc.set("scene", scene_to_json(world, schema, so));
+    const std::string text = doc.dump(2);
+    const std::string tmp = path + ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      if (!out) return fail("cannot write " + tmp);
+      out << text << '\n';
+      out.flush();
+      if (!out) return fail("write failed: " + tmp);
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) {
+      fs::remove(path, ec);
+      std::error_code ec2;
+      fs::rename(tmp, path, ec2);
+      if (ec2) return fail("cannot replace " + path + ": " + ec2.message());
+    }
+  } catch (const std::exception& e) {
+    return fail(std::string("save failed: ") + e.what());
+  }
+  project_path_ = path;
+  saved_tx_id_ = undo_.empty() ? 0 : undo_.back().id;
+  return true;
+}
+
+uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::string* error) {
+  auto fail = [&](const std::string& m) -> uint64_t {
+    if (error) *error = m;
+    return 0;
+  };
+  const fs::path ap = fs::absolute(fs::path(path)).lexically_normal();
+  gltf::Asset ga;
+  try {
+    ga = gltf::load_file(ap.string());
+  } catch (const std::exception& e) {
+    return fail(std::string("import failed: ") + e.what());
+  }
+  uint32_t base = 0;
+  bool known = false;
+  for (const ImportedAsset& a : imported_)
+    if (a.path == ap.string()) { base = a.mesh_base; known = true; }
+  if (!known) base = uint32_t(assets.meshes.size());
+
+  InstantiateOptions io;
+  io.mesh_base = base;
+  std::vector<Entity> ents;
+  try {
+    ents = instantiate(world, ga, -1, io);
+  } catch (const std::exception& e) {
+    std::vector<Entity> stray;
+    world.for_each_entity([&](Entity x) {
+      if (!world.has_raw(x, uid_comp)) stray.push_back(x);
+    });
+    for (Entity x : stray) world.destroy(x);
+    return fail(std::string("import failed: ") + e.what());
+  }
+  if (!known) {
+    std::vector<std::string> w;
+    append_gltf(assets, ga, &w);
+    for (size_t i = 0; i < ga.meshes.size(); ++i) mesh_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
+    imported_.push_back({ap.string(), base});
+    for (auto& s : w) warnings_.push_back(s);
+    ++assets_revision_;
+  }
+  for (const auto& s : ga.warnings) warnings_.push_back(ap.filename().string() + ": " + s);
+
+  Entity root = world.create();
+  std::vector<Entity> made;
+  made.push_back(root);
+  for (Entity e : ents)
+    if (e.valid()) made.push_back(e);
+  for (size_t i = 0; i < ents.size(); ++i) {
+    if (!ents[i].valid()) continue;
+    if (!world.has_raw(ents[i], core.name)) {
+      Name n;
+      fit_name(ga.nodes[i].name.empty() ? "Node " + std::to_string(i) : ga.nodes[i].name, n);
+      world.add_raw(ents[i], core.name, &n);
+    }
+    if (!world.has_raw(ents[i], core.parent)) world.add(ents[i], Parent{root});
+  }
+  Name rn;
+  fit_name(ap.stem().string(), rn);
+  world.add_raw(root, core.name, &rn);
+  world.add(root, Transform{});
+  if (parent != 0 && exists(parent)) world.add(root, Parent{find(parent)});
+  for (Entity e : made) {
+    Uid u{next_uid_++};
+    world.add_raw(e, uid_comp, &u);
+    by_uid_[u.value] = e;
+  }
+  Op op;
+  op.kind = Op::Kind::Create;
+  for (Entity e : made) op.snaps.push_back(snapshot(e));
+  Transaction tx;
+  tx.label = "Import " + ap.filename().string();
+  tx.ops.push_back(std::move(op));
+  record_done(std::move(tx));
+  return uid_of(root);
+}
+
+}  // namespace ignis::editor

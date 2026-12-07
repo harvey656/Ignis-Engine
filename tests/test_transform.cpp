@@ -52,6 +52,17 @@ int main() {
     Mat4 singular; for (float& v : singular.m) v = 0;
     CHECK(mat_near(affine_inverse(singular), Mat4{}));
   }
+  // ---- general inverse (also for projections) ----
+  {
+    Mat4 p = perspective(1.f, 1.5f, 0.1f, 100.f), pi;
+    CHECK(invert(p, &pi) && mat_near(p * pi, Mat4{}, 1e-3f));
+    Transform t = rot_z(0.7f, 1, 2, 3); t.scale[1] = 2.5f;
+    Mat4 m = compose(t), mi;
+    CHECK(invert(m, &mi) && mat_near(mi, affine_inverse(m), 1e-4f));
+    Mat4 singular; for (float& v : singular.m) v = 0;
+    Mat4 untouched; untouched.m[0] = 42;
+    CHECK(!invert(singular, &untouched) && untouched.m[0] == 42);
+  }
   // ---- projections: near -> depth 0, far -> depth 1, -Z forward ----
   {
     Mat4 p = perspective(1.0f, 2.f, 0.5f, 50.f);

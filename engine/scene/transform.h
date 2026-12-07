@@ -67,6 +67,7 @@ void quat_to_euler(const float quat[4], float euler[3]);
 
 Mat4 compose(const Transform& t);                       // T * R * S
 Transform decompose(const Mat4& m);                     // TRS part; shear is discarded, negative determinant flips scale.x
+bool invert(const Mat4& m, Mat4* out);                  // general 4x4 inverse; false (out untouched) if singular
 Mat4 affine_inverse(const Mat4& m);                     // for the view matrix; assumes the last row is (0,0,0,1)
 Mat4 perspective(float fov_y, float aspect, float near_plane, float far_plane);
 Mat4 orthographic(float height, float aspect, float near_plane, float far_plane);
