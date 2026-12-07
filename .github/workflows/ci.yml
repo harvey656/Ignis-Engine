@@ -42,8 +42,12 @@ jobs:
         run: |
           mkdir -p out
           ./build/Release/d3d12_triangle.exe --headless out/cold.ppm --particles --pso-cache out/pso.cache
+          ls -l out
           ./build/Release/d3d12_triangle.exe --headless out/warm.ppm --particles --pso-cache out/pso.cache
-          cmp out/cold.ppm out/warm.ppm
+          ls -l out
+          cold=$(sha256sum < out/cold.ppm); warm=$(sha256sum < out/warm.ppm)
+          echo "cold: $cold"; echo "warm: $warm"
+          [ "$cold" = "$warm" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
