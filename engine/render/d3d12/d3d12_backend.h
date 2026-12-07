@@ -138,8 +138,8 @@ public:
 
   // ---- bindless ----------------------------------------------------------------------------------------------------
   // A persistent shader-visible heap with two unbounded tables: textures (SRV, HLSL `Texture2D t[] : register(t0, space0)`)
-  // and raw buffers (UAV, `RWByteAddressBuffer b[] : register(u0, space1)`), plus up to 8 root constants (b0) and the
-  // linear-clamp static sampler s0. Needs resource binding tier 3. Buffers are UAV views, so a pass that touches a
+  // and raw buffers (UAV, `RWByteAddressBuffer b[] : register(u0, space1)`), plus up to 32 root constants (b0) and the
+  // static samplers s0 (linear clamp), s1 (linear repeat), s2 (linear mirror). The root signature allows an input layout. Needs resource binding tier 3. Buffers are UAV views, so a pass that touches a
   // bindless buffer must declare it with Usage::StorageWrite (UNORDERED_ACCESS state), even if it only reads.
   // Slot reuse after remove_*() is deferred until frames in flight have retired.
   bool bindless_supported() const { return bindless_supported_; }
@@ -151,6 +151,7 @@ public:
   void bind_bindless_compute(const uint32_t* constants, uint32_t count);  // heap + root signature + tables + constants
   void bind_bindless_graphics(const uint32_t* constants, uint32_t count);
   static constexpr uint32_t kBindlessImages = 4096, kBindlessBuffers = 4096;
+  static constexpr uint32_t kBindlessMaxConstants = 32;  // root constants (b0), 128 bytes
 
   D3D12ImageRef backbuffer() const { return backbuffer_; }
   uint32_t width() const { return backbuffer_.width; }
@@ -169,6 +170,10 @@ public:
 
   // Compile HLSL at runtime (d3dcompiler_47). Throws std::runtime_error with the compiler log on failure.
   static ComPtr<ID3DBlob> compile_hlsl(const char* source, const char* entry, const char* target);
+
+  // Records into a temporary DIRECT command list, submits it and waits for the GPU to go idle. For load-time uploads
+  // (staging copies), never per frame. The caller owns resource states: leave copied-to resources in their final state.
+  void submit_and_wait(const std::function<void(ID3D12GraphicsCommandList*)>& record);
 
   D3D12HostBuffer create_host_buffer(uint64_t size);  // READBACK heap; copy into it, then wait_idle() and read ptr
   void wait_idle();

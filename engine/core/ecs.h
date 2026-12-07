@@ -16,6 +16,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <typeindex>
 #include <unordered_map>
 #include <vector>
@@ -171,10 +172,14 @@ private:
     return true;
   }
 
+  template <class... Ts, size_t... I>
+  static std::tuple<Ts*...> columns(Archetype& a, const ComponentId* ids, std::index_sequence<I...>) {
+    return std::tuple<Ts*...>{static_cast<Ts*>(a.column(ids[I]))...};
+  }
+
   template <class... Ts, class F>
   static void run_rows(Archetype& a, size_t b, size_t e, const ComponentId* ids, F& fn) {
-    size_t i = 0;
-    std::tuple<Ts*...> cols{static_cast<Ts*>(a.column(ids[i++]))...};
+    std::tuple<Ts*...> cols = columns<Ts...>(a, ids, std::index_sequence_for<Ts...>{});
     const auto& ents = a.entities();
     for (size_t r = b; r < e; ++r)
       std::apply([&](Ts*... c) { fn(ents[r], c[r]...); }, cols);

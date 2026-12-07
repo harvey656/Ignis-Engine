@@ -29,6 +29,12 @@ struct DrawList {
 // overrides every submesh's own material. Out-of-range mesh/material indices are skipped.
 DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera, float aspect);
 
+struct SceneRenderStats {
+  uint32_t draws = 0;
+  uint32_t culled = 0;
+  uint32_t opaque = 0, blend = 0;
+};
+
 // Per-draw block, 128 bytes: pushed as Vulkan push constants / D3D12 root constants.
 enum DrawFlags : uint32_t {
   kDrawAlphaMask = 1u << 0,

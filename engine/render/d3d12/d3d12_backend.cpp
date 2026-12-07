@@ -356,6 +356,18 @@ void D3D12Backend::wait_fence(ID3D12Fence* f, uint64_t value) {
   WaitForSingleObject(event_, INFINITE);
 }
 
+void D3D12Backend::submit_and_wait(const std::function<void(ID3D12GraphicsCommandList*)>& record) {
+  ComPtr<ID3D12CommandAllocator> alloc;
+  IGNIS_DX(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc)));
+  ComPtr<ID3D12GraphicsCommandList> list;
+  IGNIS_DX(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list)));
+  record(list.Get());
+  IGNIS_DX(list->Close());
+  ID3D12CommandList* lists[] = {list.Get()};
+  queue_[0]->ExecuteCommandLists(1, lists);
+  wait_idle();
+}
+
 void D3D12Backend::wait_idle() {
   for (uint32_t q = 0; q < 2; ++q) {
     IGNIS_DX(queue_[q]->Signal(fence_[q].Get(), ++fence_value_[q]));
@@ -584,14 +596,19 @@ void D3D12Backend::bindless_init() {
   params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   params[1].DescriptorTable = {1, &r1};
   params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  params[2].Constants = {0, 0, 8};
+  params[2].Constants = {0, 0, kBindlessMaxConstants};
   for (auto& p : params) p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  D3D12_STATIC_SAMPLER_DESC ss{};
-  ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-  ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-  ss.MaxLOD = D3D12_FLOAT32_MAX;
-  ss.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-  D3D12_ROOT_SIGNATURE_DESC rd{3, params, 1, &ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+  // s0 = linear clamp, s1 = linear repeat, s2 = linear mirror (all trilinear, no anisotropy)
+  D3D12_STATIC_SAMPLER_DESC ss[3]{};
+  const D3D12_TEXTURE_ADDRESS_MODE modes[3] = {D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_MIRROR};
+  for (UINT i = 0; i < 3; ++i) {
+    ss[i].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    ss[i].AddressU = ss[i].AddressV = ss[i].AddressW = modes[i];
+    ss[i].MaxLOD = D3D12_FLOAT32_MAX;
+    ss[i].ShaderRegister = i;
+    ss[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  }
+  D3D12_ROOT_SIGNATURE_DESC rd{3, params, 3, ss, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
   ComPtr<ID3DBlob> blob, err;
   HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &err);
   if (FAILED(hr)) throw std::runtime_error(std::string("bindless root signature: ") + (err ? static_cast<const char*>(err->GetBufferPointer()) : "?"));
@@ -656,7 +673,7 @@ void D3D12Backend::bindless_remove_buffer(uint32_t slot) { bindless_pending_.pus
 
 void D3D12Backend::bindless_set_heap_and_tables(bool compute, const uint32_t* constants, uint32_t count) {
   bindless_init();
-  if (count > 8) throw std::runtime_error("bindless root constants: at most 8 dwords");
+  if (count > kBindlessMaxConstants) throw std::runtime_error("bindless root constants: at most 32 dwords");
   auto* c = cmd();
   ID3D12DescriptorHeap* heaps[] = {bindless_heap_.Get()};
   c->SetDescriptorHeaps(1, heaps);

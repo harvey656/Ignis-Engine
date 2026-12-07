@@ -10,12 +10,6 @@
 
 namespace ignis {
 
-struct SceneRenderStats {
-  uint32_t draws = 0;
-  uint32_t culled = 0;
-  uint32_t opaque = 0, blend = 0;
-};
-
 class VkSceneRenderer {
 public:
   // Uploads `assets` (blocking; call at load time, before the frame loop). The backend must support bindless
