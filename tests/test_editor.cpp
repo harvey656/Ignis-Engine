@@ -206,6 +206,45 @@ int main() {
   CHECK(!g.warnings().empty());
   for (uint64_t u : g.all_uids()) CHECK(g.world.has<Transform>(g.find(u)) && g.world.has_raw(g.find(u), g.core.name));
 
+  // ---- clipboard: copy / paste within and across documents ------------------------------------------------------------------------
+  {
+    Document src;
+    const ComponentId slink = src.schema.add<Link>(src.world, "Link", {{"target", FieldType::Entity, 0}});
+    Transform tr; tr.position[0] = 4;
+    uint64_t root = src.create_mesh_entity("Root", Document::kBuiltinSphere, 0, &tr);
+    uint64_t kid = src.create_entity("Kid", root);
+    uint64_t outside = src.create_entity("Outside");
+    src.world.add(src.find(kid), Link{src.find(root)});     // inside the copied set: remapped
+    src.world.add(src.find(root), Link{src.find(outside)}); // outside the copied set
+    (void)slink;
+    const std::string text = src.copy_text({root});
+    // same document: a second copy next to the original, one undo step, external reference kept
+    const size_t n0 = src.world.entity_count();
+    std::string perr;
+    auto made = src.paste_text(text, 0, &perr);
+    CHECK(made.size() == 1 && src.world.entity_count() == n0 + 2 && src.name_of(made[0]) == "Root");
+    CHECK(near(src.world.get<Transform>(src.find(made[0]))->position[0], 4.f));
+    const uint64_t kid2 = src.hierarchy().kids(made[0]).at(0);
+    CHECK(src.name_of(kid2) == "Kid" && src.world.get<Link>(src.find(kid2))->target == src.find(made[0]));
+    CHECK(src.world.get<Link>(src.find(made[0]))->target == src.find(outside));
+    src.undo();
+    CHECK(src.world.entity_count() == n0 && src.can_redo());
+    // under a parent
+    made = src.paste_text(text, outside);
+    CHECK(made.size() == 1 && src.parent_of(made[0]) == outside);
+    // another document: meshes are matched by name, outside references are dropped, built-in meshes keep their index
+    Document dst;
+    dst.schema.add<Link>(dst.world, "Link", {{"target", FieldType::Entity, 0}});
+    made = dst.paste_text(text, 0, &perr);
+    CHECK(made.size() == 1 && dst.world.entity_count() == 2);
+    CHECK(dst.world.get<MeshRenderer>(dst.find(made[0]))->mesh == Document::kBuiltinSphere);
+    CHECK(!dst.world.get<Link>(dst.find(made[0]))->target.valid());
+    CHECK(dst.world.get<Link>(dst.find(dst.hierarchy().kids(made[0]).at(0)))->target == dst.find(made[0]));
+    // junk is rejected without touching the document
+    CHECK(dst.paste_text("not json", 0, &perr).empty() && !perr.empty() && dst.world.entity_count() == 2);
+    CHECK(dst.paste_text("{\"format\":\"other\"}", 0).empty());
+  }
+
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------
   Document k;
   Transform tcube; tcube.position[2] = -5;

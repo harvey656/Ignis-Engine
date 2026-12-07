@@ -226,11 +226,36 @@ bool EditorUi::entity_bounds(uint64_t uid, float lo[3], float hi[3]) const {
   return true;
 }
 
-void EditorUi::frame_selection() {
+void EditorUi::frame_selection() { frame_entities(doc_.selection()); }
+void EditorUi::frame_all() { frame_entities(doc_.hierarchy().roots); }
+
+void EditorUi::view_preset(int axis) {
+  float c[3] = {0, 0, 0};
+  {
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    bool any = false;
+    for (uint64_t u : doc_.selection()) {
+      float l[3], h[3];
+      if (!entity_bounds(u, l, h)) continue;
+      for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], l[a]); hi[a] = std::max(hi[a], h[a]); }
+      any = true;
+    }
+    if (any) for (int a = 0; a < 3; ++a) c[a] = 0.5f * (lo[a] + hi[a]);
+  }
+  float dist = std::sqrt((fly_.position[0] - c[0]) * (fly_.position[0] - c[0]) + (fly_.position[1] - c[1]) * (fly_.position[1] - c[1]) + (fly_.position[2] - c[2]) * (fly_.position[2] - c[2]));
+  dist = std::max(dist, 3.f);
+  fly_.yaw = axis == 2 ? 1.5707963f : 0.f;
+  fly_.pitch = axis == 0 ? -1.5533430f : 0.f;  // (the camera clamps at 89 degrees)
+  float f[3];
+  fly_.forward_vector(f);
+  for (int i = 0; i < 3; ++i) fly_.position[i] = c[i] - f[i] * dist;
+}
+
+bool EditorUi::frame_entities(const std::vector<uint64_t>& roots) {
   float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
   bool any = false;
   const Hierarchy hier = doc_.hierarchy();
-  std::vector<uint64_t> todo(doc_.selection().begin(), doc_.selection().end());
+  std::vector<uint64_t> todo(roots.begin(), roots.end());
   while (!todo.empty()) {  // selected entities and everything below them
     const uint64_t u = todo.back();
     todo.pop_back();
@@ -240,12 +265,13 @@ void EditorUi::frame_selection() {
     for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], l[a]); hi[a] = std::max(hi[a], h[a]); }
     any = true;
   }
-  if (!any) return;
+  if (!any) return false;
   const float c[3] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
   const float r = std::max(0.5f, 0.5f * std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2])));
   float f[3];
   fly_.forward_vector(f);
   for (int i = 0; i < 3; ++i) fly_.position[i] = c[i] - f[i] * r * 2.6f;
+  return true;
 }
 
 // ---- project actions --------------------------------------------------------------------------------------------------------------
@@ -332,6 +358,28 @@ void EditorUi::delete_selection() {
   if (!sel.empty()) doc_.destroy(sel);
 }
 
+void EditorUi::copy_selection(bool cut) {
+  if (doc_.selection().empty()) return;
+  ImGui::SetClipboardText(doc_.copy_text(doc_.selection()).c_str());
+  if (cut) delete_selection();
+}
+
+void EditorUi::copy_paste() {
+  copy_selection();
+  paste();
+}
+
+void EditorUi::paste(bool as_child) {
+  const char* text = ImGui::GetClipboardText();
+  if (!text || !*text) return;
+  const uint64_t prim = doc_.primary();
+  const uint64_t parent = prim ? (as_child ? prim : doc_.parent_of(prim)) : 0;
+  std::string err;
+  const auto made = doc_.paste_text(text, parent, &err);
+  if (!made.empty()) doc_.select_only(made);
+  if (!err.empty()) log("paste: " + err);
+}
+
 void EditorUi::duplicate_selection() {
   const auto sel = doc_.selection();
   if (sel.empty()) return;
@@ -405,13 +453,19 @@ void EditorUi::shortcuts() {
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
     guard_unsaved([this] { dialog_.open(FileDialog::Mode::Open, "Open Project", files_.dir(), {kProjectExt}, "", [this](const std::string& p) { open_project(p); }); });
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicate_selection();
+  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy_selection();
+  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) copy_selection(true);
+  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste(shift);
   if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_selection();
   if (!ctrl && (vp_hovered_ || vp_focused_)) {
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmo_op_ = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmo_op_ = 1;
     if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmo_op_ = 2;
     if (ImGui::IsKeyPressed(ImGuiKey_X, false)) gizmo_local_ = !gizmo_local_;
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) frame_selection();
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) { if (shift) frame_all(); else frame_selection(); }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad7, false)) view_preset(0);
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad1, false)) view_preset(1);
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad3, false)) view_preset(2);
   }
 }
 
@@ -437,9 +491,14 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem(r.c_str(), "Ctrl+Y", false, doc_.can_redo())) doc_.redo();
     ImGui::Separator();
     const bool has = !doc_.selection().empty();
+    if (ImGui::MenuItem("Cut", "Ctrl+X", false, has)) copy_selection(true);
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, has)) copy_selection();
+    if (ImGui::MenuItem("Paste", "Ctrl+V")) paste();
+    if (ImGui::MenuItem("Paste as child", "Ctrl+Shift+V", false, has)) paste(true);
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has)) duplicate_selection();
     if (ImGui::MenuItem("Delete", "Del", false, has)) delete_selection();
     if (ImGui::MenuItem("Frame Selected", "F", false, has)) frame_selection();
+    if (ImGui::MenuItem("Frame All", "Shift+F")) frame_all();
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Create")) {
@@ -458,6 +517,18 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Grid", nullptr, &show_grid_);
     ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
+    if (ImGui::BeginMenu("Snap steps")) {
+      ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
+      ImGui::DragFloat("Rotate (deg)", &snap_rot_, 0.1f, 0.1f, 180.f, "%.1f");
+      ImGui::DragFloat("Scale", &snap_scale_, 0.01f, 0.001f, 10.f, "%.3f");
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View from")) {
+      if (ImGui::MenuItem("Top", "Numpad 7")) view_preset(0);
+      if (ImGui::MenuItem("Front", "Numpad 1")) view_preset(1);
+      if (ImGui::MenuItem("Right", "Numpad 3")) view_preset(2);
+      ImGui::EndMenu();
+    }
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
     ImGui::MenuItem("Shadows", nullptr, &shadows_);
     if (ImGui::BeginMenu("Rendering")) {
@@ -525,6 +596,30 @@ void EditorUi::main_menu() {
 }
 
 // ---- hierarchy -------------------------------------------------------------------------------------------------------------------
+// Flat list of every entity whose name contains the filter (case-insensitive); the hover text shows where it sits in the tree.
+void EditorUi::hierarchy_filtered() {
+  auto lower = [](std::string x) { for (char& c : x) c = char(std::tolower((unsigned char)c)); return x; };
+  const std::string needle = lower(filter_);
+  size_t shown = 0;
+  for (uint64_t uid : doc_.all_uids()) {
+    const std::string name = doc_.name_of(uid);
+    if (lower(name).find(needle) == std::string::npos) continue;
+    ++shown;
+    ImGui::PushID(int(uid & 0x7fffffff));
+    ImGui::PushID(int(uid >> 31));
+    if (ImGui::Selectable(name.empty() ? "(unnamed)" : name.c_str(), doc_.is_selected(uid))) doc_.select(uid, ImGui::GetIO().KeyCtrl);
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) frame_entities({uid});
+    if (ImGui::IsItemHovered()) {
+      std::string path = name;
+      for (uint64_t a = doc_.parent_of(uid); a != 0; a = doc_.parent_of(a)) path = doc_.name_of(a) + " / " + path;
+      ImGui::SetTooltip("%s", path.c_str());
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+  }
+  if (!shown) ImGui::TextDisabled("No entity matches");
+}
+
 void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
   const auto& kids = h.kids(uid);
   ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_FramePadding;
@@ -559,6 +654,8 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
         doc_.select(c);
       }
       if (ImGui::MenuItem("Rename")) { rename_uid_ = uid; rename_focus_ = true; }
+      if (ImGui::MenuItem("Copy")) copy_selection();
+      if (ImGui::MenuItem("Paste as child")) paste(true);
       if (ImGui::MenuItem("Duplicate")) duplicate_selection();
       if (ImGui::MenuItem("Delete")) delete_selection();
       ImGui::EndPopup();
@@ -608,8 +705,11 @@ void EditorUi::hierarchy_panel() {
     ImGui::SameLine();
     ImGui::TextDisabled("%zu entities", doc_.world.entity_count());
     ImGui::Separator();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##filter", "Filter by name...", filter_, sizeof filter_);
     const Hierarchy h = doc_.hierarchy();
-    for (uint64_t r : h.roots) hierarchy_node(h, r);
+    if (filter_[0]) hierarchy_filtered();
+    else for (uint64_t r : h.roots) hierarchy_node(h, r);
     // Empty area: click to deselect, drop to unparent.
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::InvisibleButton("##empty", ImVec2(std::max(avail.x, 1.f), std::max(avail.y, 24.f)));
@@ -666,7 +766,10 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   ImGui::PushID(int(comp));
   const bool open = removable ? ImGui::CollapsingHeader(cname.c_str(), &keep, ImGuiTreeNodeFlags_DefaultOpen) : ImGui::CollapsingHeader(cname.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
   if (!keep) {
-    doc_.remove_component(uid, comp);
+    doc_.begin_edit("Remove " + cname);
+    if (doc_.is_selected(uid)) for (uint64_t u : std::vector<uint64_t>(doc_.selection())) doc_.remove_component(u, comp);
+    else doc_.remove_component(uid, comp);
+    doc_.end_edit();
     ImGui::PopID();
     return;
   }
@@ -676,6 +779,7 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   }
   std::vector<std::byte> buf(w.info(comp).size);
   std::memcpy(buf.data(), w.get_raw(e, comp), buf.size());
+  const std::vector<std::byte> orig = buf;
   EditTrack tr;
   const CoreComponents& cc = doc_.core;
 
@@ -830,7 +934,20 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   }
 
   if (tr.begin) doc_.begin_edit("Edit " + cname);
-  if (tr.changed) doc_.set_component(uid, comp, buf.data());
+  if (tr.changed) {
+    doc_.set_component(uid, comp, buf.data());
+    // Multi-select: the bytes this edit changed are written to every other selected entity that has the component.
+    if (doc_.selection().size() > 1 && doc_.is_selected(uid))
+      for (uint64_t u : std::vector<uint64_t>(doc_.selection())) {
+        Entity oe = doc_.find(u);
+        if (u == uid || !oe.valid() || !w.has_raw(oe, comp)) continue;
+        std::vector<std::byte> other(buf.size());
+        std::memcpy(other.data(), w.get_raw(oe, comp), other.size());
+        for (size_t i = 0; i < buf.size(); ++i)
+          if (buf[i] != orig[i]) other[i] = buf[i];
+        doc_.set_component(u, comp, other.data());
+      }
+  }
   if (tr.end) doc_.end_edit();
   ImGui::PopID();
 }
@@ -841,7 +958,10 @@ void EditorUi::inspector_panel() {
     if (!uid) {
       ImGui::TextDisabled("Nothing selected");
     } else {
-      if (doc_.selection().size() > 1) ImGui::TextDisabled("%zu selected (showing the last)", doc_.selection().size());
+      if (doc_.selection().size() > 1) {
+        ImGui::TextDisabled("%zu selected (showing the last)", doc_.selection().size());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Edits set the changed fields on every selected entity that has the component");
+      }
       char name[64];
       std::snprintf(name, sizeof name, "%s", doc_.name_of(uid).c_str());
       ImGui::SetNextItemWidth(-1);
@@ -865,7 +985,11 @@ void EditorUi::inspector_panel() {
           auto list = doc_.addable_components(uid);
           if (list.empty()) ImGui::TextDisabled("Nothing to add");
           for (ComponentId c : list)
-            if (ImGui::MenuItem(doc_.schema.name_of(c).c_str())) doc_.add_component(uid, c);
+            if (ImGui::MenuItem(doc_.schema.name_of(c).c_str())) {
+              doc_.begin_edit("Add " + doc_.schema.name_of(c));
+              for (uint64_t u : std::vector<uint64_t>(doc_.selection())) doc_.add_component(u, c);
+              doc_.end_edit();
+            }
           ImGui::EndPopup();
         }
       }
@@ -1010,7 +1134,7 @@ void EditorUi::draw_gizmo(const ImVec2& origin, const ImVec2& size) {
       ImGuizmo::OPERATION op = gizmo_op_ == 0 ? ImGuizmo::TRANSLATE : gizmo_op_ == 1 ? ImGuizmo::ROTATE : ImGuizmo::SCALE;
       ImGuizmo::MODE mode = (gizmo_local_ || gizmo_op_ == 2) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
       const bool snap = snap_ != ImGui::GetIO().KeyCtrl;
-      const float snaps[3][3] = {{0.5f, 0.5f, 0.5f}, {15.f, 15.f, 15.f}, {0.1f, 0.1f, 0.1f}};
+      const float snaps[3][3] = {{snap_move_, snap_move_, snap_move_}, {snap_rot_, snap_rot_, snap_rot_}, {snap_scale_, snap_scale_, snap_scale_}};
       Mat4 m = wm->m, delta;
       const bool changed = ImGuizmo::Manipulate(v.view.m, gl_p.m, op, mode, m.m, delta.m, snap ? snaps[gizmo_op_] : nullptr);
       using_now = ImGuizmo::IsUsing();

@@ -2,6 +2,7 @@
 // assets and console. Graphics-API neutral: the host renders the scene into a texture, hands it over as an ImTextureID, and
 // draws ImGui; everything else lives here.
 #pragma once
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <string>
@@ -54,6 +55,10 @@ public:
   bool save_project(const std::string& path = "");
   void import_gltf(const std::string& path);
   void frame_selection();
+  void frame_all();
+  void set_filter(const std::string& f) { std::snprintf(filter_, sizeof filter_, "%s", f.c_str()); }
+  void copy_paste();  // copies the selection and pastes it next to the originals (what Ctrl+C, Ctrl+V does)
+  void view_preset(int axis);  // 0 top, 1 front, 2 right: looks at the selection (or the origin) from the current distance
   void reset_layout() { reset_layout_ = true; }
   FlyCamera& camera() { return fly_; }
 
@@ -64,6 +69,8 @@ private:
   void shortcuts();
   void hierarchy_panel();
   void hierarchy_node(const Hierarchy& h, uint64_t uid);
+  void hierarchy_filtered();
+  bool frame_entities(const std::vector<uint64_t>& roots);
   void inspector_panel();
   void component_ui(uint64_t uid, ComponentId comp);
   void viewport_panel();
@@ -94,6 +101,8 @@ private:
   bool entity_bounds(uint64_t uid, float lo[3], float hi[3]) const;
   void delete_selection();
   void duplicate_selection();
+  void copy_selection(bool cut = false);
+  void paste(bool as_child = false);
 
   Document& doc_;
   FlyCamera fly_;
@@ -107,6 +116,8 @@ private:
   ImVec2 click_pos_{0, 0};
   bool gizmo_was_using_ = false;
   int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
+  float snap_move_ = 0.5f, snap_rot_ = 15.f, snap_scale_ = 0.1f;  // gizmo snap steps (metres, degrees, factor)
+  char filter_[64] = {};                                           // hierarchy name filter
   bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
   RenderSettings render_;
   float fov_deg_ = 60.f;

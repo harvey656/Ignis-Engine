@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "asset/gltf.h"
+#include "scene/json.h"
 #include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
@@ -57,7 +58,12 @@ std::string mesh_label(const gltf::Mesh& m, const std::string& stem, size_t i) {
 }
 }  // namespace
 
+namespace {
+uint64_t next_doc_token() { static uint64_t t = 0; return ++t; }
+}  // namespace
+
 Document::Document() {
+  token_ = next_doc_token();
   core = register_core_components(world, schema);
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   make_builtin(assets, mesh_names);
@@ -559,6 +565,154 @@ std::vector<uint64_t> Document::duplicate(const std::vector<uint64_t>& uids) {
   std::vector<uint64_t> out;
   for (uint64_t r : roots) out.push_back(remap[r]);
   return out;
+}
+
+
+// ---- clipboard ---------------------------------------------------------------------------------------------------------------
+namespace {
+std::string to_hex(const std::vector<std::byte>& b) {
+  static const char* d = "0123456789abcdef";
+  std::string s;
+  s.reserve(b.size() * 2);
+  for (std::byte x : b) { s += d[unsigned(x) >> 4]; s += d[unsigned(x) & 15]; }
+  return s;
+}
+bool from_hex(const std::string& s, std::vector<std::byte>* out) {
+  if (s.size() % 2) return false;
+  auto v = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+  out->clear();
+  for (size_t i = 0; i < s.size(); i += 2) {
+    const int a = v(s[i]), b = v(s[i + 1]);
+    if (a < 0 || b < 0) return false;
+    out->push_back(std::byte(a * 16 + b));
+  }
+  return true;
+}
+}  // namespace
+
+std::string Document::copy_text(const std::vector<uint64_t>& uids) const {
+  const Hierarchy h = hierarchy();
+  std::set<uint64_t> want;
+  for (uint64_t u : uids)
+    if (exists(u)) want.insert(u);
+  std::vector<uint64_t> roots, order;
+  for (uint64_t u : uids) {
+    if (!want.count(u) || std::find(roots.begin(), roots.end(), u) != roots.end()) continue;
+    bool covered = false;
+    for (uint64_t a = parent_of(u); a != 0 && !covered; a = parent_of(a)) covered = want.count(a) != 0;
+    if (!covered) roots.push_back(u);
+  }
+  for (uint64_t r : roots) collect(r, h, order);
+  json::Value doc = json::Value::object();
+  doc.set("format", "ignis-clipboard");
+  doc.set("version", 1);
+  doc.set("document", double(token_));
+  json::Value ents = json::Value::array();
+  for (uint64_t u : order) {
+    const EntitySnapshot snap = snapshot(find(u));
+    json::Value e = json::Value::object();
+    e.set("uid", double(u));
+    e.set("root", std::find(roots.begin(), roots.end(), u) != roots.end());
+    json::Value comps = json::Value::object();
+    for (const ComponentBlob& b : snap.comps) {
+      if (b.id == core.parent) continue;  // rebuilt from the uids on paste
+      comps.set(schema.name_of(b.id), to_hex(b.bytes));
+      if (b.id == core.mesh_renderer && b.bytes.size() == sizeof(MeshRenderer)) {
+        MeshRenderer mr;
+        std::memcpy(&mr, b.bytes.data(), sizeof mr);
+        if (mr.mesh >= kBuiltinMeshCount && mr.mesh < mesh_names.size()) e.set("mesh_name", mesh_names[mr.mesh]);
+      }
+    }
+    e.set("components", std::move(comps));
+    if (uint64_t par = parent_of(u); par && want.count(par)) e.set("parent", double(par));
+    ents.push(std::move(e));
+  }
+  doc.set("entities", std::move(ents));
+  return doc.dump(0);
+}
+
+std::vector<uint64_t> Document::paste_text(const std::string& text, uint64_t parent, std::string* error) {
+  auto fail = [&](const std::string& m) {
+    if (error) *error = m;
+    return std::vector<uint64_t>{};
+  };
+  if (parent != 0 && !exists(parent)) parent = 0;
+  json::Value doc;
+  try { doc = json::Value::parse(text); } catch (const std::exception&) { return fail("clipboard does not hold Ignis entities"); }
+  if (!doc.is_object()) return fail("clipboard does not hold Ignis entities");
+  const json::Value* fmt = doc.find("format");
+  const json::Value* ents = doc.find("entities");
+  if (!fmt || !fmt->is_string() || fmt->as_string() != "ignis-clipboard" || !ents || !ents->is_array()) return fail("clipboard does not hold Ignis entities");
+  const json::Value* tok = doc.find("document");
+  const bool same_doc = tok && tok->is_number() && uint64_t(tok->as_number()) == token_;
+  std::unordered_map<uint64_t, uint64_t> remap;
+  for (const json::Value& e : ents->as_array()) {
+    const json::Value* u = e.is_object() ? e.find("uid") : nullptr;
+    if (!u || !u->is_number()) return fail("bad clipboard entity");
+    remap[uint64_t(u->as_number())] = next_uid_ + remap.size();
+  }
+  if (remap.empty()) return fail("clipboard is empty");
+  Op op;
+  op.kind = Op::Kind::Create;
+  std::vector<uint64_t> roots;
+  size_t skipped = 0;
+  for (const json::Value& e : ents->as_array()) {
+    const uint64_t old = uint64_t(e.find("uid")->as_number());
+    EntitySnapshot s;
+    s.uid = remap[old];
+    const json::Value* comps = e.find("components");
+    if (comps && comps->is_object())
+      for (const auto& [name, hex] : comps->as_object()) {
+        const ComponentId c = schema.find(name);
+        std::vector<std::byte> bytes;
+        if (c == kInvalidComponent || !hex.is_string() || !from_hex(hex.as_string(), &bytes) || bytes.size() != world.info(c).size) { ++skipped; continue; }
+        if (const auto* fields = schema.fields(c))
+          for (const FieldDesc& f : *fields) {
+            if (f.type != FieldType::Entity) continue;
+            for (uint32_t k = 0; k < f.count; ++k) {
+              uint64_t r;
+              std::memcpy(&r, bytes.data() + f.offset + size_t(k) * 8, 8);
+              auto it = remap.find(r);
+              if (it != remap.end()) r = it->second;
+              else if (!(same_doc && exists(r))) r = 0;
+              std::memcpy(bytes.data() + f.offset + size_t(k) * 8, &r, 8);
+            }
+          }
+        if (c == core.mesh_renderer && bytes.size() == sizeof(MeshRenderer)) {
+          MeshRenderer mr;
+          std::memcpy(&mr, bytes.data(), sizeof mr);
+          if (mr.mesh >= kBuiltinMeshCount && mr.mesh != kNoAsset) {
+            const json::Value* mn = e.find("mesh_name");
+            const auto it = mn && mn->is_string() ? std::find(mesh_names.begin(), mesh_names.end(), mn->as_string()) : mesh_names.end();
+            if (it != mesh_names.end()) mr.mesh = uint32_t(it - mesh_names.begin());
+            else { mr.mesh = kNoAsset; ++skipped; }
+            std::memcpy(bytes.data(), &mr, sizeof mr);
+          }
+        }
+        s.comps.push_back({c, std::move(bytes)});
+      }
+    uint64_t par = parent;
+    if (const json::Value* pj = e.find("parent"); pj && pj->is_number()) {
+      auto it = remap.find(uint64_t(pj->as_number()));
+      par = it != remap.end() ? it->second : parent;
+    } else {
+      roots.push_back(s.uid);
+    }
+    if (par != 0) {
+      std::vector<std::byte> pb(sizeof(uint64_t));
+      std::memcpy(pb.data(), &par, 8);
+      s.comps.push_back({core.parent, std::move(pb)});
+    }
+    std::sort(s.comps.begin(), s.comps.end(), [](auto& a, auto& b) { return a.id < b.id; });
+    op.snaps.push_back(std::move(s));
+  }
+  next_uid_ += remap.size();
+  Transaction tx;
+  tx.label = "Paste";
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  if (skipped && error) *error = std::to_string(skipped) + " clipboard item(s) could not be restored";
+  return roots;
 }
 
 bool Document::reparent(uint64_t uid, uint64_t new_parent, bool keep_world, std::string* why) {

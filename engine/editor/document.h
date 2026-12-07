@@ -117,6 +117,12 @@ public:
   uint64_t create_camera_entity(const std::string& name, uint64_t parent = 0, const Transform* transform = nullptr);
   void destroy(const std::vector<uint64_t>& uids);                // with all descendants; references to them are cleared
   std::vector<uint64_t> duplicate(const std::vector<uint64_t>&);  // copies subtrees next to their originals; returns the new roots
+  // Clipboard: the subtrees of `uids` as text (JSON, components by name). paste() creates them under `parent` as one undo step and returns the
+  // new roots; it works across documents: meshes are matched by name, references to entities outside the copied set survive only when
+  // pasting back into the document they came from (and the target still exists), and unknown components are skipped. On a bad text it
+  // returns {} and sets *error.
+  std::string copy_text(const std::vector<uint64_t>& uids) const;
+  std::vector<uint64_t> paste_text(const std::string& text, uint64_t parent = 0, std::string* error = nullptr);
   bool reparent(uint64_t uid, uint64_t new_parent, bool keep_world = true, std::string* why = nullptr);
   void set_name(uint64_t uid, const std::string& name);
   // Whole-component write from live bytes (Entity fields hold live handles). No-op (false) if nothing changed.
@@ -175,6 +181,7 @@ private:
   void null_references_to(const std::vector<uint64_t>& dead, Transaction& tx) const;
   void finish_loaded(const std::vector<Entity>& fresh);
 
+  uint64_t token_ = 0;  // identifies this document in clipboard text
   std::unordered_map<uint64_t, Entity> by_uid_;
   uint64_t next_uid_ = 1;
   std::vector<uint64_t> selection_;
