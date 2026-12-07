@@ -1072,6 +1072,91 @@ int main() {
     run(p2, w2, 4);
     CHECK(T(w2, cup2).position[1] > 0.0f && T(w2, cup2).position[1] < 0.5f && speed(w2, cup2) < 0.1f);
   }
+  // ---- slider, cone joints and rolling resistance ----
+  {
+    // slider along x: pushed, it stops at the upper limit and stays on the rail (no sag under gravity, no rotation)
+    World w; PhysicsWorld p;
+    Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+    RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Entity frame = make(w, ft, fc, &fr);
+    Entity b = box_at(w, 0, 0, 0, 0.3f);
+    Joint j; j.type = uint32_t(JointType::Slider); j.a = frame; j.b = b; j.axis_a[0] = 1; j.axis_a[1] = 0; j.axis_b[0] = 1; j.axis_b[1] = 0;
+    j.limit_min = -1; j.limit_max = 2;
+    make_joint(w, j);
+    w.get<RigidBody>(b)->linear_velocity[0] = 6;
+    w.get<RigidBody>(b)->linear_velocity[1] = 3;
+    w.get<RigidBody>(b)->angular_velocity[2] = 2;
+    float maxx = -10;
+    run(p, w, 0.5f);
+    for (int i = 0; i < 300; ++i) { p.step(w, 1.f / 120); maxx = std::max(maxx, T(w, b).position[0]); }
+    const Transform t = T(w, b);
+    CHECK(maxx < 2.08f && std::fabs(t.position[0] - 2.f) < 0.08f);
+    CHECK(std::fabs(t.position[1]) < 0.03f && std::fabs(t.position[2]) < 0.03f && std::fabs(t.rotation[2]) < 0.02f);
+    // pulled back the other way it stops at the lower limit
+    w.get<RigidBody>(b)->linear_velocity[0] = -9;
+    float minx = 10;
+    for (int i = 0; i < 300; ++i) { p.step(w, 1.f / 120); minx = std::min(minx, T(w, b).position[0]); }
+    CHECK(minx > -1.08f && std::fabs(T(w, b).position[0] + 1.f) < 0.08f);
+  }
+  {
+    // a slider with a motor drives the body along the axis; a vertical slider with a lower limit holds a weight
+    World w; PhysicsWorld p;
+    p.settings.gravity[1] = 0;
+    Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+    RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Entity frame = make(w, ft, fc, &fr);
+    Entity b = box_at(w, 0, 0, 0, 0.3f);
+    Joint j; j.type = uint32_t(JointType::Slider); j.a = frame; j.b = b; j.axis_a[0] = 0; j.axis_a[2] = 1; j.axis_b[0] = 0; j.axis_b[2] = 1; j.axis_a[1] = j.axis_b[1] = 0;
+    j.motor_speed = 1.5f; j.motor_torque = 200;
+    make_joint(w, j);
+    run(p, w, 2.f);
+    CHECK(std::fabs(T(w, b).position[2] - 3.f) < 0.25f && std::fabs(T(w, b).position[0]) < 0.02f && std::fabs(T(w, b).position[1]) < 0.02f);
+    World w2; PhysicsWorld p2;
+    Entity f2 = make(w2, ft, fc, &fr);
+    Entity b2 = box_at(w2, 0, 0, 0, 0.3f);
+    Joint j2; j2.type = uint32_t(JointType::Slider); j2.a = f2; j2.b = b2; j2.axis_a[1] = j2.axis_b[1] = 1; j2.limit_min = -0.5f; j2.limit_max = 1.f;
+    make_joint(w2, j2);
+    run(p2, w2, 3.f);
+    CHECK(std::fabs(T(w2, b2).position[1] + 0.5f) < 0.06f);
+  }
+  {
+    // cone: a pendulum on a ball joint that may swing 0.5 rad from straight down; without the limit the same push swings it much farther
+    for (int limited = 0; limited < 2; ++limited) {
+      World w; PhysicsWorld p;
+      Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+      RigidBody fr; fr.type = uint32_t(BodyType::Static);
+      Entity frame = make(w, ft, fc, &fr);
+      Entity b = box_at(w, 0, -1, 0, 0.1f);
+      Joint j; j.type = uint32_t(limited ? JointType::Cone : JointType::Ball); j.a = frame; j.b = b; j.anchor_b[1] = 1;
+      j.axis_a[1] = -1; j.axis_b[1] = -1; j.limit_max = 0.5f;
+      make_joint(w, j);
+      w.get<RigidBody>(b)->linear_velocity[0] = 6;
+      float worst = 0;
+      for (int i = 0; i < 480; ++i) {
+        p.step(w, 1.f / 120);
+        const Transform t = T(w, b);
+        const float d = std::sqrt(t.position[0] * t.position[0] + t.position[1] * t.position[1] + t.position[2] * t.position[2]);
+        worst = std::max(worst, std::acos(std::clamp(-t.position[1] / d, -1.f, 1.f)));
+      }
+      if (limited) CHECK(worst < 0.8f && worst > 0.4f);  // (a hard 6 m/s hit overshoots a little: the limit is a soft constraint)
+      else CHECK(worst > 1.2f);
+    }
+  }
+  {
+    // rolling resistance: a ball rolling on the floor coasts on, or comes to rest with resistance
+    for (int rr = 0; rr < 2; ++rr) {
+      World w; PhysicsWorld p; floor_box(w);
+      Entity b = ball_at(w, 0, 0.5f, 0);
+      w.get<RigidBody>(b)->linear_velocity[0] = 5;
+      w.get<RigidBody>(b)->angular_velocity[2] = -10;
+      w.get<RigidBody>(b)->rolling_resistance = rr ? 0.25f : 0.f;
+      w.get<RigidBody>(b)->linear_damping = 0;
+      w.get<RigidBody>(b)->angular_damping = 0;
+      run(p, w, 4);
+      if (rr) CHECK(speed(w, b) < 0.25f && T(w, b).position[0] > 3.f && T(w, b).position[0] < 14.f);
+      else CHECK(speed(w, b) > 4.5f);
+    }
+  }
   // scene round trip of the components
   {
     World w; SceneSchema schema; CoreComponents core = register_core_components(w, schema); (void)core;

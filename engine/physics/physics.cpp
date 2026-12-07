@@ -99,6 +99,7 @@ struct Body {
   std::shared_ptr<const HullGeom> hull;  // shape Hull: geometry with the Transform scale applied, relative to the centre of mass
   M3 P;  // principal axes of the inertia tensor in the body frame (identity except for hulls)
   bool ccd = false;
+  float rolling = 0;
   uint32_t layer = 1, mask = 0xFFFFFFFFu;
   bool trigger = false;
   struct CompoundInst {  // a compound shape with the Transform scale applied
@@ -280,6 +281,7 @@ struct Manifold {
   float e = 0, mu = 0;
   int count = 0;
   Contact c[4];
+  float roll[2] = {0, 0};  // accumulated rolling-resistance impulses
 };
 
 inline void add_contact(Manifold& m, V3 p, float depth) {
@@ -1109,6 +1111,78 @@ void PhysicsWorld::step(World& world, float dt) { run(world, dt, 1); }
 
 namespace {
 
+// Bounding-volume hierarchy over the world-space boxes of bodies (median split on the longest axis of the centres, leaves of up to 4).
+struct AabbTree {
+  struct Node { V3 lo, hi; int left = -1, right = -1, first = 0, count = 0; };
+  struct Item { int id; V3 lo, hi; };
+  std::vector<Node> nodes;
+  std::vector<Item> items;
+  std::vector<Item> sig;  // the items as built, in order: lets a tree be reused while its bodies have not moved
+  bool matches(const std::vector<Body>& bodies, const std::vector<int>& ids) const {
+    if (sig.size() != ids.size()) return false;
+    for (size_t k = 0; k < ids.size(); ++k) {
+      const Body& b = bodies[size_t(ids[k])];
+      const Item& it = sig[k];
+      if (it.id != ids[k] || it.lo.x != b.lo.x || it.lo.y != b.lo.y || it.lo.z != b.lo.z || it.hi.x != b.hi.x || it.hi.y != b.hi.y || it.hi.z != b.hi.z) return false;
+    }
+    return true;
+  }
+  void build(const std::vector<Body>& bodies, const std::vector<int>& ids) {
+    nodes.clear();
+    items.clear();
+    for (int i : ids) items.push_back({i, bodies[size_t(i)].lo, bodies[size_t(i)].hi});
+    sig = items;
+    if (!items.empty()) build_range(0, int(items.size()));
+  }
+  int build_range(int first, int count) {
+    const int ni = int(nodes.size());
+    nodes.emplace_back();
+    V3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f}, clo = lo, chi = hi;
+    for (int k = first; k < first + count; ++k) {
+      const Item& b = items[size_t(k)];
+      lo = {std::min(lo.x, b.lo.x), std::min(lo.y, b.lo.y), std::min(lo.z, b.lo.z)};
+      hi = {std::max(hi.x, b.hi.x), std::max(hi.y, b.hi.y), std::max(hi.z, b.hi.z)};
+      const V3 c = (b.lo + b.hi) * 0.5f;
+      clo = {std::min(clo.x, c.x), std::min(clo.y, c.y), std::min(clo.z, c.z)};
+      chi = {std::max(chi.x, c.x), std::max(chi.y, c.y), std::max(chi.z, c.z)};
+    }
+    nodes[size_t(ni)].lo = lo;
+    nodes[size_t(ni)].hi = hi;
+    if (count <= 4) { nodes[size_t(ni)].first = first; nodes[size_t(ni)].count = count; return ni; }
+    const V3 ext = chi - clo;
+    const int axis = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
+    const int mid = count / 2;
+    std::nth_element(items.begin() + first, items.begin() + first + mid, items.begin() + first + count,
+                     [&](const Item& x, const Item& y) { return at(x.lo + x.hi, axis) < at(y.lo + y.hi, axis); });
+    const int l = build_range(first, mid), r = build_range(first + mid, count - mid);
+    nodes[size_t(ni)].left = l;
+    nodes[size_t(ni)].right = r;
+    return ni;
+  }
+  // Calls fn(body index) for every item whose box overlaps [lo, hi].
+  template <class F>
+  void query(V3 lo, V3 hi, F&& fn) const {
+    if (nodes.empty()) return;
+    int stack[128];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp > 0) {
+      const Node& n = nodes[size_t(stack[--sp])];
+      if (n.lo.x > hi.x || n.hi.x < lo.x || n.lo.y > hi.y || n.hi.y < lo.y || n.lo.z > hi.z || n.hi.z < lo.z) continue;
+      if (n.left < 0) {
+        for (int k = n.first; k < n.first + n.count; ++k) {
+          const Item& it = items[size_t(k)];
+          if (it.lo.x > hi.x || it.hi.x < lo.x || it.lo.y > hi.y || it.hi.y < lo.y || it.lo.z > hi.z || it.hi.z < lo.z) continue;
+          fn(it.id);
+        }
+      } else if (sp < 126) {
+        stack[sp++] = n.left;
+        stack[sp++] = n.right;
+      }
+    }
+  }
+};
+
 // Collides two bodies (either may be a compound; one may be a triangle mesh) and calls emit(manifold, sub) for every touching part pair; the
 // normal points from A to B and `sub` identifies the part pair (0 when neither side is split up).
 template <class F>
@@ -1190,7 +1264,8 @@ struct JointRT {
   V3 err_vec;      // fixed: orientation error
   V3 err_lin;
   float theta = 0, dist_c = 0, k_dist = 0, gamma = 0, bias_d = 0;
-  float lim_mass = 0, ang_mass[2] = {0, 0};
+  float lim_mass = 0, ang_mass[2] = {0, 0}, lin_mass[2] = {0, 0};
+  float slide = 0;  // slider: translation along the axis relative to the initial pose
   M3 Kang;
   bool kang_ok = false;
 };
@@ -1224,6 +1299,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       b.ang_damp = rb.angular_damping;
       b.keep_awake = rb.keep_awake != 0;
       b.ccd = rb.ccd != 0;
+      b.rolling = std::max(rb.rolling_resistance, 0.f);
       b.sleep_t = rb.sleep_time;
       if (b.type != BodyType::Static) { b.v = v3(rb.linear_velocity); b.w = v3(rb.angular_velocity); }
       if (b.type == BodyType::Dynamic && rb.mass > 1e-6f) {
@@ -1331,6 +1407,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         const Quat ca = {-A.q.x, -A.q.y, -A.q.z, A.q.w};
         const Quat rel = qmul(ca, B.q);
         j.ref_rot[0] = rel.x; j.ref_rot[1] = rel.y; j.ref_rot[2] = rel.z; j.ref_rot[3] = rel.w;
+        if (JointType(j.type) == JointType::Slider) {
+          const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
+          j.ref_b[0] = dot(pb - pa, mul(A.R, norm(v3(j.axis_a))));
+        }
         if (j.rest_length <= 0) {
           const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
           j.rest_length = len(pb - pa);
@@ -1362,6 +1442,9 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   const V3 g = v3(settings.gravity);
   std::unordered_map<uint64_t, ContactEvent> events;
   std::unordered_map<uint64_t, std::pair<Entity, Entity>> trig_seen;
+  if (!bp_) bp_ = std::make_shared<AabbTree>();
+  AabbTree& ptree = *static_cast<AabbTree*>(bp_.get());  // passive bodies (static, sleeping, resting kinematic); reused from update to update while they stay put
+  std::vector<std::pair<int, int>> cand;
   std::unordered_map<uint64_t, PairImpulses> next;
   for (int step = 0; step < steps; ++step) {
     for (int i = 0; i < nreal; ++i) {
@@ -1387,29 +1470,45 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       }
     }
     // broadphase: sweep along x; a pair needs at least one active body
-    std::vector<int> order(nreal);
-    for (int i = 0; i < nreal; ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](int a, int c) { return bodies[a].lo.x < bodies[c].lo.x; });
+    // two bounding-volume trees: bodies that can push others (awake dynamic, moving kinematic) and everything else; the passive one only
+    // changes when something falls asleep or wakes up. Triggers are kept out of both and query them instead.
+    std::vector<char> act(size_t(nreal), 0);
+    std::vector<int> act_items, pass_items, trig_items;
+    for (int i = 0; i < nreal; ++i) {
+      if (bodies[i].trigger) { trig_items.push_back(i); continue; }
+      act[size_t(i)] = is_active(bodies[i]) ? 1 : 0;
+      (act[size_t(i)] ? act_items : pass_items).push_back(i);
+    }
+    if (!ptree.matches(bodies, pass_items)) ptree.build(bodies, pass_items);
+    AabbTree atree;
+    atree.build(bodies, act_items);
     std::vector<Manifold> ms;
-    for (size_t oi = 0; oi < order.size(); ++oi) {
-      for (size_t oj = oi + 1; oj < order.size(); ++oj) {
-        int ia = order[oi], ib = order[oj];
-        if (bodies[ib].lo.x > bodies[ia].hi.x) break;
-        if (bodies[ia].e.index > bodies[ib].e.index) std::swap(ia, ib);
+    cand.clear();
+    for (int i : act_items) {
+      atree.query(bodies[i].lo, bodies[i].hi, [&](int j) { if (j > i) cand.push_back({i, j}); });
+      ptree.query(bodies[i].lo, bodies[i].hi, [&](int j) { cand.push_back({i, j}); });
+    }
+    for (auto& pr : cand) if (bodies[pr.first].e.index > bodies[pr.second].e.index) std::swap(pr.first, pr.second);
+    std::sort(cand.begin(), cand.end());
+    // sensors: report real overlaps with everything that passes the layer filter
+    for (int t : trig_items) {
+      const Body& Tr = bodies[t];
+      if (Tr.shape == ColliderShape::Mesh) continue;
+      auto check = [&](int o) {
+        const Body& Ot = bodies[o];
+        if (!((Tr.layer & Ot.mask) && (Ot.layer & Tr.mask))) return;
+        g_mg = kMargin;
+        bool hit = false;
+        collide_pair(Tr, Ot, [&](Manifold& mm, uint64_t) { for (int k = 0; k < mm.count; ++k) if (mm.c[k].depth > 0) hit = true; });
+        if (hit) trig_seen[(uint64_t(Tr.e.index) << 32) | Ot.e.index] = {Tr.e, Ot.e};
+      };
+      atree.query(Tr.lo, Tr.hi, check);
+      ptree.query(Tr.lo, Tr.hi, check);
+    }
+    for (const auto& [ia, ib] : cand) {
+      {
         const Body &A = bodies[ia], &B = bodies[ib];
-        if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
         if (!((A.layer & B.mask) && (B.layer & A.mask))) continue;  // collision filtering
-        if (A.trigger || B.trigger) {  // sensors only report overlaps
-          if (A.trigger && B.trigger) continue;
-          const Body& Tr = A.trigger ? A : B;
-          const Body& Ot = A.trigger ? B : A;
-          if (Tr.shape == ColliderShape::Mesh) continue;
-          g_mg = kMargin;
-          bool hit = false;
-          collide_pair(Tr, Ot, [&](Manifold& mm, uint64_t) { for (int k = 0; k < mm.count; ++k) if (mm.c[k].depth > 0) hit = true; });
-          if (hit) trig_seen[(uint64_t(Tr.e.index) << 32) | Ot.e.index] = {Tr.e, Ot.e};
-          continue;
-        }
         if (!is_active(A) && !is_active(B)) continue;
         if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) continue;
         if (connected(A.e.index, B.e.index)) continue;
@@ -1499,7 +1598,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       jr.kang_ok = false;
       jr.ua = mul(A.R, norm(v3(j.axis_a)));
       jr.ub = mul(B.R, norm(v3(j.axis_b)));
-      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed) {
+      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed || type == JointType::Cone) {
         M3 K;
         for (int i = 0; i < 3; ++i) {
           const V3 e = i == 0 ? V3{1, 0, 0} : i == 1 ? V3{0, 1, 0} : V3{0, 0, 1};
@@ -1520,7 +1619,15 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         tangents(norm(v3(j.axis_a)), ra, rbv);
         const V3 wa = mul(A.R, ra), wb = mul(B.R, v3(j.ref_b));
         jr.theta = std::atan2(dot(cross(wa, wb), jr.ua), dot(wa, wb));
-      } else if (type == JointType::Fixed) {
+      } else if (type == JointType::Cone) {
+        const V3 w = cross(jr.ub, jr.ua);  // rotating b about this closes the swing angle
+        const float sn = len(w);
+        const float cs = std::clamp(dot(jr.ua, jr.ub), -1.f, 1.f);
+        jr.theta = std::atan2(sn, cs);  // current swing angle
+        jr.n = sn > 1e-5f ? w * (1.f / sn) : V3{0, 0, 0};
+        const float k = dot(jr.n, mul(A.inv_I, jr.n)) + dot(jr.n, mul(B.inv_I, jr.n));
+        jr.lim_mass = k > 0 ? 1.f / k : 0.f;
+      } else if (type == JointType::Fixed || type == JointType::Slider) {
         const Quat ref = {j.ref_rot[0], j.ref_rot[1], j.ref_rot[2], j.ref_rot[3]};
         const Quat target = qmul(A.q, ref);
         const Quat tc = {-target.x, -target.y, -target.z, target.w};
@@ -1531,6 +1638,18 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         M3 kinv;
         jr.kang_ok = invert3(jr.Kang, &kinv);
         jr.Kang = kinv;
+        if (type == JointType::Slider) {
+          tangents(jr.ua, jr.t1, jr.t2);
+          auto lmass = [&](V3 d) {
+            const V3 ra = cross(jr.rA, d), rb = cross(jr.rB, d);
+            const float k = A.inv_m + B.inv_m + dot(ra, mul(A.inv_I, ra)) + dot(rb, mul(B.inv_I, rb));
+            return k > 0 ? 1.f / k : 0.f;
+          };
+          jr.lin_mass[0] = lmass(jr.t1);
+          jr.lin_mass[1] = lmass(jr.t2);
+          jr.lim_mass = lmass(jr.ua);
+          jr.slide = dot(jr.err_lin, jr.ua) - j.ref_b[0];
+        }
       } else if (type == JointType::Distance) {
         const float l = len(jr.err_lin);
         jr.n = l > 1e-6f ? jr.err_lin * (1.f / l) : V3{0, 1, 0};
@@ -1553,11 +1672,16 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       }
       // warm start
       const V3 Pl = v3(jr.acc.p);
-      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed) apply_lin(A, B, jr.rA, jr.rB, Pl);
+      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed || type == JointType::Cone) apply_lin(A, B, jr.rA, jr.rB, Pl);
       if (type == JointType::Hinge) {
         apply_ang(A, B, jr.t1 * jr.acc.ang[0] + jr.t2 * jr.acc.ang[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
       } else if (type == JointType::Fixed) {
         apply_ang(A, B, v3(jr.acc.ang));
+      } else if (type == JointType::Cone) {
+        jr.acc.lim_lo = 0;  // (the swing axis changes from step to step, so the limit impulse is not warm started)
+      } else if (type == JointType::Slider) {
+        apply_ang(A, B, v3(jr.acc.ang));
+        apply_lin(A, B, jr.rA, jr.rB, jr.t1 * jr.acc.p[0] + jr.t2 * jr.acc.p[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
       } else if (type == JointType::Distance) {
         apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
       }
@@ -1607,6 +1731,40 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
             jr.acc.ang[r] += lam;
             apply_ang(A, B, t * lam);
           }
+        } else if (type == JointType::Slider) {
+          if (jr.kang_ok) {
+            const V3 rhs = -(B.w - A.w) - jr.err_vec * jbeta;
+            const V3 lam = mul(jr.Kang, rhs);
+            jr.acc.ang[0] += lam.x; jr.acc.ang[1] += lam.y; jr.acc.ang[2] += lam.z;
+            apply_ang(A, B, lam);
+          }
+          auto vrel = [&]() { return B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA); };
+          if (j.motor_torque > 0) {
+            const float old = jr.acc.motor, maxi = j.motor_torque * dt;
+            jr.acc.motor = std::clamp(old + (j.motor_speed - dot(vrel(), jr.ua)) * jr.lim_mass, -maxi, maxi);
+            apply_lin(A, B, jr.rA, jr.rB, jr.ua * (jr.acc.motor - old));
+          }
+          if (j.limit_max > j.limit_min) {
+            {
+              const float c = jr.slide - j.limit_min, k = c >= 0 ? 1.f / dt : jbeta;
+              const float old = jr.acc.lim_lo;
+              jr.acc.lim_lo = std::max(old + (-c * k - dot(vrel(), jr.ua)) * jr.lim_mass, 0.f);
+              apply_lin(A, B, jr.rA, jr.rB, jr.ua * (jr.acc.lim_lo - old));
+            }
+            {
+              const float c = j.limit_max - jr.slide, k = c >= 0 ? 1.f / dt : jbeta;
+              const float old = jr.acc.lim_hi;
+              jr.acc.lim_hi = std::min(old + (c * k - dot(vrel(), jr.ua)) * jr.lim_mass, 0.f);
+              apply_lin(A, B, jr.rA, jr.rB, jr.ua * (jr.acc.lim_hi - old));
+            }
+          }
+          for (int r = 0; r < 2; ++r) {
+            const V3 t = r == 0 ? jr.t1 : jr.t2;
+            const float lam = -(dot(vrel(), t) + jbeta * dot(jr.err_lin, t)) * jr.lin_mass[r];
+            jr.acc.p[r] += lam;
+            apply_lin(A, B, jr.rA, jr.rB, t * lam);
+          }
+          continue;
         } else if (type == JointType::Fixed && jr.kang_ok) {
           const V3 rhs = -(B.w - A.w) - jr.err_vec * jbeta;
           const V3 lam = mul(jr.Kang, rhs);
@@ -1619,6 +1777,14 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         const V3 lam = mul(jr.Kinv, -(dv + bias));
         jr.acc.p[0] += lam.x; jr.acc.p[1] += lam.y; jr.acc.p[2] += lam.z;
         apply_lin(A, B, jr.rA, jr.rB, lam);
+
+        if (type == JointType::Cone && j.limit_max > 0 && jr.lim_mass > 0) {  // (solved after the point constraint so that the limit has the last word)
+          const float c = j.limit_max - jr.theta, k = c >= 0 ? 1.f / dt : jbeta;
+          const float cdot2 = dot(B.w - A.w, jr.n);
+          const float old = jr.acc.lim_lo;
+          jr.acc.lim_lo = std::max(old + (-c * k - cdot2) * jr.lim_mass, 0.f);
+          apply_ang(A, B, jr.n * (jr.acc.lim_lo - old));
+        }
       }
       for (Manifold& m : ms) {
         Body &A = bodies[m.a], &B = bodies[m.b];
@@ -1643,6 +1809,22 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const V3 P = m.n * (c.jn - old);
           A.v -= P * A.inv_m; A.w -= mul(A.inv_I, cross(c.rA, P));
           B.v += P * B.inv_m; B.w += mul(B.inv_I, cross(c.rB, P));
+        }
+        const float rr = std::max(A.rolling, B.rolling);
+        if (rr > 0 && m.count > 0) {  // rolling resistance: a torque of at most rr * (normal force) opposing the relative spin across the contact
+          float total = 0;
+          for (int i = 0; i < m.count; ++i) total += m.c[i].jn;
+          const float lim = rr * total;
+          for (int ti = 0; ti < 2; ++ti) {
+            const V3 t = ti == 0 ? m.t1 : m.t2;
+            const float k = dot(t, mul(A.inv_I, t)) + dot(t, mul(B.inv_I, t));
+            if (k <= 0) continue;
+            const float old = m.roll[ti];
+            m.roll[ti] = std::clamp(old - dot(B.w - A.w, t) / k, -lim, lim);
+            const V3 L = t * (m.roll[ti] - old);
+            A.w -= mul(A.inv_I, L);
+            B.w += mul(B.inv_I, L);
+          }
         }
       }
     }

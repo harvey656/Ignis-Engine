@@ -44,6 +44,7 @@ struct RigidBody {
   float friction = 0.5f;
   float linear_damping = 0.01f;   // fraction of velocity lost per second
   float angular_damping = 0.05f;
+  float rolling_resistance = 0;   // metres: resists rolling / pivoting in contacts with a torque of this times the normal force (0 = free rolling)
   float linear_velocity[3] = {0, 0, 0};
   float angular_velocity[3] = {0, 0, 0};  // radians per second, world axes
   uint32_t keep_awake = 0;  // 1: never goes to sleep
@@ -62,7 +63,7 @@ struct Collider {
   uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh; shape Hull: id returned by PhysicsWorld::add_hull; shape Compound: id from add_compound / add_convex_decomposition
 };
 
-enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3 };
+enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3, Slider = 4, Cone = 5 };
 
 struct Joint {
   uint32_t type = uint32_t(JointType::Ball);
@@ -71,8 +72,9 @@ struct Joint {
   float anchor_b[3] = {0, 0, 0};
   float axis_a[3] = {0, 1, 0};    // hinge axis, local (the engine normalises; zero = +Y)
   float axis_b[3] = {0, 1, 0};
-  float limit_min = 0, limit_max = 0;  // hinge: radians of b relative to a about the axis, measured from the initial pose; equal = no limit
-  float motor_speed = 0, motor_torque = 0;  // hinge: target relative angular speed and the most torque to reach it (0 = no motor)
+  float limit_min = 0, limit_max = 0;  // hinge: radians of b relative to a about the axis, measured from the initial pose; equal = no limit.
+                                       // slider: metres of b relative to a along axis_a from the initial pose; equal = no limit. cone: limit_max = swing half-angle in radians (<= 0: unlimited)
+  float motor_speed = 0, motor_torque = 0;  // hinge: target relative angular speed and the most torque to reach it (0 = no motor); slider: speed in m/s and the most force
   float rest_length = 0;                // distance: <= 0 takes the initial distance
   float frequency = 0, damping_ratio = 0;  // distance: frequency > 0 makes it a spring (Hz)
   float break_force = 0;                // > 0: the joint is removed when it needs more force than this
@@ -178,6 +180,7 @@ private:
   std::unordered_map<uint64_t, PairImpulses> prev_;
   std::vector<ContactEvent> events_;
   std::vector<TriggerEvent> trig_events_;
+  std::shared_ptr<void> bp_;  // broadphase tree of the passive bodies (physics.cpp)
   std::unordered_map<uint64_t, std::pair<Entity, Entity>> trig_prev_;  // overlapping (trigger, other) pairs after the last step
   float accumulator_ = 0;
   void run(World& world, float dt, int steps);  // gathers the bodies once, runs `steps` fixed steps, writes back

@@ -103,13 +103,13 @@ typedef struct IgnisRayHit {
   float point[3], normal[3];
 } IgnisRayHit;
 
-enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3 };
+enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3, IGNIS_JOINT_SLIDER = 4, IGNIS_JOINT_CONE = 5 };
 typedef struct IgnisJointDesc {
   uint32_t type;
   IgnisEntity a, b;       /* index IGNIS_NO_ENTITY (0xFFFFFFFF) = the world (anchors and axes are then world-space) */
   float anchor_a[3], anchor_b[3];  /* local to each entity (its origin and axes) */
   float axis_a[3], axis_b[3];      /* hinge axis, local */
-  float limit_min, limit_max;      /* hinge, radians from the initial pose; equal = unlimited */
+  float limit_min, limit_max;      /* hinge, radians from the initial pose; equal = unlimited. slider: metres along axis_a from the initial pose. cone: limit_max = swing half-angle (radians, <= 0 unlimited) */
   float motor_speed, motor_torque; /* hinge motor (torque 0 = off) */
   float rest_length;               /* distance: <= 0 takes the initial length */
   float frequency, damping_ratio;  /* distance: frequency > 0 = spring (Hz) */
@@ -182,6 +182,8 @@ typedef struct IgnisHost {
   /* Mesh from positions + triangle indices (flat-shaded, material 0; pass the material to spawn_mesh); member exists only if `size` covers it
    * (offsetof(IgnisHost, mesh_create) + sizeof(void*)). Returns the mesh id or IGNIS_NO_ASSET. */
   uint32_t (*mesh_create)(void* user, const float* xyz, uint32_t vertex_count, const uint32_t* indices, uint32_t triangle_count);
+  /* member exists only if `size` covers it (offsetof(IgnisHost, physics_set_rolling_resistance) + sizeof(void*)) */
+  IgnisResult (*physics_set_rolling_resistance)(void* user, IgnisEntity e, float resistance); /* metres: a torque of this times the normal force resists rolling (0 = free) */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

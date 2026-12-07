@@ -294,6 +294,7 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                          {"friction", FieldType::F32, offsetof(RigidBody, friction)},
                          {"linear_damping", FieldType::F32, offsetof(RigidBody, linear_damping)},
                          {"angular_damping", FieldType::F32, offsetof(RigidBody, angular_damping)},
+                         {"rolling_resistance", FieldType::F32, offsetof(RigidBody, rolling_resistance)},
                          {"linear_velocity", FieldType::F32, offsetof(RigidBody, linear_velocity), 3},
                          {"angular_velocity", FieldType::F32, offsetof(RigidBody, angular_velocity), 3},
                          {"keep_awake", FieldType::U32, offsetof(RigidBody, keep_awake)},

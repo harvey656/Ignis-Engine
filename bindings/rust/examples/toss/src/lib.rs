@@ -30,6 +30,15 @@ impl Toss {
                 self.pyramid.push(e);
             }
         }
+        // a heavy block on a rail (slider joint to the world) with a motor: it creeps towards the pyramid and shoves it over
+        let mut t = Transform::from_position([-8.0, 0.75, 0.0]);
+        t.scale = [1.5; 3];
+        let pusher = ctx.spawn_mesh(t, self.cube, self.crate_mat).unwrap();
+        ctx.add_body(pusher, &BodyDesc::cube(0.5).mass(300.0).material(0.0, 0.3)).unwrap();
+        let rail = JointDesc::slider(Entity::NONE, pusher, [-8.0, 0.75, 0.0], [0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]).limits(0.0, 6.0).motor(0.8, 20000.0);
+        let joint = ctx.add_joint(&rail).unwrap();
+        self.pyramid.push(pusher);
+        self.pyramid.push(joint);
     }
     /// A heavy ball hanging from a point in the air by a rigid rod (a distance joint to the world), pulled back and let go.
     fn wreck(&mut self, ctx: &mut Context) {

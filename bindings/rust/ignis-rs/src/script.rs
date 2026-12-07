@@ -89,6 +89,7 @@ struct RawHost {
     physics_add_decomposition: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32, u32, u32, *mut u32, *mut u32) -> i32>,
     physics_add_compound_body: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32, f32, f32, f32) -> i32>,
     mesh_create: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32) -> u32>,
+    physics_set_rolling_resistance: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32) -> i32>,
 }
 #[repr(C)] struct TriggerEventRaw { trigger: ffi::IgnisEntity, other: ffi::IgnisEntity, enter: u32 }
 /// A body started (`enter`) or stopped overlapping a trigger collider; see [`Context::trigger_events`].
@@ -119,6 +120,15 @@ impl JointDesc {
     pub fn distance(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], length: f32) -> Self { Self { rest_length: length, ..Self::base(2, a, b, anchor_a, anchor_b) } }
     /// Welds the two bodies at their current relative pose.
     pub fn fixed(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3]) -> Self { Self::base(3, a, b, anchor_a, anchor_b) }
+    /// Slider (prismatic joint): `b` slides along `axis_a` (local to `a`, or world-space for the world) and cannot rotate relative to `a`.
+    /// Limits (metres from the initial pose) and a motor ([`motor`](JointDesc::motor): m/s and the most force) act along the axis.
+    pub fn slider(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], axis_a: [f32; 3], axis_b: [f32; 3]) -> Self {
+        Self { axis_a, axis_b, ..Self::base(4, a, b, anchor_a, anchor_b) }
+    }
+    /// Cone (ball-and-socket with a swing limit): the angle between `axis_a` and `axis_b` stays within `half_angle` radians.
+    pub fn cone(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], axis_a: [f32; 3], axis_b: [f32; 3], half_angle: f32) -> Self {
+        Self { axis_a, axis_b, limit_max: half_angle, ..Self::base(5, a, b, anchor_a, anchor_b) }
+    }
     pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
     pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
     pub fn spring(self, frequency: f32, damping_ratio: f32) -> Self { Self { frequency, damping_ratio, ..self } }
@@ -266,7 +276,8 @@ impl Context<'_> {
     fn has_mesh_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_hull) } }
     fn has_hull_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_filter) } }
     fn has_filter_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, mesh_create) } }
-    fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_rolling_resistance) } }
+    fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -303,6 +314,11 @@ impl Context<'_> {
     pub fn set_ccd(&mut self, e: Entity, enable: bool) -> Result<(), Error> {
         let h = self.host();
         match h.physics_set_ccd { Some(f) if self.has_hull_api() => check(unsafe { f(h.user, e.into(), enable as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Rolling resistance of a body, in metres: contacts resist rolling and pivoting with a torque of this times the normal force (0 = free rolling).
+    pub fn set_rolling_resistance(&mut self, e: Entity, resistance: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_rolling_resistance { Some(f) if self.has_rolling_api() => check(unsafe { f(h.user, e.into(), resistance) }), _ => Err(Error::InvalidArg) }
     }
     /// Creates a flat-shaded render mesh from positions and a triangle index list (material comes from `spawn_mesh`); `None` if the host lacks it.
     pub fn create_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Option<u32> {

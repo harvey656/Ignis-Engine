@@ -311,7 +311,7 @@ uint32_t host_phys_raycast(void* user, const float o[3], const float d[3], float
 }
 IgnisResult host_phys_add_joint(void* user, const IgnisJointDesc* d, IgnisEntity* out) {
   World& w = cpp_world(static_cast<HostState*>(user)->cworld);
-  if (!d || d->type > IGNIS_JOINT_FIXED) return IGNIS_ERR_INVALID_ARG;
+  if (!d || d->type > IGNIS_JOINT_CONE) return IGNIS_ERR_INVALID_ARG;
   Joint j;
   j.type = d->type;
   j.a = d->a.index == IGNIS_NO_ENTITY ? Entity{} : Entity{d->a.index, d->a.generation};
@@ -454,6 +454,12 @@ IgnisResult host_phys_add_compound_body(void* user, IgnisEntity ie, uint32_t com
   w.add(e, rb);
   return IGNIS_OK;
 }
+IgnisResult host_phys_set_rolling(void* user, IgnisEntity e, float r) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb) return IGNIS_ERR_INVALID_ARG;
+  rb->rolling_resistance = r > 0 ? r : 0;
+  return IGNIS_OK;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -554,6 +560,7 @@ int run(const Options& opt) {
   host.physics_add_decomposition = host_phys_add_decomposition;
   host.physics_add_compound_body = host_phys_add_compound_body;
   host.mesh_create = host_mesh_create;
+  host.physics_set_rolling_resistance = host_phys_set_rolling;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);
