@@ -2,7 +2,7 @@
 
 Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**, Vulkan 1.3 and DirectX 12 targets (Windows + Linux).
 
-> **Status: early.** Runtime core plus a working Vulkan 1.3 backend that renders through the render graph. D3D12 and an editor (Vulkan) are in; scripting and the rest of the vision are roadmap, not shipped. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Status: early but broad.** Jobs, ECS, render graph, Vulkan 1.3 and D3D12 backends, a PBR forward renderer, glTF with skinning and morph targets, rigid-body physics with joints, JSON scenes, scripting (Rust/C/C++ with hot reload) and an editor all work. Everything is verified on software rasterisers only (Mesa lavapipe, WARP); nothing has run on a real GPU yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## What works today
 
@@ -13,8 +13,8 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Render graph (culling, ordering, barriers, transient aliasing, async-compute overlap analysis) | working, backend-neutral; headless `null` backend |
 | C ABI (`include/ignis/ignis.h`) | jobs + ECS exposed, versioned |
 | Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI (incl. core components), tests pass; `plugin` feature builds script libraries |
-| Animation (`engine/asset/animation.*`) | working: glTF node animation (T/R/S; linear, step, cubic spline) and skinning (4 influences per vertex, GPU skinning on both backends, shadows and TAA motion vectors included); animation blending and JSON state machines (scriptable, also from Rust); glTF morph targets (blend shapes, weights animation, CPU-morphed meshes, scriptable weights); no blend trees or layers yet |
-| Physics (`engine/physics/`) | working: rigid bodies (box, sphere, capsule, convex hull, compound shapes from convex decomposition; static triangle-mesh levels with BVH, e.g. straight from glTF; static / dynamic / kinematic), sequential-impulse solver with warm starting and friction, joints (ball, hinge with limits and motor, distance / spring, fixed, slider, cone, breakable), rolling resistance, BVH broadphase, island sleeping, raycasts, optional continuous collision detection for fast bodies, layer / mask filtering and trigger volumes, scene-JSON components (render settings can travel in the scene file too), scriptable (also from Rust), see [docs/PHYSICS.md](docs/PHYSICS.md) |
+| Animation (`engine/asset/animation.*`) | working: glTF node animation (T/R/S; linear, step, cubic spline) and skinning (4 influences per vertex, GPU skinning on both backends, shadows and TAA motion vectors included); animation blending and JSON state machines (scriptable, also from Rust); glTF morph targets (blend shapes, weights animation, blended on the GPU on both backends, scriptable weights); no blend trees or layers yet |
+| Physics (`engine/physics/`) | working: rigid bodies (box, sphere, capsule, convex hull, compound shapes from convex decomposition; static triangle-mesh levels with BVH, e.g. straight from glTF; static / dynamic / kinematic), sequential-impulse solver with warm starting and friction, joints (ball, hinge with limits and motor, distance / spring, fixed, slider, cone with swing and twist limits, pulley, gear, 6-DOF with per-axis lock / limit / free plus spring and motor, breakable), rolling resistance, BVH broadphase, island sleeping, raycasts, optional continuous collision detection for fast bodies, layer / mask filtering and trigger volumes, scene-JSON components (render settings can travel in the scene file too), scriptable (also from Rust), see [docs/PHYSICS.md](docs/PHYSICS.md) |
 | Scripting (`include/ignis/script.h`, `ignis_run`) | working: script plugins in Rust/C/C++ with hot reload, run by `ignis_run` (windowed or headless); see [docs/SCRIPTING.md](docs/SCRIPTING.md) |
 | Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, transient image **and buffer** aliasing, **async compute** (second queue, timeline-semaphore sync) |
 | SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |
@@ -23,7 +23,8 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | glTF 2.0 loader (`engine/asset/`) | working: `.gltf`/`.glb`, embedded/external buffers and images, sparse accessors, PBR material parameters |
 | Transform / Parent / Camera / MeshRenderer + parallel transform propagation | working (`engine/scene/transform.h`) |
 | Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, PBR (metal/rough, normal, occlusion, emissive maps), directional/point/spot lights, cascaded sun shadows, spot and point-light shadows, HDR image-based lighting (or procedural sky), soft shadows (PCSS), SSAO, bloom, temporal AA |
-| Editor, Lumina GI, scripting | **not started** |
+| Editor (`ignis_editor`) | working (Vulkan, D3D12 on Windows): hierarchy, inspector, viewport with gizmos and picking, undo/redo, duplicate, glTF import, scene save/load, lights and environment |
+| Lumina GI, meshlets, audio, netcode | **not started** |
 
 ## Build & test
 

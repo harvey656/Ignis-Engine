@@ -57,16 +57,18 @@ Known gaps: no read-only sharing analysis, no mips/arrays/MSAA/subresource state
 
 The compute queue maps to hardware as: **dedicated** compute-only family (resources used by both queues are created `CONCURRENT`, so no ownership transfers), **separate** second queue in the graphics family, or **shared** single queue (still separate batches and semaphores, so the logic is identical). Cross-queue barriers use an `ALL_COMMANDS` source scope since the producing stage may not exist on the consuming family.
 
-Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes one queue), so real concurrency, `CONCURRENT` sharing and the dedicated family are implemented but **untested on hardware**; no bindless yet; no pipeline cache; the demo shaders are GLSL (Slang is the long-term plan); only tested on Mesa llvmpipe (software) so far, **not on real GPU hardware**, and not on Windows.
+Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes one queue), so real concurrency, `CONCURRENT` sharing and the dedicated family are implemented but **untested on hardware**; the shaders are GLSL (Slang is the long-term plan); tested on Mesa llvmpipe (software) and, for the D3D12 twin, WARP in CI, **not on real GPU hardware**. Bindless descriptors and the pipeline cache came later: see below. Full list: [LIMITATIONS.md](LIMITATIONS.md).
 
-## Roadmap (suggested order)
+## Roadmap
 
-1. Verify async compute on real GPUs (dedicated + separate queues); imported buffers; pipeline cache; bindless descriptors.
-2. D3D12 backend behind `IRenderBackend`, then validate on real Windows / GPU hardware.
-3. Deferred ECS command buffers; scene-graph layer.
-4. JSON scene/prefab serialization (deterministic output), reflection layer, `[IgnisExport]`.
-5. Hot reload of C++ modules; Rust module loader; C# host (NativeAOT).
-6. Editor shell, then Lumina GI / meshlets / audio / netcode as separate modules.
+Done: async compute, imported buffers, pipeline cache, bindless (Vulkan and D3D12); D3D12 backend; scene graph and transform propagation; deterministic JSON scenes with component schemas; script plugins with hot reload (Rust/C/C++); the editor shell; glTF, skinning, morph targets; physics with joints.
+
+Open, roughly in order:
+
+1. Validate on real hardware (real GPUs, dedicated-queue async compute, D3D12 off WARP).
+2. Editor depth: copy/paste, multi-select, prefabs, physics and animation authoring, play-in-editor.
+3. Deferred ECS command buffers, a C# host (NativeAOT), `[IgnisExport]`-style reflection.
+4. Lumina GI, meshlets, audio, netcode as separate modules.
 
 ## Direct3D 12 backend (`engine/render/d3d12`)
 
@@ -164,7 +166,7 @@ samplers, encoded images, cameras, and the node hierarchy (`world_matrices(scene
   KHR_mesh_quantization. An unknown `extensionsRequired` entry is an error. Skins, animations
   and morph targets are loaded; non-triangle primitives, morph tangents and a second joint set are skipped with an entry in `Asset::warnings`.
 - `decode_image` (stb_image, 16384px cap) turns an embedded/external image into RGBA8.
-- Not yet done: GPU upload of these meshes/textures and a renderer that draws them.
+- GPU upload and drawing live in the scene renderers (see "Renderable scenes" below).
 
 ## Core components and transform propagation (`engine/scene/transform.h`)
 
