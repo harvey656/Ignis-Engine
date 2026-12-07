@@ -2,6 +2,7 @@
 // so the platform layer can be reused by other backends.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,6 +25,18 @@ public:
 
   // Pump OS events. Returns false once the user asked to quit (close button / Escape).
   bool pump();
+  // Tools (the editor) take over input: the hook sees every SDL_Event (as `const SDL_Event*`) before the window handles it;
+  // set_quit_on_escape(false) stops Esc from quitting; set_auto_look(false) stops the right mouse button from capturing
+  // the mouse by itself (call set_looking() instead).
+  void set_event_hook(std::function<void(const void* sdl_event)> hook);
+  void set_quit_on_escape(bool on);
+  void set_auto_look(bool on);
+  void set_looking(bool on);   // relative mouse mode on/off; mouse deltas accumulate while on
+  void* sdl_window() const;    // SDL_Window*
+  void set_title(const std::string& title);
+  // With interception on, the close button / quit request no longer ends pump(); poll consume_close_request() instead.
+  void set_intercept_close(bool on);
+  bool consume_close_request();
   // Input, valid after pump(). Holding the right mouse button captures the mouse (relative mode) for looking around.
   bool key_down(Key k) const;
   void consume_mouse_delta(float& dx, float& dy);  // motion accumulated since the last call (only while looking)

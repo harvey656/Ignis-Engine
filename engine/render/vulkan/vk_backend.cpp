@@ -230,10 +230,11 @@ void VulkanBackend::init(const VulkanBackendDesc& desc) {
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     IGNIS_VK(vkCreateSemaphore(dev, &si, nullptr, &f.image_available));
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64},
-                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128}};
+                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128},
+                                    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = 128;
-    dp.poolSizeCount = 4;
+    dp.poolSizeCount = 5;
     dp.pPoolSizes = sizes;
     IGNIS_VK(vkCreateDescriptorPool(dev, &dp, nullptr, &f.dpool));
   }

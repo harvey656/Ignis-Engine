@@ -126,6 +126,8 @@ public:
   void redo();
   bool dirty() const;
   size_t undo_depth() const { return undo_.size(); }
+  // Forgets all undo/redo steps and marks the current state as saved.
+  void clear_history();
 
   // Recomputes world matrices (call once per frame before rendering / picking / gizmos).
   void update(JobSystem* jobs = nullptr);
@@ -144,7 +146,6 @@ public:
 
 private:
   void reset_world();
-  void clear_history();
   void rebuild_uid_map();
   EntitySnapshot snapshot(Entity e) const;
   void to_portable(ComponentId comp, std::byte* bytes) const;   // live -> portable, in place

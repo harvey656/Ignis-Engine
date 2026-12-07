@@ -1,0 +1,116 @@
+// The editor's user interface (Dear ImGui): menus, hierarchy, inspector, viewport (camera, gizmos, picking, overlays),
+// assets and console. Graphics-API neutral: the host renders the scene into a texture, hands it over as an ImTextureID, and
+// draws ImGui; everything else lives here.
+#pragma once
+#include <deque>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <imgui.h>
+
+#include "editor/document.h"
+#include "editor/picking.h"
+#include "file_browser.h"
+#include "render/scene_view.h"
+#include "scene/fly_camera.h"
+
+namespace ignis::editor {
+
+struct FrameInput {
+  float dt = 1.f / 60.f;
+  float look_dx = 0, look_dy = 0;  // mouse motion since the last frame (consumed from the window; only used while looking)
+  bool key_w = false, key_a = false, key_s = false, key_d = false, key_q = false, key_e = false, key_shift = false, key_ctrl = false;
+};
+
+class EditorUi {
+public:
+  explicit EditorUi(Document& doc);
+
+  // Style, fonts. Call once after the ImGui context exists. `srgb_target`: the framebuffer applies sRGB encoding, so
+  // colours are converted to linear. `dpi_scale` scales sizes.
+  void setup_style(bool srgb_target, float dpi_scale);
+
+  void set_viewport_texture(ImTextureID id) { vp_tex_ = id; }
+  void frame(const FrameInput& in);  // between ImGui::NewFrame() and ImGui::Render()
+
+  // ---- results of frame() -----------------------------------------------------------------------------------------------
+  bool viewport_visible() const { return vp_visible_; }
+  uint32_t viewport_width() const { return vp_px_w_; }
+  uint32_t viewport_height() const { return vp_px_h_; }
+  ViewSpec view() const;
+  bool wants_look() const { return looking_; }
+  bool wants_quit() const { return quit_; }
+  void request_quit();  // asks about unsaved changes first
+  void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
+  void set_backend_name(const std::string& n) { backend_ = n; }
+  std::string window_title() const;
+
+  // ---- actions (also used by scripted runs) ---------------------------------------------------------------------------
+  void log(const std::string& msg);
+  void new_project();
+  bool open_project(const std::string& path);
+  bool save_project(const std::string& path = "");
+  void import_gltf(const std::string& path);
+  void frame_selection();
+  void reset_layout() { reset_layout_ = true; }
+  FlyCamera& camera() { return fly_; }
+
+private:
+  struct Projector;
+  void build_default_scene();
+  void main_menu();
+  void shortcuts();
+  void hierarchy_panel();
+  void hierarchy_node(const Hierarchy& h, uint64_t uid);
+  void inspector_panel();
+  void component_ui(uint64_t uid, ComponentId comp);
+  void viewport_panel();
+  void draw_overlays(const Projector& pj, ImDrawList* dl);
+  void draw_gizmo(const ImVec2& origin, const ImVec2& size);
+  void assets_panel();
+  void meshes_panel();
+  void console_panel();
+  void modals();
+  void guard_unsaved(std::function<void()> action);
+  void error(const std::string& msg);
+  void spawn_point(float out[3]) const;
+  void create_primitive(const std::string& name, int kind);
+  bool entity_bounds(uint64_t uid, float lo[3], float hi[3]) const;
+  void delete_selection();
+  void duplicate_selection();
+
+  Document& doc_;
+  FlyCamera fly_;
+  ImTextureID vp_tex_ = 0;
+  bool vp_visible_ = false;
+  uint32_t vp_px_w_ = 0, vp_px_h_ = 0;
+  float vp_aspect_ = 16.f / 9.f;
+  ImVec2 vp_origin_{0, 0}, vp_size_{1, 1};
+  bool looking_ = false, vp_hovered_ = false, vp_focused_ = false;
+  bool click_armed_ = false;
+  ImVec2 click_pos_{0, 0};
+  bool gizmo_was_using_ = false;
+  int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
+  bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true;
+  float fov_deg_ = 60.f;
+
+  bool quit_ = false, reset_layout_ = false;
+  bool want_unsaved_popup_ = false, want_error_popup_ = false;
+  std::function<void()> pending_action_;
+  std::string error_;
+  FileDialog dialog_;
+  FileBrowser files_;
+  std::string files_selected_;
+  uint64_t rename_uid_ = 0;
+  bool rename_focus_ = false;
+  struct EulerCache { uint64_t uid = 0; float quat[4] = {0, 0, 0, 1}; float euler[3] = {0, 0, 0}; } euler_;
+  std::deque<std::string> log_;
+  bool log_scroll_ = false;
+  SceneRenderStats stats_;
+  float fps_ = 0;
+  std::string backend_;
+};
+
+}  // namespace ignis::editor

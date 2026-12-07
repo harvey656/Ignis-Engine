@@ -11,6 +11,8 @@ struct Window::Impl {
   SDL_Window* win = nullptr;
   float mouse_dx = 0, mouse_dy = 0;
   bool looking = false;
+  bool quit_on_escape = true, auto_look = true, intercept_close = false, close_requested = false;
+  std::function<void(const void*)> hook;
 };
 
 std::unique_ptr<Window> Window::create(const std::string& title, uint32_t w, uint32_t h, std::string* error, WindowApi api) {
@@ -45,13 +47,17 @@ bool Window::pump() {
   bool running = true;
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
-    if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) running = false;
-    if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
+    if (impl_->hook) impl_->hook(&e);
+    if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+      if (impl_->intercept_close) impl_->close_requested = true;
+      else running = false;
+    }
+    if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE && impl_->quit_on_escape) running = false;
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) {
       impl_->looking = true;
       SDL_SetWindowRelativeMouseMode(impl_->win, true);
     }
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) {
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) {
       impl_->looking = false;
       SDL_SetWindowRelativeMouseMode(impl_->win, false);
     }
@@ -88,6 +94,23 @@ void Window::consume_mouse_delta(float& dx, float& dy) {
   dy = impl_->mouse_dy;
   impl_->mouse_dx = impl_->mouse_dy = 0;
 }
+
+void Window::set_event_hook(std::function<void(const void*)> hook) { impl_->hook = std::move(hook); }
+void Window::set_quit_on_escape(bool on) { impl_->quit_on_escape = on; }
+void Window::set_auto_look(bool on) { impl_->auto_look = on; }
+void Window::set_looking(bool on) {
+  if (impl_->looking == on) return;
+  impl_->looking = on;
+  SDL_SetWindowRelativeMouseMode(impl_->win, on);
+}
+void Window::set_title(const std::string& title) { SDL_SetWindowTitle(impl_->win, title.c_str()); }
+void Window::set_intercept_close(bool on) { impl_->intercept_close = on; }
+bool Window::consume_close_request() {
+  const bool r = impl_->close_requested;
+  impl_->close_requested = false;
+  return r;
+}
+void* Window::sdl_window() const { return impl_->win; }
 
 bool Window::looking() const { return impl_->looking; }
 
