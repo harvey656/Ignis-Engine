@@ -21,7 +21,10 @@ namespace fs = std::filesystem;
 namespace {
 void* open_library(const std::string& path, std::string* err) {
 #if defined(_WIN32)
+  // a file that is not a loadable library must fail quietly, not raise a modal system dialog (which blocks headless runs)
+  const UINT old_mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
   void* h = reinterpret_cast<void*>(LoadLibraryA(path.c_str()));
+  SetErrorMode(old_mode);
   if (!h) *err = "LoadLibrary failed (error " + std::to_string(GetLastError()) + ")";
   return h;
 #else
