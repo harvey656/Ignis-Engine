@@ -23,10 +23,15 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 
 ## Simulate in editor
 
-*Simulate > Play* (F5) runs the physics on the live scene; *Pause* (F6), *Step* (F10, one fixed 1/120 s step) and *Stop* (Shift+F5) control it. Stop restores the scene exactly:
-the same entities with the same ids and the same component bytes, the same selection; the undo history is untouched. While simulating the document is locked (edits, undo and
-saving are refused; Save stops the simulation first), gizmos are hidden, and the viewport has a coloured frame. Mesh / hull / compound colliders need ids registered by a runtime
-and are ignored by the editor simulation; box, sphere and capsule colliders and all joints work.
+*Simulate > Play* (F5) runs physics, animation clips and, if one is chosen, a **script plugin** on the live scene; *Pause* (F6), *Step* (F10, one fixed 1/120 s step) and *Stop* (Shift+F5)
+control it. Stop restores the scene exactly: the same entities with the same ids and the same component bytes, the same selection; the undo history is untouched.
+While simulating the document is locked (edits, undo and saving are refused; Save stops the simulation first), gizmos are hidden, and the viewport has a coloured frame.
+
+* **Scripts.** *Simulate > Choose script plugin...* picks a `.so` / `.dll` / `.dylib` that speaks `include/ignis/script.h` (Rust, C, C++). The choice is saved in the project (`"script"`).
+  The plugin runs on the document's world with the same host services as `ignis_run` (primitives, materials, glTF, animation, physics bodies and joints), hot reload included, and gets the
+  keyboard while the viewport has focus and the camera is not being flown. Entities a script creates are visible in the viewport but not in the hierarchy, and disappear at Stop; meshes and
+  materials it appends stay in the asset tables. A plugin that fails to start is reported in the console and the physics still runs.
+* Mesh / hull / compound colliders need ids registered by a runtime (a script can register them); colliders loaded from a project that refer to such ids are ignored.
 
 ## Prefabs
 

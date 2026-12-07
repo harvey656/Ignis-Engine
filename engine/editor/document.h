@@ -213,6 +213,8 @@ public:
   bool simulating() const { return sim_active_; }
   void begin_simulation();
   void end_simulation();
+  void assets_changed() { ++assets_revision_; }  // after code outside the document appended meshes / materials
+  void drop_dead_entities();                     // forgets entities somebody destroyed behind the document's back (a script)
 
   // ---- projects ------------------------------------------------------------------------------------------------------------
   // JSON file: {"format":"ignis-project","version":1,"assets":[{"type":"gltf","path":...}],"scene":{...}}. Asset paths are
@@ -221,6 +223,9 @@ public:
   bool load_project(const std::string& path, std::string* error = nullptr);  // on failure the document is unchanged
   bool save_project(const std::string& path, std::string* error = nullptr);
   const std::string& project_path() const { return project_path_; }
+  // Script plugin (.so / .dll) that Simulate runs; saved with the project (relative to it when possible). Not undoable; marks the project changed.
+  const std::string& script_path() const { return script_path_; }
+  void set_script_path(const std::string& p);
   const std::vector<std::string>& warnings() const { return warnings_; }
   // Loads a .gltf/.glb into the asset table (once per path) and instantiates it under a new root entity named after the
   // file. One undo step (the assets stay loaded). Returns the root's uid, 0 on failure.
@@ -275,6 +280,7 @@ private:
   uint64_t assets_revision_ = 1;
   std::vector<ImportedAsset> imported_;
   std::string project_path_;
+  std::string script_path_;
   std::vector<std::string> warnings_;
 };
 

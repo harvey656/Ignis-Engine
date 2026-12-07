@@ -1,0 +1,66 @@
+#include "editor/simulation.h"
+
+#include <algorithm>
+
+namespace ignis::editor {
+
+Simulation::Simulation(Document& doc) : doc_(doc) {
+  doc_.begin_simulation();
+  host_.assets = &doc_.assets;
+  meshes_at_start_ = doc_.assets.meshes.size();
+  materials_at_start_ = doc_.assets.materials.size();
+}
+
+Simulation::~Simulation() {
+  if (rt_) rt_->shutdown();
+  rt_.reset();
+  if (cworld_) ignis_world_destroy(cworld_);  // a view: the world belongs to the document
+  doc_.end_simulation();
+}
+
+bool Simulation::start_script(const std::string& path, std::string* error) {
+  cworld_ = wrap_world(doc_.world, doc_.schema, doc_.core);
+  if (!cworld_) { if (error) *error = "cannot create the script world"; return false; }
+  host_.cworld = cworld_;
+  IgnisHost host{};
+  fill_host(host, host_);
+  rt_ = std::make_unique<ScriptRuntime>(cworld_, host);
+  std::string err;
+  if (!rt_->load(path, &err)) {
+    if (error) *error = err;
+    rt_.reset();
+    return false;
+  }
+  finish_tick();  // the script's start may have made entities and meshes
+  return true;
+}
+
+void Simulation::finish_tick() {
+  doc_.update();
+  // A script may have appended meshes and materials: keep the editor's name list parallel and tell the renderer to sync.
+  while (doc_.mesh_names.size() < doc_.assets.meshes.size()) doc_.mesh_names.push_back("(script) mesh " + std::to_string(doc_.mesh_names.size()));
+  if (doc_.assets.meshes.size() != meshes_at_start_ || doc_.assets.materials.size() != materials_at_start_) {
+    meshes_at_start_ = doc_.assets.meshes.size();
+    materials_at_start_ = doc_.assets.materials.size();
+    doc_.assets_changed();
+  }
+  doc_.drop_dead_entities();  // a script may have destroyed some of the document's entities
+}
+
+void Simulation::tick(float dt, const IgnisInput& input) {
+  dt = std::min(dt, 1.f / 20.f);
+  if (rt_) rt_->update(dt, input);
+#ifdef IGNIS_WITH_ASSETS
+  host_.anims.update(doc_.world, dt);
+  for (HostState::Model& m : host_.models) if (m.graph) m.graph->update(doc_.world, dt);
+#endif
+  host_.physics.update(doc_.world, dt);
+  ++ticks_;
+  finish_tick();
+}
+
+void Simulation::step(const IgnisInput& input) {
+  tick(host_.physics.settings.fixed_dt, input);
+}
+
+}  // namespace ignis::editor

@@ -391,10 +391,14 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
 // ---- simulate in editor --------------------------------------------------------------------------------------------------------------
 void EditorUi::play_simulation() {
   if (!doc_.simulating()) {
-    doc_.begin_simulation();
-    sim_ = std::make_unique<PhysicsWorld>();
+    sim_ = std::make_unique<Simulation>(doc_);
     sim_steps_ = 0;
     log("simulation started");
+    if (!doc_.script_path().empty()) {
+      std::string err;
+      if (sim_->start_script(doc_.script_path(), &err)) log("script " + doc_.script_path());
+      else error("script: " + err);  // the physics still runs
+    }
   }
   sim_paused_ = false;
 }
@@ -403,31 +407,43 @@ void EditorUi::pause_simulation() {
   if (doc_.simulating()) sim_paused_ = true;
 }
 
+// Keys for the script while the viewport has focus and the camera is not being flown (WASD would move both).
+IgnisInput EditorUi::script_input() const {
+  static const ImGuiKey keys[IGNIS_KEY_COUNT] = {ImGuiKey_W, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_Q, ImGuiKey_E, ImGuiKey_Space, ImGuiKey_LeftShift,
+                                                 ImGuiKey_LeftCtrl, ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow,
+                                                 ImGuiKey_R, ImGuiKey_F, ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
+  IgnisInput in{};
+  if (!ImGui::GetCurrentContext() || !vp_focused_ || looking_) return in;
+  for (int i = 0; i < IGNIS_KEY_COUNT; ++i) {
+    in.key_down[i] = ImGui::IsKeyDown(keys[i]) ? 1 : 0;
+    in.key_pressed[i] = ImGui::IsKeyPressed(keys[i], false) ? 1 : 0;
+  }
+  return in;
+}
+
 void EditorUi::step_simulation() {
   if (!doc_.simulating()) {
     play_simulation();
     sim_paused_ = true;
   }
-  if (sim_paused_) {
-    sim_->step(doc_.world, sim_->settings.fixed_dt);
+  if (sim_paused_ && sim_) {
+    sim_->step(script_input());
     ++sim_steps_;
-    doc_.update();
   }
 }
 
 void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
-  sim_.reset();
-  doc_.end_simulation();
+  sim_.reset();  // shuts the script down and restores the scene
   sim_paused_ = false;
   log("simulation stopped: scene restored");
 }
 
 void EditorUi::tick_simulation(float dt) {
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
-  sim_->update(doc_.world, std::min(dt, 1.f / 20.f));
-  sim_steps_ += 1;
-  doc_.update();
+  sim_->tick(dt, script_input());
+  ++sim_steps_;
+  if (sim_->quit_requested()) stop_simulation();
 }
 
 void EditorUi::reload_prefabs() {
@@ -620,6 +636,12 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Pause", "F6", false, on && !sim_paused_)) pause_simulation();
     if (ImGui::MenuItem("Step", "F10")) step_simulation();
     if (ImGui::MenuItem("Stop (restore scene)", "Shift+F5", false, on)) stop_simulation();
+    ImGui::Separator();
+    const std::string& sp = doc_.script_path();
+    ImGui::TextDisabled("Script: %s", sp.empty() ? "(none)" : fs::path(sp).filename().string().c_str());
+    if (ImGui::MenuItem("Choose script plugin...", nullptr, false, !on))
+      dialog_.open(FileDialog::Mode::Open, "Script plugin", files_.dir(), {".so", ".dll", ".dylib"}, "", [this](const std::string& p) { choose_script(p); });
+    if (ImGui::MenuItem("Clear script", nullptr, false, !on && !sp.empty())) doc_.set_script_path("");
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Prefab")) {

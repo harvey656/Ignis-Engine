@@ -879,6 +879,22 @@ void Document::end_simulation() {
   update();
 }
 
+void Document::set_script_path(const std::string& p) {
+  const std::string n = p.empty() ? p : fs::path(p).lexically_normal().generic_string();
+  if (n != script_path_) {
+    script_path_ = n;
+    env_dirty_ = true;
+  }
+}
+
+void Document::drop_dead_entities() {
+  for (auto it = by_uid_.begin(); it != by_uid_.end();) {
+    if (!world.alive(it->second)) it = by_uid_.erase(it);
+    else ++it;
+  }
+  prune_selection();
+}
+
 // ---- projects ------------------------------------------------------------------------------------------------------------------------
 void Document::rebuild_uid_map() {
   by_uid_.clear();
@@ -925,6 +941,7 @@ void Document::new_project() {
   reset_world();
   make_builtin(assets, mesh_names);
   imported_.clear();
+  script_path_.clear();
   clear_history();
   prefab_cache_.clear();
   project_path_.clear();
@@ -983,6 +1000,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   std::string staged_map_path;
   std::vector<ImportedAsset> staged_imported;
   std::map<uint64_t, std::vector<PrefabFieldKey>> staged_over;
+  std::string staged_script;
   std::vector<Entity> fresh;
   try {
     std::ifstream in(path, std::ios::binary);
@@ -1018,6 +1036,11 @@ bool Document::load_project(const std::string& path, std::string* error) {
         for (size_t i = 0; i < ga.meshes.size(); ++i) staged_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
         staged_imported.push_back({ap.string(), base});
       }
+    }
+    if (const json::Value* sv = doc.find("script"); sv && sv->is_string() && !sv->as_string().empty()) {
+      fs::path sp = fs::path(sv->as_string());
+      if (sp.is_relative()) sp = dir / sp;
+      staged_script = sp.lexically_normal().generic_string();
     }
     if (const json::Value* ev = doc.find("environment")) {
       auto vec3 = [](const json::Value* v, float* out) {
@@ -1085,6 +1108,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   env_dirty_ = false;
   project_path_ = path;
   ++assets_revision_;
+  script_path_ = staged_script;
   loaded_overrides_ = std::move(staged_over);
   resolve_loaded_prefabs();
   clear_history();
@@ -1140,6 +1164,15 @@ bool Document::save_project(const std::string& path, std::string* error) {
         ev.set("map", mp);
       }
       doc.set("environment", std::move(ev));
+    }
+    if (!script_path_.empty()) {
+      std::string sp = script_path_;
+      try {
+        const fs::path rel = fs::relative(fs::path(script_path_), dir);
+        if (!rel.empty()) sp = rel.generic_string();
+      } catch (...) {
+      }
+      doc.set("script", sp);
     }
     SaveOptions so;
     so.allow_unschematized = true;

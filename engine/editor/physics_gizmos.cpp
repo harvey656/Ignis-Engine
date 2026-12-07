@@ -37,7 +37,7 @@ Frame frame_of(const Document& d, Entity e) {
   for (int j = 0; j < 3; ++j) {
     f.o[j] = wm->m.at(j, 3);
     for (int i = 0; i < 3; ++i) f.ax[j][i] = wm->m.at(i, j);
-    const float up[3] = {j == 0, j == 1, j == 2};
+    const float up[3] = {j == 0 ? 1.f : 0.f, j == 1 ? 1.f : 0.f, j == 2 ? 1.f : 0.f};
     norm3(f.ax[j], up);
   }
   return f;

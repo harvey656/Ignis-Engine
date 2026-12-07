@@ -1,0 +1,50 @@
+// The host services a script plugin sees (include/ignis/script.h): meshes, materials, glTF loading, animation, physics. Shared by ignis_run and the editor.
+#pragma once
+#include <memory>
+#include <vector>
+
+#include "abi/abi_internal.h"
+#include "ignis/script.h"
+#include "physics/physics.h"
+#include "render/scene_assets.h"
+#ifdef IGNIS_WITH_ASSETS
+#include "asset/animation.h"
+#include "asset/animation_graph.h"
+#include "asset/gltf.h"
+#endif
+
+namespace ignis {
+
+// What the script's IgnisHost callbacks act on (hs.assets and hs.cworld are not owned).
+struct HostState {
+  SceneAssets* assets = nullptr;
+#ifdef IGNIS_WITH_ASSETS
+  AnimationSet anims;
+  struct Model {
+    uint32_t first = 0, count = 0;  // this model's range in `anims`
+    Rig rig;
+    std::vector<std::shared_ptr<const gltf::Animation>> clips;
+    std::unique_ptr<AnimationController> graph;
+  };
+  std::vector<Model> models;
+  bool autoplay = false;
+#endif
+  IgnisWorld* cworld = nullptr;
+  PhysicsWorld physics;
+  bool quit = false;
+  uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};
+  bool collide_gltf = false;
+};
+
+
+// Instantiates a glTF into hs.cworld (with colliders when hs.collide_gltf is set), and animation-graph control (the --graph option).
+IgnisResult host_load_gltf(HostState& hs, const char* path);
+#ifdef IGNIS_WITH_ASSETS
+IgnisResult host_load_graph(HostState& hs, uint32_t model, const char* path);
+IgnisResult host_set_graph_float(HostState& hs, uint32_t model, const char* name, float v);
+#endif
+
+// Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
+void fill_host(IgnisHost& host, HostState& hs);
+
+}  // namespace ignis

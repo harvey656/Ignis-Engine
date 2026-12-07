@@ -1,0 +1,45 @@
+// Play-in-editor: runs physics, animation and (optionally) a script plugin on the document's live World. Constructing it locks the document and
+// remembers the scene; destroying it shuts the script down and restores the scene exactly (Document::begin_simulation / end_simulation).
+#pragma once
+#include <memory>
+#include <string>
+
+#include "editor/document.h"
+#include "ignis/script.h"
+#include "script/script_host.h"
+#include "script/script_runtime.h"
+
+namespace ignis::editor {
+
+class Simulation {
+public:
+  explicit Simulation(Document& doc);
+  ~Simulation();
+  Simulation(const Simulation&) = delete;
+  Simulation& operator=(const Simulation&) = delete;
+
+  // Loads a script plugin (include/ignis/script.h) that then runs every tick on the document's world. The plugin may create entities, meshes,
+  // materials, load glTF files and add physics bodies; all of that disappears (the entities) or stays harmlessly in the asset tables (the meshes) at Stop.
+  bool start_script(const std::string& path, std::string* error);
+  // Script update, animation, physics (fixed sub-steps of 1/120 s), transform propagation. dt is clamped to 1/20 s.
+  void tick(float dt, const IgnisInput& input);
+  // Exactly one fixed physics step (the script runs once, too).
+  void step(const IgnisInput& input);
+
+  PhysicsWorld& physics() { return host_.physics; }
+  bool has_script() const { return rt_ != nullptr; }
+  bool quit_requested() const { return host_.quit; }  // the script asked to quit
+  uint64_t ticks() const { return ticks_; }
+  uint32_t script_reloads() const { return rt_ ? rt_->reload_count() : 0; }
+
+private:
+  void finish_tick();
+  Document& doc_;
+  HostState host_;
+  IgnisWorld* cworld_ = nullptr;
+  std::unique_ptr<ScriptRuntime> rt_;
+  size_t meshes_at_start_ = 0, materials_at_start_ = 0;
+  uint64_t ticks_ = 0;
+};
+
+}  // namespace ignis::editor

@@ -8,6 +8,7 @@
 #include "editor/document.h"
 #include "editor/physics_gizmos.h"
 #include "editor/picking.h"
+#include "editor/simulation.h"
 #include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::editor;
@@ -576,6 +577,54 @@ int main() {
     CHECK(sd.selection().size() == 2 && sd.is_selected(drop) && sd.is_selected(ground));
     CHECK(sd.undo_depth() == undo_before);
     CHECK(sd.create_entity("after") != 0);                               // editing works again, uids continue
+  }
+
+
+  // ---- simulate with a script plugin -------------------------------------------------------------------------------------------------------
+  {
+    Document sd;
+    Transform drop_t; drop_t.position[1] = 5;
+    const uint64_t drop = sd.create_mesh_entity("Drop", Document::kBuiltinSphere, 0, &drop_t);
+    add_body_preset(sd, drop, PhysicsPreset::DynamicSphere);
+    sd.update();
+    const std::string before = sd.copy_text(sd.all_uids());
+    const size_t count = sd.world.entity_count();
+    sd.set_script_path(IGNIS_TEST_PLUGIN_1);
+    CHECK(sd.dirty());  // the script choice is part of the project
+    {
+      Simulation sim(sd);
+      std::string serr;
+      CHECK(sim.start_script(sd.script_path(), &serr));
+      CHECK(sim.has_script() && sd.world.entity_count() > count);       // the plugin made its cube (and the runtime its camera)
+      IgnisInput in{};
+      for (int i = 0; i < 90; ++i) sim.tick(1.f / 60.f, in);
+      CHECK(sd.world.get<Transform>(sd.find(drop))->position[1] < 4.5f);  // physics runs next to the script
+      // the script's cube sits at x = 1 and its y is the frame counter
+      bool found = false;
+      sd.world.for_each_entity([&](Entity e) {
+        auto* t = sd.world.get<Transform>(e);
+        if (t && near(t->position[0], 1.f) && t->position[1] >= 80.f) found = true;
+      });
+      CHECK(found);
+      CHECK(!sim.quit_requested());
+    }  // Stop: script shut down, scene restored
+    CHECK(!sd.simulating() && sd.world.entity_count() == count);
+    CHECK(sd.copy_text(sd.all_uids()) == before);
+    // a plugin that refuses to start: the simulation still works, the error is reported
+    {
+      Simulation sim(sd);
+      std::string serr;
+      CHECK(!sim.start_script(IGNIS_TEST_PLUGIN_3, &serr) && !serr.empty() && !sim.has_script());
+      sim.tick(1.f / 60.f, IgnisInput{});
+      CHECK(sim.ticks() == 1);
+    }
+    CHECK(sd.copy_text(sd.all_uids()) == before);
+    // the script choice survives a project round trip
+    const std::string proj = (tmp / "scripted.ignis").string();
+    std::string perr;
+    CHECK(sd.save_project(proj, &perr));
+    Document back;
+    CHECK(back.load_project(proj, &perr) && back.script_path() == sd.script_path());
   }
 
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------

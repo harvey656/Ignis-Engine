@@ -12,7 +12,17 @@
 #include "scene/transform.h"
 
 struct IgnisJobs { ignis::JobSystem js; explicit IgnisJobs(uint32_t n) : js(n) {} };
-struct IgnisWorld { ignis::World w; ignis::SceneSchema schema; bool core = false; ignis::CoreComponents ids{}; };
+// Owns its World and schema, or (ignis::wrap_world) is a view of ones that live elsewhere, e.g. the editor document's.
+struct IgnisWorld {
+  ignis::World own_w;
+  ignis::SceneSchema own_schema;
+  ignis::World& w;
+  ignis::SceneSchema& schema;
+  bool core = false;
+  ignis::CoreComponents ids{};
+  IgnisWorld() : w(own_w), schema(own_schema) {}
+  IgnisWorld(ignis::World& ext, ignis::SceneSchema& sch, const ignis::CoreComponents& c) : w(ext), schema(sch), core(true), ids(c) {}
+};
 
 // The C mirrors of the core components must match the C++ structs byte for byte.
 static_assert(sizeof(IgnisTransform) == sizeof(ignis::Transform) && sizeof(IgnisName) == sizeof(ignis::Name) &&
@@ -23,6 +33,9 @@ static_assert(sizeof(IgnisTransform) == sizeof(ignis::Transform) && sizeof(Ignis
 namespace ignis {
 World& cpp_world(IgnisWorld* w) { return w->w; }
 SceneSchema& cpp_schema(IgnisWorld* w) { return w->schema; }
+IgnisWorld* wrap_world(World& world, SceneSchema& schema, const CoreComponents& core) {
+  try { return new IgnisWorld(world, schema, core); } catch (...) { return nullptr; }
+}
 }  // namespace ignis
 
 namespace {
