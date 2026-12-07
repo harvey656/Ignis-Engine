@@ -196,6 +196,26 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
 
     // ---- logical device ----
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    {  // bindless needs descriptor indexing: enable it only if the whole set we use is supported
+      VkPhysicalDeviceVulkan12Features sup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+      VkPhysicalDeviceFeatures2 sf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &sup};
+      vkGetPhysicalDeviceFeatures2(ctx->phys, &sf);
+      VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+      VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12};
+      vkGetPhysicalDeviceProperties2(ctx->phys, &pp);
+      if (sup.descriptorIndexing && sup.runtimeDescriptorArray && sup.descriptorBindingPartiallyBound &&
+          sup.descriptorBindingSampledImageUpdateAfterBind &&
+          sup.descriptorBindingStorageBufferUpdateAfterBind &&
+          sup.shaderSampledImageArrayNonUniformIndexing && sup.shaderStorageBufferArrayNonUniformIndexing) {
+        f12.descriptorIndexing = f12.runtimeDescriptorArray = f12.descriptorBindingPartiallyBound = VK_TRUE;
+        f12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        f12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+        f12.shaderSampledImageArrayNonUniformIndexing = f12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+        ctx->bindless_supported = true;
+        ctx->bindless_max_images = p12.maxDescriptorSetUpdateAfterBindSampledImages;
+        ctx->bindless_max_buffers = p12.maxDescriptorSetUpdateAfterBindStorageBuffers;
+      }
+    }
     f12.timelineSemaphore = VK_TRUE;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
     f13.dynamicRendering = VK_TRUE;

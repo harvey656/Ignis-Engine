@@ -59,6 +59,9 @@ struct Transition {
   uint32_t resource;
   Usage from;
   Usage to;
+  // Queue that performs the transition. Only differs from Graphics for kFinalPass transitions of imported
+  // buffers whose last user is an async compute pass (so the barrier is ordered after that work).
+  QueueType queue = QueueType::Graphics;
 };
 
 struct AliasSlot {
@@ -101,6 +104,10 @@ public:
 
   // Imported = owned outside the graph (swapchain image, history buffers). Always live.
   ResourceHandle import_resource(const std::string& name, Usage initial = Usage::Undefined, Usage final = Usage::Undefined);
+  // Imported buffer: persistent, owned outside the graph (bind it per frame with the backend's bind_buffer()).
+  // `initial` is the state it is in on entry, `final` the state the graph leaves it in (Undefined = leave as is).
+  // Passes on either queue may use it; cross-queue ordering and cross-frame visibility are handled like transients.
+  ResourceHandle import_buffer(const std::string& name, uint64_t size_bytes, Usage initial, Usage final);
   // Transient = lives only inside the frame; memory is aliased by compile().
   ResourceHandle create_transient(const std::string& name, uint64_t size_bytes);
   ResourceHandle create_image(const std::string& name, const ImageDesc& desc);

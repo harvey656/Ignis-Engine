@@ -29,7 +29,7 @@ public:
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
     ci.layout = layout_;
-    vk::check(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline_), "vkCreateComputePipelines");
+    vk::check(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &pipeline_), "vkCreateComputePipelines");
     be.defer_destroy([p = pipeline_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
   }
 

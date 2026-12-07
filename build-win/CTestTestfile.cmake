@@ -15,4 +15,4 @@ set_tests_properties([=[render_graph]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/us
 add_test([=[abi]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_abi.exe")
 set_tests_properties([=[abi]=] PROPERTIES  _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;98;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
 add_test([=[d3d12]=] "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_d3d12.exe")
-set_tests_properties([=[d3d12]=] PROPERTIES  SKIP_RETURN_CODE "77" TIMEOUT "300" _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;119;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")
+set_tests_properties([=[d3d12]=] PROPERTIES  SKIP_RETURN_CODE "77" TIMEOUT "300" _BACKTRACE_TRIPLES "/home/user/Ignis-Engine/CMakeLists.txt;126;add_test;/home/user/Ignis-Engine/CMakeLists.txt;0;")

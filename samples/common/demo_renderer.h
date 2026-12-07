@@ -186,7 +186,7 @@ private:
     pi.pDynamicState = &ds;
     pi.layout = layout;
     VkPipeline p;
-    vk::check(vkCreateGraphicsPipelines(be.device(), VK_NULL_HANDLE, 1, &pi, nullptr, &p), "vkCreateGraphicsPipelines");
+    vk::check(vkCreateGraphicsPipelines(be.device(), be.pipeline_cache(), 1, &pi, nullptr, &p), "vkCreateGraphicsPipelines");
     be.defer_destroy([p](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
     return p;
   }
@@ -222,7 +222,7 @@ private:
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
     ci.layout = sim_layout_;
-    vk::check(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe_sim_), "vkCreateComputePipelines");
+    vk::check(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &pipe_sim_), "vkCreateComputePipelines");
     be.defer_destroy([p = pipe_sim_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
 
     auto pvs = be.create_shader_module(spv_points_vert, sizeof(spv_points_vert));

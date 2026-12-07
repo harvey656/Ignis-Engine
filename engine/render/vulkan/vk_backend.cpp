@@ -1,7 +1,10 @@
 #include "vk_backend.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include "render/render_graph.h"
 
@@ -148,6 +151,29 @@ void VulkanBackend::init(const VulkanBackendDesc& desc) {
   ctx_ = vk::Context::create(cd);
   VkDevice dev = ctx_->device;
 
+  // Pipeline cache: seed from disk only if the header matches this exact driver/device (a stale or foreign blob
+  // can crash or be silently ignored depending on the driver, so never hand it over unchecked).
+  pipeline_cache_path_ = desc.pipeline_cache_path;
+  std::vector<char> blob;
+  if (!pipeline_cache_path_.empty()) {
+    std::ifstream f(pipeline_cache_path_, std::ios::binary);
+    if (f) blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    VkPipelineCacheHeaderVersionOne h{};
+    bool ok = blob.size() >= sizeof h;
+    if (ok) {
+      std::memcpy(&h, blob.data(), sizeof h);
+      ok = h.headerSize >= sizeof h && h.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+           h.vendorID == ctx_->props.vendorID && h.deviceID == ctx_->props.deviceID &&
+           std::memcmp(h.pipelineCacheUUID, ctx_->props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    }
+    if (!ok) blob.clear();
+  }
+  VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  pci.initialDataSize = blob.size();
+  pci.pInitialData = blob.empty() ? nullptr : blob.data();
+  IGNIS_VK(vkCreatePipelineCache(dev, &pci, nullptr, &pipeline_cache_));
+  pipeline_cache_loaded_bytes_ = blob.size();
+
   if (desc.create_surface) {
     drawable_size_ = desc.drawable_size;
     uint32_t w = desc.width, h = desc.height;
@@ -233,6 +259,14 @@ void VulkanBackend::shutdown() {
   for (auto it = deferred_.rbegin(); it != deferred_.rend(); ++it) (*it)(dev);
   deferred_.clear();
   destroy_transients();
+  if (pipeline_cache_) {
+    if (!pipeline_cache_path_.empty()) save_pipeline_cache(pipeline_cache_path_);
+    vkDestroyPipelineCache(dev, pipeline_cache_, nullptr);
+  }
+  if (bindless_pool_) vkDestroyDescriptorPool(dev, bindless_pool_, nullptr);
+  if (bindless_layout_) vkDestroyDescriptorSetLayout(dev, bindless_layout_, nullptr);
+  for (size_t i = 0; i < device_buffers_.size(); ++i) vmaDestroyBuffer(ctx_->vma, device_buffers_[i], device_allocs_[i]);
+  device_buffers_.clear();
   if (sampler_) vkDestroySampler(dev, sampler_, nullptr);
   for (Frame& f : frames_) {
     if (f.dpool) vkDestroyDescriptorPool(dev, f.dpool, nullptr);
@@ -319,6 +353,7 @@ bool VulkanBackend::acquire() {
     backbuffer_ = headless_;
   }
 
+  bindless_retire();
   IGNIS_VK(vkResetFences(ctx_->device, 1, &f.fence));
   for (auto& q : f.q) {
     IGNIS_VK(vkResetCommandPool(ctx_->device, q.pool, 0));
@@ -341,8 +376,151 @@ ImageRef VulkanBackend::image(ResourceHandle h) const {
 }
 
 BufferRef VulkanBackend::buffer(ResourceHandle h) const {
+  if (auto it = imported_buffers_.find(h.id); it != imported_buffers_.end()) return it->second;
   if (h.id < transient_buffers_.size() && transient_buffers_[h.id].buffer) return {transient_buffers_[h.id].buffer, transient_buffers_[h.id].size};
   throw std::runtime_error("VulkanBackend::buffer: resource has no GPU buffer bound");
+}
+
+BufferRef VulkanBackend::create_device_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size = std::max<VkDeviceSize>(size, 4);
+  bi.usage = usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  const uint32_t families[2] = {ctx_->family, ctx_->compute_family};
+  if (ctx_->compute_mode == vk::ComputeMode::Dedicated) {  // used from both queue families
+    bi.sharingMode = VK_SHARING_MODE_CONCURRENT;
+    bi.queueFamilyIndexCount = 2;
+    bi.pQueueFamilyIndices = families;
+  }
+  VmaAllocationCreateInfo ac{};
+  ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  BufferRef r;
+  VmaAllocation alloc;
+  IGNIS_VK(vmaCreateBuffer(ctx_->vma, &bi, &ac, &r.buffer, &alloc, nullptr));
+  r.size = bi.size;
+  device_buffers_.push_back(r.buffer);
+  device_allocs_.push_back(alloc);
+  return r;
+}
+
+size_t VulkanBackend::pipeline_cache_size() const {
+  size_t n = 0;
+  if (vkGetPipelineCacheData(ctx_->device, pipeline_cache_, &n, nullptr) != VK_SUCCESS) return 0;
+  return n;
+}
+
+bool VulkanBackend::save_pipeline_cache(const std::string& path) const {
+  size_t n = 0;
+  if (vkGetPipelineCacheData(ctx_->device, pipeline_cache_, &n, nullptr) != VK_SUCCESS || n == 0) return false;
+  std::vector<char> data(n);
+  if (vkGetPipelineCacheData(ctx_->device, pipeline_cache_, &n, data.data()) == VK_INCOMPLETE) {}
+  data.resize(n);
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), std::streamsize(data.size()));
+    if (!f) return false;
+  }
+  std::remove(path.c_str());  // rename-over is not portable to Windows
+  return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// ---- bindless ---------------------------------------------------------------------------------------------------------
+
+void VulkanBackend::bindless_init() {
+  if (bindless_set_) return;
+  if (!ctx_->bindless_supported) throw std::runtime_error("bindless requires Vulkan descriptor indexing, which this device lacks");
+  VkDevice dev = ctx_->device;
+  bindless_img_cap_ = std::min<uint32_t>(ctx_->bindless_max_images, 4096);
+  bindless_buf_cap_ = std::min<uint32_t>(ctx_->bindless_max_buffers, 4096);
+  VkDescriptorSetLayoutBinding b[2] = {
+      {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, bindless_img_cap_, VK_SHADER_STAGE_ALL, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindless_buf_cap_, VK_SHADER_STAGE_ALL, nullptr}};
+  VkDescriptorBindingFlags flags[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+                                       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT};
+  VkDescriptorSetLayoutBindingFlagsCreateInfo bf{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+  bf.bindingCount = 2;
+  bf.pBindingFlags = flags;
+  VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bf};
+  li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+  li.bindingCount = 2;
+  li.pBindings = b;
+  IGNIS_VK(vkCreateDescriptorSetLayout(dev, &li, nullptr, &bindless_layout_));
+  VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, bindless_img_cap_}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindless_buf_cap_}};
+  VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pi.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+  pi.maxSets = 1;
+  pi.poolSizeCount = 2;
+  pi.pPoolSizes = ps;
+  IGNIS_VK(vkCreateDescriptorPool(dev, &pi, nullptr, &bindless_pool_));
+  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  ai.descriptorPool = bindless_pool_;
+  ai.descriptorSetCount = 1;
+  ai.pSetLayouts = &bindless_layout_;
+  IGNIS_VK(vkAllocateDescriptorSets(dev, &ai, &bindless_set_));
+}
+
+VkDescriptorSetLayout VulkanBackend::bindless_layout() { bindless_init(); return bindless_layout_; }
+VkDescriptorSet VulkanBackend::bindless_set() { bindless_init(); return bindless_set_; }
+
+uint32_t VulkanBackend::bindless_alloc(std::vector<uint32_t>& free_list, uint32_t& next, uint32_t cap, const char* what) {
+  if (!free_list.empty()) {
+    uint32_t s = free_list.back();
+    free_list.pop_back();
+    return s;
+  }
+  if (next >= cap) throw std::runtime_error(std::string("bindless ") + what + " table is full");
+  return next++;
+}
+
+void VulkanBackend::bindless_retire() {
+  for (size_t i = 0; i < bindless_pending_.size();) {
+    if (stats_.frames >= bindless_pending_[i].retire_frame) {
+      auto& p = bindless_pending_[i];
+      (p.image ? bindless_img_free_ : bindless_buf_free_).push_back(p.slot);
+      bindless_pending_[i] = bindless_pending_.back();
+      bindless_pending_.pop_back();
+    } else {
+      ++i;
+    }
+  }
+}
+
+uint32_t VulkanBackend::bindless_add_image(VkImageView view, VkSampler sampler) {
+  bindless_init();
+  uint32_t slot = bindless_alloc(bindless_img_free_, bindless_img_next_, bindless_img_cap_, "image");
+  VkDescriptorImageInfo ii{sampler ? sampler : sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = bindless_set_;
+  w.dstBinding = 0;
+  w.dstArrayElement = slot;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w.pImageInfo = &ii;
+  vkUpdateDescriptorSets(ctx_->device, 1, &w, 0, nullptr);
+  return slot;
+}
+
+uint32_t VulkanBackend::bindless_add_buffer(VkBuffer buffer, VkDeviceSize range) {
+  bindless_init();
+  uint32_t slot = bindless_alloc(bindless_buf_free_, bindless_buf_next_, bindless_buf_cap_, "buffer");
+  VkDescriptorBufferInfo bi{buffer, 0, range};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = bindless_set_;
+  w.dstBinding = 1;
+  w.dstArrayElement = slot;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  w.pBufferInfo = &bi;
+  vkUpdateDescriptorSets(ctx_->device, 1, &w, 0, nullptr);
+  return slot;
+}
+
+void VulkanBackend::bindless_remove_image(uint32_t slot) {
+  bindless_pending_.push_back({true, slot, stats_.frames + kFramesInFlight});
+}
+void VulkanBackend::bindless_remove_buffer(uint32_t slot) {
+  bindless_pending_.push_back({false, slot, stats_.frames + kFramesInFlight});
 }
 
 HostBuffer VulkanBackend::create_host_buffer(VkDeviceSize size) {
@@ -364,6 +542,8 @@ HostBuffer VulkanBackend::create_host_buffer(VkDeviceSize size) {
 }
 
 void VulkanBackend::realize(const RenderGraph& g, const CompiledGraph& plan) {
+  res_is_buffer_.assign(g.resource_count(), 0);
+  for (uint32_t r = 0; r < g.resource_count(); ++r) res_is_buffer_[r] = g.resource(r).is_buffer;
   if (realized_ && plan.signature == realized_sig_) {
     res_last_queue_.assign(g.resource_count(), 0xFF);
     return;
@@ -584,7 +764,7 @@ void VulkanBackend::transition(uint32_t resource, Usage from, Usage to) {
   const bool crossing = (last != 0xFF && last != q) || from == Usage::Undefined;
   if (resource < res_last_queue_.size()) res_last_queue_[resource] = static_cast<uint8_t>(q);
 
-  const bool is_buffer = resource < transient_buffers_.size() && transient_buffers_[resource].buffer != VK_NULL_HANDLE;
+  const bool is_buffer = resource < res_is_buffer_.size() && res_is_buffer_[resource];
   if (is_buffer) {
     BufState s = buffer_state_of(from, q), d = buffer_state_of(to, q);
     VkBufferMemoryBarrier2 b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -598,7 +778,7 @@ void VulkanBackend::transition(uint32_t resource, Usage from, Usage to) {
     b.dstStageMask = d.stage;
     b.dstAccessMask = d.access;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.buffer = transient_buffers_[resource].buffer;
+    b.buffer = buffer(ResourceHandle{resource}).buffer;
     b.offset = 0;
     b.size = VK_WHOLE_SIZE;
     pending_buf_.push_back(b);
@@ -716,6 +896,7 @@ void VulkanBackend::end_frame() {
   }
   acquired_ = false;
   imports_.clear();
+  imported_buffers_.clear();
   frame_ = (frame_ + 1) % kFramesInFlight;
   ++stats_.frames;
 }

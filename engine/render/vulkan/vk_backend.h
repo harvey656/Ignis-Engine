@@ -25,6 +25,9 @@ struct VulkanBackendDesc {
   // Headless mode (no create_surface): offscreen target of this size.
   uint32_t width = 1280;
   uint32_t height = 720;
+  // Pipeline cache persisted across runs: loaded at startup (ignored if missing, corrupt or from another
+  // driver/device) and written back at shutdown. Empty = in-memory cache only.
+  std::string pipeline_cache_path;
 };
 
 struct ImageRef {
@@ -81,6 +84,39 @@ public:
   vk::ComputeMode compute_mode() const { return ctx_->compute_mode; }
   VkQueue queue(QueueType q) const { return q == QueueType::Graphics ? ctx_->queue : ctx_->compute_queue; }
   BufferRef buffer(ResourceHandle h) const;
+
+  // ---- imported buffers --------------------------------------------------------------
+  // Persistent device-local buffer owned by the backend (freed at shutdown). TRANSFER_SRC/DST are always added.
+  BufferRef create_device_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
+  // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute. Like
+  // bind_backbuffer, call it every frame after acquire(); the buffer must be in the graph's declared `initial` state.
+  void bind_buffer(ResourceHandle h, BufferRef b) { imported_buffers_[h.id] = b; }
+
+  // ---- pipeline cache ----------------------------------------------------------------
+  // Pass to vkCreate*Pipelines. Always valid.
+  VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
+  // Size in bytes of the on-disk cache accepted at startup (0 = none / rejected).
+  size_t pipeline_cache_loaded_bytes() const { return pipeline_cache_loaded_bytes_; }
+  // Current serialized cache size.
+  size_t pipeline_cache_size() const;
+  // Writes the cache to `path` (atomically); also done at shutdown for desc.pipeline_cache_path.
+  bool save_pipeline_cache(const std::string& path) const;
+
+  // ---- bindless ------------------------------------------------------------------------
+  // One global descriptor set (set layout + set) with an update-after-bind array of combined image samplers
+  // (binding 0) and storage buffers (binding 1); shaders index it with an integer from add_*(). Requires
+  // descriptor indexing (bindless_supported()). Slots are stable; remove_*() releases a slot only after the
+  // frames in flight that may still read it have retired. Resources must outlive their use, and images must be in
+  // SHADER_READ_ONLY_OPTIMAL when read (declare the read in the render graph so it is).
+  bool bindless_supported() const { return ctx_->bindless_supported; }
+  uint32_t bindless_add_image(VkImageView view, VkSampler sampler = VK_NULL_HANDLE /* default: linear clamp */);
+  uint32_t bindless_add_buffer(VkBuffer buffer, VkDeviceSize range = VK_WHOLE_SIZE);
+  void bindless_remove_image(uint32_t slot);
+  void bindless_remove_buffer(uint32_t slot);
+  VkDescriptorSetLayout bindless_layout();
+  VkDescriptorSet bindless_set();
+  uint32_t bindless_image_capacity() const { return bindless_img_cap_; }
+  uint32_t bindless_buffer_capacity() const { return bindless_buf_cap_; }
   HostBuffer create_host_buffer(VkDeviceSize size);
   void wait_idle() { vkDeviceWaitIdle(ctx_->device); }
   ImageRef image(ResourceHandle h) const;
@@ -144,6 +180,9 @@ private:
   void close_batch(uint32_t q, bool signal, uint64_t* signal_value = nullptr);
   void add_wait(uint32_t q, uint64_t value);
   void recreate_swapchain(uint32_t w, uint32_t h);
+  void bindless_init();
+  void bindless_retire();
+  uint32_t bindless_alloc(std::vector<uint32_t>& free_list, uint32_t& next, uint32_t cap, const char* what);
 
   std::unique_ptr<vk::Context> ctx_;
   std::unique_ptr<vk::Swapchain> swapchain_;
@@ -174,6 +213,22 @@ private:
   std::vector<uint8_t> res_last_queue_;     // by resource id: queue of the last transition (0/1), 0xFF = none
   std::vector<VmaAllocation> slot_allocs_;
   std::unordered_map<uint32_t, ImageRef> imports_;
+  std::unordered_map<uint32_t, BufferRef> imported_buffers_;
+  std::vector<uint8_t> res_is_buffer_;      // by resource id, from the realized graph
+  std::vector<VkBuffer> device_buffers_;
+  std::vector<VmaAllocation> device_allocs_;
+  VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+  size_t pipeline_cache_loaded_bytes_ = 0;
+  std::string pipeline_cache_path_;
+  // bindless
+  VkDescriptorSetLayout bindless_layout_ = VK_NULL_HANDLE;
+  VkDescriptorPool bindless_pool_ = VK_NULL_HANDLE;
+  VkDescriptorSet bindless_set_ = VK_NULL_HANDLE;
+  uint32_t bindless_img_cap_ = 0, bindless_buf_cap_ = 0;
+  uint32_t bindless_img_next_ = 0, bindless_buf_next_ = 0;
+  std::vector<uint32_t> bindless_img_free_, bindless_buf_free_;
+  struct PendingFree { bool image; uint32_t slot; uint32_t retire_frame; };
+  std::vector<PendingFree> bindless_pending_;
 
   std::vector<VkImageMemoryBarrier2> pending_;
   std::vector<VkBufferMemoryBarrier2> pending_buf_;

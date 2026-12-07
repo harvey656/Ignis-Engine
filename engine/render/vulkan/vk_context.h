@@ -44,6 +44,9 @@ public:
   VmaAllocator vma = nullptr;
   VkPhysicalDeviceProperties props{};
   bool validation_active = false;
+  // Descriptor indexing (update-after-bind, partially bound, runtime arrays) enabled => bindless tables available.
+  bool bindless_supported = false;
+  uint32_t bindless_max_images = 0, bindless_max_buffers = 0;  // device update-after-bind limits
 
   // Number of validation errors/warnings reported so far (tests assert this stays 0).
   uint32_t validation_messages() const { return *validation_count_; }

@@ -26,6 +26,18 @@ ResourceHandle RenderGraph::import_resource(const std::string& name, Usage initi
   return {static_cast<uint32_t>(resources_.size() - 1)};
 }
 
+ResourceHandle RenderGraph::import_buffer(const std::string& name, uint64_t size, Usage initial, Usage final) {
+  ResourceInfo r;
+  r.name = name;
+  r.imported = true;
+  r.is_buffer = true;
+  r.size = size;
+  r.initial = initial;
+  r.final = final;
+  resources_.push_back(std::move(r));
+  return {static_cast<uint32_t>(resources_.size() - 1)};
+}
+
 ResourceHandle RenderGraph::create_transient(const std::string& name, uint64_t size) {
   ResourceInfo r;
   r.name = name;
@@ -106,7 +118,7 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
       if (p.queue == QueueType::AsyncCompute) {
         if (!allowed_on_compute(a.usage))
           throw std::runtime_error("async compute pass '" + p.name + "' uses a graphics-only usage on '" + ri.name + "'");
-        if (ri.imported)
+        if (ri.imported && !ri.is_buffer)
           throw std::runtime_error("async compute pass '" + p.name + "' may not touch imported resource '" + ri.name + "'");
       }
     };
@@ -222,6 +234,7 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
   // --- state transitions: emitted when usage changes or the previous access was a write ---
   {
     std::vector<Usage> state(nr, Usage::Undefined);
+    std::vector<QueueType> last_q(nr, QueueType::Graphics);
     for (uint32_t r = 0; r < nr; ++r)
       if (resources_[r].imported) state[r] = resources_[r].initial;
     for (uint32_t p : out.order) {
@@ -232,13 +245,14 @@ CompiledGraph RenderGraph::compile(const SizeQuery& size_of) const {
         const Usage prev = state[r];
         if (prev != a.usage || is_write_usage(prev)) out.transitions.push_back({p, r, prev, a.usage});
         state[r] = a.usage;
+        last_q[r] = passes_[p].queue;
       };
       for (auto& a : passes_[p].reads) visit(a);
       for (auto& a : passes_[p].writes) visit(a);
     }
     for (uint32_t r = 0; r < nr; ++r)
       if (resources_[r].imported && resources_[r].final != Usage::Undefined && state[r] != resources_[r].final)
-        out.transitions.push_back({kFinalPass, r, state[r], resources_[r].final});
+        out.transitions.push_back({kFinalPass, r, state[r], resources_[r].final, last_q[r]});
   }
 
   // --- transient aliasing. Resource B may reuse A's memory only if every use of A happens-before every
@@ -327,8 +341,20 @@ void RenderGraph::execute(const CompiledGraph& plan, IRenderBackend& be) const {
     }
     be.end_pass();
   }
+  // Final transitions of imported buffers last used by async compute run on the compute queue, after that work.
+  static const std::string kFinalName = "final_transitions";
+  static const std::vector<uint32_t> kNoWaits;
+  bool any_compute_final = false;
   for (const Transition& t : plan.transitions)
-    if (t.pass == kFinalPass) be.transition(t.resource, t.from, t.to);
+    if (t.pass == kFinalPass && t.queue == QueueType::AsyncCompute) any_compute_final = true;
+  if (any_compute_final) {
+    be.begin_pass(PassInfo{kFinalPass, kFinalName, QueueType::AsyncCompute, kNoWaits, false});
+    for (const Transition& t : plan.transitions)
+      if (t.pass == kFinalPass && t.queue == QueueType::AsyncCompute) be.transition(t.resource, t.from, t.to);
+    be.end_pass();
+  }
+  for (const Transition& t : plan.transitions)
+    if (t.pass == kFinalPass && t.queue != QueueType::AsyncCompute) be.transition(t.resource, t.from, t.to);
   be.end_frame();
 }
 

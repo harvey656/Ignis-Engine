@@ -95,3 +95,24 @@ Bindings (ABI v0.2): `ignis_scene_register` / `ignis_scene_to_json` / `ignis_sce
 `ignis_scene_load_file` / `ignis_last_error` in `include/ignis/ignis.h`; Rust gets `World::register_scene`, `to_json`,
 `load_json`, `save_file`, `load_file`, `Field`/`FieldType` and `Entity::NONE` (`Entity` is `repr(transparent)`, so it can sit
 inside components as a `FieldType::Entity` field). Errors carry the engine's message (`SceneError`).
+
+## Imported buffers, pipeline cache, bindless (Vulkan)
+
+- **Imported buffers:** `RenderGraph::import_buffer(name, size, initial, final)` declares a persistent buffer the graph does not
+  own. Bind it each frame with `VulkanBackend::bind_buffer` (backend-owned storage from `create_device_buffer`). Passes on
+  either queue may use it; the graph emits `initial -> ... -> final` transitions, so the buffer is back in `final` when
+  the frame ends. If the last user is an async-compute pass, the final transition is recorded on the compute queue
+  (`Transition::queue`), so it is ordered after that work. Async compute may still not touch imported *images*.
+- **Pipeline cache:** every backend owns a `VkPipelineCache` (`pipeline_cache()`). With `VulkanBackendDesc::pipeline_cache_path`
+  it is loaded at startup and written at shutdown. The header (vendor, device, driver UUID) is validated first, and a
+  missing, corrupt, truncated or foreign file is ignored, never passed to the driver.
+- **Bindless:** one global set with update-after-bind arrays (binding 0 = combined image samplers, binding 1 = storage
+  buffers, up to 4096 each, clamped to device limits), indexed by integers from `bindless_add_image/buffer`. Descriptor
+  indexing is enabled only when the device supports it (`bindless_supported()`). `bindless_remove_*` defers slot reuse
+  until the frames in flight have retired. The graph does not see bindless accesses: declare them as normal reads/writes
+  so ordering and layouts are right. Transient images are registered after `realize()` and are valid until the plan changes.
+
+Not done: D3D12 equivalents (imported buffers, root-signature-free bindless via SM6.6 resource heaps, PSO cache), bindless
+storage images / samplers-as-separate-array, freeing `create_device_buffer` buffers before shutdown, and a Vulkan
+pipeline-cache test that proves a *non-empty* cache is reused (llvmpipe stores only the 32-byte header, so only the
+load/validate/reject paths are exercised).
