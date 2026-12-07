@@ -541,6 +541,43 @@ int main() {
     CHECK(lowest < 2.6f && lowest > 2.4f);   // it swings down about the pivot half a metre away (a free fall would go far lower)
   }
 
+
+  // ---- simulate in editor ------------------------------------------------------------------------------------------------------------------
+  {
+    Document sd;
+    Transform ground_t; ground_t.scale[0] = 10; ground_t.scale[2] = 10; ground_t.position[1] = -0.5f;
+    const uint64_t ground = sd.create_mesh_entity("Ground", Document::kBuiltinCube, 0, &ground_t);
+    Transform drop_t; drop_t.position[1] = 4;
+    const uint64_t drop = sd.create_mesh_entity("Drop", Document::kBuiltinSphere, 0, &drop_t);
+    add_body_preset(sd, ground, PhysicsPreset::StaticBox);
+    add_body_preset(sd, drop, PhysicsPreset::DynamicSphere);
+    const uint64_t child = sd.create_entity("Child", drop);
+    sd.update();
+    auto dump = [&]() { return sd.copy_text(sd.all_uids()); };  // every component of every entity, portable (parents as uids)
+    const auto before = dump();
+    const size_t undo_before = sd.undo_depth();
+    const size_t count = sd.world.entity_count();
+    sd.select_only({drop, ground});
+    sd.begin_simulation();
+    CHECK(sd.simulating() && !sd.can_undo());
+    const uint64_t blocked = sd.create_entity("blocked");                // edits are ignored while simulating
+    CHECK(!sd.exists(blocked) && sd.world.entity_count() == count);
+    sd.set_name(drop, "renamed");
+    CHECK(sd.name_of(drop) == "Drop");
+    PhysicsWorld pw;
+    for (int i = 0; i < 240; ++i) pw.update(sd.world, 1.f / 120.f);
+    CHECK(sd.world.get<Transform>(sd.find(drop))->position[1] < 1.5f);   // it fell and landed on the ground
+    CHECK(sd.world.get<Transform>(sd.find(drop))->position[1] > 0.2f);
+    sd.world.create();                                                   // a script spawning an entity (no uid) ...
+    sd.end_simulation();
+    CHECK(!sd.simulating() && sd.world.entity_count() == count);         // ... does not survive Stop
+    CHECK(dump() == before);                                             // exact, byte for byte
+    CHECK(sd.exists(child) && sd.parent_of(child) == drop);
+    CHECK(sd.selection().size() == 2 && sd.is_selected(drop) && sd.is_selected(ground));
+    CHECK(sd.undo_depth() == undo_before);
+    CHECK(sd.create_entity("after") != 0);                               // editing works again, uids continue
+  }
+
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------
   Document k;
   Transform tcube; tcube.position[2] = -5;

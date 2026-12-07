@@ -345,6 +345,7 @@ void Document::record_done(Transaction tx) {
 }
 
 void Document::exec(Transaction tx) {
+  if (sim_active_) return;  // the document is locked while the scene simulates
   for (const Op& op : tx.ops) apply(op);
   record_done(std::move(tx));
 }
@@ -855,6 +856,29 @@ bool Document::remove_component(uint64_t uid, ComponentId comp) {
   return true;
 }
 
+// ---- simulation ----------------------------------------------------------------------------------------------------------------------------
+void Document::begin_simulation() {
+  if (sim_active_) return;
+  if (session_active_) end_edit();
+  sim_ = SimState{};
+  for (uint64_t u : all_uids()) sim_.snaps.push_back(snapshot(find(u)));
+  sim_.selection = selection_;
+  sim_.next_uid = next_uid_;
+  sim_active_ = true;
+}
+
+void Document::end_simulation() {
+  if (!sim_active_) return;
+  sim_active_ = false;
+  reset_world();
+  apply_create(sim_.snaps);
+  next_uid_ = sim_.next_uid;
+  selection_ = sim_.selection;
+  prune_selection();
+  sim_ = SimState{};
+  update();
+}
+
 // ---- projects ------------------------------------------------------------------------------------------------------------------------
 void Document::rebuild_uid_map() {
   by_uid_.clear();
@@ -896,6 +920,8 @@ void Document::clear_environment_map() {
 }
 
 void Document::new_project() {
+  sim_active_ = false;
+  sim_ = SimState{};
   reset_world();
   make_builtin(assets, mesh_names);
   imported_.clear();
@@ -1033,6 +1059,8 @@ bool Document::load_project(const std::string& path, std::string* error) {
   }
 
   // Commit: everything that could fail has already succeeded.
+  sim_active_ = false;
+  sim_ = SimState{};
   std::vector<Entity> olds;
   {
     std::set<uint32_t> fresh_idx;
@@ -1068,6 +1096,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
     if (error) *error = m;
     return false;
   };
+  if (sim_active_) return fail("stop the simulation before saving");
   try {
     const fs::path dir = fs::absolute(fs::path(path)).parent_path();
     json::Value doc = json::Value::object();

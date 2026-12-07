@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--click X,Y] [--drag X0,Y0,X1,Y1]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -37,6 +37,7 @@ struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view;
   bool copy_paste = false;
   bool prefab_demo = false, physics_demo = false;
+  int simulate = 0;
   uint32_t width = 1600, height = 900;
   int frames = 12;
   bool validation = false;
@@ -58,6 +59,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
+    else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--size")) {
       const char* v = next();
@@ -542,6 +544,7 @@ int run(const Options& opt) {
     ui.show_physics(true, true);
   }
   if (opt.copy_paste) ui.copy_paste();
+  if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
   if (!opt.filter.empty()) ui.set_filter(opt.filter);
   if (opt.view == "top") ui.view_preset(0);
   else if (opt.view == "front") ui.view_preset(1);
@@ -654,7 +657,7 @@ int main(int argc, char** argv) {
   Options opt;
   if (!parse_args(argc, argv, &opt)) {
     std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]\n"
-                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
+                         "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
     return 1;
   }
 #ifdef IGNIS_WITH_VULKAN_BACKEND

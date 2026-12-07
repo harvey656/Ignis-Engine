@@ -339,6 +339,9 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_physics_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_physics_${api}.png
                  --physics-demo --validation)
         set_tests_properties(editor_physics_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        add_test(NAME editor_simulate_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_simulate_${api}.png
+                 --physics-demo --simulate 150 --validation)
+        set_tests_properties(editor_simulate_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
         add_test(NAME editor_prefab_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_prefab_${api}.png
                  --prefab-demo --validation)
         set_tests_properties(editor_prefab_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

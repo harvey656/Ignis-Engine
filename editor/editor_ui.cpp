@@ -167,7 +167,7 @@ void EditorUi::error(const std::string& msg) {
 
 std::string EditorUi::window_title() const {
   std::string name = doc_.project_path().empty() ? "Untitled" : fs::path(doc_.project_path()).filename().string();
-  return name + (doc_.dirty() ? "*" : "") + " - Ignis Editor";
+  return name + (doc_.dirty() ? "*" : "") + (doc_.simulating() ? (sim_paused_ ? " [paused]" : " [simulating]") : "") + " - Ignis Editor";
 }
 
 ViewSpec EditorUi::view() const {
@@ -293,6 +293,7 @@ void EditorUi::build_default_scene() {
 }
 
 void EditorUi::new_project() {
+  stop_simulation();
   doc_.new_project();
   build_default_scene();
   const float origin[3] = {0, 0.5f, 0};
@@ -302,6 +303,7 @@ void EditorUi::new_project() {
 }
 
 bool EditorUi::open_project(const std::string& path) {
+  stop_simulation();
   std::string err;
   if (!doc_.load_project(path, &err)) {
     error(err);
@@ -314,6 +316,7 @@ bool EditorUi::open_project(const std::string& path) {
 }
 
 bool EditorUi::save_project(const std::string& path) {
+  stop_simulation();  // never save simulated state
   const std::string target = path.empty() ? doc_.project_path() : path;
   if (target.empty()) {
     dialog_.open(FileDialog::Mode::Save, "Save Project", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
@@ -385,6 +388,48 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
   return r;
 }
 
+// ---- simulate in editor --------------------------------------------------------------------------------------------------------------
+void EditorUi::play_simulation() {
+  if (!doc_.simulating()) {
+    doc_.begin_simulation();
+    sim_ = std::make_unique<PhysicsWorld>();
+    sim_steps_ = 0;
+    log("simulation started");
+  }
+  sim_paused_ = false;
+}
+
+void EditorUi::pause_simulation() {
+  if (doc_.simulating()) sim_paused_ = true;
+}
+
+void EditorUi::step_simulation() {
+  if (!doc_.simulating()) {
+    play_simulation();
+    sim_paused_ = true;
+  }
+  if (sim_paused_) {
+    sim_->step(doc_.world, sim_->settings.fixed_dt);
+    ++sim_steps_;
+    doc_.update();
+  }
+}
+
+void EditorUi::stop_simulation() {
+  if (!doc_.simulating()) return;
+  sim_.reset();
+  doc_.end_simulation();
+  sim_paused_ = false;
+  log("simulation stopped: scene restored");
+}
+
+void EditorUi::tick_simulation(float dt) {
+  if (!doc_.simulating() || sim_paused_ || !sim_) return;
+  sim_->update(doc_.world, std::min(dt, 1.f / 20.f));
+  sim_steps_ += 1;
+  doc_.update();
+}
+
 void EditorUi::reload_prefabs() {
   std::string rep;
   doc_.reload_prefabs(&rep);
@@ -441,6 +486,7 @@ void EditorUi::duplicate_selection() {
 
 // ---- frame -----------------------------------------------------------------------------------------------------------------------
 void EditorUi::frame(const FrameInput& in) {
+  tick_simulation(in.dt);
   ImGuiIO& io = ImGui::GetIO();
   ImGuizmo::BeginFrame();
   if (doc_.in_edit() && !ImGui::IsAnyItemActive() && !gizmo_was_using_) doc_.end_edit();  // a widget vanished mid-edit
@@ -493,6 +539,9 @@ void EditorUi::shortcuts() {
   ImGuiIO& io = ImGui::GetIO();
   if (io.WantTextInput || looking_) return;
   const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
+  if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) { if (shift) stop_simulation(); else play_simulation(); }
+  if (ImGui::IsKeyPressed(ImGuiKey_F6, false)) pause_simulation();
+  if (ImGui::IsKeyPressed(ImGuiKey_F10, false)) step_simulation();
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
     if (shift) doc_.redo(); else doc_.undo();
   }
@@ -563,6 +612,14 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Directional Light")) create_primitive("Directional Light", 5);
     if (ImGui::MenuItem("Point Light")) create_primitive("Point Light", 6);
     if (ImGui::MenuItem("Spot Light")) create_primitive("Spot Light", 7);
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("Simulate")) {
+    const bool on = doc_.simulating();
+    if (ImGui::MenuItem(on && !sim_paused_ ? "Running" : on ? "Resume" : "Play", "F5", false, !on || sim_paused_)) play_simulation();
+    if (ImGui::MenuItem("Pause", "F6", false, on && !sim_paused_)) pause_simulation();
+    if (ImGui::MenuItem("Step", "F10")) step_simulation();
+    if (ImGui::MenuItem("Stop (restore scene)", "Shift+F5", false, on)) stop_simulation();
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Prefab")) {
@@ -1432,8 +1489,10 @@ void EditorUi::viewport_panel() {
       pj.size = avail;
       dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
       draw_overlays(pj, dl);
-      joint_handles_ui(pj, dl, v);
-      draw_gizmo(origin, avail);
+      if (!doc_.simulating()) {
+        joint_handles_ui(pj, dl, v);
+        draw_gizmo(origin, avail);
+      }
       dl->PopClipRect();
 
       // camera look: right mouse held on the viewport
@@ -1456,6 +1515,13 @@ void EditorUi::viewport_panel() {
             else if (!io.KeyCtrl) doc_.clear_selection();
           }
         }
+      }
+      if (doc_.simulating()) {
+        const ImU32 sc = sim_paused_ ? C(1.f, 0.8f, 0.2f) : C(1.f, 0.35f, 0.3f);
+        dl->AddRect(ImVec2(origin.x + 1, origin.y + 1), ImVec2(origin.x + avail.x - 1, origin.y + avail.y - 1), sc, 0.f, 0, 3.f);
+        char st[96];
+        std::snprintf(st, sizeof st, "%s  %llu steps  (Shift+F5 stops and restores the scene)", sim_paused_ ? "PAUSED" : "SIMULATING", (unsigned long long)sim_steps_);
+        dl->AddText(ImVec2(origin.x + 8, origin.y + 24), sc, st);
       }
       // status overlay
       char txt[160];

@@ -192,8 +192,8 @@ public:
   void end_edit();
   bool in_edit() const { return session_active_; }
 
-  bool can_undo() const { return !undo_.empty() && !session_active_; }
-  bool can_redo() const { return !redo_.empty() && !session_active_; }
+  bool can_undo() const { return !undo_.empty() && !session_active_ && !sim_active_; }
+  bool can_redo() const { return !redo_.empty() && !session_active_ && !sim_active_; }
   std::string undo_label() const { return undo_.empty() ? "" : undo_.back().label; }
   std::string redo_label() const { return redo_.empty() ? "" : redo_.back().label; }
   void undo();
@@ -205,6 +205,14 @@ public:
 
   // Recomputes world matrices (call once per frame before rendering / picking / gizmos).
   void update(JobSystem* jobs = nullptr);
+
+  // ---- simulation ------------------------------------------------------------------------------------------------------------------------
+  // Play-in-editor support: begin_simulation() remembers every entity (uids included) and locks the document, so the caller can let a physics
+  // world (or anything else) modify the live World directly; end_simulation() puts the scene back exactly as it was (same uids, same bytes,
+  // same selection). While simulating every edit, undo and redo is ignored. The undo history is untouched.
+  bool simulating() const { return sim_active_; }
+  void begin_simulation();
+  void end_simulation();
 
   // ---- projects ------------------------------------------------------------------------------------------------------------
   // JSON file: {"format":"ignis-project","version":1,"assets":[{"type":"gltf","path":...}],"scene":{...}}. Asset paths are
@@ -238,6 +246,9 @@ private:
   void null_references_to(const std::vector<uint64_t>& dead, Transaction& tx) const;
   void finish_loaded(const std::vector<Entity>& fresh);
 
+  struct SimState { std::vector<EntitySnapshot> snaps; std::vector<uint64_t> selection; uint64_t next_uid = 1; };
+  SimState sim_;
+  bool sim_active_ = false;
   uint64_t token_ = 0;  // identifies this document in clipboard text
   // prefab internals (prefab.cpp)
   struct PrefabCtx;

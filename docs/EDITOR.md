@@ -21,6 +21,13 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
   The joint presets (ball, hinge, slider, fixed, distance, cone, pulley, gear, 6-DOF) create a joint entity between the first and the second selected entity
   (the world when only one is selected), pivoting halfway between them. Entity fields (`a`, `b`) have a searchable picker: click the button, or drag an entity onto it.
 
+## Simulate in editor
+
+*Simulate > Play* (F5) runs the physics on the live scene; *Pause* (F6), *Step* (F10, one fixed 1/120 s step) and *Stop* (Shift+F5) control it. Stop restores the scene exactly:
+the same entities with the same ids and the same component bytes, the same selection; the undo history is untouched. While simulating the document is locked (edits, undo and
+saving are refused; Save stops the simulation first), gizmos are hidden, and the viewport has a coloured frame. Mesh / hull / compound colliders need ids registered by a runtime
+and are ignored by the editor simulation; box, sphere and capsule colliders and all joints work.
+
 ## Prefabs
 
 A prefab is a subtree stored in its own file (`*.prefab`, JSON). An *instance* in a scene stays linked to the file.
