@@ -1194,14 +1194,24 @@ int main() {
     RigidBody fr; fr.type = uint32_t(BodyType::Static);
     Entity frame = make(w, ft, fc, &fr);
     Entity a = box_at(w, -1, 0, 0, 0.3f), b = box_at(w, 1, 0, 0, 0.3f);
-    for (Entity e : {a, b}) { Joint h; h.type = uint32_t(JointType::Hinge); h.a = frame; h.b = e; h.anchor_a[0] = T(w, e).position[0]; h.axis_a[2] = h.axis_b[2] = 1; make_joint(w, h); }
-    Joint g; g.type = uint32_t(JointType::Gear); g.a = a; g.b = b; g.axis_a[2] = g.axis_b[2] = 1; g.limit_max = 2.f;
+    for (Entity e : {a, b}) { Joint h; h.type = uint32_t(JointType::Hinge); h.a = frame; h.b = e; h.anchor_a[0] = T(w, e).position[0]; h.axis_a[1] = h.axis_b[1] = 0; h.axis_a[2] = h.axis_b[2] = 1; make_joint(w, h); }
+    Joint g; g.type = uint32_t(JointType::Gear); g.a = a; g.b = b; g.axis_a[1] = g.axis_b[1] = 0; g.axis_a[2] = g.axis_b[2] = 1; g.limit_max = 2.f;
     make_joint(w, g);
     w.get<RigidBody>(a)->angular_velocity[2] = 4;
     w.get<RigidBody>(a)->angular_damping = 0; w.get<RigidBody>(b)->angular_damping = 0;
     run(p, w, 0.5f);
     const float wa = w.get<RigidBody>(a)->angular_velocity[2], wb = w.get<RigidBody>(b)->angular_velocity[2];
     CHECK(std::fabs(wa + 2.f * wb) < 0.1f && wa > 0.5f && wb < -0.2f);
+    // the angles stay in mesh too: turn b by hand (a position-level error the velocity constraint cannot see) and the joint pulls the pair back
+    const auto ang = [&](Entity e) { return 2.f * std::atan2(T(w, e).rotation[2], T(w, e).rotation[3]); };
+    {
+      const float target = ang(b) + 0.3f;
+      Transform* tb = w.get<Transform>(b);
+      tb->rotation[0] = tb->rotation[1] = 0; tb->rotation[2] = std::sin(0.5f * target); tb->rotation[3] = std::cos(0.5f * target);
+    }
+    run(p, w, 1.f);
+    const float err = std::remainder(ang(a) + 2.f * ang(b), 6.2831853f);  // (the quaternion angles wrap)
+    CHECK(std::fabs(err) < 0.15f);
   }
   {
     // six-dof: a box on a frame that may only translate along x (free, then limited to +-0.5) and rotate about z (limited to +-0.4)
@@ -1225,6 +1235,28 @@ int main() {
       const float ang = 2.f * std::atan2(t.rotation[2], t.rotation[3]);
       if (mode == 2) CHECK(std::fabs(ang) < 0.55f && std::fabs(ang) > 0.25f);
       else CHECK(std::fabs(ang) < 0.05f && std::fabs(2.f * t.rotation[0]) < 0.05f && std::fabs(2.f * t.rotation[1]) < 0.05f);
+    }
+  }
+  {
+    // six-dof motor and spring: x is free; a motor drives it at 1 m/s (limited to +-1.5), or a 1 Hz spring pulls a pushed box back towards the start
+    for (int mode = 0; mode < 3; ++mode) {
+      World w; PhysicsWorld p;
+      Transform ft; Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+      RigidBody fr; fr.type = uint32_t(BodyType::Static);
+      Entity frame = make(w, ft, fc, &fr);
+      Entity b = box_at(w, 0, 0, 0, 0.3f);
+      Joint j; j.type = uint32_t(JointType::SixDof); j.a = frame; j.b = b;
+      j.axis_a[0] = mode == 1 ? 1.5f : -1.f; j.axis_a[1] = 0; j.axis_a[2] = 0;
+      j.axis_b[0] = j.axis_b[1] = j.axis_b[2] = 0;
+      if (mode == 0 || mode == 1) { j.limit_min = 0; j.motor_speed = 1.f; j.motor_torque = 5000.f; }
+      else { j.frequency = 1.f; j.damping_ratio = 0.6f; w.get<RigidBody>(b)->linear_velocity[0] = 3; }
+      make_joint(w, j);
+      run(p, w, mode == 2 ? 4.f : 1.f);
+      const float x = T(w, b).position[0], vx = w.get<RigidBody>(b)->linear_velocity[0];
+      if (mode == 0) CHECK(std::fabs(x - 1.f) < 0.1f && std::fabs(vx - 1.f) < 0.05f);
+      if (mode == 1) CHECK(x > 0.9f && x < 1.6f);
+      if (mode == 2) CHECK(std::fabs(x) < 0.15f && std::fabs(vx) < 0.4f);
+      CHECK(std::fabs(T(w, b).position[1]) < 0.05f);
     }
   }
   {

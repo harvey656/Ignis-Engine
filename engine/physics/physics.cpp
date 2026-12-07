@@ -1346,7 +1346,7 @@ struct JointRT {
   M3 Kang;
   bool kang_ok = false;
   V3 gdir[6];  // six-dof: world direction, position (metres / radians) and effective mass of each linear (0-2) and angular (3-5) row
-  float gc[6] = {}, gm[6] = {};
+  float gc[6] = {}, gm[6] = {}, gs[6] = {}, gb[6] = {};  // + soft-spring gamma and bias per row
 };
 
 }  // namespace
@@ -1756,8 +1756,31 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           const float ka = dot(ax, mul(A.inv_I, ax)) + dot(ax, mul(B.inv_I, ax));
           jr.gm[3 + i] = ka > 0 ? 1.f / ka : 0.f;
         }
+        for (int r = 0; r < 6; ++r) {  // centering spring on every unlocked axis
+          jr.gs[r] = jr.gb[r] = 0;
+          const float range = r < 3 ? j.axis_a[r] : j.axis_b[r - 3];
+          if (j.frequency <= 0 || range == 0 || jr.gm[r] <= 0) continue;
+          const float omega = 6.2831853f * j.frequency, m = jr.gm[r];
+          const float d = 2.f * m * j.damping_ratio * omega, kk = m * omega * omega;
+          const float gamma = dt * (d + dt * kk);
+          jr.gs[r] = gamma > 0 ? 1.f / gamma : 0.f;
+          jr.gb[r] = jr.gc[r] * dt * kk * jr.gs[r];
+        }
       } else if (type == JointType::Gear) {
         const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
+        {  // angle error = what A turned about its axis + ratio * what B turned, measured from the orientations (so integration error and teleports count)
+          float* pa = jr.acc.gear_qa; float* pb = jr.acc.gear_qb;
+          if (pa[3] != 0.f || pa[0] != 0.f || pa[1] != 0.f || pa[2] != 0.f) {
+            auto twist = [](const Quat& now, const float* prev, V3 axis) {
+              const Quat d = qmul(now, Quat{-prev[0], -prev[1], -prev[2], prev[3]});
+              const float s = dot(V3{d.x, d.y, d.z}, axis);
+              return 2.f * std::atan2(s, std::fabs(d.w)) * (d.w < 0 ? -1.f : 1.f);
+            };
+            jr.acc.gear_c += twist(A.q, pa, jr.ua) + ratio * twist(B.q, pb, jr.ub);
+          }
+          pa[0] = A.q.x; pa[1] = A.q.y; pa[2] = A.q.z; pa[3] = A.q.w;
+          pb[0] = B.q.x; pb[1] = B.q.y; pb[2] = B.q.z; pb[3] = B.q.w;
+        }
         const float k = dot(jr.ua, mul(A.inv_I, jr.ua)) + ratio * ratio * dot(jr.ub, mul(B.inv_I, jr.ub));
         jr.twist_mass = k > 0 ? 1.f / k : 0.f;
       } else if (type == JointType::Pulley) {
@@ -1829,7 +1852,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
       } else if (type == JointType::SixDof) {
         for (int r = 0; r < 6; ++r) {
-          const V3 P = jr.gdir[r] * (jr.acc.six[r][0] + jr.acc.six[r][1]);
+          const V3 P = jr.gdir[r] * (jr.acc.six[r][0] + jr.acc.six[r][1] + jr.acc.six[r][2] + (r == int(j.limit_min) ? jr.acc.motor : 0.f));
           if (r < 3) apply_lin(A, B, jr.rA, jr.rB, P); else apply_ang(A, B, P);
         }
       } else if (type == JointType::Gear) {
@@ -1850,14 +1873,32 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         Body &A = bodies[jr.a], &B = bodies[jr.b];
         const Joint& j = jr.j;
         const JointType type = JointType(j.type);
+        if (type == JointType::SixDof && j.motor_torque > 0 && j.limit_min >= 0 && j.limit_min < 6) {  // motor on one axis; the rows below (limits) have the last word
+          const int r = int(j.limit_min);
+          const float range = r < 3 ? j.axis_a[r] : j.axis_b[r - 3];
+          if (range != 0 && jr.gm[r] > 0) {
+            const V3 dir = jr.gdir[r];
+            const float cd = r < 3 ? dot(dir, B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA)) : dot(dir, B.w - A.w);
+            const float old = jr.acc.motor, maxi = j.motor_torque * dt;
+            jr.acc.motor = std::clamp(old + (j.motor_speed - cd) * jr.gm[r], -maxi, maxi);
+            const V3 P = dir * (jr.acc.motor - old);
+            if (r < 3) apply_lin(A, B, jr.rA, jr.rB, P); else apply_ang(A, B, P);
+          }
+        }
         if (type == JointType::SixDof) {  // linear rows first, then angular (each is locked, limited to +-range, or free)
           for (int r = 0; r < 6; ++r) {
             const float range = r < 3 ? j.axis_a[r] : j.axis_b[r - 3];
-            if (range < 0 || jr.gm[r] <= 0) continue;
+            if (jr.gm[r] <= 0) continue;
             const V3 dir = jr.gdir[r];
             auto cdot = [&]() { return r < 3 ? dot(dir, B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA)) : dot(dir, B.w - A.w); };
             auto apply = [&](float lam) { if (r < 3) apply_lin(A, B, jr.rA, jr.rB, dir * lam); else apply_ang(A, B, dir * lam); };
             float* acc = jr.acc.six[r];
+            if (jr.gs[r] > 0) {  // spring: soft constraint toward the initial pose
+              const float lam = -(cdot() + jr.gb[r] + jr.gs[r] * acc[2]) / (1.f / jr.gm[r] + jr.gs[r]);
+              acc[2] += lam;
+              apply(lam);
+            }
+            if (range < 0) continue;
             if (range == 0) {
               const float lam = -(cdot() + jbeta * jr.gc[r]) * jr.gm[r];
               acc[0] += lam;
@@ -1879,7 +1920,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         }
         if (type == JointType::Gear) {
           const float ratio = j.limit_max > 0 ? j.limit_max : 1.f;
-          const float d = -(dot(jr.ua, A.w) + ratio * dot(jr.ub, B.w)) * jr.twist_mass;
+          const float d = -(dot(jr.ua, A.w) + ratio * dot(jr.ub, B.w) + jbeta * jr.acc.gear_c) * jr.twist_mass;
           jr.acc.dist += d;
           A.w += mul(A.inv_I, jr.ua * d);
           B.w += mul(B.inv_I, jr.ub * (d * ratio));

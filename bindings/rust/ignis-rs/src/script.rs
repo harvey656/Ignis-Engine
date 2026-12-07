@@ -129,15 +129,17 @@ impl JointDesc {
         Self { axis_a: pulley_a, axis_b: pulley_b, limit_max: ratio, ..Self::base(6, a, b, anchor_a, anchor_b) }
     }
     /// Gear: `w_a . axis_a + ratio * w_b . axis_b = 0` (local axes; same-direction axes spin opposite ways, like meshed gears). Velocity-level, so the
-    /// angle relationship can drift slowly under heavy load.
+    /// measured angle error is fed back, so the pair stays in mesh.
     pub fn gear(a: Entity, b: Entity, axis_a: [f32; 3], axis_b: [f32; 3], ratio: f32) -> Self {
         Self { axis_a, axis_b, limit_max: ratio, ..Self::base(7, a, b, [0.0; 3], [0.0; 3]) }
     }
     /// 6-DOF: per axis of `a`'s local frame, `linear` is the range of the anchor and `angular` the rotation range in radians from the initial pose.
-    /// 0 locks the axis, a positive value limits it to +-value, a negative value leaves it free.
+    /// 0 locks the axis, a positive value limits it to +-value, a negative value leaves it free. `.spring(f, z)` adds a centering spring on every unlocked axis.
     pub fn six_dof(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], linear: [f32; 3], angular: [f32; 3]) -> Self {
         Self { axis_a: linear, axis_b: angular, ..Self::base(8, a, b, anchor_a, anchor_b) }
     }
+    /// 6-DOF motor: drive `axis` (0-2 linear, 3-5 angular) at `speed` with at most `max` force/torque. (Uses `limit_min` as the axis index.)
+    pub fn six_dof_motor(self, axis: u32, speed: f32, max: f32) -> Self { Self { limit_min: axis as f32, motor_speed: speed, motor_torque: max, ..self } }
     pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
     pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
     pub fn spring(self, frequency: f32, damping_ratio: f32) -> Self { Self { frequency, damping_ratio, ..self } }

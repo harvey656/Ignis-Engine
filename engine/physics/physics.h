@@ -77,8 +77,10 @@ struct Joint {
                                        // slider: metres of b relative to a along axis_a from the initial pose; equal = no limit. cone: limit_max = swing half-angle in radians (<= 0: unlimited), limit_min = twist half-angle about the axis in radians, measured from the initial pose (<= 0: unlimited).
                                        // pulley: limit_max = ratio (<= 0 means 1)
                                        // six-dof: axis_a[i] = range of the anchor along a's local axis i, axis_b[i] = rotation range about it (radians, from the initial
-                                       //   pose): 0 = locked, > 0 = limited to +-value, < 0 = free; limit_min/limit_max unused
-                                       // gear: limit_max = ratio (<= 0 means 1): w_a.axis_a + ratio * w_b.axis_b = 0, a velocity constraint (axes local, no anchors needed)
+                                       //   pose): 0 = locked, > 0 = limited to +-value, < 0 = free. frequency > 0 adds a spring (damping_ratio) pulling every unlocked axis back to the
+                                       //   initial pose. motor_torque > 0 drives axis (int)limit_min (0-2 linear, 3-5 angular) at motor_speed (m/s or rad/s) with at most motor_torque
+                                       //   (force or torque)
+                                       // gear: limit_max = ratio (<= 0 means 1): w_a.axis_a + ratio * w_b.axis_b = 0, (axes local, no anchors needed); the angle error it accumulates is fed back, so the gears stay in mesh
   float motor_speed = 0, motor_torque = 0;  // hinge: target relative angular speed and the most torque to reach it (0 = no motor); slider: speed in m/s and the most force
   float rest_length = 0;                // distance: <= 0 takes the initial distance. pulley: the rope length lenA + ratio * lenB (<= 0 takes the initial one)
   float frequency = 0, damping_ratio = 0;  // distance: frequency > 0 makes it a spring (Hz)
@@ -127,7 +129,7 @@ struct DecomposeSettings;
 
 class PhysicsWorld {
 public:
-  struct JointImpulses { float p[3] = {0, 0, 0}; float ang[3] = {0, 0, 0}; float lim_lo = 0, lim_hi = 0, motor = 0, dist = 0; float six[6][2] = {}; };  // solver warm-start state
+  struct JointImpulses { float p[3] = {0, 0, 0}; float ang[3] = {0, 0, 0}; float lim_lo = 0, lim_hi = 0, motor = 0, dist = 0; float six[6][3] = {}; float gear_c = 0, gear_qa[4] = {0, 0, 0, 0}, gear_qb[4] = {0, 0, 0, 0}; };  // solver warm-start state
   PhysicsSettings settings;
 
   // Advances the simulation by `dt` seconds of real time (fixed sub-steps).
