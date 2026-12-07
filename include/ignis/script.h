@@ -1,0 +1,122 @@
+/* Ignis scripting ABI v1 -- how a script plugin talks to the runtime (`ignis_run`, or any host built on engine/script).
+ *
+ * A script is a shared library (.dll / .so / .dylib) written in any language that can export C functions: Rust (see
+ * bindings/rust), C, C++, ... It exports the four `ignis_script_*` functions below. The host calls them with a context that
+ * carries the world, per-frame input and timing, the render settings and a table of the Core ABI functions, so a plugin
+ * needs no link-time dependency on the engine. Everything is single-threaded: the host calls on its main thread only.
+ *
+ * Hot reload: the host watches the plugin file; on change it calls ignis_script_stop, unloads, loads the new library and
+ * calls ignis_script_start again. The world (and anything stored in components) survives, plugin-global state does not. */
+#ifndef IGNIS_SCRIPT_H
+#define IGNIS_SCRIPT_H
+
+#include "ignis/ignis.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#define IGNIS_SCRIPT_EXPORT __declspec(dllexport)
+#else
+#define IGNIS_SCRIPT_EXPORT __attribute__((visibility("default")))
+#endif
+
+#define IGNIS_SCRIPT_ABI_VERSION 1
+
+/* --- Core ABI function table (so plugins need not link against the engine) ----------------------------------------- */
+typedef struct IgnisApi {
+  uint32_t size; /* sizeof(IgnisApi) the host was built with; new members are only ever appended */
+  uint32_t abi_version; /* ignis_abi_version() of the host */
+  IgnisResult (*register_component)(IgnisWorld*, const char*, uint32_t, uint32_t, IgnisComponentId*);
+  IgnisResult (*entity_create)(IgnisWorld*, IgnisEntity*);
+  IgnisResult (*entity_destroy)(IgnisWorld*, IgnisEntity);
+  int (*entity_alive)(const IgnisWorld*, IgnisEntity);
+  size_t (*entity_count)(const IgnisWorld*);
+  IgnisResult (*component_add)(IgnisWorld*, IgnisEntity, IgnisComponentId, const void*);
+  IgnisResult (*component_remove)(IgnisWorld*, IgnisEntity, IgnisComponentId);
+  void* (*component_get)(IgnisWorld*, IgnisEntity, IgnisComponentId);
+  IgnisResult (*scene_register)(IgnisWorld*, const char*, uint32_t, uint32_t, const IgnisFieldDesc*, size_t, IgnisComponentId*);
+  IgnisResult (*scene_to_json)(IgnisWorld*, char*, size_t, size_t*);
+  IgnisResult (*scene_from_json)(IgnisWorld*, const char*, size_t, IgnisEntity*, size_t, size_t*);
+  IgnisResult (*scene_save_file)(IgnisWorld*, const char*);
+  IgnisResult (*scene_load_file)(IgnisWorld*, const char*, size_t*);
+  IgnisResult (*world_register_core)(IgnisWorld*, IgnisCore*);
+  IgnisResult (*propagate_transforms)(IgnisWorld*);
+  const char* (*last_error)(void);
+} IgnisApi;
+
+/* --- input ------------------------------------------------------------------------------------------------------- */
+typedef enum IgnisKey {
+  IGNIS_KEY_W = 0, IGNIS_KEY_A, IGNIS_KEY_S, IGNIS_KEY_D, IGNIS_KEY_Q, IGNIS_KEY_E, IGNIS_KEY_SPACE, IGNIS_KEY_SHIFT, IGNIS_KEY_CTRL,
+  IGNIS_KEY_UP, IGNIS_KEY_DOWN, IGNIS_KEY_LEFT, IGNIS_KEY_RIGHT, IGNIS_KEY_R, IGNIS_KEY_F,
+  IGNIS_KEY_1, IGNIS_KEY_2, IGNIS_KEY_3, IGNIS_KEY_4,
+  IGNIS_KEY_COUNT
+} IgnisKey;
+
+typedef struct IgnisInput {
+  uint8_t key_down[32];     /* indexed by IgnisKey: 1 while held */
+  uint8_t key_pressed[32];  /* 1 only on the frame the key went down */
+  float mouse_dx, mouse_dy; /* pixels moved this frame while the right mouse button is held (else 0) */
+} IgnisInput;
+
+/* --- render settings (read by the host every frame; scripts may change them at will) ------------------------------ */
+typedef struct IgnisRenderSettings {
+  uint32_t shadows;           /* 0/1 */
+  float shadow_softness;      /* 0 = fixed PCF; > 0 = soft shadows (PCSS) */
+  uint32_t ssao;
+  float ssao_radius, ssao_strength;
+  uint32_t bloom;
+  float bloom_threshold, bloom_intensity;
+  uint32_t taa;
+  float taa_blend;
+  float sky_top[3], sky_horizon[3], ground[3]; /* procedural sky gradient (also ambient light) */
+  float env_intensity;
+  uint32_t implicit_sun;      /* a default sun when the world has no lights */
+  uint32_t draw_background;   /* paint the sky / environment map behind the scene */
+} IgnisRenderSettings;
+
+/* --- host services ------------------------------------------------------------------------------------------------- */
+typedef struct IgnisMaterialDesc {
+  float base_color[4]; float metallic; float roughness; float emissive[3];
+} IgnisMaterialDesc;
+enum { IGNIS_PRIMITIVE_CUBE = 0, IGNIS_PRIMITIVE_SPHERE = 1, IGNIS_PRIMITIVE_PLANE = 2 }; /* unit size: cube edge 1, sphere diameter 1, plane 1 x 1 in XZ */
+
+typedef struct IgnisHost {
+  uint32_t size;
+  void* user;
+  /* Mesh index for a built-in primitive (create the entity with an IgnisMeshRenderer using it), or IGNIS_NO_ASSET. */
+  uint32_t (*mesh_primitive)(void* user, uint32_t kind);
+  /* New material, returns its index (use it as IgnisMeshRenderer.material), or IGNIS_NO_ASSET. */
+  uint32_t (*create_material)(void* user, const IgnisMaterialDesc*);
+  /* Instantiates a .gltf/.glb into the world (new entities appear in it). Returns IGNIS_OK or an error with ignis_last_error(). */
+  IgnisResult (*load_gltf)(void* user, const char* path);
+  void (*quit)(void* user);                 /* ask the host to exit after this frame */
+  void (*log)(void* user, const char* msg); /* appends a line to the host's log */
+} IgnisHost;
+
+typedef struct IgnisScriptContext {
+  uint32_t abi_version;       /* IGNIS_SCRIPT_ABI_VERSION */
+  uint32_t size;              /* sizeof(IgnisScriptContext) */
+  const IgnisApi* api;
+  const IgnisHost* host;
+  IgnisWorld* world;          /* core components already registered (ids in `core`) */
+  IgnisCore core;
+  IgnisEntity camera;         /* the entity the host renders from (Transform + Camera) */
+  double time;                /* seconds since the script started (kept across hot reloads) */
+  float dt;                   /* seconds since the previous update (0 in start) */
+  uint64_t frame;
+  IgnisInput input;
+  IgnisRenderSettings render;
+} IgnisScriptContext;
+
+/* --- what a plugin exports ----------------------------------------------------------------------------------------- */
+IGNIS_SCRIPT_EXPORT uint32_t ignis_script_abi(void);              /* return IGNIS_SCRIPT_ABI_VERSION */
+IGNIS_SCRIPT_EXPORT int ignis_script_start(IgnisScriptContext*);  /* 0 = ok; nonzero aborts the host (use ignis log to say why) */
+IGNIS_SCRIPT_EXPORT void ignis_script_update(IgnisScriptContext*);
+IGNIS_SCRIPT_EXPORT void ignis_script_stop(IgnisScriptContext*);  /* before unloading / on exit; optional cleanup */
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* IGNIS_SCRIPT_H */

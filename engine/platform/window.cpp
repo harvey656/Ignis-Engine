@@ -85,6 +85,16 @@ bool Window::key_down(Key k) const {
     case Key::Space: return state[SDL_SCANCODE_SPACE];
     case Key::Shift: return state[SDL_SCANCODE_LSHIFT] || state[SDL_SCANCODE_RSHIFT];
     case Key::Ctrl: return state[SDL_SCANCODE_LCTRL] || state[SDL_SCANCODE_RCTRL];
+    case Key::Up: return state[SDL_SCANCODE_UP];
+    case Key::Down: return state[SDL_SCANCODE_DOWN];
+    case Key::Left: return state[SDL_SCANCODE_LEFT];
+    case Key::Right: return state[SDL_SCANCODE_RIGHT];
+    case Key::R: return state[SDL_SCANCODE_R];
+    case Key::F: return state[SDL_SCANCODE_F];
+    case Key::Num1: return state[SDL_SCANCODE_1];
+    case Key::Num2: return state[SDL_SCANCODE_2];
+    case Key::Num3: return state[SDL_SCANCODE_3];
+    case Key::Num4: return state[SDL_SCANCODE_4];
   }
   return false;
 }

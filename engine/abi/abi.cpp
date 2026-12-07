@@ -2,14 +2,32 @@
 
 #include <exception>
 
+#include "abi/abi_internal.h"
 #include "core/ecs.h"
 #include "core/jobs.h"
 #include "scene/scene.h"
+#include "scene/transform.h"
 
 struct IgnisJobs { ignis::JobSystem js; explicit IgnisJobs(uint32_t n) : js(n) {} };
-struct IgnisWorld { ignis::World w; ignis::SceneSchema schema; };
+struct IgnisWorld { ignis::World w; ignis::SceneSchema schema; bool core = false; ignis::CoreComponents ids{}; };
+
+// The C mirrors of the core components must match the C++ structs byte for byte.
+static_assert(sizeof(IgnisTransform) == sizeof(ignis::Transform) && sizeof(IgnisName) == sizeof(ignis::Name) &&
+              sizeof(IgnisParent) == sizeof(ignis::Parent) && sizeof(IgnisWorldMatrix) == sizeof(ignis::WorldMatrix) &&
+              sizeof(IgnisCamera) == sizeof(ignis::Camera) && sizeof(IgnisMeshRenderer) == sizeof(ignis::MeshRenderer) &&
+              sizeof(IgnisLight) == sizeof(ignis::Light));
+
+namespace ignis {
+World& cpp_world(IgnisWorld* w) { return w->w; }
+SceneSchema& cpp_schema(IgnisWorld* w) { return w->schema; }
+}  // namespace ignis
 
 namespace {
+ignis::SaveOptions save_options(const IgnisWorld* w) {
+  ignis::SaveOptions o;
+  if (w->core) o.skip.push_back(w->ids.world_matrix);  // derived: rebuilt by ignis_propagate_transforms
+  return o;
+}
 thread_local std::string g_last_error;
 ignis::Entity to_cpp(IgnisEntity e) { return {e.index, e.generation}; }
 IgnisEntity to_c(ignis::Entity e) { return {e.index, e.generation}; }
@@ -106,7 +124,7 @@ IgnisResult ignis_scene_register(IgnisWorld* w, const char* name, uint32_t size,
 IgnisResult ignis_scene_to_json(IgnisWorld* w, char* buf, size_t cap, size_t* needed) {
   if (!w || (cap && !buf)) return IGNIS_ERR_INVALID_ARG;
   return guarded([&] {
-    std::string s = ignis::scene_to_string(w->w, w->schema);
+    std::string s = ignis::scene_to_string(w->w, w->schema, 2, save_options(w));
     if (needed) *needed = s.size() + 1;
     if (cap < s.size() + 1) return IGNIS_ERR_BUFFER_TOO_SMALL;
     std::memcpy(buf, s.c_str(), s.size() + 1);
@@ -127,7 +145,7 @@ IgnisResult ignis_scene_from_json(IgnisWorld* w, const char* json, size_t len, I
 IgnisResult ignis_scene_save_file(IgnisWorld* w, const char* path) {
   if (!w || !path) return IGNIS_ERR_INVALID_ARG;
   return guarded([&] {
-    if (!ignis::save_scene_file(w->w, w->schema, path)) throw ignis::SceneError(std::string("scene: cannot write ") + path);
+    if (!ignis::save_scene_file(w->w, w->schema, path, save_options(w))) throw ignis::SceneError(std::string("scene: cannot write ") + path);
     return IGNIS_OK;
   });
 }
@@ -139,6 +157,25 @@ IgnisResult ignis_scene_load_file(IgnisWorld* w, const char* path, size_t* count
     if (count) *count = ents.size();
     return IGNIS_OK;
   });
+}
+
+IgnisResult ignis_world_register_core(IgnisWorld* w, IgnisCore* out) {
+  if (!w || !out) return IGNIS_ERR_INVALID_ARG;
+  return guarded([&] {
+    if (!w->core) {
+      w->ids = ignis::register_core_components(w->w, w->schema);
+      w->core = true;
+    }
+    const ignis::CoreComponents& c = w->ids;
+    *out = {c.transform, c.parent, c.world_matrix, c.camera, c.mesh_renderer, c.name, c.light};
+    return IGNIS_OK;
+  });
+}
+
+IgnisResult ignis_propagate_transforms(IgnisWorld* w) {
+  if (!w) return IGNIS_ERR_INVALID_ARG;
+  if (!w->core) { g_last_error = "ignis_propagate_transforms: call ignis_world_register_core first"; return IGNIS_ERR_INVALID_ARG; }
+  return guarded([&] { ignis::propagate_transforms(w->w); return IGNIS_OK; });
 }
 
 const char* ignis_last_error(void) { return g_last_error.c_str(); }

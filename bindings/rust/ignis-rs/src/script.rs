@@ -1,0 +1,152 @@
+//! Scripting plugin support (feature `plugin`). Implement [`Script`] and export it with [`export_script!`]:
+//!
+//! ```ignore
+//! struct Spinner { cube: ignis_rs::Entity }
+//! impl ignis_rs::Script for Spinner {
+//!     fn start(ctx: &mut ignis_rs::Context) -> Self { /* spawn entities */ }
+//!     fn update(&mut self, ctx: &mut ignis_rs::Context) { /* every frame */ }
+//! }
+//! ignis_rs::export_script!(Spinner);
+//! ```
+use super::*;
+
+pub use ffi::Api as RawApi;
+
+/// Mirrors `IgnisInput`.
+#[derive(Clone, Copy)] #[repr(C)]
+pub struct Input { key_down: [u8; 32], key_pressed: [u8; 32], pub mouse_dx: f32, pub mouse_dy: f32 }
+/// Keys, same order as `IgnisKey`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] #[repr(usize)]
+pub enum Key { W, A, S, D, Q, E, Space, Shift, Ctrl, Up, Down, Left, Right, R, F, Num1, Num2, Num3, Num4 }
+impl Input {
+    pub fn down(&self, k: Key) -> bool { self.key_down[k as usize] != 0 }
+    pub fn pressed(&self, k: Key) -> bool { self.key_pressed[k as usize] != 0 }
+}
+
+/// Mirrors `IgnisRenderSettings`; change fields freely, the host reads them every frame.
+#[derive(Clone, Copy, Debug)] #[repr(C)]
+pub struct RenderSettings {
+    pub shadows: u32, pub shadow_softness: f32, pub ssao: u32, pub ssao_radius: f32, pub ssao_strength: f32,
+    pub bloom: u32, pub bloom_threshold: f32, pub bloom_intensity: f32, pub taa: u32, pub taa_blend: f32,
+    pub sky_top: [f32; 3], pub sky_horizon: [f32; 3], pub ground: [f32; 3], pub env_intensity: f32,
+    pub implicit_sun: u32, pub draw_background: u32,
+}
+
+/// Mirrors `IgnisMaterialDesc`.
+#[derive(Clone, Copy, Debug)] #[repr(C)]
+pub struct MaterialDesc { pub base_color: [f32; 4], pub metallic: f32, pub roughness: f32, pub emissive: [f32; 3] }
+impl Default for MaterialDesc { fn default() -> Self { MaterialDesc { base_color: [1.0; 4], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3] } } }
+
+/// Built-in primitive meshes (unit size).
+#[derive(Clone, Copy, Debug)] #[repr(u32)]
+pub enum Primitive { Cube = 0, Sphere = 1, Plane = 2 }
+
+#[repr(C)]
+struct RawHost {
+    size: u32, user: *mut c_void,
+    mesh_primitive: unsafe extern "C" fn(*mut c_void, u32) -> u32,
+    create_material: unsafe extern "C" fn(*mut c_void, *const MaterialDesc) -> u32,
+    load_gltf: unsafe extern "C" fn(*mut c_void, *const c_char) -> i32,
+    quit: unsafe extern "C" fn(*mut c_void),
+    log: unsafe extern "C" fn(*mut c_void, *const c_char),
+}
+#[repr(C)]
+struct RawContext {
+    abi_version: u32, size: u32, api: *const ffi::Api, host: *const RawHost, world: *mut c_void, core: ffi::IgnisCore, camera: ffi::IgnisEntity,
+    time: f64, dt: f32, frame: u64, input: Input, render: RenderSettings,
+}
+
+/// Everything a script sees each frame.
+pub struct Context<'a> {
+    raw: &'a mut RawContext,
+    pub world: World,
+    pub core: Core,
+    pub camera: Entity,
+    pub time: f64,
+    pub dt: f32,
+    pub frame: u64,
+    pub input: Input,
+    pub render: RenderSettings,
+}
+impl Context<'_> {
+    fn host(&self) -> &RawHost { unsafe { &*self.raw.host } }
+    pub fn primitive(&self, p: Primitive) -> u32 { let h = self.host(); unsafe { (h.mesh_primitive)(h.user, p as u32) } }
+    pub fn create_material(&self, m: &MaterialDesc) -> u32 { let h = self.host(); unsafe { (h.create_material)(h.user, m) } }
+    pub fn load_gltf(&mut self, path: &str) -> Result<(), SceneError> {
+        let p = CString::new(path).map_err(|_| SceneError { kind: Error::InvalidArg, message: "path contains NUL".into() })?;
+        let h = self.host();
+        scene_check(unsafe { (h.load_gltf)(h.user, p.as_ptr()) })
+    }
+    pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
+    pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }
+    /// Spawns an entity with a transform and (optionally) a mesh renderer. Returns it.
+    pub fn spawn_mesh(&mut self, t: Transform, mesh: u32, material: u32) -> Result<Entity, Error> {
+        let e = self.world.spawn()?;
+        self.world.add(e, self.core.transform, t)?;
+        self.world.add(e, self.core.world_matrix, WorldMatrix { m: [0.0; 16] })?;
+        self.world.add(e, self.core.mesh_renderer, MeshRenderer { mesh, material })?;
+        Ok(e)
+    }
+    /// Spawns a light entity at `t` (lights shine along their -Z axis).
+    pub fn spawn_light(&mut self, t: Transform, l: Light) -> Result<Entity, Error> {
+        let e = self.world.spawn()?;
+        self.world.add(e, self.core.transform, t)?;
+        self.world.add(e, self.core.world_matrix, WorldMatrix { m: [0.0; 16] })?;
+        self.world.add(e, self.core.light, l)?;
+        Ok(e)
+    }
+}
+
+/// A script: created in `start`, updated every frame. Hot reload drops it (via `Drop`) and starts a fresh one.
+pub trait Script: Sized + 'static {
+    fn start(ctx: &mut Context) -> Self;
+    fn update(&mut self, ctx: &mut Context);
+}
+
+#[doc(hidden)]
+pub mod rt {
+    use super::*;
+    pub const ABI: u32 = 1;
+    pub fn guard<R>(f: impl FnOnce() -> R, fallback: R) -> R {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) { Ok(r) => r, Err(_) => fallback }
+    }
+    /// Builds the safe context from the host's, runs `f`, copies back what scripts may change.
+    pub unsafe fn with_context<R>(p: *mut c_void, f: impl FnOnce(&mut Context) -> R) -> R {
+        let raw = &mut *(p as *mut RawContext);
+        ffi::set_api(raw.api);
+        let c = raw.core;
+        let mut ctx = Context {
+            world: World::borrow_raw(raw.world),
+            core: Core { transform: ComponentId(c.transform), parent: ComponentId(c.parent), world_matrix: ComponentId(c.world_matrix),
+                         camera: ComponentId(c.camera), mesh_renderer: ComponentId(c.mesh_renderer), name: ComponentId(c.name), light: ComponentId(c.light) },
+            camera: Entity(raw.camera), time: raw.time, dt: raw.dt, frame: raw.frame, input: raw.input, render: raw.render, raw,
+        };
+        let r = f(&mut ctx);
+        ctx.raw.render = ctx.render;
+        r
+    }
+}
+
+/// Exports the four `ignis_script_*` functions for a [`Script`] type. Panics in the script are caught (the frame is skipped
+/// and the panic message is printed) instead of unwinding into the host.
+#[macro_export]
+macro_rules! export_script {
+    ($ty:ty) => {
+        static IGNIS_SCRIPT: ::std::sync::Mutex<Option<$ty>> = ::std::sync::Mutex::new(None);
+        #[no_mangle] pub extern "C" fn ignis_script_abi() -> u32 { $crate::rt::ABI }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_start(c: *mut ::std::ffi::c_void) -> i32 {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                *IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(<$ty as $crate::Script>::start(ctx));
+                0
+            }) }, 1)
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_update(c: *mut ::std::ffi::c_void) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::update(s, ctx) }
+            }) }, ())
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_stop(c: *mut ::std::ffi::c_void) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |_| { *IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()) = None; }) }, ())
+        }
+    };
+}

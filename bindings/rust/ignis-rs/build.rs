@@ -3,6 +3,7 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_PLUGIN").is_some() { return; } // plugin mode links nothing
     println!("cargo:rerun-if-env-changed=IGNIS_LIB_DIR");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("../../..");

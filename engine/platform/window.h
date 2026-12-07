@@ -12,7 +12,7 @@ namespace ignis {
 // Which graphics API the window will be used with (SDL needs to know at creation time for some APIs).
 enum class WindowApi { Vulkan, None /* D3D12 / CPU: plain native window */ };
 
-enum class Key { W, A, S, D, Q, E, Space, Shift, Ctrl };
+enum class Key { W, A, S, D, Q, E, Space, Shift, Ctrl, Up, Down, Left, Right, R, F, Num1, Num2, Num3, Num4 };
 
 class Window {
 public:

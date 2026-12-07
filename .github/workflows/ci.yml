@@ -23,7 +23,13 @@ jobs:
           name: ignis-linux
           path: dist/*.zip
       - name: Rust bindings
-        run: cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
+        run: |
+          cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
+          cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml --features plugin --no-run
+      - name: Rust script plugin, run by ignis_run (software Vulkan, validation on)
+        run: |
+          cargo build --release --manifest-path bindings/rust/examples/spinner/Cargo.toml
+          build/ignis_run --api vulkan --script bindings/rust/examples/spinner/target/release/libspinner.so --headless spinner.png --frames 20 --validation
   windows-core:
     # Core only (no GPU backends, no SDL3): fastest signal that the engine core builds with MSVC.
     runs-on: windows-latest

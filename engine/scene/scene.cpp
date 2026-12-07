@@ -1,5 +1,7 @@
 #include "scene/scene.h"
 
+#include <algorithm>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -126,6 +128,7 @@ json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOpt
   for (Entity e : order) {
     json::Value comps = json::Value::object();
     for (ComponentId id : world.components_of(e)) {
+      if (std::find(opt.skip.begin(), opt.skip.end(), id) != opt.skip.end()) continue;
       const ComponentInfo& info = world.info(id);
       const auto* fields = schema.fields(id);
       if (!fields) {

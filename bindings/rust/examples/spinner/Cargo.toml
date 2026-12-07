@@ -1,0 +1,14 @@
+[package]
+name = "spinner"
+version = "0.1.0"
+edition = "2021"
+description = "Example Ignis script plugin: a ring of cubes orbiting a sphere, driven from Rust"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ignis-rs = { path = "../../ignis-rs", features = ["plugin"] }
+
+[workspace]

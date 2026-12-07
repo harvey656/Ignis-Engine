@@ -1,7 +1,7 @@
 //! Safe-ish Rust wrapper over the Ignis Core ABI (`include/ignis/ignis.h`).
 use std::ffi::{c_char, c_void, CStr, CString};
 
-#[allow(non_camel_case_types)]
+#[allow(non_camel_case_types, dead_code)]
 mod ffi {
     use super::*;
     #[repr(C)] pub struct IgnisJobs { _p: [u8; 0] }
@@ -9,7 +9,9 @@ mod ffi {
     #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct IgnisEntity { pub index: u32, pub generation: u32 }
     #[repr(C)] pub struct IgnisFieldDesc { pub name: *const c_char, pub ty: u32, pub offset: u32, pub count: u32 }
+    #[repr(C)] #[derive(Clone, Copy)] pub struct IgnisCore { pub transform: u32, pub parent: u32, pub world_matrix: u32, pub camera: u32, pub mesh_renderer: u32, pub name: u32, pub light: u32 }
     pub type RangeFn = unsafe extern "C" fn(usize, usize, *mut c_void);
+    #[cfg(not(feature = "plugin"))]
     extern "C" {
         pub fn ignis_abi_version() -> u32;
         pub fn ignis_jobs_create(threads: u32) -> *mut IgnisJobs;
@@ -31,7 +33,62 @@ mod ffi {
         pub fn ignis_scene_from_json(w: *mut IgnisWorld, json: *const c_char, len: usize, out: *mut IgnisEntity, cap: usize, count: *mut usize) -> i32;
         pub fn ignis_scene_save_file(w: *mut IgnisWorld, path: *const c_char) -> i32;
         pub fn ignis_scene_load_file(w: *mut IgnisWorld, path: *const c_char, count: *mut usize) -> i32;
+        pub fn ignis_world_register_core(w: *mut IgnisWorld, out: *mut IgnisCore) -> i32;
+        pub fn ignis_propagate_transforms(w: *mut IgnisWorld) -> i32;
         pub fn ignis_last_error() -> *const c_char;
+    }
+    // Plugin mode: a script library has no link-time dependency on the engine; the same functions go through the
+    // `IgnisApi` table the host hands over in the script context (include/ignis/script.h). Must match that struct.
+    #[cfg(feature = "plugin")]
+    pub use plugin_api::*;
+    #[cfg(feature = "plugin")]
+    mod plugin_api {
+        use super::*;
+        use std::sync::atomic::{AtomicPtr, Ordering};
+        #[repr(C)]
+        pub struct Api {
+            pub size: u32, pub abi_version: u32,
+            pub register_component: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, u32, u32, *mut u32) -> i32,
+            pub entity_create: unsafe extern "C" fn(*mut IgnisWorld, *mut IgnisEntity) -> i32,
+            pub entity_destroy: unsafe extern "C" fn(*mut IgnisWorld, IgnisEntity) -> i32,
+            pub entity_alive: unsafe extern "C" fn(*const IgnisWorld, IgnisEntity) -> i32,
+            pub entity_count: unsafe extern "C" fn(*const IgnisWorld) -> usize,
+            pub component_add: unsafe extern "C" fn(*mut IgnisWorld, IgnisEntity, u32, *const c_void) -> i32,
+            pub component_remove: unsafe extern "C" fn(*mut IgnisWorld, IgnisEntity, u32) -> i32,
+            pub component_get: unsafe extern "C" fn(*mut IgnisWorld, IgnisEntity, u32) -> *mut c_void,
+            pub scene_register: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, u32, u32, *const IgnisFieldDesc, usize, *mut u32) -> i32,
+            pub scene_to_json: unsafe extern "C" fn(*mut IgnisWorld, *mut c_char, usize, *mut usize) -> i32,
+            pub scene_from_json: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, usize, *mut IgnisEntity, usize, *mut usize) -> i32,
+            pub scene_save_file: unsafe extern "C" fn(*mut IgnisWorld, *const c_char) -> i32,
+            pub scene_load_file: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, *mut usize) -> i32,
+            pub world_register_core: unsafe extern "C" fn(*mut IgnisWorld, *mut IgnisCore) -> i32,
+            pub propagate_transforms: unsafe extern "C" fn(*mut IgnisWorld) -> i32,
+            pub last_error: unsafe extern "C" fn() -> *const c_char,
+        }
+        static API: AtomicPtr<Api> = AtomicPtr::new(std::ptr::null_mut());
+        pub fn set_api(p: *const Api) { API.store(p as *mut Api, Ordering::Release); }
+        fn api() -> &'static Api {
+            let p = API.load(Ordering::Acquire);
+            assert!(!p.is_null(), "ignis: the host API is only available inside a script (between start and stop)");
+            unsafe { &*p }
+        }
+        pub unsafe fn ignis_abi_version() -> u32 { api().abi_version }
+        pub unsafe fn ignis_register_component(w: *mut IgnisWorld, n: *const c_char, s: u32, a: u32, o: *mut u32) -> i32 { (api().register_component)(w, n, s, a, o) }
+        pub unsafe fn ignis_entity_create(w: *mut IgnisWorld, o: *mut IgnisEntity) -> i32 { (api().entity_create)(w, o) }
+        pub unsafe fn ignis_entity_destroy(w: *mut IgnisWorld, e: IgnisEntity) -> i32 { (api().entity_destroy)(w, e) }
+        pub unsafe fn ignis_entity_alive(w: *const IgnisWorld, e: IgnisEntity) -> i32 { (api().entity_alive)(w, e) }
+        pub unsafe fn ignis_entity_count(w: *const IgnisWorld) -> usize { (api().entity_count)(w) }
+        pub unsafe fn ignis_component_add(w: *mut IgnisWorld, e: IgnisEntity, c: u32, d: *const c_void) -> i32 { (api().component_add)(w, e, c, d) }
+        pub unsafe fn ignis_component_remove(w: *mut IgnisWorld, e: IgnisEntity, c: u32) -> i32 { (api().component_remove)(w, e, c) }
+        pub unsafe fn ignis_component_get(w: *mut IgnisWorld, e: IgnisEntity, c: u32) -> *mut c_void { (api().component_get)(w, e, c) }
+        pub unsafe fn ignis_scene_register(w: *mut IgnisWorld, n: *const c_char, s: u32, a: u32, f: *const IgnisFieldDesc, c: usize, o: *mut u32) -> i32 { (api().scene_register)(w, n, s, a, f, c, o) }
+        pub unsafe fn ignis_scene_to_json(w: *mut IgnisWorld, b: *mut c_char, c: usize, n: *mut usize) -> i32 { (api().scene_to_json)(w, b, c, n) }
+        pub unsafe fn ignis_scene_from_json(w: *mut IgnisWorld, j: *const c_char, l: usize, o: *mut IgnisEntity, c: usize, n: *mut usize) -> i32 { (api().scene_from_json)(w, j, l, o, c, n) }
+        pub unsafe fn ignis_scene_save_file(w: *mut IgnisWorld, p: *const c_char) -> i32 { (api().scene_save_file)(w, p) }
+        pub unsafe fn ignis_scene_load_file(w: *mut IgnisWorld, p: *const c_char, n: *mut usize) -> i32 { (api().scene_load_file)(w, p, n) }
+        pub unsafe fn ignis_world_register_core(w: *mut IgnisWorld, o: *mut IgnisCore) -> i32 { (api().world_register_core)(w, o) }
+        pub unsafe fn ignis_propagate_transforms(w: *mut IgnisWorld) -> i32 { (api().propagate_transforms)(w) }
+        pub unsafe fn ignis_last_error() -> *const c_char { (api().last_error)() }
     }
 }
 
@@ -98,9 +155,53 @@ impl Field {
     pub const fn array(mut self, count: u32) -> Self { self.count = count; self }
 }
 
+
+/// Ids of the engine's core components (see [`World::register_core`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Core { pub transform: ComponentId, pub parent: ComponentId, pub world_matrix: ComponentId, pub camera: ComponentId,
+                  pub mesh_renderer: ComponentId, pub name: ComponentId, pub light: ComponentId }
+
+/// Sentinel for "no mesh / no material" (`IGNIS_NO_ASSET`).
+pub const NO_ASSET: u32 = 0xFFFF_FFFF;
+/// Mirrors `IgnisTransform`: position, rotation quaternion (x, y, z, w), scale. Right-handed, +Y up.
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(C)]
+pub struct Transform { pub position: [f32; 3], pub rotation: [f32; 4], pub scale: [f32; 3] }
+impl Transform {
+    pub const IDENTITY: Transform = Transform { position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+    pub fn from_position(p: [f32; 3]) -> Self { Transform { position: p, ..Self::IDENTITY } }
+    /// Rotation of `angle` radians around the Y axis.
+    pub fn rotation_y(angle: f32) -> [f32; 4] { let h = angle * 0.5; [0.0, h.sin(), 0.0, h.cos()] }
+}
+unsafe impl Component for Transform {}
+#[derive(Clone, Copy)] #[repr(C)] pub struct Name { pub text: [u8; 64] }
+impl Name { pub fn new(s: &str) -> Self { let mut t = [0u8; 64]; let n = s.len().min(63); t[..n].copy_from_slice(&s.as_bytes()[..n]); Name { text: t } } }
+unsafe impl Component for Name {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] #[repr(C)] pub struct Parent { pub entity: Entity }
+unsafe impl Component for Parent {}
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(C)] pub struct WorldMatrix { pub m: [f32; 16] }
+unsafe impl Component for WorldMatrix {}
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(C)]
+pub struct Camera { pub projection: u32, pub fov_y: f32, pub ortho_height: f32, pub near_plane: f32, pub far_plane: f32 }
+unsafe impl Component for Camera {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] #[repr(C)] pub struct MeshRenderer { pub mesh: u32, pub material: u32 }
+unsafe impl Component for MeshRenderer {}
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(C)]
+pub struct Light { pub kind: u32, pub color: [f32; 3], pub intensity: f32, pub range: f32, pub inner_cone: f32, pub outer_cone: f32, pub cast_shadows: u32 }
+unsafe impl Component for Light {}
+impl Light { pub const DIRECTIONAL: u32 = 0; pub const POINT: u32 = 1; pub const SPOT: u32 = 2; }
+
+#[cfg(feature = "plugin")]
+mod script;
+#[cfg(feature = "plugin")]
+pub use script::*;
+
+#[cfg(not(feature = "plugin"))]
 pub struct Jobs(*mut ffi::IgnisJobs);
+#[cfg(not(feature = "plugin"))]
 unsafe impl Send for Jobs {}
+#[cfg(not(feature = "plugin"))]
 unsafe impl Sync for Jobs {}
+#[cfg(not(feature = "plugin"))]
 impl Jobs {
     pub fn new(threads: u32) -> Self {
         let p = unsafe { ffi::ignis_jobs_create(threads) };
@@ -116,15 +217,36 @@ impl Jobs {
         check(unsafe { ffi::ignis_jobs_parallel_for(self.0, count, grain, tramp::<F>, &f as *const F as *mut c_void) })
     }
 }
+#[cfg(not(feature = "plugin"))]
 impl Drop for Jobs { fn drop(&mut self) { unsafe { ffi::ignis_jobs_destroy(self.0) } } }
 
-pub struct World(*mut ffi::IgnisWorld);
+pub struct World(*mut ffi::IgnisWorld, #[cfg_attr(feature = "plugin", allow(dead_code))] bool);
 unsafe impl Send for World {}
 impl World {
+    #[cfg(not(feature = "plugin"))]
     pub fn new() -> Self {
         let p = unsafe { ffi::ignis_world_create() };
         assert!(!p.is_null(), "ignis_world_create failed");
-        World(p)
+        World(p, true)
+    }
+    /// Wraps a world owned by someone else (the script host). It is never destroyed by this wrapper.
+    ///
+    /// # Safety
+    /// `p` must be a valid `IgnisWorld*` that outlives the returned value, used from one thread only.
+    pub unsafe fn borrow_raw(p: *mut std::ffi::c_void) -> Self { World(p as *mut ffi::IgnisWorld, false) }
+    /// Registers the engine's core components (idempotent) and returns their ids.
+    pub fn register_core(&mut self) -> Result<Core, Error> {
+        let mut c = ffi::IgnisCore { transform: 0, parent: 0, world_matrix: 0, camera: 0, mesh_renderer: 0, name: 0, light: 0 };
+        check(unsafe { ffi::ignis_world_register_core(self.0, &mut c) })?;
+        Ok(Core { transform: ComponentId(c.transform), parent: ComponentId(c.parent), world_matrix: ComponentId(c.world_matrix),
+                  camera: ComponentId(c.camera), mesh_renderer: ComponentId(c.mesh_renderer), name: ComponentId(c.name), light: ComponentId(c.light) })
+    }
+    /// Recomputes every `WorldMatrix` from `Transform` + `Parent`.
+    pub fn propagate_transforms(&mut self) -> Result<(), Error> { check(unsafe { ffi::ignis_propagate_transforms(self.0) }) }
+    /// Mutable access to a component in place. The reference is valid until the next structural change to the world.
+    pub fn get_mut<T: Component>(&mut self, e: Entity, id: ComponentId) -> Option<&mut T> {
+        let p = unsafe { ffi::ignis_component_get(self.0, e.0, id.0) } as *mut T;
+        if p.is_null() { None } else { Some(unsafe { &mut *p }) }
     }
     pub fn register<T: Component>(&mut self, name: &str) -> Result<ComponentId, Error> {
         let n = CString::new(name).map_err(|_| Error::InvalidArg)?;
@@ -201,8 +323,10 @@ impl World {
         if p.is_null() { None } else { Some(unsafe { std::ptr::read(p) }) }
     }
 }
+#[cfg(not(feature = "plugin"))]
 impl Default for World { fn default() -> Self { Self::new() } }
-impl Drop for World { fn drop(&mut self) { unsafe { ffi::ignis_world_destroy(self.0) } } }
+#[cfg(not(feature = "plugin"))]
+impl Drop for World { fn drop(&mut self) { if self.1 { unsafe { ffi::ignis_world_destroy(self.0) } } } }
 
 #[cfg(test)]
 mod tests {
@@ -215,7 +339,7 @@ mod tests {
     unsafe impl Component for Health {}
 
     #[test]
-    fn version() { assert_eq!(abi_version(), (0, 3)); }
+    fn version() { assert_eq!(abi_version(), (0, 4)); }
 
     #[test]
     fn ecs_roundtrip() {
@@ -281,6 +405,26 @@ mod tests {
         #[derive(Clone, Copy)] #[repr(C)] struct Two(f64);
         unsafe impl Component for Two {}
         assert_eq!(w.register_scene::<Two>("Two", &bad).unwrap_err().kind, Error::Scene);
+    }
+
+    #[test]
+    fn core_components() {
+        let mut w = World::new();
+        let c = w.register_core().unwrap();
+        let a = w.spawn().unwrap();
+        let b = w.spawn().unwrap();
+        w.add(a, c.transform, Transform::from_position([1.0, 2.0, 3.0])).unwrap();
+        w.add(b, c.transform, Transform::from_position([0.0, 1.0, 0.0])).unwrap();
+        w.add(b, c.parent, Parent { entity: a }).unwrap();
+        w.add(b, c.world_matrix, WorldMatrix { m: [0.0; 16] }).unwrap();
+        w.add(a, c.world_matrix, WorldMatrix { m: [0.0; 16] }).unwrap();
+        w.propagate_transforms().unwrap();
+        let m = w.get::<WorldMatrix>(b, c.world_matrix).unwrap().m;
+        assert_eq!((m[12], m[13], m[14]), (1.0, 3.0, 3.0));
+        w.get_mut::<Transform>(a, c.transform).unwrap().position[0] = 5.0;
+        w.propagate_transforms().unwrap();
+        assert_eq!(w.get::<WorldMatrix>(b, c.world_matrix).unwrap().m[12], 5.0);
+        assert!(w.to_json().unwrap().contains("Transform"));
     }
 
     #[test]

@@ -12,7 +12,8 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Archetype ECS (SoA columns, type-erased, parallel `each`) | working; trivially-copyable components only |
 | Render graph (culling, ordering, barriers, transient aliasing, async-compute overlap analysis) | working, backend-neutral; headless `null` backend |
 | C ABI (`include/ignis/ignis.h`) | jobs + ECS exposed, versioned |
-| Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI, tests pass |
+| Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI (incl. core components), tests pass; `plugin` feature builds script libraries |
+| Scripting (`include/ignis/script.h`, `ignis_run`) | working: script plugins in Rust/C/C++ with hot reload, run by `ignis_run` (windowed or headless); see [docs/SCRIPTING.md](docs/SCRIPTING.md) |
 | Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, transient image **and buffer** aliasing, **async compute** (second queue, timeline-semaphore sync) |
 | SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |
 | D3D12 backend (`engine/render/d3d12/`) | working on Windows: same graph semantics, windowed + headless, pipeline library, bindless. Verified in CI on WARP (software), not on real GPUs |
@@ -46,6 +47,10 @@ The Vulkan tests (`vulkan_headless`, `vulkan_async`) run on any Vulkan 1.3 devic
 ```bash
 # Rust bindings (needs the CMake build above)
 cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
+
+# Rust script plugin, run by the engine (see docs/SCRIPTING.md)
+cargo build --release --manifest-path bindings/rust/examples/spinner/Cargo.toml
+build/ignis_run --script bindings/rust/examples/spinner/target/release/libspinner.so
 ```
 
 Options: `-DIGNIS_VULKAN=OFF`, `-DIGNIS_SANITIZE=ON` (ASan/UBSan), `-DIGNIS_SHARED=ON` (shared C ABI library), `-DIGNIS_BUILD_TESTS=OFF`, `-DIGNIS_BUILD_SAMPLES=OFF`.

@@ -2,8 +2,13 @@
 name = "ignis-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Rust bindings for the Ignis Core C ABI"
+description = "Rust bindings for the Ignis Core C ABI, plus a scripting-plugin mode"
 license = "MIT OR Apache-2.0"
 build = "build.rs"
+
+[features]
+# `plugin`: build a script library for `ignis_run` (cdylib). Nothing is linked from the engine; the Core ABI is reached
+# through the function table the host passes in. See docs/SCRIPTING.md.
+plugin = []
 
 [dependencies]

@@ -1,0 +1,67 @@
+// Loads a script plugin (include/ignis/script.h), drives it once per frame and hot-reloads it when the file changes.
+// Engine-side only; the plugin sees nothing but the C ABI.
+#pragma once
+#include <memory>
+#include <string>
+
+#include "ignis/script.h"
+
+namespace ignis {
+
+// One loaded copy of a plugin library (the file is copied first, so the original stays writable while it is loaded).
+class ScriptModule {
+public:
+  static std::unique_ptr<ScriptModule> load(const std::string& path, std::string* error);
+  ~ScriptModule();
+  ScriptModule(const ScriptModule&) = delete;
+  ScriptModule& operator=(const ScriptModule&) = delete;
+  int start(IgnisScriptContext* c) const { return start_(c); }
+  void update(IgnisScriptContext* c) const { update_(c); }
+  void stop(IgnisScriptContext* c) const { if (stop_) stop_(c); }
+
+private:
+  ScriptModule() = default;
+  void* handle_ = nullptr;
+  std::string copy_path_;
+  int (*start_)(IgnisScriptContext*) = nullptr;
+  void (*update_)(IgnisScriptContext*) = nullptr;
+  void (*stop_)(IgnisScriptContext*) = nullptr;
+};
+
+class ScriptRuntime {
+public:
+  // `world` must outlive the runtime. Registers the core components and creates the camera entity (Transform + Camera at
+  // (0, 2, 6) looking at the origin).
+  ScriptRuntime(IgnisWorld* world, const IgnisHost& host);
+  ~ScriptRuntime();
+  ScriptRuntime(const ScriptRuntime&) = delete;
+  ScriptRuntime& operator=(const ScriptRuntime&) = delete;
+
+  // Loads `path` and calls its start. False (with *error) if it cannot be loaded or start returned nonzero.
+  bool load(const std::string& path, std::string* error);
+  // Calls update with the given frame data; with hot reload on it first checks the file (about every quarter second).
+  void update(float dt, const IgnisInput& input);
+  // Calls stop and unloads.
+  void shutdown();
+
+  bool running() const { return module_ != nullptr; }
+  IgnisScriptContext& context() { return ctx_; }
+  const IgnisScriptContext& context() const { return ctx_; }
+  void set_hot_reload(bool on) { hot_reload_ = on; }
+  uint32_t reload_count() const { return reloads_; }
+  const std::string& last_error() const { return last_error_; }
+
+private:
+  bool try_reload();
+  IgnisApi api_{};
+  IgnisHost host_{};
+  IgnisScriptContext ctx_{};
+  std::unique_ptr<ScriptModule> module_;
+  std::string path_, last_error_;
+  long long stamp_ = 0;
+  double since_poll_ = 0;
+  bool hot_reload_ = true;
+  uint32_t reloads_ = 0;
+};
+
+}  // namespace ignis

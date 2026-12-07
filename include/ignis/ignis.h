@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define IGNIS_ABI_VERSION_MAJOR 0
-#define IGNIS_ABI_VERSION_MINOR 3
+#define IGNIS_ABI_VERSION_MINOR 4
 
 typedef enum IgnisResult {
   IGNIS_OK = 0,
@@ -101,6 +101,36 @@ IGNIS_API IgnisResult ignis_scene_from_json(IgnisWorld*, const char* json, size_
                                             size_t* count);
 IGNIS_API IgnisResult ignis_scene_save_file(IgnisWorld*, const char* path);
 IGNIS_API IgnisResult ignis_scene_load_file(IgnisWorld*, const char* path, size_t* count);
+/* --- core components -----------------------------------------------------------------------------------------
+ * The engine's own components (the ones the renderer and editor understand). Plain-old-data mirrors of the C++ structs;
+ * pass these through ignis_component_add / ignis_component_get with the ids from ignis_world_register_core.
+ * Conventions: right-handed, +Y up, cameras and lights look down their -Z axis, rotations are quaternions (x, y, z, w),
+ * matrices are column-major (m[col * 4 + row]). Angles are radians. */
+#define IGNIS_NO_ASSET 0xFFFFFFFFu
+typedef struct IgnisTransform { float position[3]; float rotation[4]; float scale[3]; } IgnisTransform;
+typedef struct IgnisName { char text[64]; } IgnisName;
+typedef struct IgnisParent { IgnisEntity entity; } IgnisParent; /* absent = root */
+typedef struct IgnisWorldMatrix { float m[16]; } IgnisWorldMatrix; /* derived: written by ignis_propagate_transforms */
+enum { IGNIS_PROJECTION_PERSPECTIVE = 0, IGNIS_PROJECTION_ORTHOGRAPHIC = 1 };
+typedef struct IgnisCamera {
+  uint32_t projection; float fov_y; float ortho_height; float near_plane; float far_plane;
+} IgnisCamera;
+/* mesh / material are indices into the host's asset tables (IGNIS_NO_ASSET: the primitive's own material). */
+typedef struct IgnisMeshRenderer { uint32_t mesh; uint32_t material; } IgnisMeshRenderer;
+enum { IGNIS_LIGHT_DIRECTIONAL = 0, IGNIS_LIGHT_POINT = 1, IGNIS_LIGHT_SPOT = 2 };
+typedef struct IgnisLight {
+  uint32_t type; float color[3]; float intensity; float range; float inner_cone; float outer_cone; uint32_t cast_shadows;
+} IgnisLight;
+
+typedef struct IgnisCore {
+  IgnisComponentId transform, parent, world_matrix, camera, mesh_renderer, name, light;
+} IgnisCore;
+/* Registers the core components (with scene schemas, so they round-trip through JSON scenes). Idempotent. */
+IGNIS_API IgnisResult ignis_world_register_core(IgnisWorld*, IgnisCore* out);
+/* Recomputes every WorldMatrix from Transform + Parent (requires ignis_world_register_core). Call after editing transforms
+ * and before rendering or reading world matrices. */
+IGNIS_API IgnisResult ignis_propagate_transforms(IgnisWorld*);
+
 /* Message for the last failed call on this thread (valid until the next ignis_* call on this thread). */
 IGNIS_API const char* ignis_last_error(void);
 

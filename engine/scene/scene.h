@@ -63,6 +63,7 @@ private:
 
 struct SaveOptions {
   bool allow_unschematized = false;  // true: components without a schema are skipped instead of throwing
+  std::vector<ComponentId> skip;     // components never written (derived data such as WorldMatrix)
 };
 
 json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOptions& = {});
