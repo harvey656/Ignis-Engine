@@ -13,31 +13,43 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
   base.material_base = uint32_t(out.materials.size());
   base.texture_base = uint32_t(out.textures.size());
 
-  // Images used as base-colour textures become sRGB textures (decoded once per image).
-  std::map<int, int> image_to_tex;
-  auto texture_for = [&](const gltf::TextureRef& ref) -> int {
+  // Images become textures once per (image, colour space): base colour / emissive are sRGB, the rest linear.
+  std::map<std::pair<int, bool>, int> image_to_tex;
+  auto texture_for = [&](const gltf::TextureRef& ref, bool srgb) -> int {
     if (!ref.valid() || ref.texture >= int(asset.textures.size())) return -1;
     const int img = asset.textures[size_t(ref.texture)].image;
     if (img < 0 || img >= int(asset.images.size())) return -1;
-    if (auto it = image_to_tex.find(img); it != image_to_tex.end()) return it->second;
+    if (auto it = image_to_tex.find({img, srgb}); it != image_to_tex.end()) return it->second;
     int idx = -1;
     try {
       DecodedImage d = decode_image(asset.images[size_t(img)]);
-      out.textures.push_back(make_texture(d.rgba.data(), d.width, d.height, true));
+      out.textures.push_back(make_texture(d.rgba.data(), d.width, d.height, srgb));
       idx = int(out.textures.size()) - 1;
     } catch (const std::exception& e) {
       if (warnings) warnings->push_back("image " + std::to_string(img) + " skipped: " + e.what());
     }
-    image_to_tex[img] = idx;
+    image_to_tex[{img, srgb}] = idx;
     return idx;
   };
 
   for (const gltf::Material& gm : asset.materials) {
     MaterialData m;
     std::copy(gm.base_color, gm.base_color + 4, m.base_color);
-    m.texture = texture_for(gm.base_color_tex);
-    if (gm.base_color_tex.valid() && gm.base_color_tex.texture < int(asset.textures.size())) {
-      const int s = asset.textures[size_t(gm.base_color_tex.texture)].sampler;
+    m.texture = texture_for(gm.base_color_tex, true);
+    m.metallic = gm.metallic;
+    m.roughness = gm.roughness;
+    std::copy(gm.emissive, gm.emissive + 3, m.emissive);
+    m.mr_texture = texture_for(gm.metal_rough_tex, false);
+    m.normal_texture = texture_for(gm.normal_tex, false);
+    m.occlusion_texture = texture_for(gm.occlusion_tex, false);
+    m.emissive_texture = texture_for(gm.emissive_tex, true);
+    m.normal_scale = gm.normal_tex.scale;
+    m.occlusion_strength = gm.occlusion_tex.scale;
+    const gltf::TextureRef* first = nullptr;  // the sampler of the first texture the material uses sets its wrap mode
+    for (const gltf::TextureRef* r : {&gm.base_color_tex, &gm.metal_rough_tex, &gm.normal_tex, &gm.occlusion_tex, &gm.emissive_tex})
+      if (!first && r->valid() && r->texture < int(asset.textures.size())) first = r;
+    if (first) {
+      const int s = asset.textures[size_t(first->texture)].sampler;
       if (s >= 0 && s < int(asset.samplers.size())) {
         const uint32_t w = asset.samplers[size_t(s)].wrap_s;
         m.wrap = w == 33071 ? WrapMode::Clamp : w == 33648 ? WrapMode::Mirror : WrapMode::Repeat;

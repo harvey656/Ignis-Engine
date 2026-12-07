@@ -602,6 +602,26 @@ struct Loader {
         out.cameras.push_back(cam);
       }
     }
+    if (const Value* ext = get(doc, "extensions"))
+      if (const Value* kl = get(*ext, "KHR_lights_punctual"))
+        if (const Value* ls = get(*kl, "lights"))
+          for (const Value& l : array(*ls, "lights")) {
+            Light light;
+            light.name = str_or(l, "name");
+            const std::string type = str_or(l, "type");
+            if (type == "directional") light.type = 0;
+            else if (type == "point") light.type = 1;
+            else if (type == "spot") light.type = 2;
+            else fail("unknown light type '" + type + "'");
+            if (const Value* c = get(l, "color")) floats(*c, light.color, 3, "light.color");
+            light.intensity = float(num_or(l, "intensity", 1.0, "light.intensity"));
+            light.range = float(num_or(l, "range", 0.0, "light.range"));
+            if (const Value* sp = get(l, "spot")) {
+              light.inner_cone = float(num_or(*sp, "innerConeAngle", 0.0, "innerConeAngle"));
+              light.outer_cone = float(num_or(*sp, "outerConeAngle", 0.7853982, "outerConeAngle"));
+            }
+            out.lights.push_back(light);
+          }
     if (const Value* ns = get(doc, "nodes")) {
       const auto& arr = array(*ns, "nodes");
       for (const Value& n : arr) {
@@ -611,6 +631,11 @@ struct Loader {
         if (mesh >= 0) node.mesh = int(index_in(mesh, out.meshes.size(), "node.mesh"));
         int64_t cam = int_or(n, "camera", -1, "node.camera");
         if (cam >= 0) node.camera = int(index_in(cam, out.cameras.size(), "node.camera"));
+        if (const Value* ext = get(n, "extensions"))
+          if (const Value* kl = get(*ext, "KHR_lights_punctual")) {
+            int64_t li = int_or(*kl, "light", -1, "node.light");
+            if (li >= 0) node.light = int(index_in(li, out.lights.size(), "node.light"));
+          }
         if (get(n, "skin")) out.warnings.push_back("node '" + node.name + "': skins are not supported");
         if (const Value* m = get(n, "matrix")) {
           floats(*m, node.local, 16, "node.matrix");
@@ -650,7 +675,7 @@ struct Loader {
   }
 
   void check_extensions() {
-    static const char* supported[] = {"KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization"};
+    static const char* supported[] = {"KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual"};
     auto known = [&](const std::string& e) { for (auto* s : supported) if (e == s) return true; return false; };
     if (const Value* req = get(doc, "extensionsRequired"))
       for (const Value& e : array(*req, "extensionsRequired"))

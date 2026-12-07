@@ -41,9 +41,16 @@ TextureData make_texture(const uint8_t* rgba, uint32_t width, uint32_t height, b
 enum class MaterialAlpha : uint8_t { Opaque, Mask, Blend };
 enum class WrapMode : uint8_t { Repeat, Clamp, Mirror };
 
+// glTF metallic-roughness material. Texture indices refer to SceneAssets::textures (-1 = none): `texture` is the sRGB base
+// colour map; `mr_texture` (G = roughness, B = metallic), `normal_texture` (tangent space), `occlusion_texture` (R) are
+// linear; `emissive_texture` is sRGB.
 struct MaterialData {
   float base_color[4] = {1, 1, 1, 1};
-  int texture = -1;  // index into SceneAssets::textures (sRGB base colour), -1 = none
+  int texture = -1;
+  float metallic = 0.f, roughness = 0.8f;  // factors (multiply the map)
+  float emissive[3] = {0, 0, 0};
+  int mr_texture = -1, normal_texture = -1, occlusion_texture = -1, emissive_texture = -1;
+  float normal_scale = 1.f, occlusion_strength = 1.f;
   WrapMode wrap = WrapMode::Repeat;
   MaterialAlpha alpha = MaterialAlpha::Opaque;
   float alpha_cutoff = 0.5f;

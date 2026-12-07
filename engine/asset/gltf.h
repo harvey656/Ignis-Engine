@@ -6,7 +6,7 @@
 // uint32 arrays. Triangle strips and fans are converted to triangle lists; missing normals are generated.
 //
 // Supported extensions: KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
-// KHR_mesh_quantization. A model that *requires* any other extension is rejected.
+// KHR_mesh_quantization, KHR_lights_punctual. A model that *requires* any other extension is rejected.
 // Not supported yet (reported in Asset::warnings, never silently wrong): skins, animations, morph targets, cameras'
 // effect on rendering, points/lines primitives, KHR_draco_mesh_compression, KTX2/WebP textures.
 //
@@ -92,10 +92,20 @@ struct Camera {
   float xmag = 1, ymag = 1;                               // orthographic
 };
 
+struct Light {  // KHR_lights_punctual
+  std::string name;
+  int type = 0;  // 0 directional, 1 point, 2 spot
+  float color[3] = {1, 1, 1};
+  float intensity = 1;
+  float range = 0;  // 0 = infinite
+  float inner_cone = 0, outer_cone = 0.7853982f;
+};
+
 struct Node {
   std::string name;
   int mesh = -1;
   int camera = -1;
+  int light = -1;
   int parent = -1;
   std::vector<int> children;
   float translation[3] = {0, 0, 0};
@@ -117,6 +127,7 @@ struct Asset {
   std::vector<Image> images;
   std::vector<Sampler> samplers;
   std::vector<Camera> cameras;
+  std::vector<Light> lights;
   std::vector<Node> nodes;
   std::vector<Scene> scenes;
   int default_scene = 0;  // index into scenes (0 if the file does not say; scenes may be empty)

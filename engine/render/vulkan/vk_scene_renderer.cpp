@@ -7,6 +7,8 @@
 #include "fullscreen.vert.spv.h"
 #include "mesh.frag.spv.h"
 #include "mesh.vert.spv.h"
+#include "shadow.frag.spv.h"
+#include "shadow.vert.spv.h"
 #include "tonemap.frag.spv.h"
 
 namespace ignis {
@@ -171,6 +173,13 @@ VkSceneRenderer::VkSceneRenderer(VulkanBackend& be) : be_(&be) {
     si.maxLod = VK_LOD_CLAMP_NONE;
     IGNIS_VK(vkCreateSampler(be.device(), &si, nullptr, &samplers_[w]));
   }
+  {
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    IGNIS_VK(vkCreateSampler(be.device(), &si, nullptr, &nearest_));
+  }
   const uint8_t white[4] = {255, 255, 255, 255};
   white_ = upload_texture(make_texture(white, 1, 1, true));
   for (int w = 0; w < 3; ++w) {
@@ -192,6 +201,9 @@ VkSceneRenderer::~VkSceneRenderer() {
   if (white_.view) vkDestroyImageView(ctx.device, white_.view, nullptr);
   if (white_.image) vmaDestroyImage(ctx.vma, white_.image, white_.alloc);
   for (VkSampler s : samplers_) if (s) vkDestroySampler(ctx.device, s, nullptr);
+  if (nearest_) vkDestroySampler(ctx.device, nearest_, nullptr);
+  for (BlockBuf& b : blocks_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+  if (block_pool_) vkDestroyDescriptorPool(ctx.device, block_pool_, nullptr);
 }
 
 void VkSceneRenderer::set_assets(const SceneAssets* assets) {
@@ -237,14 +249,15 @@ void VkSceneRenderer::sync() {
   }
   for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(assets_->textures[i]));
   for (int w = 0; w < 3; ++w) slots_[w].resize(assets_->textures.size(), kNone);
-  for (const MaterialData& m : assets_->materials) {
-    if (m.texture < 0 || size_t(m.texture) >= textures_.size()) continue;
-    uint32_t& slot = slots_[int(m.wrap)][size_t(m.texture)];
-    if (slot == kNone) {
-      slot = be.bindless_add_image(textures_[size_t(m.texture)].view, samplers_[int(m.wrap)]);
-      owned_slots_.push_back(slot);
+  for (const MaterialData& m : assets_->materials)
+    for (int t : {m.texture, m.mr_texture, m.normal_texture, m.occlusion_texture, m.emissive_texture}) {
+      if (t < 0 || size_t(t) >= textures_.size()) continue;
+      uint32_t& slot = slots_[int(m.wrap)][size_t(t)];
+      if (slot == kNone) {
+        slot = be.bindless_add_image(textures_[size_t(t)].view, samplers_[int(m.wrap)]);
+        owned_slots_.push_back(slot);
+      }
     }
-  }
 }
 
 VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t) {
@@ -311,10 +324,42 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t
   return g;
 }
 
-uint32_t VkSceneRenderer::texture_slot(const MaterialData& m) const {
+uint32_t VkSceneRenderer::texture_slot(const MaterialData& m, int texture) const {
   const int w = int(m.wrap);
-  if (m.texture >= 0 && size_t(m.texture) < slots_[w].size() && slots_[w][size_t(m.texture)] != kNone) return slots_[w][size_t(m.texture)];
+  if (texture >= 0 && size_t(texture) < slots_[w].size() && slots_[w][size_t(texture)] != kNone) return slots_[w][size_t(texture)];
   return white_slot_[w];
+}
+
+VkDescriptorSet VkSceneRenderer::upload_block(const std::vector<float>& data) {
+  vk::Context& ctx = be_->context();
+  BlockBuf& b = blocks_[block_next_++ % kBlockRing];
+  const size_t bytes = data.size() * sizeof(float);
+  if (b.capacity < bytes) {
+    be_->wait_idle();
+    if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+    size_t cap = std::max<size_t>(b.capacity * 2, 64 * 1024);
+    while (cap < bytes) cap *= 2;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = cap;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo ac{};
+    ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info{};
+    IGNIS_VK(vmaCreateBuffer(ctx.vma, &bi, &ac, &b.buffer, &b.alloc, &info));
+    b.ptr = info.pMappedData;
+    b.capacity = cap;
+    VkDescriptorBufferInfo dbi{b.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = b.set;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w.pBufferInfo = &dbi;
+    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+  }
+  std::memcpy(b.ptr, data.data(), bytes);
+  vmaFlushAllocation(ctx.vma, b.alloc, 0, VK_WHOLE_SIZE);
+  return b.set;
 }
 
 void VkSceneRenderer::make_pipelines() {
@@ -322,11 +367,35 @@ void VkSceneRenderer::make_pipelines() {
   VkDevice dev = be.device();
   VkShaderModule vs = be.create_shader_module(spv_mesh_vert, sizeof(spv_mesh_vert));
   VkShaderModule fs = be.create_shader_module(spv_mesh_frag, sizeof(spv_mesh_frag));
+  VkShaderModule svs = be.create_shader_module(spv_shadow_vert, sizeof(spv_shadow_vert));
+  VkShaderModule sfs = be.create_shader_module(spv_shadow_frag, sizeof(spv_shadow_frag));
+  {
+    VkDescriptorSetLayoutBinding sb{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    sl.bindingCount = 1;
+    sl.pBindings = &sb;
+    IGNIS_VK(vkCreateDescriptorSetLayout(dev, &sl, nullptr, &block_layout_));
+    be.defer_destroy([l = block_layout_](VkDevice d) { vkDestroyDescriptorSetLayout(d, l, nullptr); });
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBlockRing};
+    VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pc.maxSets = kBlockRing;
+    pc.poolSizeCount = 1;
+    pc.pPoolSizes = &ps;
+    IGNIS_VK(vkCreateDescriptorPool(dev, &pc, nullptr, &block_pool_));
+    for (BlockBuf& b : blocks_) {
+      VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+      ai.descriptorPool = block_pool_;
+      ai.descriptorSetCount = 1;
+      ai.pSetLayouts = &block_layout_;
+      IGNIS_VK(vkAllocateDescriptorSets(dev, &ai, &b.set));
+    }
+  }
   VkDescriptorSetLayout bl = be.bindless_layout();
   VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(DrawConstants)};
   VkPipelineLayoutCreateInfo plc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-  plc.setLayoutCount = 1;
-  plc.pSetLayouts = &bl;
+  VkDescriptorSetLayout sets[2] = {bl, block_layout_};
+  plc.setLayoutCount = 2;
+  plc.pSetLayouts = sets;
   plc.pushConstantRangeCount = 1;
   plc.pPushConstantRanges = &pcr;
   IGNIS_VK(vkCreatePipelineLayout(dev, &plc, nullptr, &layout_));
@@ -335,6 +404,8 @@ void VkSceneRenderer::make_pipelines() {
     for (int dbl = 0; dbl < 2; ++dbl)
       pipelines_[blend][dbl] = make_pipeline(be, vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
                                              dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+
+  shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
 
   VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -378,24 +449,146 @@ SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity
 
 SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle target, uint32_t width,
                                              uint32_t height, const SceneRenderOptions& opt) {
-  auto dl = std::make_shared<DrawList>();
-  if (assets_ && opt.draw_scene) *dl = build_draw_list(world, *assets_, view);
+  struct FrameState {
+    DrawList dl;
+    std::vector<SceneLight> lights;
+    std::vector<DrawItem> casters;
+    Environment env;
+    bool shadow = false;
+    Mat4 shadow_vp;
+    uint32_t shadow_light = 0;
+    uint32_t shadow_slot = ~0u;
+    VkDescriptorSet block = VK_NULL_HANDLE;
+  };
+  auto st = std::make_shared<FrameState>();
+  st->env = opt.env;
+  const bool scene = assets_ && opt.draw_scene;
+  if (scene) {
+    st->dl = build_draw_list(world, *assets_, view);
+    st->lights = gather_lights(world, opt.env, opt.shadows);
+    if (opt.shadows) {
+      for (uint32_t i = 0; i < st->lights.size(); ++i)
+        if (st->lights[i].type == uint32_t(LightType::Directional) && st->lights[i].shadow) {
+          st->casters = build_shadow_casters(world, *assets_);
+          st->shadow = !st->casters.empty() &&
+                       compute_shadow_matrix(world, *assets_, st->lights[i].direction, view.position, &st->shadow_vp);
+          st->shadow_light = i;
+          break;
+        }
+    }
+  }
   SceneRenderStats stats;
-  stats.culled = uint32_t(dl->culled);
-  stats.opaque = uint32_t(dl->opaque.size());
-  stats.blend = uint32_t(dl->blend.size());
-  for (const auto* list : {&dl->opaque, &dl->blend})
+  stats.culled = uint32_t(st->dl.culled);
+  stats.opaque = uint32_t(st->dl.opaque.size());
+  stats.blend = uint32_t(st->dl.blend.size());
+  stats.lights = uint32_t(st->lights.size());
+  stats.shadow = st->shadow;
+  for (const auto* list : {&st->dl.opaque, &st->dl.blend})
     for (const DrawItem& it : *list)
       if (it.mesh < meshes_.size() && meshes_[it.mesh].vertices.buffer != VK_NULL_HANDLE) ++stats.draws;
   const float cc[3] = {opt.clear_color[0], opt.clear_color[1], opt.clear_color[2]};
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
+  ResourceHandle sh_color{}, sh_depth{};
+  if (st->shadow) {
+    sh_color = g.create_image("shadow_map", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::R32_FLOAT});
+    sh_depth = g.create_image("shadow_depth", {sceneblock::kShadowMapSize, sceneblock::kShadowMapSize, Format::D32_FLOAT});
+  }
 
-  g.add_pass("forward", QueueType::Graphics, [=, this](PassBuilder& b) { b.write(hdr, Usage::ColorTarget); b.write(depth, Usage::DepthTarget); },
+  // Packs + uploads the scene block once per frame (the shadow pass needs it before the forward pass does).
+  auto ensure_block = [this, st](VulkanBackend& vkb, uint32_t shadow_slot) {
+    if (st->block != VK_NULL_HANDLE) return;
+    SceneBlockInputs in;
+    in.list = &st->dl;
+    in.assets = assets_;
+    in.lights = &st->lights;
+    in.env = &st->env;
+    in.shadow = st->shadow;
+    in.shadow_view_proj = st->shadow_vp;
+    in.shadow_slot = shadow_slot;
+    in.shadow_light = st->shadow_light;
+    std::vector<float> data;
+    pack_scene_block(in, [this](const MaterialData& m, int t) { return texture_slot(m, t); }, &data);
+    st->block = upload_block(data);
+    (void)vkb;
+  };
+
+  auto set_viewport = [](VkCommandBuffer cb, uint32_t w, uint32_t h) {
+    // Negative height flips Y so clip space is Y-up like D3D12 / GL (needs Vulkan 1.1+).
+    VkViewport vp{0, float(h), float(w), -float(h), 0, 1};
+    VkRect2D sc{{0, 0}, {w, h}};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+  };
+  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, bool shadow_pass, VkPipeline* bound_pipe) {
+    uint32_t bound_mesh = kNone;
+    for (const DrawItem& it : items) {
+      if (it.mesh >= meshes_.size()) continue;
+      const GpuMesh& gm = meshes_[it.mesh];
+      if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
+      const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
+      const MaterialData& mat = assets_->materials[it.material];
+      VkPipeline pipe = shadow_pass ? shadow_pipeline_ : pipelines_[blend][mat.double_sided ? 1 : 0];
+      if (pipe != *bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); *bound_pipe = pipe; }
+      if (it.mesh != bound_mesh) {
+        VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cb, 0, 1, &gm.vertices.buffer, &off);
+        vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        bound_mesh = it.mesh;
+      }
+      DrawConstants dc = make_draw_constants(it, it.material);
+      vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
+      vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
+    }
+  };
+
+  if (st->shadow) {
+    g.add_pass("shadow", QueueType::Graphics, [=](PassBuilder& b) { b.write(sh_color, Usage::ColorTarget); b.write(sh_depth, Usage::DepthTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 ImageRef color = vkb.image(sh_color), dep = vkb.image(sh_depth);
+                 st->shadow_slot = vkb.bindless_add_image(color.view, nearest_);
+                 ensure_block(vkb, st->shadow_slot);
+                 VkCommandBuffer cb = vkb.cmd();
+                 VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                 ca.imageView = color.view;
+                 ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                 ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                 ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                 ca.clearValue.color = {{1.f, 1.f, 1.f, 1.f}};
+                 VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                 da.imageView = dep.view;
+                 da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                 da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                 da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                 da.clearValue.depthStencil = {1.f, 0};
+                 VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                 ri.renderArea = {{0, 0}, {color.width, color.height}};
+                 ri.layerCount = 1;
+                 ri.colorAttachmentCount = 1;
+                 ri.pColorAttachments = &ca;
+                 ri.pDepthAttachment = &da;
+                 vkCmdBeginRendering(cb, &ri);
+                 set_viewport(cb, color.width, color.height);
+                 VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+                 VkPipeline bound = VK_NULL_HANDLE;
+                 draw_items(cb, st->casters, 0, true, &bound);
+                 vkCmdEndRendering(cb);
+               });
+  }
+
+  g.add_pass("forward", QueueType::Graphics,
+             [=, this](PassBuilder& b) {
+               b.write(hdr, Usage::ColorTarget);
+               b.write(depth, Usage::DepthTarget);
+               if (st->shadow) b.read(sh_color, Usage::ShaderRead);
+             },
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
                ImageRef color = vkb.image(hdr), dep = vkb.image(depth);
+               ensure_block(vkb, ~0u);
                VkCommandBuffer cb = vkb.cmd();
                VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                ca.imageView = color.view;
@@ -416,39 +609,14 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                ri.pColorAttachments = &ca;
                ri.pDepthAttachment = &da;
                vkCmdBeginRendering(cb, &ri);
-               // Negative height flips Y so clip space is Y-up like D3D12 / GL (needs Vulkan 1.1+).
-               VkViewport vp{0, float(color.height), float(color.width), -float(color.height), 0, 1};
-               VkRect2D sc{{0, 0}, {color.width, color.height}};
-               vkCmdSetViewport(cb, 0, 1, &vp);
-               vkCmdSetScissor(cb, 0, 1, &sc);
-               VkDescriptorSet set = vkb.bindless_set();
-               vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-
-               uint32_t bound_mesh = kNone;
-               VkPipeline bound_pipe = VK_NULL_HANDLE;
-               auto draw = [&](const std::vector<DrawItem>& items, int blend) {
-                 for (const DrawItem& it : items) {
-                   if (it.mesh >= meshes_.size()) continue;
-                   const GpuMesh& gm = meshes_[it.mesh];
-                   if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
-                   const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
-                   const MaterialData& mat = assets_->materials[it.material];
-                   VkPipeline pipe = pipelines_[blend][mat.double_sided ? 1 : 0];
-                   if (pipe != bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound_pipe = pipe; }
-                   if (it.mesh != bound_mesh) {
-                     VkDeviceSize off = 0;
-                     vkCmdBindVertexBuffers(cb, 0, 1, &gm.vertices.buffer, &off);
-                     vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                     bound_mesh = it.mesh;
-                   }
-                   DrawConstants dc = make_draw_constants(*dl, it, mat, texture_slot(mat));
-                   vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
-                   vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
-                 }
-               };
-               draw(dl->opaque, 0);
-               draw(dl->blend, 1);
+               set_viewport(cb, color.width, color.height);
+               VkDescriptorSet sets[2] = {vkb.bindless_set(), st->block};
+               vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+               VkPipeline bound = VK_NULL_HANDLE;
+               draw_items(cb, st->dl.opaque, 0, false, &bound);
+               draw_items(cb, st->dl.blend, 1, false, &bound);
                vkCmdEndRendering(cb);
+               if (st->shadow_slot != ~0u) vkb.bindless_remove_image(st->shadow_slot);
              });
 
   g.add_pass("tonemap", QueueType::Graphics, [=, this](PassBuilder& b) { b.read(hdr, Usage::ShaderRead); b.write(target, Usage::ColorTarget); },

@@ -60,6 +60,21 @@ struct MeshRenderer {
   uint32_t material = kNoAsset;  // kNoAsset: use each primitive's own material
 };
 
+// Punctual light. Position and direction come from the entity's world matrix (it shines along its -Z axis, like cameras).
+// Colour is linear RGB. Intensity: directional = irradiance multiplier (about 3 is bright daylight in this engine's
+// exposure); point/spot = intensity, irradiance falls off as intensity / distance^2. `range` (0 = unlimited) fades the
+// light smoothly to zero at that distance. Cone angles are half-angles in radians (spot only).
+enum class LightType : uint32_t { Directional = 0, Point = 1, Spot = 2 };
+struct Light {
+  uint32_t type = uint32_t(LightType::Directional);
+  float color[3] = {1.f, 1.f, 1.f};
+  float intensity = 3.f;
+  float range = 0.f;
+  float inner_cone = 0.35f;
+  float outer_cone = 0.6f;
+  uint32_t cast_shadows = 1;  // honoured for the first shadow-casting directional light
+};
+
 // Euler angles in radians, applied as yaw (Y), then pitch (X), then roll (Z): q = qy * qx * qz. Round-trips for
 // pitch within +-90 degrees; at the poles roll absorbs the ambiguity.
 void euler_to_quat(const float euler[3] /* x=pitch, y=yaw, z=roll */, float quat[4]);
@@ -87,10 +102,10 @@ struct PropagateStats {
 PropagateStats propagate_transforms(World& world, JobSystem* jobs = nullptr);
 
 // Registers Transform/Parent/WorldMatrix/Camera/MeshRenderer in `world` and gives them scene schemas ("Transform",
-// "Parent", "Camera", "MeshRenderer"). WorldMatrix is derived data, so it is registered without a schema and saving a
+// "Parent", "Camera", "MeshRenderer", "Light", "Name"). WorldMatrix is derived data, so it is registered without a schema and saving a
 // world needs SaveOptions::allow_unschematized (or call strip_derived first).
 struct CoreComponents {
-  ComponentId transform, parent, world_matrix, camera, mesh_renderer, name;
+  ComponentId transform, parent, world_matrix, camera, mesh_renderer, name, light;
 };
 CoreComponents register_core_components(World& world, SceneSchema& schema);
 

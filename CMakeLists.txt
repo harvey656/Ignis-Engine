@@ -94,7 +94,7 @@ if(IGNIS_VULKAN)
   endif()
 
   set(IGNIS_SHADER_HEADERS)
-  foreach(sh triangle.vert triangle.frag fullscreen.vert tonemap.frag ops.comp bindless.comp particles.comp points.vert points.frag mesh.vert mesh.frag)
+  foreach(sh triangle.vert triangle.frag fullscreen.vert tonemap.frag ops.comp bindless.comp particles.comp points.vert points.frag mesh.vert mesh.frag shadow.vert shadow.frag)
     ignis_compile_shader(IGNIS_SHADER_HEADERS shaders/${sh})
   endforeach()
   add_custom_target(ignis_shaders DEPENDS ${IGNIS_SHADER_HEADERS})

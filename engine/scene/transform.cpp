@@ -276,6 +276,14 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                                              {{"mesh", FieldType::U32, offsetof(MeshRenderer, mesh)},
                                               {"material", FieldType::U32, offsetof(MeshRenderer, material)}});
   c.name = schema.add<Name>(world, "Name", {{"text", FieldType::String, offsetof(Name, text), uint32_t(sizeof(Name::text))}});
+  c.light = schema.add<Light>(world, "Light",
+                              {{"type", FieldType::U32, offsetof(Light, type)},
+                               {"color", FieldType::F32, offsetof(Light, color), 3},
+                               {"intensity", FieldType::F32, offsetof(Light, intensity)},
+                               {"range", FieldType::F32, offsetof(Light, range)},
+                               {"inner_cone", FieldType::F32, offsetof(Light, inner_cone)},
+                               {"outer_cone", FieldType::F32, offsetof(Light, outer_cone)},
+                               {"cast_shadows", FieldType::U32, offsetof(Light, cast_shadows)}});
   return c;
 }
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "asset/instantiate.h"
 
 #include <cstring>
@@ -41,6 +42,17 @@ std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scen
       if (gc.perspective) c.fov_y = gc.yfov;
       else { c.projection = uint32_t(Projection::Orthographic); c.ortho_height = gc.ymag * 2.f; }
       world.add(e, c);
+    }
+    if (node.light >= 0) {
+      const gltf::Light& gl = asset.lights[size_t(node.light)];
+      Light l;
+      l.type = uint32_t(gl.type);
+      std::copy(gl.color, gl.color + 3, l.color);
+      l.intensity = gl.intensity;
+      l.range = gl.range;
+      l.inner_cone = gl.inner_cone;
+      l.outer_cone = gl.outer_cone;
+      world.add(e, l);
     }
     out[size_t(n)] = e;
   }

@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "asset/scene_assets_gltf.h"
 #include "check.h"
@@ -107,14 +108,34 @@ int main() {
     DrawItem it;
     Transform t; t.scale[0] = 2; t.scale[1] = 1; t.scale[2] = 4;
     it.model = compose(t);
-    DrawConstants c = make_draw_constants(dl, it, assets.materials[0], 7);
-    CHECK(c.texture == 7 && c.cutoff == 0.25f && (c.flags & kDrawAlphaMask) && (c.flags & kDrawUnlit) && ((c.flags >> kDrawWrapShift) & 3) == 2);
+    it.model.at(0, 3) = 5; it.model.at(1, 3) = 6; it.model.at(2, 3) = 7;
+    DrawConstants c = make_draw_constants(it, 7);
+    CHECK(c.material == 7 && near(c.model[0], 2) && near(c.model[4], 1) && near(c.model[8], 4));
+    CHECK(near(c.model[9], 5) && near(c.model[10], 6) && near(c.model[11], 7));
+    // the scene block carries the material: cutoff, flags (alpha mask + unlit + wrap mirror) and a valid texture slot
+    {
+      DrawList list;
+      std::vector<SceneLight> lights;
+      Environment env;
+      SceneBlockInputs in;
+      in.list = &list; in.assets = &assets; in.lights = &lights; in.env = &env;
+      std::vector<float> block;
+      pack_scene_block(in, [](const MaterialData&, int t) { return uint32_t(t < 0 ? 99 : t); }, &block);
+      CHECK(block.size() == (sceneblock::kMaterials + sceneblock::kMaterialStride) * 4);
+      const float* m = block.data() + sceneblock::kMaterials * 4;
+      uint32_t flags, slot;
+      std::memcpy(&flags, m + 17, 4);
+      std::memcpy(&slot, m + 12, 4);
+      CHECK(near(m[10], 0.25f) && slot == 99);
+      CHECK((flags & sceneblock::kFlagAlphaMask) && (flags & sceneblock::kFlagUnlit) && !(flags & sceneblock::kFlagNormalMap) &&
+            ((flags >> sceneblock::kFlagWrapShift) & 3) == 2);
+    }
     // inverse transpose of diag(2,1,4) = diag(0.5,1,0.25)
     CHECK(near(c.normal[0], 0.5f) && near(c.normal[4], 1.f) && near(c.normal[8], 0.25f) && near(c.normal[1], 0) && near(c.normal[3], 0));
     // rotation: normal matrix of a pure rotation is the rotation itself
     Transform r; r.rotation[2] = std::sin(0.4f); r.rotation[3] = std::cos(0.4f);
     it.model = compose(r);
-    c = make_draw_constants(dl, it, assets.materials[0], 0);
+    c = make_draw_constants(it, 0);
     for (int col = 0; col < 3; ++col) for (int row = 0; row < 3; ++row) CHECK(near(c.normal[col * 3 + row], it.model.at(row, col)));
   }
   // ---- glTF append: offsets, default material, broken image ----

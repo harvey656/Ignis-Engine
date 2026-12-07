@@ -1,4 +1,4 @@
-// Forward renderer for SceneAssets + a World on the Vulkan backend: uploads meshes (device-local vertex/index
+// Forward PBR renderer (lights, procedural-sky ambient, one directional shadow map) for SceneAssets + a World on the Vulkan backend: uploads meshes (device-local vertex/index
 // buffers) and textures (mip chains, bindless table), then draws the culled DrawList into an HDR target with a depth
 // buffer and tone-maps into a target image, all through the render graph.
 //
@@ -54,7 +54,16 @@ private:
   GpuTexture upload_texture(const TextureData& t);
   void make_pipelines();
   VkPipeline tonemap_pipeline(VkFormat target_format);
-  uint32_t texture_slot(const MaterialData& m) const;
+  uint32_t texture_slot(const MaterialData& m, int texture) const;
+  struct BlockBuf {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    void* ptr = nullptr;
+    size_t capacity = 0;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+  };
+  // Copies the packed scene block into the next ring buffer (growing it if needed); returns its descriptor set.
+  VkDescriptorSet upload_block(const std::vector<float>& data);
 
   VulkanBackend* be_;
   const SceneAssets* assets_ = nullptr;
@@ -67,6 +76,13 @@ private:
   VkSampler samplers_[3] = {};
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   VkPipeline pipelines_[2][2] = {};  // [blend][double_sided]
+  VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout block_layout_ = VK_NULL_HANDLE;
+  VkDescriptorPool block_pool_ = VK_NULL_HANDLE;
+  static constexpr int kBlockRing = 4;
+  BlockBuf blocks_[kBlockRing];
+  uint32_t block_next_ = 0;
+  VkSampler nearest_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout tone_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout tone_layout_ = VK_NULL_HANDLE;
   VkShaderModule tone_vs_ = VK_NULL_HANDLE, tone_fs_ = VK_NULL_HANDLE;

@@ -12,9 +12,9 @@ struct GltfAppend {
 };
 
 // Appends the asset's meshes/materials/textures to `out` (glTF mesh i becomes out.meshes[mesh_base + i]). One
-// SubMesh per primitive. Used: positions, normals, UV set 0, base-colour factor/texture (sRGB), alpha mode, cutoff,
-// double-sided, unlit, the texture's wrapS. Ignored for now (the loader still parses them): vertex colours, tangents,
-// UV set 1, KHR_texture_transform, metallic-roughness / normal / occlusion / emissive maps, sampler filters.
+// SubMesh per primitive. Used: positions, normals, UV set 0, the full metallic-roughness material (factors and the base-colour, metal-rough, normal, occlusion and emissive maps), alpha mode, cutoff,
+// double-sided, unlit, the wrapS of the material's first texture. Ignored for now (the loader still parses them):
+// vertex colours, tangents (the shader derives a tangent frame), UV set 1, KHR_texture_transform, sampler filters.
 // Images that fail to decode are skipped with a message appended to `warnings` (if given); the material then has
 // no texture. Throws nothing for content problems.
 GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<std::string>* warnings = nullptr);
