@@ -214,7 +214,8 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const
   bd.SampleDesc = {1, 0};
   bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   ComPtr<ID3D12Resource> dst;
-  check(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&dst)), "CreateCommittedResource(buffer)");
+  // Buffers always start in COMMON; the first CopyBufferRegion promotes them to COPY_DEST implicitly.
+  check(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&dst)), "CreateCommittedResource(buffer)");
   void* mapped = nullptr;
   ComPtr<ID3D12Resource> staging = make_upload(dev, size, &mapped);
   std::memcpy(mapped, data, size);
