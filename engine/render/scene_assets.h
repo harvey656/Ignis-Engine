@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/ecs.h"
+#include "scene/transform.h"
+
 namespace ignis {
 
 struct Vertex {
@@ -13,16 +16,25 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex) == 32);
 
+// Skinning data for one vertex (a second vertex stream next to Vertex): up to four influences; weights sum to 1.
+struct SkinVertex {
+  uint16_t joints[4];  // indices into the skin's joint list
+  float weights[4];
+};
+static_assert(sizeof(SkinVertex) == 24);
+
 struct SubMesh {
   uint32_t first_index = 0;
   uint32_t index_count = 0;
   int32_t base_vertex = 0;
   uint32_t material = 0;  // index into SceneAssets::materials
-  float bmin[3] = {0, 0, 0}, bmax[3] = {0, 0, 0};  // object-space bounds
+  float bmin[3] = {0, 0, 0}, bmax[3] = {0, 0, 0};  // object-space bounds (bind pose; skinned submeshes are never frustum-culled)
+  bool skinned = false;  // vertices carry SkinVertex data (MeshData::skin) and follow the joints of the entity's SkinRef
 };
 
 struct MeshData {
   std::vector<Vertex> vertices;
+  std::vector<SkinVertex> skin;   // empty, or one per vertex (valid for the submeshes flagged `skinned`)
   std::vector<uint32_t> indices;  // triangle list, CCW front faces
   std::vector<SubMesh> submeshes;
 };
@@ -59,7 +71,15 @@ struct MaterialData {
   bool double_sided = false;
 };
 
+// One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.
+// Referenced by the SkinRef component; created by instantiate() (asset/instantiate.h).
+struct SkinInstance {
+  std::vector<Entity> joints;
+  std::vector<Mat4> inverse_bind;
+};
+
 struct SceneAssets {
+  std::vector<SkinInstance> skins;
   std::vector<MeshData> meshes;
   std::vector<TextureData> textures;
   std::vector<MaterialData> materials;

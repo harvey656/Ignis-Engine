@@ -60,6 +60,12 @@ struct MeshRenderer {
   uint32_t material = kNoAsset;  // kNoAsset: use each primitive's own material
 };
 
+// Marks a skinned mesh entity: which SkinInstance (SceneAssets::skins) poses it. The entity's own transform is ignored for
+// skinned submeshes (glTF semantics: the joints' world matrices place the vertices).
+struct SkinRef {
+  uint32_t skin = kNoAsset;
+};
+
 // Punctual light. Position and direction come from the entity's world matrix (it shines along its -Z axis, like cameras).
 // Colour is linear RGB. Intensity: directional = irradiance multiplier (about 3 is bright daylight in this engine's
 // exposure); point/spot = intensity, irradiance falls off as intensity / distance^2. `range` (0 = unlimited) fades the

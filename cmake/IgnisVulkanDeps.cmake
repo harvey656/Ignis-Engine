@@ -41,3 +41,15 @@ function(ignis_compile_shader out_list src)
     DEPENDS ${CMAKE_SOURCE_DIR}/${src} VERBATIM)
   set(${out_list} ${${out_list}} ${hdr} PARENT_SCOPE)
 endfunction()
+
+# ignis_compile_shader_variant(<var> <file> <output name> <define>) -> like ignis_compile_shader, with -D<define>, written as <output name> (e.g. mesh_skin.vert)
+function(ignis_compile_shader_variant out_list src outname define)
+  string(REPLACE "." "_" varname ${outname})
+  set(hdr ${CMAKE_BINARY_DIR}/shaders/${outname}.spv.h)
+  get_filename_component(ext ${src} EXT)
+  add_custom_command(OUTPUT ${hdr}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shaders
+    COMMAND ${IGNIS_GLSLANG} -V --target-env vulkan1.3 -D${define} -S vert --vn spv_${varname} -o ${hdr} ${CMAKE_SOURCE_DIR}/${src}
+    DEPENDS ${CMAKE_SOURCE_DIR}/${src} VERBATIM)
+  set(${out_list} ${${out_list}} ${hdr} PARENT_SCOPE)
+endfunction()

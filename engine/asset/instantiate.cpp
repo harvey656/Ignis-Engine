@@ -56,6 +56,27 @@ std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scen
     }
     out[size_t(n)] = e;
   }
+  if (opt.assets) {  // skins: one instance per glTF skin that a node in this scene uses (joints may be outside the scene: then they are skipped)
+    std::vector<uint32_t> skin_instance(asset.skins.size(), kNoAsset);
+    for (int n : order) {
+      const gltf::Node& node = asset.nodes[size_t(n)];
+      if (node.skin < 0 || node.mesh < 0) continue;
+      uint32_t& id = skin_instance[size_t(node.skin)];
+      if (id == kNoAsset) {
+        const gltf::Skin& gs = asset.skins[size_t(node.skin)];
+        SkinInstance si;
+        for (size_t j = 0; j < gs.joints.size(); ++j) {
+          si.joints.push_back(out[size_t(gs.joints[j])]);
+          Mat4 ibm;
+          std::memcpy(ibm.m, &gs.inverse_bind[j * 16], sizeof ibm.m);
+          si.inverse_bind.push_back(ibm);
+        }
+        opt.assets->skins.push_back(std::move(si));
+        id = uint32_t(opt.assets->skins.size() - 1);
+      }
+      world.add(out[size_t(n)], SkinRef{id});
+    }
+  }
   return out;
 }
 

@@ -46,7 +46,7 @@ public:
 
 private:
   struct GpuMesh {
-    BufferRef vertices, indices;
+    BufferRef vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
   };
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
@@ -78,7 +78,8 @@ private:
   VkSampler samplers_[3] = {};
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   VkPipeline pipelines_[2][2] = {};  // [blend][double_sided]
-  VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline skin_pipelines_[2][2] = {};  // same, with the skinning vertex stage (second vertex stream)
+  VkPipeline shadow_pipeline_ = VK_NULL_HANDLE, shadow_skin_pipeline_ = VK_NULL_HANDLE, prepass_skin_pipeline_ = VK_NULL_HANDLE;
   VkPipeline sky_pipeline_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout block_layout_ = VK_NULL_HANDLE;
   VkDescriptorPool block_pool_ = VK_NULL_HANDLE;

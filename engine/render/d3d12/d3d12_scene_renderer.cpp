@@ -33,6 +33,7 @@ uint4 SU(uint i) { return gScene.Load4(i * 16); }
 float mf(uint i) { return asfloat(c[i >> 2][i & 3]); }
 
 struct VIn  { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; };
+struct VInS { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; uint4 joints : BLENDINDICES; float4 weights : BLENDWEIGHT; };
 struct VOut { float4 pos : SV_Position; float3 world : TEXCOORD1; float3 nrm : NORMAL; float2 uv : TEXCOORD0; };
 
 float3 model_pos(float3 p) {
@@ -41,12 +42,38 @@ float3 model_pos(float3 p) {
 }
 float4 transform(uint first, float3 w) { return S(first) * w.x + S(first + 1) * w.y + S(first + 2) * w.z + S(first + 3); }
 
+// Linear-blend skinning (mirrors skin() in shaders/mesh.vert): the palette (3 float4 per joint = rows of jointWorld * inverseBind) starts at
+// float4 `base`; returns the world position, `n` the blended normal (rotation part only).
+float3 skin_world(uint base, VInS i, out float3 n) {
+  float4 ph = float4(i.pos, 1.0);
+  float3 w = float3(0, 0, 0);
+  n = float3(0, 0, 0);
+  [unroll] for (uint k = 0; k < 4; ++k) {
+    uint j = base + i.joints[k] * 3;
+    float4 r0 = S(j), r1 = S(j + 1), r2 = S(j + 2);
+    float wt = i.weights[k];
+    w += wt * float3(dot(r0, ph), dot(r1, ph), dot(r2, ph));
+    n += wt * float3(dot(r0.xyz, i.nrm), dot(r1.xyz, i.nrm), dot(r2.xyz, i.nrm));
+  }
+  return w;
+}
+
 VOut VSMain(VIn i) {
   VOut o;
   o.world = model_pos(i.pos);
   o.pos = transform(0, o.world);
   float3 n0 = float3(mf(12), mf(13), mf(14)), n1 = float3(mf(15), mf(16), mf(17)), n2 = float3(mf(18), mf(19), mf(20));
   o.nrm = n0 * i.nrm.x + n1 * i.nrm.y + n2 * i.nrm.z;
+  o.uv = i.uv;
+  return o;
+}
+
+VOut VSMainSkin(VInS i) {  // palette offset: DrawConstants.tile (word 22)
+  VOut o;
+  float3 n;
+  o.world = skin_world(SU(kPost).w + c[5].z, i, n);
+  o.pos = transform(0, o.world);
+  o.nrm = n;
   o.uv = i.uv;
   return o;
 }
@@ -264,6 +291,13 @@ SOut ShadowVS(VIn i) {
   o.uv = i.uv;
   return o;
 }
+SOut ShadowVSSkin(VInS i) {  // palette offset: DrawConstants.aux (word 23)
+  SOut o;
+  float3 n;
+  o.pos = transform(kShadowVP + c[5].z * 4, skin_world(SU(kPost).w + c[5].w, i, n));
+  o.uv = i.uv;
+  return o;
+}
 float ShadowPS(SOut i) : SV_Target {
   uint mb = kMaterials + c[5].y * kMaterialStride;
   uint4 tex = SU(mb + 3);
@@ -309,6 +343,16 @@ POut PrepassVS(VIn i) {
   o.uv = i.uv;
   o.cur = transform(kMotion, w);
   o.prev = transform(kMotion + 4, prev_model_pos(i.pos));
+  return o;
+}
+POut PrepassVSSkin(VInS i) {  // palette offset: PrepassConstants.skin (word 25)
+  POut o;
+  float3 n;
+  float3 w = skin_world(SU(kPost).w + c[6].y, i, n);
+  o.pos = transform(0, w);
+  o.uv = i.uv;
+  o.cur = transform(kMotion, w);
+  o.prev = transform(kMotion + 4, skin_world(SU(kPost).x + c[6].y, i, n));
   return o;
 }
 float4 PrepassPS(POut i) : SV_Target {
@@ -489,16 +533,18 @@ ComPtr<ID3D12Resource> make_upload(ID3D12Device* dev, uint64_t size, void** mapp
 }
 
 ComPtr<ID3D12PipelineState> make_mesh_pso(D3D12Backend& be, const wchar_t* name, ID3DBlob* vs, ID3DBlob* ps, bool blend, bool double_sided,
-                                          DXGI_FORMAT rtv = DXGI_FORMAT_R16G16B16A16_FLOAT) {
-  const D3D12_INPUT_ELEMENT_DESC layout[3] = {
+                                          DXGI_FORMAT rtv = DXGI_FORMAT_R16G16B16A16_FLOAT, bool skinned = false) {
+  const D3D12_INPUT_ELEMENT_DESC layout[5] = {
       {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, UINT(offsetof(Vertex, pos)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
       {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, UINT(offsetof(Vertex, normal)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, UINT(offsetof(Vertex, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, UINT(offsetof(Vertex, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"BLENDINDICES", 0, DXGI_FORMAT_R16G16B16A16_UINT, 1, UINT(offsetof(SkinVertex, joints)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"BLENDWEIGHT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, UINT(offsetof(SkinVertex, weights)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
   D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
   d.pRootSignature = be.bindless_root_signature();
   d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
   d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-  d.InputLayout = {layout, 3};
+  d.InputLayout = {layout, skinned ? 5u : 3u};
   // CCW as seen on screen is the front face (clip space is Y-up on every backend)
   d.RasterizerState = {D3D12_FILL_MODE_SOLID, double_sided ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK, TRUE, 0, 0, 0, TRUE, FALSE, FALSE, 0,
                        D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
@@ -592,9 +638,18 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl) pso_[blend][dbl] = make_mesh_pso(be, names[blend][dbl], vs.Get(), ps.Get(), blend != 0, dbl != 0);
   {
+    auto kvs = D3D12Backend::compile_hlsl(kMeshHlsl, "VSMainSkin", "vs_5_1");
+    static const wchar_t* snames[2][2] = {{L"pbr_skin_opaque", L"pbr_skin_opaque_ds"}, {L"pbr_skin_blend", L"pbr_skin_blend_ds"}};
+    for (int blend = 0; blend < 2; ++blend)
+      for (int dbl = 0; dbl < 2; ++dbl)
+        skin_pso_[blend][dbl] = make_mesh_pso(be, snames[blend][dbl], kvs.Get(), ps.Get(), blend != 0, dbl != 0, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+  }
+  {
     auto svs = D3D12Backend::compile_hlsl(kMeshHlsl, "ShadowVS", "vs_5_1");
     auto sps = D3D12Backend::compile_hlsl(kMeshHlsl, "ShadowPS", "ps_5_1");
     shadow_pso_ = make_mesh_pso(be, L"pbr_shadow", svs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
+    auto ssvs = D3D12Backend::compile_hlsl(kMeshHlsl, "ShadowVSSkin", "vs_5_1");
+    shadow_skin_pso_ = make_mesh_pso(be, L"pbr_shadow_skin", ssvs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT, true);
   }
   {
     auto kvs = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyVS", "vs_5_1");
@@ -607,6 +662,8 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
     prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    auto spvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVSSkin", "vs_5_1");
+    prepass_skin_pso_ = make_mesh_pso(be, L"pbr_prepass_skin", spvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT, true);
     auto sps = D3D12Backend::compile_hlsl(kMeshHlsl, "SsaoPS", "ps_5_1");
     auto bps = D3D12Backend::compile_hlsl(kMeshHlsl, "BlurPS", "ps_5_1");
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "BloomPS", "ps_5_1");
@@ -702,6 +759,11 @@ void D3D12SceneRenderer::sync() {
       g.indices = upload_buffer(be, m.indices.data(), ib);
       g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
       g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
+      if (m.skin.size() == m.vertices.size()) {
+        const size_t sb = m.skin.size() * sizeof(SkinVertex);
+        g.skin = upload_buffer(be, m.skin.data(), sb);
+        g.skin_vbv = {g.skin->GetGPUVirtualAddress(), UINT(sb), UINT(sizeof(SkinVertex))};
+      }
     }
     meshes_.push_back(std::move(g));
   }
@@ -837,6 +899,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
     Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
+    SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
   };
@@ -855,7 +918,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   }
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
   if (scene) {
-    st->dl = build_draw_list(world, *assets_, view);
+    st->palette = build_skin_palette(world, *assets_);
+    st->dl = build_draw_list(world, *assets_, view, &st->palette);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -863,10 +927,10 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
       st->dl.view_proj = st->dl.proj * st->dl.view;
     }
-    if (opt.taa) motion_.apply(&st->dl);
+    if (opt.taa) motion_.apply(&st->dl, &st->palette);
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
-    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
@@ -951,6 +1015,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.env_slot = st->env_slot;
     in.ao_strength = ao_strength;
     in.shadow_softness = softness;
+    in.palette = &st->palette;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;
@@ -967,16 +1032,19 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       if (!gm.vertices) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
+      const bool skinned = it.skin_offset != ~0u && sm.skinned && gm.skin;
       uint32_t words[26] = {};
       uint32_t nwords = 24;
       if (mode == 2) {
-        const PrepassConstants pc = make_prepass_constants(it, it.material);
+        PrepassConstants pc = make_prepass_constants(it, it.material);
+        if (!skinned) pc.skin = ~0u;
         static_assert(sizeof(pc) == sizeof(words));
         std::memcpy(words, &pc, sizeof words);
         nwords = 26;
       } else {
         DrawConstants dc = make_draw_constants(it, it.material, tile);
         dc.aux = aux;
+        if (skinned) (mode == 1 ? dc.aux : dc.tile) = it.skin_offset;  // palette offset: forward in `tile` (unused there), shadow in `aux`
         static_assert(sizeof(dc) == 24 * sizeof(uint32_t));
         std::memcpy(words, &dc, sizeof dc);
       }
@@ -987,10 +1055,13 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       } else {
         cl->SetGraphicsRoot32BitConstants(2, nwords, words, 0);
       }
-      ID3D12PipelineState* pso = mode == 1 ? shadow_pso_.Get() : mode == 2 ? prepass_pso_.Get() : pso_[blend][mat.double_sided ? 1 : 0].Get();
+      ID3D12PipelineState* pso = mode == 1   ? (skinned ? shadow_skin_pso_ : shadow_pso_).Get()
+                                 : mode == 2 ? (skinned ? prepass_skin_pso_ : prepass_pso_).Get()
+                                             : (skinned ? skin_pso_ : pso_)[blend][mat.double_sided ? 1 : 0].Get();
       if (pso != *bound_pso) { cl->SetPipelineState(pso); *bound_pso = pso; }
       if (it.mesh != *bound_mesh) {
-        cl->IASetVertexBuffers(0, 1, &gm.vbv);
+        const D3D12_VERTEX_BUFFER_VIEW vbvs[2] = {gm.vbv, gm.skin ? gm.skin_vbv : gm.vbv};  // stream 1 is only read by skinned pipelines
+        cl->IASetVertexBuffers(0, 2, vbvs);
         cl->IASetIndexBuffer(&gm.ibv);
         *bound_mesh = it.mesh;
       }

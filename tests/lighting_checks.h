@@ -28,6 +28,16 @@ void check_lighting(Backend& be, const char* dump_prefix) {
   assets.meshes.push_back(make_plane_mesh(24, 24, 1, 0));
   assets.meshes.push_back(make_box_mesh(0.5f, 1.0f, 0.5f, 1));
   assets.meshes.push_back(make_box_mesh(0.05f, 0.05f, 1.5f, 2));  // thin dark bar for the motion-vector check
+  {  // skinned box (mesh 3): every vertex follows joint 0 fully
+    MeshData sk = make_box_mesh(0.3f, 1.0f, 0.3f, 1);
+    sk.skin.assign(sk.vertices.size(), SkinVertex{{0, 0, 0, 0}, {1.f, 0.f, 0.f, 0.f}});
+    for (SubMesh& sm : sk.submeshes) sm.skinned = true;
+    assets.meshes.push_back(std::move(sk));
+    MeshData sb = make_box_mesh(0.05f, 0.05f, 1.5f, 2);  // mesh 4: the thin dark bar again, skinned to joint 0
+    sb.skin.assign(sb.vertices.size(), SkinVertex{{0, 0, 0, 0}, {1.f, 0.f, 0.f, 0.f}});
+    for (SubMesh& sm : sb.submeshes) sm.skinned = true;
+    assets.meshes.push_back(std::move(sb));
+  }
   World world;
   world.create(Transform{}, MeshRenderer{0, kNoAsset});
   Transform bt; bt.position[1] = 1.f;
@@ -240,14 +250,61 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     CHECK(std::fabs(pixel_at(a, cam_level, 3.f, 0.f, 3.f) - pixel_at(b, cam_level, 3.f, 0.f, 3.f)) < 12.f);
   }
 
+  // ---- skinning: a box whose vertices follow a joint entity appears where the joint is, not where its own transform is ----
+  {
+    Transform jt; jt.position[0] = -4.f;
+    Entity joint = world.create(jt);
+    Transform at; at.position[0] = 4.f;  // ignored for skinned geometry
+    Entity skinned = world.create(at, MeshRenderer{3, kNoAsset});
+    SkinInstance si;
+    si.joints = {joint};
+    si.inverse_bind = {Mat4{}};
+    assets.skins.push_back(si);
+    world.add(skinned, SkinRef{uint32_t(assets.skins.size() - 1)});
+    propagate_transforms(world);
+    SceneRenderOptions on;
+    on.shadows = false;
+    SceneRenderStats so;
+    auto a = frame(cam_top, on, &so, "skin");
+    const float at_joint = pixel_at(a, cam_top, -4.f, 1.f, 0.f), at_entity = pixel_at(a, cam_top, 4.f, 1.f, 0.f), floor_lum = pixel_at(a, cam_top, -4.f, 0.f, 3.f);
+    std::printf("skin: at joint %.0f, at entity transform %.0f, floor %.0f\n", at_joint, at_entity, floor_lum);
+    CHECK(floor_lum > 150 && at_joint < 0.92f * floor_lum && at_entity > 0.9f * floor_lum);
+    world.get<Transform>(joint)->position[0] = -2.f;  // animate the joint: the geometry follows
+    propagate_transforms(world);
+    auto b = frame(cam_top, on, &so);
+    CHECK(pixel_at(b, cam_top, -2.f, 1.f, 0.f) < 0.92f * floor_lum && pixel_at(b, cam_top, -4.f, 1.f, 0.f) > 0.9f * floor_lum);
+    // shadows: the skinned box casts one (a probe on the floor towards -x, -z of it is darker than with shadows off)
+    SceneRenderOptions sh = on, nosh = on;
+    sh.shadows = true;
+    SceneRenderStats ss, sn;
+    auto c = frame(cam_top, sh, &ss, "skin_shadow");
+    auto d = frame(cam_top, nosh, &sn);
+    CHECK(ss.shadow && ss.shadow_draws >= 2);  // the central box plus the skinned one in every cascade
+    const float sh_on = pixel_at(c, cam_top, -2.5f, 0.f, -0.6f), sh_off = pixel_at(d, cam_top, -2.5f, 0.f, -0.6f);
+    std::printf("skin shadow probe: %.0f vs %.0f without shadows\n", sh_on, sh_off);
+    CHECK(sh_on < 0.88f * sh_off);
+    world.destroy(skinned);
+    world.destroy(joint);
+    propagate_transforms(world);
+  }
+
   // ---- TAA motion vectors: a thin dark bar (about 2 px wide) sliding at 5 px per frame over the floor. Reprojecting by camera motion alone would pull
   // the bright floor from the previous frame into the bar and wash it out; with per-object motion vectors it stays dark ----
-  {
+  for (const bool skinned_bar : {false, true}) {
     SceneRenderOptions on;
     on.shadows = false;
     on.taa = true;
     Transform bt2; bt2.position[1] = 0.05f;
-    Entity bar = world.create(bt2, MeshRenderer{2, kNoAsset});
+    Entity bar = world.create(bt2, MeshRenderer{skinned_bar ? 4u : 2u, kNoAsset});
+    Entity bar_joint{};
+    if (skinned_bar) {  // the joint carries the motion; the bar entity's own transform stays put (and is ignored)
+      bar_joint = world.create(Transform{});
+      SkinInstance si;
+      si.joints = {bar_joint};
+      si.inverse_bind = {Mat4{}};
+      assets.skins.push_back(si);
+      world.add(bar, SkinRef{uint32_t(assets.skins.size() - 1)});
+    }
     SceneRenderStats so;
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
@@ -255,19 +312,22 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     constexpr int kFrames = 16;
     for (int i = 0; i < kFrames; ++i) {
       x = -4.f + 0.22f * float(i);
-      world.get<Transform>(bar)->position[0] = x;
+      Transform* mover = world.get<Transform>(skinned_bar ? bar_joint : bar);
+      mover->position[0] = x;
+      if (skinned_bar) mover->position[1] = 0.05f;
       propagate_transforms(world);
       CHECK(be.acquire());
       if (i == kFrames - 1) be.request_readback();
       so = renderer.render(be, world, cam_top, on);
     }
     CHECK(be.read_back(px, w, h));
-    if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/" + dump_prefix + "taa_motion.png", px.data(), w, h);
+    if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/" + dump_prefix + (skinned_bar ? "taa_motion_skinned.png" : "taa_motion.png"), px.data(), w, h);
     const float on_bar = pixel_at(px, cam_top, x, 0.1f, 0.f), floor_lum = pixel_at(px, cam_top, x + 1.5f, 0.f, 0.f);
-    std::printf("taa motion: bar %.0f vs floor %.0f (ratio %.2f)\n", on_bar, floor_lum, on_bar / std::max(floor_lum, 1.f));
+    std::printf("taa motion (%s): bar %.0f vs floor %.0f (ratio %.2f)\n", skinned_bar ? "skinned" : "rigid", on_bar, floor_lum, on_bar / std::max(floor_lum, 1.f));
     CHECK(so.taa && floor_lum > 150);
     CHECK(on_bar < 0.5f * floor_lum);
     world.destroy(bar);
+    if (skinned_bar) world.destroy(bar_joint);
     propagate_transforms(world);
   }
 

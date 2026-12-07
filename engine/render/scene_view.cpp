@@ -53,7 +53,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera,
   return build_draw_list(world, assets, v);
 }
 
-DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view) {
+DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette) {
   DrawList out;
   out.has_camera = true;
   out.view = view.view;
@@ -75,8 +75,11 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
         const float lx = (k & 1) ? sm.bmax[0] : sm.bmin[0], ly = (k & 2) ? sm.bmax[1] : sm.bmin[1], lz = (k & 4) ? sm.bmax[2] : sm.bmin[2];
         for (int a = 0; a < 3; ++a) corners[k][a] = wm.m.at(a, 0) * lx + wm.m.at(a, 1) * ly + wm.m.at(a, 2) * lz + wm.m.at(a, 3);
       }
-      if (aabb_outside(planes, corners)) { ++out.culled; continue; }
       DrawItem it;
+      if (sm.skinned && palette) {  // skinned geometry leaves its bind-pose bounds: always drawn
+        if (const SkinRef* sr = world.get<SkinRef>(ent); sr && sr->skin < palette->offset.size()) it.skin_offset = palette->offset[sr->skin];
+      }
+      if (it.skin_offset == ~0u && aabb_outside(planes, corners)) { ++out.culled; continue; }
       it.mesh = mr.mesh;
       it.submesh = si;
       it.material = mat;
@@ -98,7 +101,43 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   return out;
 }
 
-void MotionHistory::apply(DrawList* list) {
+SkinPalette build_skin_palette(World& world, const SceneAssets& assets) {
+  SkinPalette pal;
+  pal.offset.assign(assets.skins.size(), ~0u);
+  pal.joints.assign(assets.skins.size(), 0);
+  std::vector<uint8_t> used(assets.skins.size(), 0);
+  world.each<SkinRef>([&](Entity, SkinRef& sr) { if (sr.skin < used.size()) used[sr.skin] = 1; });
+  for (size_t i = 0; i < assets.skins.size(); ++i) {
+    if (!used[i]) continue;
+    const SkinInstance& si = assets.skins[i];
+    pal.offset[i] = uint32_t(pal.data.size() / 4);
+    pal.joints[i] = uint32_t(si.joints.size());
+    for (size_t j = 0; j < si.joints.size(); ++j) {
+      Mat4 m = si.inverse_bind[j];
+      if (si.joints[j].valid() && world.alive(si.joints[j]))
+        if (const WorldMatrix* wm = world.get<WorldMatrix>(si.joints[j])) m = wm->m * si.inverse_bind[j];
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c) pal.data.push_back(m.at(r, c));
+    }
+  }
+  pal.prev = pal.data;
+  return pal;
+}
+
+void MotionHistory::apply(DrawList* list, SkinPalette* palette) {
+  if (palette) {
+    std::unordered_map<uint32_t, std::vector<float>> next;
+    for (size_t i = 0; i < palette->offset.size(); ++i) {
+      if (palette->offset[i] == ~0u) continue;
+      const size_t first = size_t(palette->offset[i]) * 4, n = size_t(palette->joints[i]) * 12;
+      auto f = prev_skin_.find(uint32_t(i));
+      if (f != prev_skin_.end() && f->second.size() == n) std::copy(f->second.begin(), f->second.end(), palette->prev.begin() + std::ptrdiff_t(first));
+      next[uint32_t(i)] = std::vector<float>(palette->data.begin() + std::ptrdiff_t(first), palette->data.begin() + std::ptrdiff_t(first + n));
+    }
+    prev_skin_ = std::move(next);
+  } else {
+    prev_skin_.clear();
+  }
   std::unordered_map<uint64_t, Mat4> next;
   for (auto* items : {&list->opaque, &list->blend})
     for (DrawItem& it : *items) {
@@ -118,6 +157,7 @@ PrepassConstants make_prepass_constants(const DrawItem& item, uint32_t material)
       c.prev_model[col * 3 + row] = item.prev_model.at(row, col);
     }
   c.material = material;
+  c.skin = item.skin_offset;
   return c;
 }
 
@@ -192,9 +232,9 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
   return out;
 }
 
-std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets) {
+std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette) {
   std::vector<DrawItem> out;
-  world.each<MeshRenderer, WorldMatrix>([&](Entity, MeshRenderer& mr, WorldMatrix& wm) {
+  world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
     if (mr.mesh >= assets.meshes.size()) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
@@ -205,6 +245,8 @@ std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& asse
       it.submesh = si;
       it.material = mat;
       it.model = wm.m;
+      if (mesh.submeshes[si].skinned && palette)
+        if (const SkinRef* sr = world.get<SkinRef>(ent); sr && sr->skin < palette->offset.size()) it.skin_offset = palette->offset[sr->skin];
       out.push_back(it);
     }
   });
@@ -224,6 +266,7 @@ std::vector<DrawItem> cull_casters(const std::vector<DrawItem>& casters, const S
   std::vector<DrawItem> out;
   for (const DrawItem& it : casters) {
     if (it.mesh >= assets.meshes.size() || it.submesh >= assets.meshes[it.mesh].submeshes.size()) continue;
+    if (it.skin_offset != ~0u) { out.push_back(it); continue; }  // skinned: bounds unknown
     float c[8][3];
     world_corners(it, assets.meshes[it.mesh].submeshes[it.submesh], c);
     if (!aabb_outside(planes, c)) out.push_back(it);
@@ -465,7 +508,9 @@ bool projection_near_far(const Mat4& proj, float* n, float* f) {
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& slot, std::vector<float>* out) {
   using namespace sceneblock;
   const size_t nmat = std::min<size_t>(in.assets->materials.size(), kMaxBlockMaterials);
-  out->assign((kMaterials + nmat * kMaterialStride) * 4, 0.f);
+  const size_t pal_f4 = in.palette ? in.palette->data.size() / 4 : 0;
+  const size_t pal_base = kMaterials + nmat * kMaterialStride;
+  out->assign((pal_base + 2 * pal_f4) * 4, 0.f);
   float* b = out->data();
   auto v4 = [&](uint32_t idx) { return b + size_t(idx) * 4; };
   auto put_u32 = [](float* dst, uint32_t v) { std::memcpy(dst, &v, 4); };
@@ -514,6 +559,12 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     const Mat4& cur = in.unjit_vp ? *in.unjit_vp : in.list->view_proj;
     std::memcpy(v4(kMotion), cur.m, 64);
     std::memcpy(v4(kMotion + 4), (in.prev_vp ? *in.prev_vp : cur).m, 64);
+  }
+  if (pal_f4) {
+    std::memcpy(v4(uint32_t(pal_base)), in.palette->data.data(), pal_f4 * 16);
+    std::memcpy(v4(uint32_t(pal_base + pal_f4)), in.palette->prev.data(), pal_f4 * 16);
+    put_u32(v4(kPost) + 3, uint32_t(pal_base));
+    put_u32(v4(kPost) + 0, uint32_t(pal_base + pal_f4));
   }
   v4(kPost)[1] = in.ao_strength;
   v4(kPost)[2] = in.shadow_softness;

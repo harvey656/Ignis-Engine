@@ -17,9 +17,21 @@ struct DrawItem {
   uint32_t mesh = 0, submesh = 0, material = 0;
   Mat4 model;
   float view_depth = 0;  // distance along the camera's forward axis (for sorting)
+  uint32_t skin_offset = ~0u;  // skinned: first float4 of this entity's joint matrices in SkinPalette::data (~0 = drawn rigid)
   uint64_t key = 0;      // identifies the entity across frames (0 = none); see MotionHistory
   Mat4 prev_model;       // the entity's world matrix on the previous frame (== model when it is new); filled by MotionHistory
 };
+
+// Joint matrices of every skin in use this frame, as the vertex stage reads them: per joint 3 float4 = the rows of the 3x4 affine
+// matrix  jointWorld * inverseBind  (maps bind-pose positions straight to world space).
+struct SkinPalette {
+  std::vector<uint32_t> offset;  // per SkinInstance: first float4 of its joints in `data`, or ~0u if no entity uses it
+  std::vector<uint32_t> joints;  // per SkinInstance: joint count
+  std::vector<float> data;       // this frame
+  std::vector<float> prev;       // previous frame, same layout (MotionHistory fills it; equals `data` until then)
+};
+// Needs WorldMatrix on the joint entities (run propagate_transforms first). Only skins referenced by a SkinRef are computed.
+SkinPalette build_skin_palette(World& world, const SceneAssets& assets);
 
 struct DrawList {
   Mat4 view, proj, view_proj;
@@ -38,17 +50,19 @@ struct ViewSpec {
 // Builds a ViewSpec from a Camera entity (needs Camera + WorldMatrix); returns false if it is not a usable camera.
 bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 
-DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view);
+DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette = nullptr);
 
 // Remembers each entity's world matrix from the previous frame, so the depth pre-pass can write per-pixel motion vectors
 // (object motion as well as camera motion). Entities that were not drawn last frame get prev_model == model (no motion).
 class MotionHistory {
  public:
-  void apply(DrawList* list);  // fills prev_model for opaque + blend items, then remembers this frame's matrices
-  void reset() { prev_.clear(); }
+  // Fills prev_model for opaque + blend items and (if given) palette->prev, then remembers this frame's matrices and joints.
+  void apply(DrawList* list, SkinPalette* palette = nullptr);
+  void reset() { prev_.clear(); prev_skin_.clear(); }
 
  private:
   std::unordered_map<uint64_t, Mat4> prev_;
+  std::unordered_map<uint32_t, std::vector<float>> prev_skin_;  // by SkinInstance index
 };
 
 // Entities need a WorldMatrix (run propagate_transforms first). `camera` must have Camera + WorldMatrix; if it is not
@@ -121,10 +135,10 @@ struct PrepassConstants {
   float model[12];
   float prev_model[12];
   uint32_t material;
-  uint32_t pad;
+  uint32_t skin;  // skinned draws: first float4 of the joint matrices in the scene block's palette (~0 = rigid)
 };
 static_assert(sizeof(PrepassConstants) == 104);
-PrepassConstants make_prepass_constants(const DrawItem& item, uint32_t material);
+PrepassConstants make_prepass_constants(const DrawItem& item, uint32_t material);  // fills skin from item.skin_offset
 DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint32_t tile = 0);
 
 // Per-frame "scene block": an array of float4 (read as a storage buffer on Vulkan, a root SRV on D3D12) with this layout.
@@ -148,7 +162,7 @@ constexpr uint32_t kTileRects = 74;      // kMaxShadowTiles float4: x, y, size (
 constexpr uint32_t kLights = 84;         // kMaxLights x kLightStride float4
 constexpr uint32_t kMaxLights = 16;
 constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] direction.xyz (travel) type | [2] colour*intensity | [3] spot scale, spot offset, shadow tile (-1 none)
-constexpr uint32_t kPost = 148;          // x unused, y ambient-occlusion strength, z shadow softness (PCSS), w unused
+constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (float4 index, uint bits), y ambient-occlusion strength, z shadow softness (PCSS), w skin palette base
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kMaterials = 157;
 constexpr uint32_t kMaterialStride = 5;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
@@ -201,7 +215,7 @@ void compute_point_tiles(const SceneLight& light, ShadowTile out[6]);
 ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const std::vector<SceneLight>& lights, const ViewSpec& view,
                                const std::vector<DrawItem>& casters, bool want);
 // Every mesh instance that casts a shadow (opaque and alpha-masked materials), unculled.
-std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets);
+std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette = nullptr);
 // The casters whose bounds intersect the tile's volume.
 std::vector<DrawItem> cull_casters(const std::vector<DrawItem>& casters, const SceneAssets& assets, const Mat4& view_proj);
 
@@ -218,6 +232,7 @@ struct SceneBlockInputs {
   float ao_strength = 1.f;
   float shadow_softness = 0.f;
   const Mat4* unjit_vp = nullptr;  // TAA: this frame's view-projection without jitter (null: list->view_proj)
+  const SkinPalette* palette = nullptr;  // joint matrices appended to the block (kPost.w = current base, kPost.x = previous base)
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);

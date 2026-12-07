@@ -229,6 +229,7 @@ struct Loader {
     if (t == "VEC2") return 2;
     if (t == "VEC3") return 3;
     if (t == "VEC4") return 4;
+    if (t == "MAT4") return 16;  // only skin inverse bind matrices read this (float32, tightly packed)
     fail("unsupported accessor type '" + t + "' for mesh data");
   }
 
@@ -536,6 +537,31 @@ struct Loader {
         optional_attr("TANGENT", 4, p.tangents);
         optional_attr("TEXCOORD_0", 2, p.uv0);
         optional_attr("TEXCOORD_1", 2, p.uv1);
+        if (get(attrs, "JOINTS_1")) out.warnings.push_back("mesh " + std::to_string(mi) + ": only the first 4 joint influences per vertex are used");
+        if (const Value* jv = get(attrs, "JOINTS_0")) {
+          Acc ja = accessor(integer(*jv, "JOINTS_0"));
+          if (ja.count != vc) fail("JOINTS_0 count differs from POSITION");
+          if (ja.normalized || (ja.ctype != 5121 && ja.ctype != 5123)) fail("JOINTS_0 must be unsigned byte or unsigned short");
+          if (ja.ncomp != 4) fail("JOINTS_0 must be a VEC4 accessor");
+          const std::vector<float> jf = read_float(ja, 4, "JOINTS_0");  // exact for 16-bit values
+          const Value* wv = get(attrs, "WEIGHTS_0");
+          if (!wv) fail("JOINTS_0 without WEIGHTS_0");
+          Acc wa = accessor(integer(*wv, "WEIGHTS_0"));
+          if (wa.count != vc) fail("WEIGHTS_0 count differs from POSITION");
+          p.weights = read_float(wa, 4, "WEIGHTS_0");
+          p.joints.resize(vc * 4);
+          for (size_t i = 0; i < vc; ++i) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k) {
+              p.joints[i * 4 + size_t(k)] = uint16_t(jf[i * 4 + size_t(k)]);
+              float& w = p.weights[i * 4 + size_t(k)];
+              if (!(w > 0.f)) w = 0.f;  // also rejects NaN
+              sum += w;
+            }
+            if (sum > 1e-8f) for (int k = 0; k < 4; ++k) p.weights[i * 4 + size_t(k)] /= sum;
+            else { p.weights[i * 4] = 1.f; p.joints[i * 4] = 0; }
+          }
+        }
         if (const Value* c = get(attrs, "COLOR_0")) {
           Acc a = accessor(integer(*c, "COLOR_0"));
           if (a.count != vc) fail("COLOR_0 count differs from POSITION");
@@ -636,7 +662,7 @@ struct Loader {
             int64_t li = int_or(*kl, "light", -1, "node.light");
             if (li >= 0) node.light = int(index_in(li, out.lights.size(), "node.light"));
           }
-        if (get(n, "skin")) out.warnings.push_back("node '" + node.name + "': skins are not supported");
+        node.skin = int(int_or(n, "skin", -1, "node.skin"));  // validated against the skin list once that is loaded
         if (const Value* m = get(n, "matrix")) {
           floats(*m, node.local, 16, "node.matrix");
           node.has_matrix = true;
@@ -674,6 +700,105 @@ struct Loader {
     if (!out.scenes.empty()) out.default_scene = int(index_in(ds, out.scenes.size(), "scene"));
   }
 
+  void load_skins() {
+    for (Node& n : out.nodes)
+      if (n.skin >= 0) {
+        const Value* ss = get(doc, "skins");
+        if (!ss || size_t(n.skin) >= array(*ss, "skins").size()) fail("node.skin index out of range");
+        if (n.mesh < 0) { out.warnings.push_back("node '" + n.name + "': a skin on a node without a mesh is ignored"); n.skin = -1; }
+      }
+    const Value* ss = get(doc, "skins");
+    if (!ss) return;
+    for (const Value& sv : array(*ss, "skins")) {
+      Skin sk;
+      sk.name = str_or(sv, "name");
+      for (const Value& j : array(need(sv, "joints", "skin"), "skin.joints"))
+        sk.joints.push_back(int(index_in(integer(j, "skin.joints"), out.nodes.size(), "skin.joints")));
+      if (sk.joints.empty()) fail("skin without joints");
+      if (sk.joints.size() > 65535) fail("skin has too many joints");
+      int64_t sel = int_or(sv, "skeleton", -1, "skin.skeleton");
+      if (sel >= 0) sk.skeleton = int(index_in(sel, out.nodes.size(), "skin.skeleton"));
+      sk.inverse_bind.assign(sk.joints.size() * 16, 0.f);
+      for (size_t j = 0; j < sk.joints.size(); ++j) sk.inverse_bind[j * 16] = sk.inverse_bind[j * 16 + 5] = sk.inverse_bind[j * 16 + 10] = sk.inverse_bind[j * 16 + 15] = 1.f;
+      int64_t ib = int_or(sv, "inverseBindMatrices", -1, "skin.inverseBindMatrices");
+      if (ib >= 0) {
+        Acc a = accessor(ib);
+        if (a.count < sk.joints.size()) fail("skin.inverseBindMatrices has fewer entries than joints");
+        if (a.ctype != 5126 || a.ncomp != 16) fail("skin.inverseBindMatrices must be a float MAT4 accessor");
+        const std::vector<float> m = read_float(a, 16, "inverseBindMatrices");
+        for (float v : m) if (!std::isfinite(v)) fail("skin.inverseBindMatrices: non-finite value");
+        std::copy(m.begin(), m.begin() + std::ptrdiff_t(sk.joints.size() * 16), sk.inverse_bind.begin());
+      }
+      out.skins.push_back(std::move(sk));
+    }
+  }
+
+  void load_animations() {
+    const Value* as = get(doc, "animations");
+    if (!as) return;
+    size_t ai = 0;
+    for (const Value& av : array(*as, "animations")) {
+      Animation an;
+      an.name = str_or(av, "name");
+      struct RawSampler { int in, out; AnimInterp interp; };
+      std::vector<RawSampler> rs;
+      for (const Value& sv : array(need(av, "samplers", "animation"), "animation.samplers")) {
+        RawSampler r;
+        r.in = int(integer(need(sv, "input", "animation.sampler"), "sampler.input"));
+        r.out = int(integer(need(sv, "output", "animation.sampler"), "sampler.output"));
+        const std::string mode = str_or(sv, "interpolation", "LINEAR");
+        if (mode == "LINEAR") r.interp = AnimInterp::Linear;
+        else if (mode == "STEP") r.interp = AnimInterp::Step;
+        else if (mode == "CUBICSPLINE") r.interp = AnimInterp::CubicSpline;
+        else fail("animation sampler: unknown interpolation '" + mode + "'");
+        rs.push_back(r);
+      }
+      std::vector<int> sampler_slot(rs.size(), -1);  // raw sampler -> an.samplers index (decoded on first use, per component count)
+      for (const Value& cv : array(need(av, "channels", "animation"), "animation.channels")) {
+        const size_t si = index_in(integer(need(cv, "sampler", "animation.channel"), "channel.sampler"), rs.size(), "channel.sampler");
+        const Value& target = need(cv, "target", "animation.channel");
+        const int64_t node = int_or(target, "node", -1, "target.node");
+        const std::string path = str_or(target, "path");
+        if (node < 0) continue;  // extension-defined target: nothing to animate
+        AnimChannel ch;
+        ch.node = int(index_in(node, out.nodes.size(), "target.node"));
+        if (path == "translation") ch.path = AnimPath::Translation;
+        else if (path == "rotation") ch.path = AnimPath::Rotation;
+        else if (path == "scale") ch.path = AnimPath::Scale;
+        else {
+          out.warnings.push_back("animation " + std::to_string(ai) + ": '" + path + "' channels are not supported (ignored)");
+          continue;
+        }
+        const int comps = ch.path == AnimPath::Rotation ? 4 : 3;
+        if (sampler_slot[si] >= 0 && an.samplers[size_t(sampler_slot[si])].comps != comps) sampler_slot[si] = -1;  // shared across path kinds: decode again
+        if (sampler_slot[si] < 0) {
+          AnimSampler s;
+          s.interp = rs[si].interp;
+          s.comps = comps;
+          Acc ia = accessor(rs[si].in);
+          s.times = read_float(ia, 1, "animation input");
+          Acc oa = accessor(rs[si].out);
+          s.values = read_float(oa, comps, "animation output");
+          const size_t per_key = s.interp == AnimInterp::CubicSpline ? 3 : 1;
+          if (s.times.empty()) fail("animation sampler without keyframes");
+          if (s.values.size() != s.times.size() * per_key * size_t(comps)) fail("animation sampler: output count does not match the keyframes");
+          for (size_t k = 0; k < s.times.size(); ++k) {
+            if (!std::isfinite(s.times[k]) || s.times[k] < 0.f) fail("animation sampler: invalid time");
+            if (k && !(s.times[k] > s.times[k - 1])) fail("animation sampler: times must be strictly increasing");
+          }
+          for (float v : s.values) if (!std::isfinite(v)) fail("animation sampler: non-finite value");
+          an.duration = std::max(an.duration, s.times.back());
+          an.samplers.push_back(std::move(s));
+          sampler_slot[si] = int(an.samplers.size()) - 1;
+        }
+        ch.sampler = sampler_slot[si];
+        an.channels.push_back(ch);
+      }
+      out.animations.push_back(std::move(an));
+      ++ai;
+    }
+  }
+
   void check_extensions() {
     static const char* supported[] = {"KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual"};
     auto known = [&](const std::string& e) { for (auto* s : supported) if (e == s) return true; return false; };
@@ -691,14 +816,14 @@ struct Loader {
     std::string ver = str_or(*asset, "version");
     if (ver.empty() || ver[0] != '2') fail("unsupported glTF version '" + ver + "' (need 2.x)");
     check_extensions();
-    if (get(doc, "animations")) out.warnings.push_back("animations are not supported");
-    if (get(doc, "skins")) out.warnings.push_back("skins are not supported");
     load_buffers();
     load_views();
     load_images_and_textures();
     load_materials();
     load_meshes();
     load_nodes_and_scenes();
+    load_skins();
+    load_animations();
     return std::move(out);
   }
 };

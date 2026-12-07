@@ -275,6 +275,7 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
   c.mesh_renderer = schema.add<MeshRenderer>(world, "MeshRenderer",
                                              {{"mesh", FieldType::U32, offsetof(MeshRenderer, mesh)},
                                               {"material", FieldType::U32, offsetof(MeshRenderer, material)}});
+  schema.add<SkinRef>(world, "SkinRef", {{"skin", FieldType::U32, offsetof(SkinRef, skin)}});  // (not part of the C ABI's IgnisCore)
   c.name = schema.add<Name>(world, "Name", {{"text", FieldType::String, offsetof(Name, text), uint32_t(sizeof(Name::text))}});
   c.light = schema.add<Light>(world, "Light",
                               {{"type", FieldType::U32, offsetof(Light, type)},

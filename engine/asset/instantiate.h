@@ -3,12 +3,14 @@
 #include <vector>
 
 #include "asset/gltf.h"
+#include "render/scene_assets.h"
 #include "scene/transform.h"
 
 namespace ignis {
 
 struct InstantiateOptions {
   uint32_t mesh_base = 0;  // added to glTF mesh indices, so several assets can share one mesh table
+  SceneAssets* assets = nullptr;  // when set, glTF skins become SkinInstances here and skinned mesh nodes get a SkinRef (else they draw unskinned)
 };
 
 // One entity per node reachable from `scene` (-1: the asset's default scene, falling back to scene 0). Returns the

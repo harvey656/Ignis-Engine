@@ -7,6 +7,9 @@
 #include "fullscreen.vert.spv.h"
 #include "mesh.frag.spv.h"
 #include "mesh.vert.spv.h"
+#include "mesh_skin.vert.spv.h"
+#include "prepass_skin.vert.spv.h"
+#include "shadow_skin.vert.spv.h"
 #include "shadow.frag.spv.h"
 #include "sky.frag.spv.h"
 #include "sky.vert.spv.h"
@@ -94,19 +97,21 @@ void upload_buffer(VulkanBackend& be, BufferRef dst, const void* data, size_t si
 
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
                          VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull, VkCompareOp depth_op = VK_COMPARE_OP_LESS,
-                         bool depth_write = true) {
+                         bool depth_write = true, bool skinned = false) {
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
   stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
-  VkVertexInputBindingDescription bind{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-  VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
+  VkVertexInputBindingDescription bind[2] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}, {1, sizeof(SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}};
+  VkVertexInputAttributeDescription attrs[5] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
                                                 {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
-                                                {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)}};
+                                                {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
+                                                {3, 1, VK_FORMAT_R16G16B16A16_UINT, offsetof(SkinVertex, joints)},
+                                                {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinVertex, weights)}};
   VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   if (vertex_input) {
-    vin.vertexBindingDescriptionCount = 1;
-    vin.pVertexBindingDescriptions = &bind;
-    vin.vertexAttributeDescriptionCount = 3;
+    vin.vertexBindingDescriptionCount = skinned ? 2 : 1;
+    vin.pVertexBindingDescriptions = bind;
+    vin.vertexAttributeDescriptionCount = skinned ? 5 : 3;
     vin.pVertexAttributeDescriptions = attrs;
   }
   VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -280,6 +285,7 @@ void VkSceneRenderer::release_content() {
   for (GpuMesh& m : meshes_) {
     if (m.vertices.buffer) be_->destroy_device_buffer(m.vertices);
     if (m.indices.buffer) be_->destroy_device_buffer(m.indices);
+    if (m.skin.buffer) be_->destroy_device_buffer(m.skin);
   }
   meshes_.clear();
   for (GpuTexture& t : textures_) {
@@ -306,6 +312,11 @@ void VkSceneRenderer::sync() {
       g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
       upload_buffer(be, g.vertices, m.vertices.data(), vb);
       upload_buffer(be, g.indices, m.indices.data(), ib);
+      if (m.skin.size() == m.vertices.size()) {
+        const size_t sb = m.skin.size() * sizeof(SkinVertex);
+        g.skin = be.create_device_buffer(sb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        upload_buffer(be, g.skin, m.skin.data(), sb);
+      }
     }
     meshes_.push_back(g);
   }
@@ -431,6 +442,8 @@ void VkSceneRenderer::make_pipelines() {
   VkShaderModule fs = be.create_shader_module(spv_mesh_frag, sizeof(spv_mesh_frag));
   VkShaderModule svs = be.create_shader_module(spv_shadow_vert, sizeof(spv_shadow_vert));
   VkShaderModule sfs = be.create_shader_module(spv_shadow_frag, sizeof(spv_shadow_frag));
+  VkShaderModule skin_vs = be.create_shader_module(spv_mesh_skin_vert, sizeof(spv_mesh_skin_vert));
+  VkShaderModule skin_svs = be.create_shader_module(spv_shadow_skin_vert, sizeof(spv_shadow_skin_vert));
   {
     VkDescriptorSetLayoutBinding sb{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -473,12 +486,20 @@ void VkSceneRenderer::make_pipelines() {
     sky_pipeline_ = make_pipeline(be, kvs, kfs, layout_, hdr_format_, depth_format_, false, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS_OR_EQUAL, false);
   }
   shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
+  shadow_skin_pipeline_ = make_pipeline(be, skin_svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
+  for (int blend = 0; blend < 2; ++blend)
+    for (int dbl = 0; dbl < 2; ++dbl)
+      skin_pipelines_[blend][dbl] = make_pipeline(be, skin_vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
+                                                  dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT, VK_COMPARE_OP_LESS, true, true);
 
   tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
   tone_fs_ = be.create_shader_module(spv_post_tonemap_frag, sizeof(spv_post_tonemap_frag));
   prepass_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_vert, sizeof(spv_prepass_vert)),
                                     be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                     depth_format_, true, false, VK_CULL_MODE_NONE);
+  prepass_skin_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_skin_vert, sizeof(spv_prepass_skin_vert)),
+                                         be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                         depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
   ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_frag, sizeof(spv_ssao_frag)), layout_, VK_FORMAT_R32_SFLOAT,
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   blur_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_blur_frag, sizeof(spv_ssao_blur_frag)), layout_, VK_FORMAT_R32_SFLOAT,
@@ -531,6 +552,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
     Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
+    SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
   };
@@ -549,7 +571,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
   if (scene) {
-    st->dl = build_draw_list(world, *assets_, view);
+    st->palette = build_skin_palette(world, *assets_);
+    st->dl = build_draw_list(world, *assets_, view, &st->palette);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -557,10 +580,10 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
       st->dl.view_proj = st->dl.proj * st->dl.view;
     }
-    if (opt.taa) motion_.apply(&st->dl);
+    if (opt.taa) motion_.apply(&st->dl, &st->palette);
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
-    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
@@ -648,6 +671,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.env_slot = st->env_slot;
     in.ao_strength = ao_strength;
     in.shadow_softness = softness;
+    in.palette = &st->palette;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;
@@ -672,20 +696,26 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
-      VkPipeline pipe = mode == 1 ? shadow_pipeline_ : mode == 2 ? prepass_pipeline_ : pipelines_[blend][mat.double_sided ? 1 : 0];
+      const bool skinned = it.skin_offset != ~0u && sm.skinned && gm.skin.buffer != VK_NULL_HANDLE;
+      VkPipeline pipe = mode == 1   ? (skinned ? shadow_skin_pipeline_ : shadow_pipeline_)
+                        : mode == 2 ? (skinned ? prepass_skin_pipeline_ : prepass_pipeline_)
+                                    : (skinned ? skin_pipelines_ : pipelines_)[blend][mat.double_sided ? 1 : 0];
       if (pipe != *bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); *bound_pipe = pipe; }
       if (it.mesh != bound_mesh) {
-        VkDeviceSize off = 0;
-        vkCmdBindVertexBuffers(cb, 0, 1, &gm.vertices.buffer, &off);
+        VkBuffer vbs[2] = {gm.vertices.buffer, gm.skin.buffer ? gm.skin.buffer : gm.vertices.buffer};  // stream 1 is only read by skinned pipelines
+        VkDeviceSize off[2] = {0, 0};
+        vkCmdBindVertexBuffers(cb, 0, 2, vbs, off);
         vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         bound_mesh = it.mesh;
       }
       if (mode == 2) {
-        const PrepassConstants pc = make_prepass_constants(it, it.material);
+        PrepassConstants pc = make_prepass_constants(it, it.material);
+        if (!skinned) pc.skin = ~0u;
         vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
       } else {
         DrawConstants dc = make_draw_constants(it, it.material, tile);
         dc.aux = aux;
+        if (skinned) (mode == 1 ? dc.aux : dc.tile) = it.skin_offset;  // palette offset: forward in `tile` (unused there), shadow in `aux`
         vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
       }
       vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);

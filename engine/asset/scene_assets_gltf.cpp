@@ -73,6 +73,8 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
       sm.first_index = uint32_t(mesh.indices.size());
       sm.index_count = uint32_t(p.indices.size());
       sm.base_vertex = int32_t(mesh.vertices.size());
+      sm.skinned = !p.joints.empty();
+      if (sm.skinned && mesh.skin.size() != mesh.vertices.size()) mesh.skin.resize(mesh.vertices.size(), SkinVertex{{0, 0, 0, 0}, {1.f, 0.f, 0.f, 0.f}});  // earlier static primitives
       sm.material = p.material >= 0 && p.material < int(asset.materials.size()) ? base.material_base + uint32_t(p.material) : default_material;
       for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
       for (size_t i = 0; i < vn; ++i) {
@@ -85,6 +87,13 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
         }
         if (p.uv0.size() >= (i + 1) * 2) { v.uv[0] = p.uv0[i * 2]; v.uv[1] = p.uv0[i * 2 + 1]; }
         mesh.vertices.push_back(v);
+        if (sm.skinned) {
+          SkinVertex sv{};
+          for (size_t k = 0; k < 4; ++k) { sv.joints[k] = p.joints[i * 4 + k]; sv.weights[k] = p.weights[i * 4 + k]; }
+          mesh.skin.push_back(sv);
+        } else if (!mesh.skin.empty()) {
+          mesh.skin.push_back(SkinVertex{{0, 0, 0, 0}, {1.f, 0.f, 0.f, 0.f}});
+        }
       }
       mesh.indices.insert(mesh.indices.end(), p.indices.begin(), p.indices.end());
       mesh.submeshes.push_back(sm);

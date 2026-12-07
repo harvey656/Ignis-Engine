@@ -7,7 +7,9 @@
 //
 // Supported extensions: KHR_materials_emissive_strength, KHR_materials_unlit, KHR_texture_transform,
 // KHR_mesh_quantization, KHR_lights_punctual. A model that *requires* any other extension is rejected.
-// Not supported yet (reported in Asset::warnings, never silently wrong): skins, animations, morph targets, cameras'
+// Animations (node translation / rotation / scale channels; LINEAR, STEP, CUBICSPLINE) and skins (JOINTS_0 / WEIGHTS_0, inverse bind
+// matrices) are parsed into plain data here; asset/animation.h plays them. Not supported yet (reported in Asset::warnings, never
+// silently wrong): morph targets / weight animation, a second set of joint influences (JOINTS_1), cameras'
 // effect on rendering, points/lines primitives, KHR_draco_mesh_compression, KTX2/WebP textures.
 //
 // Images are kept encoded (PNG/JPEG bytes); decode_image() in asset/image.h turns them into RGBA8.
@@ -58,6 +60,8 @@ struct Primitive {
   std::vector<float> tangents;   // xyzw, empty if absent
   std::vector<float> uv0, uv1;   // uv, empty if absent
   std::vector<float> colors;     // rgba (VEC3 colours are expanded with alpha 1), empty if absent
+  std::vector<uint16_t> joints;  // JOINTS_0: 4 indices into Skin::joints per vertex, empty if the primitive is not skinned
+  std::vector<float> weights;    // WEIGHTS_0: 4 per vertex, renormalised to sum 1 (all-zero vertices get weight 1 on joint 0)
   std::vector<uint32_t> indices; // triangle list; always present (generated 0..n-1 for non-indexed input)
   int material = -1;             // -1 = default material
   bool normals_generated = false;
@@ -104,6 +108,7 @@ struct Light {  // KHR_lights_punctual
 struct Node {
   std::string name;
   int mesh = -1;
+  int skin = -1;  // index into Asset::skins (only meaningful together with `mesh`)
   int camera = -1;
   int light = -1;
   int parent = -1;
@@ -113,6 +118,33 @@ struct Node {
   float scale[3] = {1, 1, 1};
   bool has_matrix = false;           // true: the file gave a matrix, TRS above is then not meaningful
   float local[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // column-major local transform, always valid
+};
+
+struct Skin {
+  std::string name;
+  std::vector<int> joints;          // node indices; vertex joint indices refer to positions in this list
+  std::vector<float> inverse_bind;  // joints.size() * 16 floats, column-major (identity when the file gives none)
+  int skeleton = -1;                // optional root node
+};
+
+enum class AnimPath : uint8_t { Translation, Rotation, Scale };
+enum class AnimInterp : uint8_t { Linear, Step, CubicSpline };
+struct AnimSampler {
+  AnimInterp interp = AnimInterp::Linear;
+  int comps = 3;               // 3 (translation, scale) or 4 (rotation quaternion xyzw)
+  std::vector<float> times;    // seconds, strictly increasing
+  std::vector<float> values;   // comps per key; CubicSpline: 3 * comps per key (in-tangent, value, out-tangent)
+};
+struct AnimChannel {
+  int node = -1;
+  AnimPath path = AnimPath::Translation;
+  int sampler = -1;  // index into Animation::samplers
+};
+struct Animation {
+  std::string name;
+  std::vector<AnimSampler> samplers;
+  std::vector<AnimChannel> channels;
+  float duration = 0;  // largest sampler time
 };
 
 struct Scene {
@@ -129,6 +161,8 @@ struct Asset {
   std::vector<Camera> cameras;
   std::vector<Light> lights;
   std::vector<Node> nodes;
+  std::vector<Skin> skins;
+  std::vector<Animation> animations;
   std::vector<Scene> scenes;
   int default_scene = 0;  // index into scenes (0 if the file does not say; scenes may be empty)
   std::vector<std::string> warnings;
