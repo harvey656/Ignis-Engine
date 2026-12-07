@@ -156,7 +156,10 @@ void D3D12Backend::init(const D3D12BackendDesc& desc) {
                                D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
                                D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_INVALIDLIBRARYBLOB,
                                D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_DRIVERVERSIONMISMATCH,
-                               D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_ADAPTERVERSIONMISMATCH};
+                               D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_ADAPTERVERSIONMISMATCH,
+                               D3D12_MESSAGE_ID_LOADPIPELINE_NAMENOTFOUND,  // cold lookups: we create and store the PSO
+                               D3D12_MESSAGE_ID_LOADPIPELINE_INVALIDDESC,   // changed shader/state under an old name
+                               D3D12_MESSAGE_ID_STOREPIPELINE_DUPLICATENAME};
     D3D12_INFO_QUEUE_FILTER f{};
     f.DenyList.NumIDs = UINT(sizeof deny / sizeof deny[0]);
     f.DenyList.pIDList = deny;
