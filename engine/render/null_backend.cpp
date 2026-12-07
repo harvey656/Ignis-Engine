@@ -6,7 +6,7 @@ class NullBackend final : public IRenderBackend {
 public:
   const char* name() const override { return "null"; }
   void begin_frame(uint64_t heap) override { s_.heap_bytes = heap; }
-  void barrier(const std::string&, bool) override { ++s_.barriers; }
+  void transition(uint32_t, Usage, Usage) override { ++s_.barriers; }
   void begin_pass(const std::string&, bool) override { ++s_.passes; }
   void end_pass() override {}
   void end_frame() override { ++s_.frames; }

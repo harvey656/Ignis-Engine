@@ -4,12 +4,17 @@
 #include <cstdint>
 #include <string>
 
+#include "render/types.h"
+
 namespace ignis {
+
+class RenderGraph;
+struct CompiledGraph;
 
 struct BackendStats {
   uint32_t frames = 0;
   uint32_t passes = 0;
-  uint32_t barriers = 0;
+  uint32_t barriers = 0;   // resource state transitions issued
   uint64_t heap_bytes = 0;
 };
 
@@ -17,8 +22,10 @@ class IRenderBackend {
 public:
   virtual ~IRenderBackend() = default;
   virtual const char* name() const = 0;
+  // Allocate/refresh GPU resources for the compiled plan (cached by plan signature).
+  virtual void realize(const RenderGraph&, const CompiledGraph&) {}
   virtual void begin_frame(uint64_t transient_heap_bytes) = 0;
-  virtual void barrier(const std::string& resource, bool cross_queue) = 0;
+  virtual void transition(uint32_t resource, Usage from, Usage to) = 0;
   virtual void begin_pass(const std::string& name, bool async_compute) = 0;
   virtual void end_pass() = 0;
   virtual void end_frame() = 0;

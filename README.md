@@ -2,7 +2,7 @@
 
 Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**, Vulkan 1.3 and DirectX 12 targets (Windows + Linux).
 
-> **Status: v0.1 runtime skeleton.** The architecture's load-bearing pieces exist and are tested. Rendering backends, editor, scripting and everything else in the vision are roadmap, not shipped. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Status: early.** Runtime core plus a working Vulkan 1.3 backend that renders through the render graph. D3D12, editor, scripting and the rest of the vision are roadmap, not shipped. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
 
@@ -13,20 +13,32 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Render graph (culling, ordering, barriers, transient aliasing, async-compute overlap analysis) | working, backend-neutral; headless `null` backend |
 | C ABI (`include/ignis/ignis.h`) | jobs + ECS exposed, versioned |
 | Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI, tests pass |
-| Vulkan 1.3 / D3D12 backends, window, editor, Lumina GI, scripting | **not started** |
+| Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, real transient-image aliasing. Single graphics queue (async compute is analysis-only) |
+| SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |
+| D3D12 backend, editor, Lumina GI, scripting, JSON scenes | **not started** |
 
 ## Build & test
+
+Needs CMake 3.24+, Ninja (recommended), a C++23 compiler, and network access at configure time (SDL3, volk, Vulkan headers and VMA are fetched and pinned). The Vulkan path also needs `glslangValidator` and SDL3's Linux build dependencies (see `.github/workflows/ci.yml` for the exact apt list). Use `-DIGNIS_VULKAN=OFF` for a core-only build with no downloads.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/hello
+./build/hello                                  # headless ECS/jobs/graph smoke demo
+./build/vk_triangle                            # windowed Vulkan demo (Esc to quit)
+./build/vk_triangle --headless out.ppm         # offscreen render, no display required
 ```
+
+The Vulkan test (`vulkan_headless`) runs on any Vulkan 1.3 device, including software ones (Mesa lavapipe), with validation layers on, and reports SKIP if none exists. Set `IGNIS_VALIDATION=1` to enable validation in any program.
 
 ```bash
 # Rust bindings (needs the CMake build above)
 cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
 ```
 
-Options: `-DIGNIS_SANITIZE=ON` (ASan/UBSan), `-DIGNIS_SHARED=ON` (shared C ABI library), `-DIGNIS_BUILD_TESTS=OFF`, `-DIGNIS_BUILD_SAMPLES=OFF`.
+Options: `-DIGNIS_VULKAN=OFF`, `-DIGNIS_SANITIZE=ON` (ASan/UBSan), `-DIGNIS_SHARED=ON` (shared C ABI library), `-DIGNIS_BUILD_TESTS=OFF`, `-DIGNIS_BUILD_SAMPLES=OFF`.
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

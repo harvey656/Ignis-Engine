@@ -46,7 +46,36 @@ int main() {
   std::unique_ptr<IRenderBackend> be(create_null_backend());
   g.execute(plan, *be);
   CHECK(ran.size() == 5 && ran.front() == "gbuffer" && ran.back() == "tonemap");
-  CHECK(be->stats().frames == 1 && be->stats().passes == 5 && be->stats().barriers == plan.barriers.size());
+  CHECK(be->stats().frames == 1 && be->stats().passes == 5 && be->stats().barriers == plan.transitions.size());
+
+  // transitions: gbufA is written (Undefined->ColorTarget) then read by ssao (ColorTarget->ShaderRead)
+  bool saw_write = false, saw_read = false;
+  for (auto& t : plan.transitions) {
+    if (t.resource == gbufA.id && t.from == Usage::Undefined && t.to == Usage::ColorTarget) saw_write = true;
+    if (t.resource == gbufA.id && t.from == Usage::ColorTarget && t.to == Usage::ShaderRead) saw_read = true;
+  }
+  CHECK(saw_write && saw_read);
+  CHECK(plan.resource_usage[gbufA.id] == (usage_bit(Usage::ColorTarget) | usage_bit(Usage::ShaderRead)));
+
+  // imported resource with a final state gets a trailing transition
+  {
+    RenderGraph pg;
+    auto sc = pg.import_resource("swapchain", Usage::Undefined, Usage::Present);
+    auto img = pg.create_image("hdr", {64, 64, Format::RGBA16_FLOAT});
+    pg.add_pass("a", QueueType::Graphics, [&](PassBuilder& b) { b.write(img, Usage::ColorTarget); }, nullptr);
+    pg.add_pass("b", QueueType::Graphics, [&](PassBuilder& b) { b.read(img); b.write(sc, Usage::ColorTarget); }, nullptr);
+    auto pp = pg.compile();
+    CHECK(pp.transitions.back().pass == kFinalPass && pp.transitions.back().to == Usage::Present);
+    CHECK(pp.naive_bytes == 64 * 64 * 8);
+    auto pp2 = pg.compile();
+    CHECK(pp.signature == pp2.signature);
+    RenderGraph pg2;  // different image size => different signature
+    auto sc2 = pg2.import_resource("swapchain", Usage::Undefined, Usage::Present);
+    auto img2 = pg2.create_image("hdr", {128, 64, Format::RGBA16_FLOAT});
+    pg2.add_pass("a", QueueType::Graphics, [&](PassBuilder& b) { b.write(img2, Usage::ColorTarget); }, nullptr);
+    pg2.add_pass("b", QueueType::Graphics, [&](PassBuilder& b) { b.read(img2); b.write(sc2, Usage::ColorTarget); }, nullptr);
+    CHECK(pg2.compile().signature != pp.signature);
+  }
 
   // invalid graph: read before write
   RenderGraph bad;

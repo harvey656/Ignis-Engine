@@ -1,0 +1,47 @@
+// Instance / device / queue / allocator ownership for the Vulkan backend.
+#pragma once
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vk_common.h"
+
+namespace ignis::vk {
+
+struct ContextDesc {
+  std::string app_name = "Ignis";
+  bool validation = false;                       // also enabled by env IGNIS_VALIDATION=1
+  std::vector<std::string> instance_extensions;  // e.g. from the window system
+  // Create a presentation surface once the instance exists. Empty => headless.
+  std::function<VkSurfaceKHR(VkInstance)> create_surface;
+};
+
+class Context {
+public:
+  // Throws std::runtime_error with a readable message on failure.
+  static std::unique_ptr<Context> create(const ContextDesc& desc);
+  ~Context();
+  Context(const Context&) = delete;
+  Context& operator=(const Context&) = delete;
+
+  VkInstance instance = VK_NULL_HANDLE;
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  VkPhysicalDevice phys = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t family = 0;
+  VmaAllocator vma = nullptr;
+  VkPhysicalDeviceProperties props{};
+  bool validation_active = false;
+
+  // Number of validation errors/warnings reported so far (tests assert this stays 0).
+  uint32_t validation_messages() const { return *validation_count_; }
+
+private:
+  Context() = default;
+  VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
+  std::unique_ptr<uint32_t> validation_count_ = std::make_unique<uint32_t>(0);
+};
+
+}  // namespace ignis::vk

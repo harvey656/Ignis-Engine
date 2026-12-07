@@ -6,6 +6,10 @@
 include/ignis/ignis.h   Stable C ABI (the only thing other languages bind to)
 engine/core/            jobs.{h,cpp}  ecs.{h,cpp}
 engine/render/          render_graph, backend interface, null backend
+engine/render/vulkan/   Vulkan 1.3 backend (context, swapchain, backend)
+engine/platform/        SDL3 window layer
+shaders/                GLSL, compiled to embedded SPIR-V at build time
+samples/                hello (headless), vk_triangle (Vulkan), common/
 engine/abi/             C ABI implementation (exceptions never cross it)
 bindings/rust/ignis-rs  Rust wrapper over the ABI
 tests/  samples/
@@ -18,6 +22,7 @@ Each subsystem is its own CMake target (`ignis_core`, `ignis_render`, `ignis`) t
 * **C++23 core, Rust for modules** (netcode, procgen later). Rust talks only through the C ABI, so the same ABI serves C#/Luau/TS later.
 * **Targets:** Windows + Linux; Vulkan 1.3 first, D3D12 second. Both implement `IRenderBackend` and consume the render graph's `CompiledGraph`.
 * **Scale:** solo/small team; build incrementally with tests.
+* **Platform layer:** SDL3 (gamepad, haptics, HiDPI, Android later). Scenes will serialize as deterministic JSON. License: MIT OR Apache-2.0.
 
 ## Subsystem notes
 
@@ -32,14 +37,25 @@ Each subsystem is its own CMake target (`ignis_core`, `ignis_render`, `ignis`) t
 4. aliases transient resources by lifetime interval (greedy best-fit),
 5. lists graphics/async-compute passes with no dependency path between them (overlap candidates).
 
-Known gaps: no write-after-read hazards or read-only sharing analysis, no texture formats/usage flags/subresource states, no pass merging.
+Resources are typed (`ImageDesc`, `Usage`); `compile()` also produces per-pass state `transitions` (Undefined -> ColorTarget -> ShaderRead -> Present ...) and a `signature` backends use to cache allocations.
+
+Known gaps: no write-after-read hazards or read-only sharing analysis, images only (no buffers), no mips/arrays/MSAA/subresource states, no pass merging.
+
+## Vulkan backend
+
+* Vulkan 1.3 required (dynamic rendering + synchronization2); loaded at runtime through volk, so there is no link-time dependency on the loader. Picks the best GPU (discrete > integrated > virtual > CPU) that can present to the window surface.
+* Memory via VMA. Transient images of one alias slot are created separately and bound to **one shared allocation**; first use of each is a transition from `UNDEFINED` with a full memory dependency, which also orders it against the previous occupant. Verified on a real device in `test_vulkan_headless` (3 intermediate targets, 2 allocations).
+* Frames in flight: 2, each with its own command pool, fence, acquire semaphore and descriptor pool. Present waits on a per-swapchain-image semaphore. Swapchain is recreated on resize / out-of-date / minimize.
+* Headless mode renders to an offscreen sRGB image with host readback (used by CI and the PPM screenshot path).
+* Validation layers via `IGNIS_VALIDATION=1` or `VulkanBackendDesc::validation`; tests assert zero validation messages (the harness was verified to catch a deliberately illegal draw).
+
+Limitations: everything executes on the graphics queue (async-compute overlap is computed but not scheduled onto a compute queue); no buffers or bindless yet; no pipeline cache; the demo shaders are GLSL (Slang is the long-term plan); only tested on Mesa llvmpipe (software) so far, **not on real GPU hardware**, and not on Windows.
 
 ## Roadmap (suggested order)
 
-1. Window + Vulkan 1.3 backend: instance/device, swapchain, execute the null-backend demo graph on a real GPU.
-2. Resource layer in the render graph (buffers/images, usage, layouts) and real transient heap aliasing.
-3. D3D12 backend behind the same interface.
-4. Command buffers for deferred ECS structural changes; scene-graph layer.
-5. Text-serialized scenes (JSON/YAML), reflection layer, `[IgnisExport]`.
-6. Hot reload of C++ modules; Rust module loader; C# host (NativeAOT).
-7. Editor shell, then Lumina GI / meshlets / audio / netcode as separate modules.
+1. Render graph buffers + compute queue scheduling (timeline semaphores) so async compute is real; pipeline cache; bindless descriptors.
+2. D3D12 backend behind `IRenderBackend`, then validate on real Windows / GPU hardware.
+3. Deferred ECS command buffers; scene-graph layer.
+4. JSON scene/prefab serialization (deterministic output), reflection layer, `[IgnisExport]`.
+5. Hot reload of C++ modules; Rust module loader; C# host (NativeAOT).
+6. Editor shell, then Lumina GI / meshlets / audio / netcode as separate modules.
