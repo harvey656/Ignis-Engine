@@ -25,6 +25,8 @@ static IgnisHost make_host() {
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  std::setvbuf(stderr, nullptr, _IONBF, 0);
   // ---- core components through the C ABI ----
   {
     IgnisWorld* w = ignis_world_create();
@@ -74,7 +76,8 @@ int main() {
     CHECK(cw.entity_count() == 1);  // the camera
     std::string err;
     CHECK(!rt.load((dir / "missing.so").string(), &err) && err.find("not found") != std::string::npos);
-    CHECK(rt.load(live, &err));
+      std::puts("step: lifecycle");
+CHECK(rt.load(live, &err));
     CHECK(rt.running() && cw.entity_count() == 2 && g_primitive_calls == 1);
     CHECK(rt.context().render.bloom == 1);
     IgnisInput in{};
@@ -90,6 +93,7 @@ int main() {
     CHECK(t && t->position[0] == 1.f && t->position[1] == 2.f);  // variant 1, third frame (frame counter 0, 1, 2)
 
     // replace the file with variant 2: the next poll reloads it (stop despawns the old cube, start makes a new one)
+    std::puts("step: reload2");
     fs::copy_file(IGNIS_TEST_PLUGIN_2, live, fs::copy_options::overwrite_existing);
     rt.update(0.3f, in);
     CHECK(rt.reload_count() == 1 && rt.context().render.bloom == 2);
@@ -102,14 +106,17 @@ int main() {
     CHECK(found && t && t->position[0] == 2.f);
 
     // a plugin whose start fails is rejected on reload and the old script is gone until the file changes again
+    std::puts("step: reload3");
     fs::copy_file(IGNIS_TEST_PLUGIN_3, live, fs::copy_options::overwrite_existing);
     rt.update(0.3f, in);
     CHECK(rt.reload_count() == 1 && !rt.last_error().empty());
     // ...and a good one brings it back
+    std::puts("step: reload1b");
     fs::copy_file(IGNIS_TEST_PLUGIN_1, live, fs::copy_options::overwrite_existing);
     rt.update(0.3f, in);
     CHECK(rt.running() && rt.reload_count() == 2 && rt.context().render.bloom == 1);
 
+    std::puts("step: junk");
     // not a plugin at all
     std::string err2;
     {
@@ -119,6 +126,7 @@ int main() {
       std::fclose(f);
       CHECK(!rt.load(junk, &err2) && !err2.empty());
     }
+    std::puts("step: shutdown");
     rt.shutdown();
     CHECK(cw.entity_count() == 1);
   }

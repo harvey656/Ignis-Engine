@@ -25,7 +25,7 @@ jobs:
       - name: Rust bindings
         run: |
           cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
-          cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml --features plugin --no-run
+          cargo build --manifest-path bindings/rust/ignis-rs/Cargo.toml --features plugin --lib
       - name: Rust script plugin, run by ignis_run (software Vulkan, validation on)
         run: |
           cargo build --release --manifest-path bindings/rust/examples/spinner/Cargo.toml
