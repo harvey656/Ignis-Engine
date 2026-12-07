@@ -149,7 +149,19 @@ void D3D12Backend::init(const D3D12BackendDesc& desc) {
     if (SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o)))
       bindless_supported_ = o.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
   }
-  if (validation_active_) device_.As(&info_queue_);
+  if (validation_active_ && SUCCEEDED(device_.As(&info_queue_))) {
+    // Messages for conditions the backend handles by design: stale/foreign pipeline-library blobs are rejected and
+    // replaced by an empty library, and clear colours are chosen per pass (the clear-value hint is only a perf tip).
+    D3D12_MESSAGE_ID deny[] = {D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+                               D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
+                               D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_INVALIDLIBRARYBLOB,
+                               D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_DRIVERVERSIONMISMATCH,
+                               D3D12_MESSAGE_ID_CREATEPIPELINELIBRARY_ADAPTERVERSIONMISMATCH};
+    D3D12_INFO_QUEUE_FILTER f{};
+    f.DenyList.NumIDs = UINT(sizeof deny / sizeof deny[0]);
+    f.DenyList.pIDList = deny;
+    info_queue_->AddStorageFilterEntries(&f);
+  }
 
   // Pipeline library: seeded from disk; the runtime validates the blob against this driver/adapter and rejects
   // foreign or corrupt data, in which case we fall back to an empty library.
