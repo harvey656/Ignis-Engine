@@ -14,6 +14,20 @@ again. The **world survives** a reload (entities and components stay); plugin-gl
 spawns in `start` should clean up in `stop` or tolerate duplicates. `--headless` runs a fixed 1/60 s step for N frames and
 writes the last frame as a PNG (used by CI).
 
+## Render settings in scene files
+
+A scene file may carry the render settings (`ctx.render` / `IgnisRenderSettings`) in an optional top-level `"render"` block, so a scene looks the same wherever it is loaded:
+
+```json
+{ "format": "ignis-scene", "version": 1, "entities": [ ... ],
+  "render": { "shadows": true, "shadow_softness": 1.5, "ssao": true, "ssao_radius": 0.6, "ssao_strength": 1,
+              "bloom": true, "bloom_threshold": 1, "bloom_intensity": 0.35, "taa": false, "taa_blend": 0.1,
+              "sky_top": [0.1, 0.15, 0.4], "sky_horizon": [0.75, 0.8, 0.9], "ground": [0.25, 0.25, 0.27],
+              "env_intensity": 1, "implicit_sun": true, "draw_background": false } }
+```
+
+Every key is optional (a missing key keeps the current value); unknown keys, wrong types and out-of-range values are errors and nothing is loaded. `ignis_run --scene` applies the block before the script starts (the script may still change `ctx.render`). From C: `ignis_scene_save_file_ex(world, path, &settings)` writes the block and `ignis_scene_load_file_ex(world, path, &count, &settings, &found)` applies it on top of `settings`; from Rust: `ctx.save_scene(path)` / `ctx.load_scene(path)` (or `World::save_file_with_render` / `load_file_with_render`). The plain `scene_*` functions neither write nor read the block.
+
 ## The ABI (`include/ignis/script.h`)
 
 A plugin exports four functions:

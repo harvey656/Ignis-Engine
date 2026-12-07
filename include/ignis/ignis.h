@@ -101,6 +101,28 @@ IGNIS_API IgnisResult ignis_scene_from_json(IgnisWorld*, const char* json, size_
                                             size_t* count);
 IGNIS_API IgnisResult ignis_scene_save_file(IgnisWorld*, const char* path);
 IGNIS_API IgnisResult ignis_scene_load_file(IgnisWorld*, const char* path, size_t* count);
+/* --- render settings: the host reads them every frame (scripts may change them at will); a scene file can carry them in
+ * its top-level "render" block (docs/SCRIPTING.md) ------------------------------------------------------------- */
+typedef struct IgnisRenderSettings {
+  uint32_t shadows;           /* 0/1 */
+  float shadow_softness;      /* 0 = fixed PCF; > 0 = soft shadows (PCSS) */
+  uint32_t ssao;
+  float ssao_radius, ssao_strength;
+  uint32_t bloom;
+  float bloom_threshold, bloom_intensity;
+  uint32_t taa;
+  float taa_blend;
+  float sky_top[3], sky_horizon[3], ground[3]; /* procedural sky gradient (also ambient light) */
+  float env_intensity;
+  uint32_t implicit_sun;      /* a default sun when the world has no lights */
+  uint32_t draw_background;   /* paint the sky / environment map behind the scene */
+} IgnisRenderSettings;
+/* Like save/load above, but the scene file also carries render settings. _ex save writes `render` (may be NULL: omitted) as the
+ * top-level "render" block. _ex load applies the file's block on top of *render (keys missing from the file keep their value),
+ * sets *render_found (optional) to 1 if the file had a block, and changes nothing if the file is invalid. */
+IGNIS_API IgnisResult ignis_scene_save_file_ex(IgnisWorld*, const char* path, const IgnisRenderSettings* render);
+IGNIS_API IgnisResult ignis_scene_load_file_ex(IgnisWorld*, const char* path, size_t* count, IgnisRenderSettings* render,
+                                               int* render_found);
 /* --- core components -----------------------------------------------------------------------------------------
  * The engine's own components (the ones the renderer and editor understand). Plain-old-data mirrors of the C++ structs;
  * pass these through ignis_component_add / ignis_component_get with the ids from ignis_world_register_core.

@@ -74,6 +74,22 @@ int main() {
     CHECK(ignis_scene_save_file(a, "abi_scene.json") == IGNIS_OK);
     CHECK(ignis_scene_load_file(b, "abi_scene.json", &n) == IGNIS_OK && n == 2);
     std::remove("abi_scene.json");
+    {  // render settings round trip through the _ex entry points
+      IgnisRenderSettings rs{};
+      rs.shadows = 1; rs.bloom = 1; rs.bloom_threshold = 2.5f; rs.ssao_radius = 0.6f; rs.taa_blend = 0.1f; rs.ssao_strength = 1.f;
+      rs.bloom_intensity = 0.35f; rs.env_intensity = 1.f; rs.sky_top[1] = 0.5f;
+      CHECK(ignis_scene_save_file_ex(a, "abi_scene_r.json", &rs) == IGNIS_OK);
+      IgnisRenderSettings out{};
+      out.ssao = 1;
+      int found = 0;
+      CHECK(ignis_scene_load_file_ex(b, "abi_scene_r.json", &n, &out, &found) == IGNIS_OK && n == 2 && found == 1);
+      CHECK(out.bloom == 1 && out.bloom_threshold == 2.5f && out.sky_top[1] == 0.5f);
+      CHECK(ignis_scene_load_file_ex(b, "abi_scene_r.json", &n, nullptr, nullptr) == IGNIS_OK);  // block ignored without a target
+      CHECK(ignis_scene_save_file_ex(a, "abi_scene_r.json", nullptr) == IGNIS_OK);  // no block written
+      found = 1;
+      CHECK(ignis_scene_load_file_ex(b, "abi_scene_r.json", &n, &out, &found) == IGNIS_OK && found == 0 && out.bloom == 1);
+      std::remove("abi_scene_r.json");
+    }
     ignis_world_destroy(a);
     ignis_world_destroy(b);
   }

@@ -1,4 +1,5 @@
 #include "physics/physics.h"
+
 #include "physics/hull.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ struct CompoundData {
 namespace {
 
 constexpr float kMargin = 0.01f;  // contacts are generated this far before surfaces touch (speculative)
-float g_mg = kMargin;             // the margin in force for the pair being collided (larger for bodies with continuous collision detection)
+thread_local float g_mg = kMargin;             // the margin in force for the pair being collided (larger for bodies with continuous collision detection)
 
 struct V3 {
   float x = 0, y = 0, z = 0;
@@ -71,7 +72,11 @@ M3 to_matrix(Quat q) {
   return m;
 }
 
-struct Body {
+struct alignas(64) Body {
+  // what the solver touches every iteration comes first: velocity, inverse mass and world inverse inertia fill exactly one cache line
+  V3 v, w;
+  float inv_m = 0;
+  M3 inv_I;         // world
   Entity e;
   bool has_rb = false;
   BodyType type = BodyType::Static;
@@ -79,13 +84,10 @@ struct Body {
   V3 pos;           // centre of the collider (= centre of mass)
   Quat q;
   M3 R;
-  V3 v, w;
   V3 half;          // box half extents (world scale applied)
   float radius = 0;
   V3 local_offset;  // scaled, in the entity's frame (pos = entity position + R * local_offset)
-  float inv_m = 0;
   V3 inv_I_local;
-  M3 inv_I;         // world
   float restitution = 0, friction = 0.5f, lin_damp = 0, ang_damp = 0;
   V3 lo, hi;
   float real_inv_m = 0;      // inv_m while awake (inv_m is 0 while asleep)
@@ -274,7 +276,12 @@ struct Contact {
   float jn = 0, j1 = 0, j2 = 0;
   bool toi = false;  // still out of reach this step: no impulses, the body is stopped at the impact point instead
 };
+// Solver jacobians of one contact per direction (0 = normal, 1, 2 = tangents): r x d on each side and the same rotated by the inverse
+// inertia, so a row costs a few dot products and axpys instead of cross products and 3x3 products every iteration. Kept in a side array
+// (indexed by Manifold::jac + contact) so manifolds stay small while they are produced, sorted and copied.
+struct ContactJac { V3 raxd[3], rbxd[3], Iraxd[3], Irbxd[3]; };
 struct Manifold {
+  int jac = 0;  // first ContactJac of this manifold
   int a = 0, b = 0;
   uint64_t key = 0, pair = 0;
   V3 n, t1, t2;  // n: from a to b
@@ -334,20 +341,21 @@ bool box_sphere(const Body& A, const Body& B, Manifold& m) {
 // Clips `poly` (n points) against the side planes of the reference face (axis `ri` of `ref`, outward normal nr), keeps the points not
 // above the face (plus the margin), and adds up to 4 of them as contacts (depth = distance below the face).
 bool clip_poly_face(const Body& ref, int ri, V3 nr, V3* poly_in, int n, Manifold& m) {
-  std::array<V3, 16> poly{}, tmp{};
+  std::array<V3, 16> poly, tmp;
   for (int i = 0; i < n; ++i) poly[i] = poly_in[i];
   for (int side = 1; side <= 2 && n > 0; ++side) {
     const int ax = (ri + side) % 3;
     for (int sg = -1; sg <= 1; sg += 2) {
       const V3 pn = ref.R.c[ax] * float(sg);
-      const float off = at(ref.half, ax);
-      const V3 origin = ref.pos;
+      const float off = at(ref.half, ax) + dot(ref.pos, pn);  // plane: dot(x, pn) = off
+      float dist[16];
+      for (int i = 0; i < n; ++i) dist[i] = dot(poly[i], pn) - off;
       int cnt = 0;
       for (int i = 0; i < n; ++i) {
-        const V3 a = poly[i], b = poly[(i + 1) % n];
-        const float da = dot(a - origin, pn) - off, db = dot(b - origin, pn) - off;
-        if (da <= 0) tmp[cnt++] = a;
-        if ((da < 0 && db > 0) || (da > 0 && db < 0)) tmp[cnt++] = a + (b - a) * (da / (da - db));
+        const int i2 = i + 1 == n ? 0 : i + 1;
+        const float da = dist[i], db = dist[i2];
+        if (da <= 0) tmp[cnt++] = poly[i];
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) tmp[cnt++] = poly[i] + (poly[i2] - poly[i]) * (da / (da - db));
         if (cnt >= 14) break;
       }
       n = cnt;
@@ -357,7 +365,7 @@ bool clip_poly_face(const Body& ref, int ri, V3 nr, V3* poly_in, int n, Manifold
   }
   const V3 refc = ref.pos + nr * at(ref.half, ri);
   struct P { V3 p; float depth; };
-  std::array<P, 16> pts{};
+  std::array<P, 16> pts;
   int pc = 0;
   for (int i = 0; i < n; ++i) {
     const float sep = dot(poly[i] - refc, nr);
@@ -412,25 +420,43 @@ bool box_box(const Body& A, const Body& B, Manifold& m) {
   float face_pen = 1e30f, edge_pen = 1e30f;
   int face_axis = -1, edge_i = -1, edge_j = -1;  // face_axis 0..2 = A's, 3..5 = B's
   V3 face_n, edge_n;
-  auto support = [](const Body& b, V3 L) {
-    return at(b.half, 0) * std::fabs(dot(b.R.c[0], L)) + at(b.half, 1) * std::fabs(dot(b.R.c[1], L)) + at(b.half, 2) * std::fabs(dot(b.R.c[2], L));
-  };
-  for (int i = 0; i < 6; ++i) {
-    const V3 L = i < 3 ? A.R.c[i] : B.R.c[i - 3];
-    const float pen = support(A, L) + support(B, L) - std::fabs(dot(d, L));
-    if (pen < -g_mg) return false;
-    if (pen < face_pen) { face_pen = pen; face_axis = i; face_n = dot(d, L) >= 0 ? L : -L; }
+  // All 15 axes in A's frame without building any vector: C[i][j] = a_i . b_j, t_i = d . a_i (Gottschalk's OBB test), so an axis costs a
+  // handful of multiplies. Penetrations are in world units, as for the normalised axes: pen = (ra + rb - |t . L|) / |L|.
+  float C[3][3], AC[3][3], ti[3], tj[3];
+  const float ha[3] = {A.half.x, A.half.y, A.half.z}, hb[3] = {B.half.x, B.half.y, B.half.z};
+  for (int i = 0; i < 3; ++i) {
+    ti[i] = dot(d, A.R.c[i]);
+    tj[i] = dot(d, B.R.c[i]);
+    for (int j = 0; j < 3; ++j) { C[i][j] = dot(A.R.c[i], B.R.c[j]); AC[i][j] = std::fabs(C[i][j]); }
   }
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 3; ++i) {  // faces of A, then of B
+    const float pen = ha[i] + hb[0] * AC[i][0] + hb[1] * AC[i][1] + hb[2] * AC[i][2] - std::fabs(ti[i]);
+    if (pen < -g_mg) return false;
+    if (pen < face_pen) { face_pen = pen; face_axis = i; face_n = ti[i] >= 0 ? A.R.c[i] : -A.R.c[i]; }
+  }
+  for (int j = 0; j < 3; ++j) {
+    const float pen = hb[j] + ha[0] * AC[0][j] + ha[1] * AC[1][j] + ha[2] * AC[2][j] - std::fabs(tj[j]);
+    if (pen < -g_mg) return false;
+    if (pen < face_pen) { face_pen = pen; face_axis = 3 + j; face_n = tj[j] >= 0 ? B.R.c[j] : -B.R.c[j]; }
+  }
+  for (int i = 0; i < 3; ++i) {
+    const int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
     for (int j = 0; j < 3; ++j) {
-      V3 L = cross(A.R.c[i], B.R.c[j]);
-      const float l = len(L);
-      if (l < 1e-4f) continue;
-      L = L * (1.f / l);
-      const float pen = support(A, L) + support(B, L) - std::fabs(dot(d, L));
+      const float l2 = 1.f - C[i][j] * C[i][j];
+      if (l2 < 1e-8f) continue;  // (parallel edges: |a x b| < 1e-4)
+      const int j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+      const float il = 1.f / std::sqrt(l2);
+      const float proj = ti[i2] * C[i1][j] - ti[i1] * C[i2][j];  // d . (a_i x b_j)
+      const float ra = ha[i1] * AC[i2][j] + ha[i2] * AC[i1][j], rb = hb[j1] * AC[i][j2] + hb[j2] * AC[i][j1];
+      const float pen = (ra + rb - std::fabs(proj)) * il;
       if (pen < -g_mg) return false;
-      if (pen < edge_pen) { edge_pen = pen; edge_i = i; edge_j = j; edge_n = dot(d, L) >= 0 ? L : -L; }
+      if (pen < edge_pen) {
+        edge_pen = pen; edge_i = i; edge_j = j;
+        const V3 L = cross(A.R.c[i], B.R.c[j]) * il;
+        edge_n = proj >= 0 ? L : -L;
+      }
     }
+  }
   const bool use_edge = edge_i >= 0 && edge_pen * 0.95f - 0.002f > 0 && edge_pen < face_pen * 0.95f - 0.002f;
   if (!use_edge) {
     m.n = face_n;
@@ -1159,6 +1185,54 @@ struct AabbTree {
     nodes[size_t(ni)].right = r;
     return ni;
   }
+  // Calls fn(id_a, id_b) once for every pair of items whose boxes overlap (dual-tree descent: far cheaper than one query per item).
+  template <class F>
+  void self_pairs(F&& fn) const {
+    if (nodes.empty()) return;
+    auto overlap = [](V3 alo, V3 ahi, V3 blo, V3 bhi) {
+      return !(alo.x > bhi.x || ahi.x < blo.x || alo.y > bhi.y || ahi.y < blo.y || alo.z > bhi.z || ahi.z < blo.z);
+    };
+    auto volume = [](const Node& n) { const V3 e = n.hi - n.lo; return e.x * e.y * e.z; };
+    std::vector<std::pair<int, int>> st;
+    st.reserve(256);
+    st.push_back({0, 0});
+    while (!st.empty()) {
+      const auto [ia, ib] = st.back();
+      st.pop_back();
+      const Node& A = nodes[size_t(ia)];
+      if (ia == ib) {
+        if (A.left < 0) {
+          for (int k = A.first; k < A.first + A.count; ++k)
+            for (int l = k + 1; l < A.first + A.count; ++l) {
+              const Item &x = items[size_t(k)], &y = items[size_t(l)];
+              if (overlap(x.lo, x.hi, y.lo, y.hi)) fn(x.id, y.id);
+            }
+        } else {
+          st.push_back({A.left, A.left});
+          st.push_back({A.right, A.right});
+          st.push_back({A.left, A.right});
+        }
+        continue;
+      }
+      const Node& B = nodes[size_t(ib)];
+      if (!overlap(A.lo, A.hi, B.lo, B.hi)) continue;
+      if (A.left < 0 && B.left < 0) {
+        for (int k = A.first; k < A.first + A.count; ++k) {
+          const Item& x = items[size_t(k)];
+          for (int l = B.first; l < B.first + B.count; ++l) {
+            const Item& y = items[size_t(l)];
+            if (overlap(x.lo, x.hi, y.lo, y.hi)) fn(x.id, y.id);
+          }
+        }
+      } else if (A.left < 0 || (B.left >= 0 && volume(B) > volume(A))) {
+        st.push_back({ia, B.left});
+        st.push_back({ia, B.right});
+      } else {
+        st.push_back({A.left, ib});
+        st.push_back({A.right, ib});
+      }
+    }
+  }
   // Calls fn(body index) for every item whose box overlaps [lo, hi].
   template <class F>
   void query(V3 lo, V3 hi, F&& fn) const {
@@ -1278,19 +1352,23 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { ents.push_back(e); });
   std::vector<Body> bodies;
   bodies.reserve(ents.size() + 1);
-  std::unordered_map<uint32_t, int> body_of;
-  const ComponentId rb_id = world.component<RigidBody>();
+  struct BodyMap {  // entity index -> body index (-1: none)
+    std::vector<int> v;
+    void set(uint32_t i, int b) { if (i >= v.size()) v.resize(size_t(i) * 2 + 16, -1); v[i] = b; }
+    int get(uint32_t i) const { return i < v.size() ? v[i] : -1; }
+  } body_of;
+  const ComponentId rb_id = world.component<RigidBody>(), tr_id = world.component<Transform>(), col_id = world.component<Collider>();
   for (Entity e : ents) {
-    const Transform& tr = *world.get<Transform>(e);
+    const Transform& tr = *static_cast<const Transform*>(world.get_raw(e, tr_id));
     Body b;
-    if (!make_body(b, e, tr, *world.get<Collider>(e), meshes_, hulls_, compounds_)) continue;  // mesh collider with an unknown mesh id
-    if (const auto pit = poses_.find(e.index); pit != poses_.end()) {
-      const Pose& po = pit->second;
+    if (!make_body(b, e, tr, *static_cast<const Collider*>(world.get_raw(e, col_id)), meshes_, hulls_, compounds_)) continue;  // mesh collider with an unknown mesh id
+    if (e.index < poses_.size() && poses_[e.index].valid) {
+      const Pose& po = poses_[e.index];
       const float dq = std::fabs(po.q[0] * tr.rotation[0] + po.q[1] * tr.rotation[1] + po.q[2] * tr.rotation[2] + po.q[3] * tr.rotation[3]);
       b.moved = std::fabs(po.p[0] - tr.position[0]) + std::fabs(po.p[1] - tr.position[1]) + std::fabs(po.p[2] - tr.position[2]) > 1e-5f || dq < 0.9999999f;
     }
     if (world.has_raw(e, rb_id)) {
-      RigidBody& rb = *world.get<RigidBody>(e);
+      RigidBody& rb = *static_cast<RigidBody*>(world.get_raw(e, rb_id));
       b.has_rb = true;
       b.type = rb.type == uint32_t(BodyType::Dynamic) ? BodyType::Dynamic : rb.type == uint32_t(BodyType::Kinematic) ? BodyType::Kinematic : BodyType::Static;
       b.restitution = rb.restitution;
@@ -1342,7 +1420,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       if (b.type == BodyType::Kinematic) b.moving = b.moved || dot(b.v, b.v) > 1e-12f || dot(b.w, b.w) > 1e-12f;
       update_derived(b);
     }
-    body_of[e.index] = int(bodies.size());
+    body_of.set(e.index, int(bodies.size()));
     bodies.push_back(b);
   }
   const int nreal = int(bodies.size());
@@ -1369,12 +1447,12 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     bool wake = b.moved || dot(b.v, b.v) > 1e-12f || dot(b.w, b.w) > 1e-12f;
     if (!wake) {
       const Sleeper& sl = sleepers_[b.e.index];
-      for (uint32_t mi : sl.members) if (!body_of.count(mi)) { wake = true; break; }  // an island mate disappeared
+      for (uint32_t mi : sl.members) if (body_of.get(mi) < 0) { wake = true; break; }  // an island mate disappeared
       for (uint32_t pi : sl.partners) {
         if (wake) break;
-        const auto it = body_of.find(pi);
-        if (it == body_of.end()) { wake = true; break; }
-        const Body& p = bodies[it->second];
+        const int pj = body_of.get(pi);
+        if (pj < 0) { wake = true; break; }
+        const Body& p = bodies[size_t(pj)];
         if (p.moved || (p.type == BodyType::Kinematic && p.moving)) { wake = true; break; }
       }
     }
@@ -1392,7 +1470,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       JointRT jr;
       jr.je = je;
       jr.j = *world.get<Joint>(je);
-      auto find_body = [&](Entity e) { const auto it = body_of.find(e.index); return it != body_of.end() && bodies[it->second].e == e ? it->second : -1; };
+      auto find_body = [&](Entity e) { const int k = body_of.get(e.index); return k >= 0 && bodies[size_t(k)].e == e ? k : -1; };
       const int ia = jr.j.a.valid() ? find_body(jr.j.a) : nreal, ib = jr.j.b.valid() ? find_body(jr.j.b) : nreal;
       if (ia < 0 || ib < 0 || ia == ib) continue;  // endpoint missing: inactive
       jr.a = ia;
@@ -1445,7 +1523,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   if (!bp_) bp_ = std::make_shared<AabbTree>();
   AabbTree& ptree = *static_cast<AabbTree*>(bp_.get());  // passive bodies (static, sleeping, resting kinematic); reused from update to update while they stay put
   std::vector<std::pair<int, int>> cand;
-  std::unordered_map<uint64_t, PairImpulses> next;
+  PairCache next;
   for (int step = 0; step < steps; ++step) {
     for (int i = 0; i < nreal; ++i) {
       Body& b = bodies[i];
@@ -1484,10 +1562,9 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     atree.build(bodies, act_items);
     std::vector<Manifold> ms;
     cand.clear();
-    for (int i : act_items) {
-      atree.query(bodies[i].lo, bodies[i].hi, [&](int j) { if (j > i) cand.push_back({i, j}); });
-      ptree.query(bodies[i].lo, bodies[i].hi, [&](int j) { cand.push_back({i, j}); });
-    }
+    atree.self_pairs([&](int i, int j) { cand.push_back({i, j}); });
+    if (!pass_items.empty())
+      for (int i : act_items) ptree.query(bodies[i].lo, bodies[i].hi, [&](int j) { cand.push_back({i, j}); });
     for (auto& pr : cand) if (bodies[pr.first].e.index > bodies[pr.second].e.index) std::swap(pr.first, pr.second);
     std::sort(cand.begin(), cand.end());
     // sensors: report real overlaps with everything that passes the layer filter
@@ -1505,9 +1582,11 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       atree.query(Tr.lo, Tr.hi, check);
       ptree.query(Tr.lo, Tr.hi, check);
     }
-    for (const auto& [ia, ib] : cand) {
-      {
-        const Body &A = bodies[ia], &B = bodies[ib];
+    // narrowphase
+    auto narrow = [&](size_t from, size_t to, std::vector<Manifold>& out) {
+      for (size_t k = from; k < to; ++k) {
+        const int ia = cand[k].first, ib = cand[k].second;
+        const Body &A = bodies[size_t(ia)], &B = bodies[size_t(ib)];
         if (!((A.layer & B.mask) && (B.layer & A.mask))) continue;  // collision filtering
         if (!is_active(A) && !is_active(B)) continue;
         if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) continue;
@@ -1523,10 +1602,12 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
           mm.e = e_mix;
           mm.mu = mu_mix;
           tangents(mm.n, mm.t1, mm.t2);
-          ms.push_back(mm);
+          out.push_back(mm);
         });
       }
-    }
+    };
+    ms.reserve(cand.size());
+    narrow(0, cand.size(), ms);
     // an active body touching a sleeper wakes its whole island
     for (int pass = 0; pass < 2; ++pass) {
       bool any = false;
@@ -1539,43 +1620,55 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     }
     // pre-step: effective masses, bias, warm start
     const float beta = 0.2f / dt, slop = 0.005f;
+    std::vector<ContactJac> jac;
+    {
+      int n = 0;
+      for (Manifold& m : ms) { m.jac = n; n += m.count; }
+      jac.resize(size_t(n));
+    }
     for (Manifold& m : ms) {
       Body &A = bodies[m.a], &B = bodies[m.b];
       if (A.inv_m == 0 && B.inv_m == 0) { m.count = 0; continue; }
-      const auto pit = prev_.find(m.key);
+      const PairImpulses* pit = prev_.find(m.key);
       for (int i = 0; i < m.count; ++i) {
         Contact& c = m.c[i];
+        ContactJac& J = jac[size_t(m.jac + i)];
         c.rA = c.p - A.pos;
         c.rB = c.p - B.pos;
-        auto kmass = [&](V3 dir) {
-          const V3 ra = cross(c.rA, dir), rb = cross(c.rB, dir);
-          const float k = A.inv_m + B.inv_m + dot(cross(mul(A.inv_I, ra), c.rA) + cross(mul(B.inv_I, rb), c.rB), dir);
-          return k > 0 ? 1.f / k : 0.f;
-        };
-        c.n_mass = kmass(m.n);
-        c.t1_mass = kmass(m.t1);
-        c.t2_mass = kmass(m.t2);
+        const V3 dirs[3] = {m.n, m.t1, m.t2};
+        float kinv[3];
+        for (int d = 0; d < 3; ++d) {
+          J.raxd[d] = cross(c.rA, dirs[d]);
+          J.rbxd[d] = cross(c.rB, dirs[d]);
+          J.Iraxd[d] = mul(A.inv_I, J.raxd[d]);
+          J.Irbxd[d] = mul(B.inv_I, J.rbxd[d]);
+          const float k = A.inv_m + B.inv_m + dot(J.raxd[d], J.Iraxd[d]) + dot(J.rbxd[d], J.Irbxd[d]);
+          kinv[d] = k > 0 ? 1.f / k : 0.f;
+        }
+        c.n_mass = kinv[0];
+        c.t1_mass = kinv[1];
+        c.t2_mass = kinv[2];
         c.toi = c.depth < -kMargin * 1.0001f;
         if (c.toi) { c.n_mass = c.t1_mass = c.t2_mass = 0; c.bias = 0; continue; }
         const V3 dv = B.v + cross(B.w, c.rB) - A.v - cross(A.w, c.rA);
         const float vn = dot(dv, m.n);
         c.bias = c.depth < 0 ? c.depth / dt : std::min(beta * std::max(c.depth - slop, 0.f), 3.f);  // gap: may still close it
         if (vn < -1.f && (c.depth >= 0 || -vn * dt > -c.depth)) c.bias = std::max(c.bias, -m.e * vn);  // (a gap only bounces if it closes this step)
-        if (pit != prev_.end()) {
-          for (int k = 0; k < pit->second.count; ++k) {
-            if (len(v3(pit->second.pos[k]) - c.p) < 0.05f) {
-              c.jn = pit->second.p[k][0];
-              c.j1 = pit->second.p[k][1];
-              c.j2 = pit->second.p[k][2];
+        if (pit) {
+          for (int k = 0; k < pit->count; ++k) {
+            if (len(v3(pit->pos[k]) - c.p) < 0.05f) {
+              c.jn = pit->p[k][0];
+              c.j1 = pit->p[k][1];
+              c.j2 = pit->p[k][2];
               break;
             }
           }
         }
-        const V3 P = m.n * c.jn + m.t1 * c.j1 + m.t2 * c.j2;
-        A.v -= P * A.inv_m;
-        A.w -= mul(A.inv_I, cross(c.rA, P));
-        B.v += P * B.inv_m;
-        B.w += mul(B.inv_I, cross(c.rB, P));
+        const float lam[3] = {c.jn, c.j1, c.j2};
+        for (int d = 0; d < 3; ++d) {
+          A.v -= dirs[d] * (lam[d] * A.inv_m); A.w -= J.Iraxd[d] * lam[d];
+          B.v += dirs[d] * (lam[d] * B.inv_m); B.w += J.Irbxd[d] * lam[d];
+        }
       }
     }
 
@@ -1790,25 +1883,25 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         Body &A = bodies[m.a], &B = bodies[m.b];
         for (int i = 0; i < m.count; ++i) {
           Contact& c = m.c[i];
-          // friction (limited by the current normal impulse)
-          for (int ti = 0; ti < 2; ++ti) {
-            const V3 t = ti == 0 ? m.t1 : m.t2;
-            const V3 dv = B.v + cross(B.w, c.rB) - A.v - cross(A.w, c.rA);
-            float& acc = ti == 0 ? c.j1 : c.j2;
+          const ContactJac& J = jac[size_t(m.jac + i)];
+          // friction (limited by the current normal impulse), then the normal row
+          for (int ti = 1; ti <= 2; ++ti) {
+            const V3 t = ti == 1 ? m.t1 : m.t2;
+            const float vt = dot(t, B.v - A.v) + dot(J.rbxd[ti], B.w) - dot(J.raxd[ti], A.w);
+            float& acc = ti == 1 ? c.j1 : c.j2;
             const float lim = m.mu * c.jn;
             const float old = acc;
-            acc = std::clamp(old - dot(dv, t) * (ti == 0 ? c.t1_mass : c.t2_mass), -lim, lim);
-            const V3 P = t * (acc - old);
-            A.v -= P * A.inv_m; A.w -= mul(A.inv_I, cross(c.rA, P));
-            B.v += P * B.inv_m; B.w += mul(B.inv_I, cross(c.rB, P));
+            acc = std::clamp(old - vt * (ti == 1 ? c.t1_mass : c.t2_mass), -lim, lim);
+            const float dl = acc - old;
+            A.v -= t * (dl * A.inv_m); A.w -= J.Iraxd[ti] * dl;
+            B.v += t * (dl * B.inv_m); B.w += J.Irbxd[ti] * dl;
           }
-          const V3 dv = B.v + cross(B.w, c.rB) - A.v - cross(A.w, c.rA);
-          const float vn = dot(dv, m.n);
+          const float vn = dot(m.n, B.v - A.v) + dot(J.rbxd[0], B.w) - dot(J.raxd[0], A.w);
           const float old = c.jn;
           c.jn = std::max(old + (c.bias - vn) * c.n_mass, 0.f);
-          const V3 P = m.n * (c.jn - old);
-          A.v -= P * A.inv_m; A.w -= mul(A.inv_I, cross(c.rA, P));
-          B.v += P * B.inv_m; B.w += mul(B.inv_I, cross(c.rB, P));
+          const float dl = c.jn - old;
+          A.v -= m.n * (dl * A.inv_m); A.w -= J.Iraxd[0] * dl;
+          B.v += m.n * (dl * B.inv_m); B.w += J.Irbxd[0] * dl;
         }
         const float rr = std::max(A.rolling, B.rolling);
         if (rr > 0 && m.count > 0) {  // rolling resistance: a torque of at most rr * (normal force) opposing the relative spin across the contact
@@ -1850,7 +1943,7 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         total += m.c[i].jn;
         if (m.c[i].depth > deepest) { deepest = m.c[i].depth; di = i; }
       }
-      next[m.key] = pi;
+      next.put(m.key) = pi;
       if (deepest < -kMargin) continue;  // only reachable by a fast body later this step: not a touch yet
       ContactEvent ev{};
       ev.a = bodies[m.a].e;
@@ -1859,10 +1952,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       put(ev.normal, m.n);
       ev.depth = deepest;
       ev.impulse = total;
-      const auto old = events.find(m.pair);
-      if (old == events.end() || ev.impulse > old->second.impulse) events[m.pair] = ev;
+      const auto [eit, fresh] = events.try_emplace(m.pair, ev);
+      if (!fresh && ev.impulse > eit->second.impulse) eit->second = ev;
     }
-    prev_.swap(next);
+    std::swap(prev_, next);
     next.clear();
     // continuous collision detection: a dynamic body that would reach a distant contact within this step only travels as far as the
     // contact (minus a hair), so the next step sees it touching and resolves the impact with its real speed
@@ -1968,20 +2061,22 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
   });
   trig_prev_ = std::move(trig_seen);
   // ---- write back ----
-  const ComponentId joint_id = world.component<Joint>();
+  const ComponentId joint_id = world.component<Joint>(), wb_tr = world.component<Transform>(), wb_rb = world.component<RigidBody>();
   for (const Body& b : bodies) {
     if (b.e.index == ~0u) continue;
-    Transform* t = world.get<Transform>(b.e);
+    Transform* t = static_cast<Transform*>(world.get_raw(b.e, wb_tr));
     if (b.type != BodyType::Static) {
       put(t->position, b.pos - mul(b.R, b.local_offset));
       t->rotation[0] = b.q.x; t->rotation[1] = b.q.y; t->rotation[2] = b.q.z; t->rotation[3] = b.q.w;
-      RigidBody* rb = world.get<RigidBody>(b.e);
+      RigidBody* rb = static_cast<RigidBody*>(world.get_raw(b.e, wb_rb));
       put(rb->linear_velocity, b.v);
       put(rb->angular_velocity, b.w);
       rb->sleeping = b.asleep ? 1 : 0;
       rb->sleep_time = b.sleep_t;
     }
+    if (b.e.index >= poses_.size()) poses_.resize(size_t(b.e.index) * 2 + 16);
     Pose& po = poses_[b.e.index];
+    po.valid = true;
     for (int i = 0; i < 3; ++i) po.p[i] = t->position[i];
     for (int i = 0; i < 4; ++i) po.q[i] = t->rotation[i];
   }
@@ -1989,8 +2084,8 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     if (jr.broken) { if (world.has_raw(jr.je, joint_id)) world.remove_raw(jr.je, joint_id); jprev_.erase(jr.je.index); }
   }
   // forget bookkeeping of things that no longer exist
-  for (auto it = sleepers_.begin(); it != sleepers_.end();) it = body_of.count(it->first) ? std::next(it) : sleepers_.erase(it);
-  for (auto it = poses_.begin(); it != poses_.end();) it = body_of.count(it->first) ? std::next(it) : poses_.erase(it);
+  for (auto it = sleepers_.begin(); it != sleepers_.end();) it = body_of.get(it->first) >= 0 ? std::next(it) : sleepers_.erase(it);
+  for (size_t i = 0; i < poses_.size(); ++i) if (poses_[i].valid && body_of.get(uint32_t(i)) < 0) poses_[i].valid = false;
   events_.clear();
   for (auto& [k, ev] : events) events_.push_back(ev);
   std::sort(events_.begin(), events_.end(), [](const ContactEvent& x, const ContactEvent& y) {

@@ -568,7 +568,10 @@ int run(const Options& opt) {
 
   if (!opt.scene.empty()) {
     try {
-      load_scene_file(world, cpp_schema(cworld), opt.scene);
+      RenderSettings rs;
+      std::memcpy(static_cast<void*>(&rs), &rt.context().render, sizeof rs);
+      load_scene_file(world, cpp_schema(cworld), opt.scene, &rs);
+      std::memcpy(&rt.context().render, &rs, sizeof rs);  // a scene's "render" block overrides the defaults; scripts may still change them
     } catch (const std::exception& e) {
       std::fprintf(stderr, "cannot load %s: %s\n", opt.scene.c_str(), e.what());
       return 1;

@@ -44,6 +44,9 @@ typedef struct IgnisApi {
   IgnisResult (*world_register_core)(IgnisWorld*, IgnisCore*);
   IgnisResult (*propagate_transforms)(IgnisWorld*);
   const char* (*last_error)(void);
+  /* appended: present only if size covers them */
+  IgnisResult (*scene_save_file_ex)(IgnisWorld*, const char*, const IgnisRenderSettings*);
+  IgnisResult (*scene_load_file_ex)(IgnisWorld*, const char*, size_t*, IgnisRenderSettings*, int*);
 } IgnisApi;
 
 /* --- input ------------------------------------------------------------------------------------------------------- */
@@ -60,21 +63,7 @@ typedef struct IgnisInput {
   float mouse_dx, mouse_dy; /* pixels moved this frame while the right mouse button is held (else 0) */
 } IgnisInput;
 
-/* --- render settings (read by the host every frame; scripts may change them at will) ------------------------------ */
-typedef struct IgnisRenderSettings {
-  uint32_t shadows;           /* 0/1 */
-  float shadow_softness;      /* 0 = fixed PCF; > 0 = soft shadows (PCSS) */
-  uint32_t ssao;
-  float ssao_radius, ssao_strength;
-  uint32_t bloom;
-  float bloom_threshold, bloom_intensity;
-  uint32_t taa;
-  float taa_blend;
-  float sky_top[3], sky_horizon[3], ground[3]; /* procedural sky gradient (also ambient light) */
-  float env_intensity;
-  uint32_t implicit_sun;      /* a default sun when the world has no lights */
-  uint32_t draw_background;   /* paint the sky / environment map behind the scene */
-} IgnisRenderSettings;
+/* --- render settings: IgnisRenderSettings is declared in ignis.h (it also travels in scene files) ------------------ */
 
 /* --- host services ------------------------------------------------------------------------------------------------- */
 typedef struct IgnisMaterialDesc {

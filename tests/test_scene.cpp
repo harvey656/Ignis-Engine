@@ -114,5 +114,45 @@ int main() {
   SceneSchema sf = make_schema(f);
   CHECK(load_scene_file(f, sf, "test_scene_out.json").size() == 3);
   std::remove("test_scene_out.json");
+
+  // render settings travel in the scene file
+  {
+    World rw;
+    SceneSchema rs = make_schema(rw);
+    RenderSettings r;
+    r.ssao = 1; r.bloom = 1; r.bloom_intensity = 0.35f; r.shadow_softness = 1.5f; r.taa_blend = 0.07f; r.shadows = 0;
+    r.sky_top[0] = 0.1f; r.sky_top[1] = 0.2f; r.sky_top[2] = 0.3f; r.draw_background = 1;
+    SaveOptions so; so.render = &r;
+    std::string rtext = scene_to_string(a, sa, 2, so);
+    CHECK(rtext.find("\"render\"") != std::string::npos && rtext.find("0.35") != std::string::npos);
+    RenderSettings back;  // defaults, then overridden by the file
+    bool found = false;
+    CHECK(scene_from_string(rw, rs, rtext, &back, &found).size() == 3 && found);
+    CHECK(back.ssao == 1 && back.bloom == 1 && back.shadows == 0 && back.draw_background == 1);
+    CHECK(back.bloom_intensity == 0.35f && back.shadow_softness == 1.5f && back.taa_blend == 0.07f);
+    CHECK(back.sky_top[0] == 0.1f && back.sky_top[2] == 0.3f && back.ground[0] == RenderSettings{}.ground[0]);
+    // a file with no block leaves the caller's settings alone; a partial block only touches what it names
+    RenderSettings keep; keep.bloom = 1;
+    CHECK(scene_from_string(rw, rs, scene_to_string(a, sa), &keep, &found).size() == 3 && !found && keep.bloom == 1);
+    RenderSettings part;
+    part.ssao = 1;
+    CHECK(scene_from_string(rw, rs, R"({"version":1,"entities":[],"render":{"bloom":true,"env_intensity":2}})", &part, &found).empty());
+    CHECK(found && part.bloom == 1 && part.ssao == 1 && part.env_intensity == 2.f);
+    // bad blocks throw, leave no entities and leave the settings untouched
+    const char* bads[] = {R"({"version":1,"entities":[{}],"render":{"bloom":3}})", R"({"version":1,"entities":[{}],"render":{"nope":1}})",
+                          R"({"version":1,"entities":[{}],"render":{"sky_top":[1,2]}})", R"({"version":1,"entities":[{}],"render":{"ssao_radius":-1}})",
+                          R"({"version":1,"entities":[{}],"render":5})", R"({"version":1,"entities":[{}],"render":{"taa_blend":"x"}})"};
+    for (const char* bad_doc : bads) {
+      RenderSettings x; x.bloom = 0;
+      size_t before = rw.entity_count();
+      bool threw = false;
+      try { scene_from_string(rw, rs, bad_doc, &x, &found); } catch (const SceneError&) { threw = true; }
+      CHECK(threw && rw.entity_count() == before && x.bloom == 0);
+    }
+    CHECK(save_scene_file(a, sa, "test_scene_render.json", so));
+    RenderSettings fr;
+    CHECK(load_scene_file(rw, rs, "test_scene_render.json", &fr, &found).size() == 3 && found && fr.ssao == 1);
+    std::remove("test_scene_render.json");
+  }
   std::puts("scene OK");
 }

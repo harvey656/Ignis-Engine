@@ -33,6 +33,8 @@ mod ffi {
         pub fn ignis_scene_from_json(w: *mut IgnisWorld, json: *const c_char, len: usize, out: *mut IgnisEntity, cap: usize, count: *mut usize) -> i32;
         pub fn ignis_scene_save_file(w: *mut IgnisWorld, path: *const c_char) -> i32;
         pub fn ignis_scene_load_file(w: *mut IgnisWorld, path: *const c_char, count: *mut usize) -> i32;
+        pub fn ignis_scene_save_file_ex(w: *mut IgnisWorld, path: *const c_char, render: *const crate::RenderSettings) -> i32;
+        pub fn ignis_scene_load_file_ex(w: *mut IgnisWorld, path: *const c_char, count: *mut usize, render: *mut crate::RenderSettings, found: *mut i32) -> i32;
         pub fn ignis_world_register_core(w: *mut IgnisWorld, out: *mut IgnisCore) -> i32;
         pub fn ignis_propagate_transforms(w: *mut IgnisWorld) -> i32;
         pub fn ignis_last_error() -> *const c_char;
@@ -64,6 +66,9 @@ mod ffi {
             pub world_register_core: unsafe extern "C" fn(*mut IgnisWorld, *mut IgnisCore) -> i32,
             pub propagate_transforms: unsafe extern "C" fn(*mut IgnisWorld) -> i32,
             pub last_error: unsafe extern "C" fn() -> *const c_char,
+            // appended members: only read after checking `size`
+            pub scene_save_file_ex: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, *const crate::RenderSettings) -> i32,
+            pub scene_load_file_ex: unsafe extern "C" fn(*mut IgnisWorld, *const c_char, *mut usize, *mut crate::RenderSettings, *mut i32) -> i32,
         }
         static API: AtomicPtr<Api> = AtomicPtr::new(std::ptr::null_mut());
         pub fn set_api(p: *const Api) { API.store(p as *mut Api, Ordering::Release); }
@@ -89,6 +94,14 @@ mod ffi {
         pub unsafe fn ignis_world_register_core(w: *mut IgnisWorld, o: *mut IgnisCore) -> i32 { (api().world_register_core)(w, o) }
         pub unsafe fn ignis_propagate_transforms(w: *mut IgnisWorld) -> i32 { (api().propagate_transforms)(w) }
         pub unsafe fn ignis_last_error() -> *const c_char { (api().last_error)() }
+        fn has_render_files() -> bool { api().size as usize >= std::mem::size_of::<Api>() }
+        /// Returns IGNIS_ERR_UNSUPPORTED-like -1 when the host predates these entry points.
+        pub unsafe fn ignis_scene_save_file_ex(w: *mut IgnisWorld, p: *const c_char, r: *const crate::RenderSettings) -> i32 {
+            if has_render_files() { (api().scene_save_file_ex)(w, p, r) } else { -1 }
+        }
+        pub unsafe fn ignis_scene_load_file_ex(w: *mut IgnisWorld, p: *const c_char, n: *mut usize, r: *mut crate::RenderSettings, f: *mut i32) -> i32 {
+            if has_render_files() { (api().scene_load_file_ex)(w, p, n, r, f) } else { -1 }
+        }
     }
 }
 
@@ -306,6 +319,19 @@ impl World {
         let mut count = 0usize;
         scene_check(unsafe { ffi::ignis_scene_load_file(self.0, p.as_ptr(), &mut count) })?;
         Ok(count)
+    }
+    /// Like [`save_file`](Self::save_file), and also writes `render` as the scene's top-level `"render"` block.
+    pub fn save_file_with_render(&mut self, path: &str, render: &RenderSettings) -> Result<(), SceneError> {
+        let p = CString::new(path).map_err(|_| SceneError { kind: Error::InvalidArg, message: "path contains NUL".into() })?;
+        scene_check(unsafe { ffi::ignis_scene_save_file_ex(self.0, p.as_ptr(), render) })
+    }
+    /// Like [`load_file`](Self::load_file); a `"render"` block in the file is applied on top of `render` (keys it omits keep
+    /// their value). Returns the number of entities created and whether the file had a render block. Nothing changes on error.
+    pub fn load_file_with_render(&mut self, path: &str, render: &mut RenderSettings) -> Result<(usize, bool), SceneError> {
+        let p = CString::new(path).map_err(|_| SceneError { kind: Error::InvalidArg, message: "path contains NUL".into() })?;
+        let (mut count, mut found) = (0usize, 0i32);
+        scene_check(unsafe { ffi::ignis_scene_load_file_ex(self.0, p.as_ptr(), &mut count, render, &mut found) })?;
+        Ok((count, found != 0))
     }
     pub fn spawn(&mut self) -> Result<Entity, Error> {
         let mut e = ffi::IgnisEntity { index: 0, generation: 0 };

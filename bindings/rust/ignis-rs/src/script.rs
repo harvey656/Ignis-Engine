@@ -392,6 +392,15 @@ impl Context<'_> {
         let h = self.host();
         scene_check(unsafe { (h.load_gltf)(h.user, p.as_ptr()) })
     }
+    /// Saves the world plus this context's render settings (shadows, SSAO, bloom, sky...) to a scene file.
+    pub fn save_scene(&mut self, path: &str) -> Result<(), SceneError> { let r = self.render; self.world.save_file_with_render(path, &r) }
+    /// Loads a scene file additively; its `"render"` block (if any) overrides `self.render`. Returns the entity count.
+    pub fn load_scene(&mut self, path: &str) -> Result<usize, SceneError> {
+        let mut r = self.render;
+        let (n, _) = self.world.load_file_with_render(path, &mut r)?;
+        self.render = r;
+        Ok(n)
+    }
     pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
     pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }
     /// Spawns an entity with a transform and (optionally) a mesh renderer. Returns it.

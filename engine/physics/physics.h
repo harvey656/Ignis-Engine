@@ -24,6 +24,7 @@
 // Shapes are placed with their centre at the collider offset, which is also the centre of mass.
 // (Joint anchors are relative to the entity's origin, in its local axes.)
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -168,16 +169,47 @@ public:
 
 private:
   struct PairImpulses { float p[4][3]; float pos[4][3]; int count = 0; };
+  // Open-addressing table (linear probing, no deletes, cleared wholesale each step): the warm-start cache is rebuilt every step, and a
+  // node-based map would allocate one node per touching pair per step.
+  struct PairCache {
+    std::vector<uint64_t> keys;
+    std::vector<PairImpulses> vals;
+    std::vector<uint8_t> used;
+    size_t count = 0;
+    static size_t slot(uint64_t k) { k ^= k >> 33; k *= 0xff51afd7ed558ccdull; k ^= k >> 33; return size_t(k); }
+    void clear() { std::fill(used.begin(), used.end(), uint8_t(0)); count = 0; }
+    const PairImpulses* find(uint64_t k) const {
+      if (used.empty()) return nullptr;
+      const size_t mask = used.size() - 1;
+      for (size_t i = slot(k) & mask; used[i]; i = (i + 1) & mask) if (keys[i] == k) return &vals[i];
+      return nullptr;
+    }
+    PairImpulses& put(uint64_t k) {  // the entry for k (inserted if new; the caller overwrites it)
+      if ((count + 1) * 2 > used.size()) grow();
+      const size_t mask = used.size() - 1;
+      size_t i = slot(k) & mask;
+      while (used[i] && keys[i] != k) i = (i + 1) & mask;
+      if (!used[i]) { used[i] = 1; keys[i] = k; ++count; }
+      return vals[i];
+    }
+    void grow() {
+      PairCache bigger;
+      const size_t cap = used.empty() ? 256 : used.size() * 2;
+      bigger.keys.assign(cap, 0); bigger.vals.assign(cap, PairImpulses{}); bigger.used.assign(cap, 0);
+      for (size_t i = 0; i < used.size(); ++i) if (used[i]) bigger.put(keys[i]) = vals[i];
+      *this = std::move(bigger);
+    }
+  };
   struct Sleeper { uint32_t island = 0; std::vector<uint32_t> partners, members; };  // partners: entity indices it rests on / hangs from
-  struct Pose { float p[3]; float q[4]; };
+  struct Pose { float p[3]; float q[4]; bool valid = false; };
   std::vector<std::shared_ptr<const PhysicsMeshData>> meshes_;
   std::vector<std::shared_ptr<const HullGeom>> hulls_;
   std::vector<std::shared_ptr<const CompoundData>> compounds_;
   std::unordered_map<uint32_t, JointImpulses> jprev_;  // by joint entity index
   std::unordered_map<uint32_t, Sleeper> sleepers_;     // by body entity index
-  std::unordered_map<uint32_t, Pose> poses_;           // where the simulation left each body (to notice teleports)
+  std::vector<Pose> poses_;                            // by body entity index: where the simulation left each body (to notice teleports)
   uint32_t next_island_ = 1;
-  std::unordered_map<uint64_t, PairImpulses> prev_;
+  PairCache prev_;
   std::vector<ContactEvent> events_;
   std::vector<TriggerEvent> trig_events_;
   std::shared_ptr<void> bp_;  // broadphase tree of the passive bodies (physics.cpp)

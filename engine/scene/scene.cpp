@@ -177,6 +177,7 @@ json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOpt
     ents.push(std::move(ent));
   }
   doc.set("entities", std::move(ents));
+  if (opt.render) doc.set("render", render_settings_to_json(*opt.render));
   return doc;
 }
 
@@ -184,7 +185,9 @@ std::string scene_to_string(World& world, const SceneSchema& schema, int indent,
   return scene_to_json(world, schema, opt).dump(indent);
 }
 
-std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, const json::Value& doc) {
+std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, const json::Value& doc, RenderSettings* render,
+                                    bool* render_found) {
+  if (render_found) *render_found = false;
   if (!doc.is_object()) throw SceneError("scene: root must be an object");
   if (const auto* fmt = doc.find("format"); fmt && (!fmt->is_string() || fmt->as_string() != "ignis-scene"))
     throw SceneError("scene: unrecognised format");
@@ -193,6 +196,13 @@ std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, con
   if (ver->as_number() != 1) throw SceneError("scene: unsupported version " + std::to_string(int(ver->as_number())));
   const auto* ents = doc.find("entities");
   if (!ents || !ents->is_array()) throw SceneError("scene: missing 'entities' array");
+
+  RenderSettings parsed;  // validated before any entity exists; applied only on success
+  const auto* rb = doc.find("render");
+  if (rb && render) {
+    parsed = *render;
+    render_settings_from_json(*rb, parsed);
+  } else if (rb && !rb->is_object()) throw SceneError("scene: 'render' must be an object");
 
   std::vector<Entity> created;
   try {
@@ -279,12 +289,17 @@ std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, con
     for (Entity e : created) if (world.alive(e)) world.destroy(e);
     throw;
   }
+  if (rb && render) {
+    *render = parsed;
+    if (render_found) *render_found = true;
+  }
   return created;
 }
 
-std::vector<Entity> scene_from_string(World& world, const SceneSchema& schema, const std::string& text) {
+std::vector<Entity> scene_from_string(World& world, const SceneSchema& schema, const std::string& text, RenderSettings* render,
+                                      bool* render_found) {
   try {
-    return scene_from_json(world, schema, json::Value::parse(text));
+    return scene_from_json(world, schema, json::Value::parse(text), render, render_found);
   } catch (const json::ParseError& e) {
     throw SceneError(e.what());
   }
@@ -298,12 +313,13 @@ bool save_scene_file(World& world, const SceneSchema& schema, const std::string&
   return bool(f);
 }
 
-std::vector<Entity> load_scene_file(World& world, const SceneSchema& schema, const std::string& path) {
+std::vector<Entity> load_scene_file(World& world, const SceneSchema& schema, const std::string& path, RenderSettings* render,
+                                    bool* render_found) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw SceneError("scene: cannot open " + path);
   std::stringstream ss;
   ss << f.rdbuf();
-  return scene_from_string(world, schema, ss.str());
+  return scene_from_string(world, schema, ss.str(), render, render_found);
 }
 
 }  // namespace ignis

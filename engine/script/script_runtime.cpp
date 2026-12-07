@@ -107,6 +107,8 @@ ScriptRuntime::ScriptRuntime(IgnisWorld* world, const IgnisHost& host) : host_(h
   api_.world_register_core = ignis_world_register_core;
   api_.propagate_transforms = ignis_propagate_transforms;
   api_.last_error = ignis_last_error;
+  api_.scene_save_file_ex = ignis_scene_save_file_ex;
+  api_.scene_load_file_ex = ignis_scene_load_file_ex;
   host_.size = sizeof(IgnisHost);
 
   ctx_.abi_version = IGNIS_SCRIPT_ABI_VERSION;

@@ -19,6 +19,7 @@
 
 #include "core/ecs.h"
 #include "scene/json.h"
+#include "scene/render_settings.h"
 
 namespace ignis {
 
@@ -64,6 +65,7 @@ private:
 struct SaveOptions {
   bool allow_unschematized = false;  // true: components without a schema are skipped instead of throwing
   std::vector<ComponentId> skip;     // components never written (derived data such as WorldMatrix)
+  const RenderSettings* render = nullptr;  // not owned; when set, written as the document's top-level "render" block
 };
 
 json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOptions& = {});
@@ -71,10 +73,15 @@ std::string scene_to_string(World& world, const SceneSchema& schema, int indent 
 
 // Creates the scene's entities in `world` (additive; existing entities are untouched). Returns the new entities in
 // file order. On error nothing is left behind: entities created so far are destroyed before the throw.
-std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, const json::Value& doc);
-std::vector<Entity> scene_from_string(World& world, const SceneSchema& schema, const std::string& text);
+// An optional top-level "render" block is applied on top of *render when it is given (and left alone when the block is
+// absent); `*render_found` (optional) tells which. A bad block throws like any other error, with no entities left behind.
+std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, const json::Value& doc, RenderSettings* render = nullptr,
+                                    bool* render_found = nullptr);
+std::vector<Entity> scene_from_string(World& world, const SceneSchema& schema, const std::string& text, RenderSettings* render = nullptr,
+                                      bool* render_found = nullptr);
 
 bool save_scene_file(World& world, const SceneSchema& schema, const std::string& path, const SaveOptions& = {});
-std::vector<Entity> load_scene_file(World& world, const SceneSchema& schema, const std::string& path);
+std::vector<Entity> load_scene_file(World& world, const SceneSchema& schema, const std::string& path, RenderSettings* render = nullptr,
+                                    bool* render_found = nullptr);
 
 }  // namespace ignis

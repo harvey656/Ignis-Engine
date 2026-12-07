@@ -24,7 +24,7 @@ option(IGNIS_SANITIZE      "Enable ASan/UBSan"           OFF)
 find_package(Threads REQUIRED)
 
 # Pay-for-what-you-use: each subsystem is its own target.
-add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp engine/scene/json.cpp engine/scene/scene.cpp engine/scene/transform.cpp engine/physics/physics.cpp engine/physics/hull.cpp)
+add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp engine/scene/json.cpp engine/scene/scene.cpp engine/scene/render_settings.cpp engine/scene/transform.cpp engine/physics/physics.cpp engine/physics/hull.cpp)
 target_include_directories(ignis_core PUBLIC engine include)
 target_include_directories(ignis_core PRIVATE tests)
 target_link_libraries(ignis_core PUBLIC Threads::Threads)
@@ -142,6 +142,8 @@ if(IGNIS_BUILD_TESTS)
     target_link_libraries(test_${name} PRIVATE ignis)
     add_test(NAME ${name} COMMAND test_${name})
   endforeach()
+  add_executable(bench_physics tests/bench_physics.cpp)  # not a test: milliseconds per step for heavy scenes
+  target_link_libraries(bench_physics PRIVATE ignis)
   # script runtime: three builds of one C++ plugin (variants 1, 2 = good, 3 = start fails) for the lifecycle / hot-reload test
   foreach(v 1 2 3)
     add_library(script_plugin_${v} MODULE tests/script_plugin.cpp)
