@@ -72,6 +72,7 @@ private:
   uint32_t hist_w_ = 0, hist_h_ = 0;
   bool hist_valid_ = false;
   Mat4 prev_vp_{};
+  MotionHistory motion_;
   uint32_t taa_frame_ = 0;
   void ensure_history(uint32_t w, uint32_t h);
   void release_history();

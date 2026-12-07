@@ -6,7 +6,7 @@ namespace ignis {
 
 enum class QueueType : uint8_t { Graphics, AsyncCompute };
 
-enum class Format : uint8_t { Undefined, RGBA8_UNORM, RGBA8_SRGB, BGRA8_UNORM, BGRA8_SRGB, RGBA16_FLOAT, R32_FLOAT, D32_FLOAT };
+enum class Format : uint8_t { Undefined, RGBA8_UNORM, RGBA8_SRGB, BGRA8_UNORM, BGRA8_SRGB, RGBA16_FLOAT, R32_FLOAT, D32_FLOAT, RGBA32_FLOAT };
 
 // How a pass touches a resource. The graph derives layout/barrier transitions from these.
 enum class Usage : uint8_t {
@@ -39,6 +39,7 @@ struct ImageDesc {
 
 constexpr uint32_t bytes_per_pixel(Format f) {
   switch (f) {
+    case Format::RGBA32_FLOAT: return 16;
     case Format::RGBA16_FLOAT: return 8;
     case Format::Undefined: return 0;
     default: return 4;

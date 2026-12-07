@@ -12,7 +12,7 @@ namespace {
 
 constexpr uint32_t kNone = ~0u;
 
-// Root constants = DrawConstants (24 dwords, render/scene_view.h) read as uint4 c[6]; the scene block (layout:
+// Root constants = DrawConstants (24 dwords, render/scene_view.h) read as uint4 c[6] (the depth pre-pass uses PrepassConstants: 26 dwords, c[7]); the scene block (layout:
 // render/scene_view.h, namespace sceneblock) is the root SRV at t0/space1. The wrap mode picks one of the three static
 // samplers per material. Mirrors shaders/mesh.vert + mesh.frag + shadow.* (GLSL).
 const char* kMeshHlsl = R"(
@@ -21,12 +21,12 @@ ByteAddressBuffer gScene : register(t0, space1);
 SamplerState sClamp  : register(s0);
 SamplerState sRepeat : register(s1);
 SamplerState sMirror : register(s2);
-cbuffer PC : register(b0) { uint4 c[6]; };
+cbuffer PC : register(b0) { uint4 c[7]; };
 
 static const float PI = 3.14159265359;
 static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
                   kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 64, kTileRects = 74, kLights = 84, kLightStride = 4,
-                  kPost = 148, kMaterials = 149, kMaterialStride = 5;
+                  kPost = 148, kMotion = 149, kMaterials = 157, kMaterialStride = 5;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -295,8 +295,24 @@ float4 SkyPS(KOut i) : SV_Target {
 }
 
 // ---- depth pre-pass, SSAO, blur, bloom, tone mapping (fullscreen; constants = PostConstants: tex[0..7] then p[0..15]) ----
-float PrepassPS(VOut i) : SV_Target {
-  uint mb = kMaterials + c[5].y * kMaterialStride;
+// Depth + motion pre-pass: constants = PrepassConstants (model mf(0..11), previous model mf(12..23), material c[6].x). Output: r clip depth,
+// gb uv-space offset to where this surface point was on the previous frame (both unjittered). Mirrors shaders/prepass.*.
+struct POut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 cur : TEXCOORD1; float4 prev : TEXCOORD2; };
+float3 prev_model_pos(float3 p) {
+  float3 c0 = float3(mf(12), mf(13), mf(14)), c1 = float3(mf(15), mf(16), mf(17)), c2 = float3(mf(18), mf(19), mf(20)), c3 = float3(mf(21), mf(22), mf(23));
+  return c0 * p.x + c1 * p.y + c2 * p.z + c3;
+}
+POut PrepassVS(VIn i) {
+  POut o;
+  float3 w = model_pos(i.pos);
+  o.pos = transform(0, w);
+  o.uv = i.uv;
+  o.cur = transform(kMotion, w);
+  o.prev = transform(kMotion + 4, prev_model_pos(i.pos));
+  return o;
+}
+float4 PrepassPS(POut i) : SV_Target {
+  uint mb = kMaterials + c[6].x * kMaterialStride;
   uint4 tex = SU(mb + 3);
   uint flags = SU(mb + 4).y;
   float2 dx = ddx(i.uv), dy = ddy(i.uv);
@@ -304,7 +320,8 @@ float PrepassPS(VOut i) : SV_Target {
     float a = S(mb).a * Tex(tex.x, i.uv, dx, dy, (flags >> 4) & 3).a;
     if (a < S(mb + 2).z) discard;
   }
-  return i.pos.z;
+  float2 d = i.prev.xy / i.prev.w - i.cur.xy / i.cur.w;  // NDC delta (Y up) -> uv delta (Y down)
+  return float4(i.pos.z, d.x * 0.5, -d.y * 0.5, 0.0);
 }
 struct FOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 FOut FullVS(uint id : SV_VertexID) {
@@ -404,22 +421,27 @@ float4 TaaPS(FOut i) : SV_Target {
   float3 cur = gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(px, 0)).rgb;
   if (c[1].x == 0u) return float4(cur, 1.0);
   float3 lo = cur, hi = cur;
-  float z = gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(px, 0)).r;
+  float3 zv = gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(px, 0)).rgb;
+  float2 mv = zv.yz;
+  float z = zv.x;
   for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x) {
       int2 q = clamp(px + int2(x, y), int2(0, 0), sz - 1);
       float3 s = gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(q, 0)).rgb;
       lo = min(lo, s);
       hi = max(hi, s);
-      z = min(z, gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(q, 0)).r);
+      float3 n = gTextures[NonUniformResourceIndex(c[0].z)].Load(int3(q, 0)).rgb;
+      if (n.x < z) { z = n.x; mv = n.yz; }  // closest surface in the neighbourhood
     }
-  float2 ndc = float2((float(px.x) + 0.5) / float(sz.x) * 2.0 - 1.0, 1.0 - (float(px.y) + 0.5) / float(sz.y) * 2.0);
-  float4 v = float4(ndc, z, 1.0);
-  float4 p4 = float4(prm(0), prm(1), prm(2), prm(3)) * v.x + float4(prm(4), prm(5), prm(6), prm(7)) * v.y +
-              float4(prm(8), prm(9), prm(10), prm(11)) * v.z + float4(prm(12), prm(13), prm(14), prm(15)) * v.w;
-  float2 pndc = p4.xy / p4.w;
-  float2 puv = float2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
-  if (p4.w <= 0.0 || puv.x < 0.0 || puv.y < 0.0 || puv.x > 1.0 || puv.y > 1.0) return float4(cur, 1.0);
+  float2 puv = (float2(px) + 0.5) / float2(sz) + mv;
+  if (z >= 1.0) {  // background: no motion vector was written, reproject with the camera matrices (p[]: unjittered clip -> previous clip)
+    float2 ndc = float2((float(px.x) + 0.5) / float(sz.x) * 2.0 - 1.0, 1.0 - (float(px.y) + 0.5) / float(sz.y) * 2.0);
+    float4 p4 = float4(prm(0), prm(1), prm(2), prm(3)) * ndc.x + float4(prm(4), prm(5), prm(6), prm(7)) * ndc.y +
+                float4(prm(8), prm(9), prm(10), prm(11)) * 1.0 + float4(prm(12), prm(13), prm(14), prm(15));
+    if (p4.w <= 0.0) return float4(cur, 1.0);
+    puv = float2(p4.x / p4.w * 0.5 + 0.5, 0.5 - p4.y / p4.w * 0.5);
+  }
+  if (puv.x < 0.0 || puv.y < 0.0 || puv.x > 1.0 || puv.y > 1.0) return float4(cur, 1.0);
   float3 hist = gTextures[NonUniformResourceIndex(c[0].y)].SampleLevel(sClamp, puv, 0.0).rgb;
   hist = clamp(hist, lo, hi);
   return float4(lerp(hist, cur, asfloat(c[1].y)), 1.0);
@@ -582,9 +604,9 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   tone_vs_ = D3D12Backend::compile_hlsl(kMeshHlsl, "FullVS", "vs_5_1");
   tone_ps_ = D3D12Backend::compile_hlsl(kMeshHlsl, "PostTonePS", "ps_5_1");
   {
-    auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "VSMain", "vs_5_1");
+    auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
-    prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
+    prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
     auto sps = D3D12Backend::compile_hlsl(kMeshHlsl, "SsaoPS", "ps_5_1");
     auto bps = D3D12Backend::compile_hlsl(kMeshHlsl, "BlurPS", "ps_5_1");
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "BloomPS", "ps_5_1");
@@ -814,6 +836,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
+    Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
   };
@@ -835,10 +858,13 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     st->dl = build_draw_list(world, *assets_, view);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
+      st->unjit_vp = unjit_vp;
       const float jx = (halton(taa_frame_ % 8, 2) - 0.5f) * 2.f / float(width), jy = (halton(taa_frame_ % 8, 3) - 0.5f) * 2.f / float(height);
       st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
       st->dl.view_proj = st->dl.proj * st->dl.view;
     }
+    if (opt.taa) motion_.apply(&st->dl);
+    else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
@@ -877,7 +903,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   }
   ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
   if (want_prepass) {
-    ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
+    ao_depth = g.create_image("ao_depth", {width, height, Format::RGBA32_FLOAT});  // r depth, gb motion vector
     ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
   }
   ResourceHandle taa_out{}, taa_hist{};
@@ -891,6 +917,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       if (invert(unjit_vp, &inv)) taa_reproj = prev_vp_ * inv;
       else taa_valid = false;
     }
+    st->prev_vp = taa_valid ? prev_vp_ : unjit_vp;
     prev_vp_ = unjit_vp;
     ++taa_frame_;
     hist_valid_ = true;
@@ -924,6 +951,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.env_slot = st->env_slot;
     in.ao_strength = ao_strength;
     in.shadow_softness = softness;
+    in.unjit_vp = &st->unjit_vp;
+    in.prev_vp = &st->prev_vp;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData&, int t) { return texture_slot(t); }, &data);
     st->block = upload_block(data);
@@ -938,17 +967,25 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       if (!gm.vertices) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
       const MaterialData& mat = assets_->materials[it.material];
-      DrawConstants dc = make_draw_constants(it, it.material, tile);
-      dc.aux = aux;
-      uint32_t words[24];
-      static_assert(sizeof(dc) == sizeof(words));
-      std::memcpy(words, &dc, sizeof words);
+      uint32_t words[26] = {};
+      uint32_t nwords = 24;
+      if (mode == 2) {
+        const PrepassConstants pc = make_prepass_constants(it, it.material);
+        static_assert(sizeof(pc) == sizeof(words));
+        std::memcpy(words, &pc, sizeof words);
+        nwords = 26;
+      } else {
+        DrawConstants dc = make_draw_constants(it, it.material, tile);
+        dc.aux = aux;
+        static_assert(sizeof(dc) == 24 * sizeof(uint32_t));
+        std::memcpy(words, &dc, sizeof dc);
+      }
       if (!*bound) {
-        d.bind_bindless_graphics(words, 24);
+        d.bind_bindless_graphics(words, nwords);
         cl->SetGraphicsRootShaderResourceView(3, block);
         *bound = true;
       } else {
-        cl->SetGraphicsRoot32BitConstants(2, 24, words, 0);
+        cl->SetGraphicsRoot32BitConstants(2, nwords, words, 0);
       }
       ID3D12PipelineState* pso = mode == 1 ? shadow_pso_.Get() : mode == 2 ? prepass_pso_.Get() : pso_[blend][mat.double_sided ? 1 : 0].Get();
       if (pso != *bound_pso) { cl->SetPipelineState(pso); *bound_pso = pso; }
@@ -971,8 +1008,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  ensure_block(st->shadow_slot);
                  ID3D12GraphicsCommandList* cl = d.cmd();
                  cl->OMSetRenderTargets(1, &color.rtv, FALSE, &dep.dsv);
-                 const float one[4] = {1, 1, 1, 1};
-                 cl->ClearRenderTargetView(color.rtv, one, 0, nullptr);
+                 const float far_clear[4] = {1, 0, 0, 0};  // depth 1, no motion
+                 cl->ClearRenderTargetView(color.rtv, far_clear, 0, nullptr);
                  cl->ClearDepthStencilView(dep.dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                  cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                  bool bound = false;

@@ -250,12 +250,16 @@ plumbing; transient images get bindless slots for the frame and are freed after 
 * **Bloom** (`options.bloom`): 4 RGBA16F levels (1/2 .. 1/16), each a 13-tap downsample; level 0 applies a soft-knee threshold.
   The tone-map pass adds the average of the four levels (scaled by `bloom_intensity`) before ACES.
 
-* **TAA** (`options.taa`): the projection gets a Halton(2,3) sub-pixel offset (8 phases; shadows, culling and the pre-pass-free
-  parts of the frame are unaffected), the depth pre-pass doubles as the reprojection source, and `taa_resolve` fetches the
-  history at the pixel's previous position (matrix `prevVP * inverse(currentVP)` of the *unjittered* camera), clamps it to the 3x3
-  neighbourhood's colour range and blends 10% of the new frame in. The history is an RGBA16F image owned by the renderer,
-  imported into the graph each frame (`bind_image`) and refreshed by a `taa_store` copy pass. Camera motion reprojects exactly;
-  moving objects have no velocity buffer, so only the colour clamp limits their smear. Bloom and tone mapping read the resolved image.
+* **TAA** (`options.taa`): the projection gets a Halton(2,3) sub-pixel offset (8 phases; shadows and culling are unaffected). The
+  depth pre-pass writes an RGBA32F target: r = clip depth, gb = **motion vector**, the uv-space offset from the pixel to where the
+  same surface point was last frame. The vertex stage computes it from the entity's world matrix this frame and last
+  (`MotionHistory` remembers matrices per entity; `PrepassConstants` carries both) and the *unjittered* view-projections of both frames
+  (scene block `kMotion`), so camera and object motion are both exact. `taa_resolve` takes the vector of the closest surface in the
+  3x3 neighbourhood (sharp moving edges), fetches the history there, clamps it to the neighbourhood's colour range and blends 10% of
+  the new frame in; background pixels (no geometry, depth 1) reproject with the camera matrix instead. The history is an RGBA16F image
+  owned by the renderer, imported into the graph each frame (`bind_image`) and refreshed by a `taa_store` copy pass. Bloom and tone
+  mapping read the resolved image. Not covered: skinned or animated vertices (there are none yet) and entities that were not drawn
+  last frame (they start with no history).
 
 The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
 depth) -> `taa_resolve` / `taa_store` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.

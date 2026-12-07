@@ -1,7 +1,9 @@
 // Turns a World into what a renderer draws: camera matrices + a culled, sorted draw list, and the per-draw constants
 // block both backends feed to their shaders (so GLSL and HLSL read identical data).
 #pragma once
+#include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 #include "core/ecs.h"
@@ -15,6 +17,8 @@ struct DrawItem {
   uint32_t mesh = 0, submesh = 0, material = 0;
   Mat4 model;
   float view_depth = 0;  // distance along the camera's forward axis (for sorting)
+  uint64_t key = 0;      // identifies the entity across frames (0 = none); see MotionHistory
+  Mat4 prev_model;       // the entity's world matrix on the previous frame (== model when it is new); filled by MotionHistory
 };
 
 struct DrawList {
@@ -35,6 +39,17 @@ struct ViewSpec {
 bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 
 DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view);
+
+// Remembers each entity's world matrix from the previous frame, so the depth pre-pass can write per-pixel motion vectors
+// (object motion as well as camera motion). Entities that were not drawn last frame get prev_model == model (no motion).
+class MotionHistory {
+ public:
+  void apply(DrawList* list);  // fills prev_model for opaque + blend items, then remembers this frame's matrices
+  void reset() { prev_.clear(); }
+
+ private:
+  std::unordered_map<uint64_t, Mat4> prev_;
+};
 
 // Entities need a WorldMatrix (run propagate_transforms first). `camera` must have Camera + WorldMatrix; if it is not
 // valid or lacks them, has_camera is false and the lists are empty. A MeshRenderer whose material is not kNoAsset
@@ -68,8 +83,9 @@ struct SceneRenderOptions {
   // Bloom: bright pixels (HDR luminance above `threshold`) bleed light; `intensity` scales what is added back before tone mapping.
   bool bloom = false;
   float bloom_threshold = 1.f, bloom_intensity = 0.35f;
-  // Temporal anti-aliasing: sub-pixel jitter + history resolve with neighbourhood clamping. Handles camera motion (depth
-  // reprojection); moving objects are only rejected by the colour clamp, so they can smear slightly.
+  // Temporal anti-aliasing: sub-pixel jitter + history resolve with neighbourhood clamping. The depth pre-pass writes per-pixel
+  // motion vectors (camera and object motion, from each entity's previous world matrix), so moving objects keep their detail.
+  // Not tracked: skinned/animated vertices, and objects that change mesh or were not drawn on the previous frame (no history).
   bool taa = false;
   float taa_blend = 0.1f;  // weight of the current frame (lower = smoother, more ghosting)
 };
@@ -99,6 +115,16 @@ struct DrawConstants {
   uint32_t aux;      // forward pass: bindless slot of the ambient-occlusion image (~0 = none)
 };
 static_assert(sizeof(DrawConstants) == 96);
+
+// Depth pre-pass block (104 bytes, pushed like DrawConstants): current and previous world matrix, for motion vectors.
+struct PrepassConstants {
+  float model[12];
+  float prev_model[12];
+  uint32_t material;
+  uint32_t pad;
+};
+static_assert(sizeof(PrepassConstants) == 104);
+PrepassConstants make_prepass_constants(const DrawItem& item, uint32_t material);
 DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint32_t tile = 0);
 
 // Per-frame "scene block": an array of float4 (read as a storage buffer on Vulkan, a root SRV on D3D12) with this layout.
@@ -123,7 +149,8 @@ constexpr uint32_t kLights = 84;         // kMaxLights x kLightStride float4
 constexpr uint32_t kMaxLights = 16;
 constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] direction.xyz (travel) type | [2] colour*intensity | [3] spot scale, spot offset, shadow tile (-1 none)
 constexpr uint32_t kPost = 148;          // x unused, y ambient-occlusion strength, z shadow softness (PCSS), w unused
-constexpr uint32_t kMaterials = 149;
+constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
+constexpr uint32_t kMaterials = 157;
 constexpr uint32_t kMaterialStride = 5;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, 0, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagWrapShift = 4;  // bits 4..5: WrapMode
@@ -190,6 +217,8 @@ struct SceneBlockInputs {
   uint32_t env_slot = ~0u;              // bindless slot of the environment map (only used when env->map is set)
   float ao_strength = 1.f;
   float shadow_softness = 0.f;
+  const Mat4* unjit_vp = nullptr;  // TAA: this frame's view-projection without jitter (null: list->view_proj)
+  const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);
 

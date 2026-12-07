@@ -13,6 +13,7 @@
 #include "shadow.vert.spv.h"
 #include "post_tonemap.frag.spv.h"
 #include "prepass.frag.spv.h"
+#include "prepass.vert.spv.h"
 #include "ssao.frag.spv.h"
 #include "taa.frag.spv.h"
 #include "ssao_blur.frag.spv.h"
@@ -452,7 +453,7 @@ void VkSceneRenderer::make_pipelines() {
     }
   }
   VkDescriptorSetLayout bl = be.bindless_layout();
-  VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(DrawConstants)};
+  VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PrepassConstants)};  // DrawConstants and PostConstants use the first 96 bytes
   VkPipelineLayoutCreateInfo plc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   VkDescriptorSetLayout sets[2] = {bl, block_layout_};
   plc.setLayoutCount = 2;
@@ -475,7 +476,8 @@ void VkSceneRenderer::make_pipelines() {
 
   tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
   tone_fs_ = be.create_shader_module(spv_post_tonemap_frag, sizeof(spv_post_tonemap_frag));
-  prepass_pipeline_ = make_pipeline(be, vs, be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+  prepass_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_vert, sizeof(spv_prepass_vert)),
+                                    be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                     depth_format_, true, false, VK_CULL_MODE_NONE);
   ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_frag, sizeof(spv_ssao_frag)), layout_, VK_FORMAT_R32_SFLOAT,
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
@@ -528,6 +530,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
+    Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
   };
@@ -549,10 +552,13 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     st->dl = build_draw_list(world, *assets_, view);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
+      st->unjit_vp = unjit_vp;
       const float jx = (halton(taa_frame_ % 8, 2) - 0.5f) * 2.f / float(width), jy = (halton(taa_frame_ % 8, 3) - 0.5f) * 2.f / float(height);
       st->dl.proj = jitter_projection(st->dl.proj, jx, jy);
       st->dl.view_proj = st->dl.proj * st->dl.view;
     }
+    if (opt.taa) motion_.apply(&st->dl);
+    else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
@@ -593,7 +599,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
 
   ResourceHandle ao_depth{}, ao_z{}, ao_raw{}, ao_img{}, bloom_img[kBloomLevels]{};
   if (want_prepass) {
-    ao_depth = g.create_image("ao_depth", {width, height, Format::R32_FLOAT});
+    ao_depth = g.create_image("ao_depth", {width, height, Format::RGBA32_FLOAT});  // r depth, gb motion vector
     ao_z = g.create_image("ao_z", {width, height, Format::D32_FLOAT});
   }
   ResourceHandle taa_out{}, taa_hist{};
@@ -608,6 +614,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       if (invert(unjit_vp, &inv)) taa_reproj = prev_vp_ * inv;
       else taa_valid = false;
     }
+    st->prev_vp = taa_valid ? prev_vp_ : unjit_vp;
     prev_vp_ = unjit_vp;
     ++taa_frame_;
     hist_valid_ = true;
@@ -641,6 +648,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.env_slot = st->env_slot;
     in.ao_strength = ao_strength;
     in.shadow_softness = softness;
+    in.unjit_vp = &st->unjit_vp;
+    in.prev_vp = &st->prev_vp;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData& m, int t) { return texture_slot(m, t); }, &data);
     st->block = upload_block(data);
@@ -671,9 +680,14 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         vkCmdBindIndexBuffer(cb, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         bound_mesh = it.mesh;
       }
-      DrawConstants dc = make_draw_constants(it, it.material, tile);
-      dc.aux = aux;
-      vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
+      if (mode == 2) {
+        const PrepassConstants pc = make_prepass_constants(it, it.material);
+        vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+      } else {
+        DrawConstants dc = make_draw_constants(it, it.material, tile);
+        dc.aux = aux;
+        vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
+      }
       vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
     }
   };
@@ -767,7 +781,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                  ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
                  ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-                 ca.clearValue.color = {{1.f, 1.f, 1.f, 1.f}};
+                 ca.clearValue.color = {{1.f, 0.f, 0.f, 0.f}};
                  VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                  da.imageView = dep.view;
                  da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;

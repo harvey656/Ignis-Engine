@@ -32,6 +32,7 @@ DXGI_FORMAT to_dxgi(Format f) {
     case Format::BGRA8_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     case Format::RGBA16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
     case Format::R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+    case Format::RGBA32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     case Format::D32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
     default: return DXGI_FORMAT_UNKNOWN;
   }

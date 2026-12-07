@@ -21,9 +21,13 @@ void check_lighting(Backend& be, const char* dump_prefix) {
   floor.roughness = 0.9f;
   MaterialData boxm;
   boxm.base_color[0] = 0.8f; boxm.base_color[1] = 0.3f; boxm.base_color[2] = 0.2f;
-  assets.materials = {floor, boxm};
+  MaterialData barm;
+  barm.base_color[0] = barm.base_color[1] = barm.base_color[2] = 0.02f;
+  barm.roughness = 1.f;
+  assets.materials = {floor, boxm, barm};
   assets.meshes.push_back(make_plane_mesh(24, 24, 1, 0));
   assets.meshes.push_back(make_box_mesh(0.5f, 1.0f, 0.5f, 1));
+  assets.meshes.push_back(make_box_mesh(0.05f, 0.05f, 1.5f, 2));  // thin dark bar for the motion-vector check
   World world;
   world.create(Transform{}, MeshRenderer{0, kNoAsset});
   Transform bt; bt.position[1] = 1.f;
@@ -234,6 +238,37 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     CHECK(eb.first == 0 && ea.first >= 1);
     // the converged image stays close to the plain one away from edges
     CHECK(std::fabs(pixel_at(a, cam_level, 3.f, 0.f, 3.f) - pixel_at(b, cam_level, 3.f, 0.f, 3.f)) < 12.f);
+  }
+
+  // ---- TAA motion vectors: a thin dark bar (about 2 px wide) sliding at 5 px per frame over the floor. Reprojecting by camera motion alone would pull
+  // the bright floor from the previous frame into the bar and wash it out; with per-object motion vectors it stays dark ----
+  {
+    SceneRenderOptions on;
+    on.shadows = false;
+    on.taa = true;
+    Transform bt2; bt2.position[1] = 0.05f;
+    Entity bar = world.create(bt2, MeshRenderer{2, kNoAsset});
+    SceneRenderStats so;
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    float x = -4.f;
+    constexpr int kFrames = 16;
+    for (int i = 0; i < kFrames; ++i) {
+      x = -4.f + 0.22f * float(i);
+      world.get<Transform>(bar)->position[0] = x;
+      propagate_transforms(world);
+      CHECK(be.acquire());
+      if (i == kFrames - 1) be.request_readback();
+      so = renderer.render(be, world, cam_top, on);
+    }
+    CHECK(be.read_back(px, w, h));
+    if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/" + dump_prefix + "taa_motion.png", px.data(), w, h);
+    const float on_bar = pixel_at(px, cam_top, x, 0.1f, 0.f), floor_lum = pixel_at(px, cam_top, x + 1.5f, 0.f, 0.f);
+    std::printf("taa motion: bar %.0f vs floor %.0f (ratio %.2f)\n", on_bar, floor_lum, on_bar / std::max(floor_lum, 1.f));
+    CHECK(so.taa && floor_lum > 150);
+    CHECK(on_bar < 0.5f * floor_lum);
+    world.destroy(bar);
+    propagate_transforms(world);
   }
 
   // ---- image-based lighting: a red environment tints the floor and fills the background; a black one does not ----

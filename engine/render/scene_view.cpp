@@ -63,7 +63,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   Plane planes[6];
   frustum_planes(out.view_proj, planes);
 
-  world.each<MeshRenderer, WorldMatrix>([&](Entity, MeshRenderer& mr, WorldMatrix& wm) {
+  world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
     if (mr.mesh >= assets.meshes.size()) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
@@ -81,6 +81,8 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
       it.submesh = si;
       it.material = mat;
       it.model = wm.m;
+      it.prev_model = wm.m;
+      it.key = (uint64_t(ent.generation) << 32 | ent.index) + 1;
       // depth of the object-space bounds centre along the view axis (-Z in view space)
       const float cx = (sm.bmin[0] + sm.bmax[0]) * 0.5f, cy = (sm.bmin[1] + sm.bmax[1]) * 0.5f, cz = (sm.bmin[2] + sm.bmax[2]) * 0.5f;
       float wp[3];
@@ -94,6 +96,29 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   });
   std::stable_sort(out.blend.begin(), out.blend.end(), [](const DrawItem& a, const DrawItem& b) { return a.view_depth > b.view_depth; });
   return out;
+}
+
+void MotionHistory::apply(DrawList* list) {
+  std::unordered_map<uint64_t, Mat4> next;
+  for (auto* items : {&list->opaque, &list->blend})
+    for (DrawItem& it : *items) {
+      if (it.key == 0) continue;
+      auto f = prev_.find(it.key);
+      if (f != prev_.end()) it.prev_model = f->second;
+      next[it.key] = it.model;
+    }
+  prev_ = std::move(next);
+}
+
+PrepassConstants make_prepass_constants(const DrawItem& item, uint32_t material) {
+  PrepassConstants c{};
+  for (int col = 0; col < 4; ++col)
+    for (int row = 0; row < 3; ++row) {
+      c.model[col * 3 + row] = item.model.at(row, col);
+      c.prev_model[col * 3 + row] = item.prev_model.at(row, col);
+    }
+  c.material = material;
+  return c;
 }
 
 DrawConstants make_draw_constants(const DrawItem& item, uint32_t material, uint32_t tile) {
@@ -485,6 +510,11 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   put_u32(v4(kCounts) + 1, sh ? in.shadow_slot : ~0u);
   put_u32(v4(kCounts) + 2, sun_light >= 0 ? uint32_t(sun_light) : ~0u);
   put_u32(v4(kCounts) + 3, spot_light >= 0 ? uint32_t(spot_light) : ~0u);
+  {
+    const Mat4& cur = in.unjit_vp ? *in.unjit_vp : in.list->view_proj;
+    std::memcpy(v4(kMotion), cur.m, 64);
+    std::memcpy(v4(kMotion + 4), (in.prev_vp ? *in.prev_vp : cur).m, 64);
+  }
   v4(kPost)[1] = in.ao_strength;
   v4(kPost)[2] = in.shadow_softness;
   put_u32(v4(kCascadeSplits) + 3, point_light >= 0 ? uint32_t(point_light) : ~0u);
