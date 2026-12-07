@@ -1,7 +1,8 @@
 //! Build:  cargo build --release   (in this directory)
 //! Run:    ignis_run --script target/release/libtoss.so       (toss.dll / libtoss.dylib elsewhere)
-//! Space (or frame 30, so headless runs see it too) throws a ball from the camera at whatever it is looking at; R resets the pyramid.
-use ignis_rs::{export_script, BodyDesc, Context, Entity, Key, Light, MaterialDesc, Primitive, Script, Transform};
+//! Space (or frame 30, so headless runs see it too) throws a ball from the camera at whatever it is looking at; 1 (or frame 90)
+//! swings a wrecking ball on a rod joint into the pyramid; R resets everything. Bodies that come to rest fall asleep.
+use ignis_rs::{export_script, BodyDesc, Context, Entity, JointDesc, Key, Light, MaterialDesc, Primitive, Script, Transform};
 
 const LAYERS: usize = 5;
 
@@ -13,11 +14,13 @@ struct Toss {
     pyramid: Vec<Entity>,
     balls: Vec<Entity>,
     thrown: u32,
+    wrecker: Option<(Entity, Entity)>,
 }
 
 impl Toss {
     fn build(&mut self, ctx: &mut Context) {
         for e in self.pyramid.drain(..).chain(self.balls.drain(..)) { let _ = ctx.world.despawn(e); }
+        if let Some((ball, joint)) = self.wrecker.take() { let _ = ctx.world.despawn(ball); let _ = ctx.world.despawn(joint); }
         for layer in 0..LAYERS {
             let n = LAYERS - layer;
             for i in 0..n {
@@ -27,6 +30,19 @@ impl Toss {
                 self.pyramid.push(e);
             }
         }
+    }
+    /// A heavy ball hanging from a point in the air by a rigid rod (a distance joint to the world), pulled back and let go.
+    fn wreck(&mut self, ctx: &mut Context) {
+        if self.wrecker.is_some() { return; }
+        let anchor = [0.0, 9.0, 0.0];
+        let (len, start) = (7.0f32, [-6.0f32, 5.4, 0.0]);
+        let mut t = Transform::from_position(start);
+        t.scale = [1.4; 3];
+        let ball = ctx.spawn_mesh(t, self.sphere, self.ball_mat).unwrap();
+        ctx.add_body(ball, &BodyDesc::sphere(0.5).mass(40.0).material(0.1, 0.5)).unwrap();
+        let joint = ctx.add_joint(&JointDesc::distance(Entity::NONE, ball, anchor, [0.0; 3], len)).unwrap();
+        self.wrecker = Some((ball, joint));
+        ctx.log("wrecking ball released");
     }
     fn throw(&mut self, ctx: &mut Context) {
         let cam: Transform = ctx.world.get(ctx.camera, ctx.core.transform).unwrap();
@@ -66,7 +82,7 @@ impl Script for Toss {
         ctx.render.shadows = 1;
         ctx.render.ssao = 1;
         ctx.render.bloom = 1;
-        let mut s = Toss { cube, sphere, crate_mat, ball_mat, pyramid: vec![], balls: vec![], thrown: 0 };
+        let mut s = Toss { cube, sphere, crate_mat, ball_mat, pyramid: vec![], balls: vec![], thrown: 0, wrecker: None };
         s.build(ctx);
         ctx.log("toss started: Space throws a ball, R rebuilds the pyramid");
         s
@@ -75,6 +91,11 @@ impl Script for Toss {
     fn update(&mut self, ctx: &mut Context) {
         if ctx.input.pressed(Key::R) { self.build(ctx); }
         if ctx.input.pressed(Key::Space) || ctx.frame == 30 { self.throw(ctx); }
+        if ctx.input.pressed(Key::Num1) || ctx.frame == 90 { self.wreck(ctx); }
+        if ctx.frame % 120 == 119 {
+            let asleep = self.pyramid.iter().filter(|&&e| ctx.is_sleeping(e)).count();
+            ctx.log(&format!("{} of {} crates asleep", asleep, self.pyramid.len()));
+        }
     }
 }
 

@@ -169,6 +169,7 @@ int main() {
   {
     World w; PhysicsWorld p; floor_box(w);
     Entity b = box_at(w, 0, 0.4f, 0);
+    w.get<RigidBody>(b)->keep_awake = 1;  // (a sleeping body reports no contacts)
     for (int i = 0; i < 180; ++i) p.update(w, 1.f / 60);  // settle
     bool seen = false;
     for (int i = 0; i < 30; ++i) {
@@ -202,18 +203,262 @@ int main() {
     }
     CHECK(slow * 10 >= boxes * 9);  // nearly all boxes at rest
   }
+  // ---- sleeping ----
+  {
+    World w; PhysicsWorld p; floor_box(w);
+    Entity s[3];
+    for (int i = 0; i < 3; ++i) s[i] = box_at(w, 0, 0.5f + i, 0);
+    Entity ball = ball_at(w, 5, 0.5f, 0);
+    run(p, w, 0.2f);
+    CHECK(!p.is_sleeping(w, s[0]));
+    run(p, w, 3);
+    for (int i = 0; i < 3; ++i) CHECK(p.is_sleeping(w, s[i]) && w.get<RigidBody>(s[i])->sleeping == 1 && speed(w, s[i]) == 0);
+    CHECK(p.is_sleeping(w, ball));
+    const float y1 = T(w, s[2]).position[1];
+    run(p, w, 2);
+    CHECK(T(w, s[2]).position[1] == y1);  // frozen
+    // a ball thrown at the pile wakes the whole stack and knocks the top box off
+    Entity shot = ball_at(w, -6, 1.5f, 0);
+    w.get<RigidBody>(shot)->linear_velocity[0] = 14;
+    run(p, w, 0.8f);
+    CHECK(!p.is_sleeping(w, s[0]) || !p.is_sleeping(w, s[2]) || std::fabs(T(w, s[2]).position[0]) > 0.05f);
+    CHECK(std::fabs(T(w, s[2]).position[0]) > 0.1f);
+    // it settles and sleeps again
+    run(p, w, 8);
+    for (int i = 0; i < 3; ++i) CHECK(p.is_sleeping(w, s[i]));
+    // changing the velocity or teleporting a sleeper wakes it
+    float up[3] = {0, 6, 0};
+    apply_impulse(w, ball, up);
+    run(p, w, 0.2f);
+    CHECK(!p.is_sleeping(w, ball) && T(w, ball).position[1] > 1.0f);
+    run(p, w, 5);
+    CHECK(p.is_sleeping(w, ball));
+    w.get<Transform>(ball)->position[1] = 6;
+    run(p, w, 0.3f);
+    CHECK(!p.is_sleeping(w, ball) && T(w, ball).position[1] < 6);
+    // wake()
+    run(p, w, 5);
+    CHECK(p.is_sleeping(w, s[0]));
+    p.wake(w, s[0]);
+    CHECK(!p.is_sleeping(w, s[0]) && !p.is_sleeping(w, s[1]));
+  }
+  // losing the support wakes the sleeper above (a dynamic box destroyed under a resting one)
+  {
+    World w; PhysicsWorld p; floor_box(w);
+    Entity lower = box_at(w, 0, 0.5f, 0), upper = box_at(w, 0, 1.5f, 0);
+    run(p, w, 3);
+    CHECK(p.is_sleeping(w, upper));
+    w.destroy(lower);
+    run(p, w, 0.5f);
+    CHECK(!p.is_sleeping(w, upper) && T(w, upper).position[1] < 1.2f);
+    run(p, w, 2);
+    CHECK(std::fabs(T(w, upper).position[1] - 0.5f) < 0.03f);
+  }
+  // a moving kinematic platform keeps its rider awake, and sleepers wake when it comes
+  {
+    World w; PhysicsWorld p;
+    Transform t; t.scale[0] = 6; t.scale[2] = 6; t.scale[1] = 0.4f;
+    Collider c; RigidBody kb; kb.type = uint32_t(BodyType::Kinematic);
+    Entity plat = make(w, t, c, &kb);
+    Entity rider = box_at(w, 0, 0.7f, 0);
+    w.get<RigidBody>(plat)->linear_velocity[0] = 0.03f;  // slower than the sleep threshold
+    run(p, w, 3);
+    CHECK(!p.is_sleeping(w, rider));
+    CHECK(std::fabs(T(w, rider).position[0] - T(w, plat).position[0]) < 0.3f);
+  }
+  // ---- joints ----
+  auto make_joint = [](World& w, Joint j) { Entity e = w.create(); w.add(e, j); return e; };
+  // ball-and-socket pendulum: the bob stays at the rope length from the pivot
+  {
+    World w; PhysicsWorld p; p.settings.allow_sleep = false;
+    Transform pt; pt.position[1] = 5;
+    Collider pc; pc.size[0] = pc.size[1] = pc.size[2] = 0.1f;
+    RigidBody pr; pr.type = uint32_t(BodyType::Static);
+    Entity pivot = make(w, pt, pc, &pr);
+    Entity bob = ball_at(w, 3, 5, 0, 0.3f);
+    Joint j; j.type = uint32_t(JointType::Ball); j.a = pivot; j.b = bob; j.anchor_b[0] = -3;  // pivot origin <-> 3 m left of the bob
+    make_joint(w, j);
+    float lo = 1e9f, hi = -1e9f, minx = 1e9f;
+    for (int i = 0; i < 360; ++i) {
+      p.step(w, 1.f / 120);
+      const Transform b = T(w, bob);
+      const float d = std::sqrt(b.position[0] * b.position[0] + (b.position[1] - 5) * (b.position[1] - 5) + b.position[2] * b.position[2]);
+      lo = std::fmin(lo, d); hi = std::fmax(hi, d); minx = std::fmin(minx, b.position[0]);
+    }
+    CHECK(lo > 2.9f && hi < 3.1f);   // rigid rod
+    CHECK(minx < -2.0f);             // swung through the bottom to the other side
+    CHECK(std::fabs(T(w, bob).position[2]) < 0.05f);
+  }
+  // hinge: a door swinging about a vertical axis stays on its hinge and in its plane; limits stop it
+  {
+    World w; PhysicsWorld p; p.settings.allow_sleep = false;
+    p.settings.gravity[1] = 0;
+    Transform ft; ft.position[1] = 1;
+    Collider fc; fc.size[0] = fc.size[1] = fc.size[2] = 0.1f;
+    RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Entity frame = make(w, ft, fc, &fr);
+    Entity door = box_at(w, 1, 1, 0);  // 2 x 1 x 1 slab hinged at its left end (world x = 0)
+    w.get<Collider>(door)->size[0] = 1.0f;
+    w.get<Collider>(door)->size[1] = 0.5f; w.get<Collider>(door)->size[2] = 0.1f;
+    Joint j; j.type = uint32_t(JointType::Hinge); j.a = frame; j.b = door; j.anchor_b[0] = -1; j.axis_a[1] = 1; j.axis_b[1] = 1;
+    j.limit_min = -0.8f; j.limit_max = 1.2f;
+    Entity je = make_joint(w, j);
+    w.get<RigidBody>(door)->angular_velocity[1] = 3;   // spin it around Y
+    float maxang = 0;
+    for (int i = 0; i < 480; ++i) {
+      p.step(w, 1.f / 120);
+      const Transform d = T(w, door);
+      // hinge point = door position - R * (1,0,0) must stay at the origin
+      const float yaw = 2 * std::atan2(d.rotation[1], d.rotation[3]);
+      const float hx = d.position[0] - std::cos(yaw), hz = d.position[2] + std::sin(yaw);
+      CHECK(std::fabs(hx) < 0.03f && std::fabs(hz) < 0.03f && std::fabs(d.position[1] - 1) < 0.03f);
+      maxang = std::fmax(maxang, yaw);
+      if (i == 200) w.get<RigidBody>(door)->angular_velocity[1] = -3;
+    }
+    (void)je;
+    CHECK(maxang > 1.1f && maxang < 1.35f);  // stopped by the upper limit (1.2 rad), small overshoot allowed
+  }
+  // hinge motor
+  {
+    World w; PhysicsWorld p; p.settings.allow_sleep = false; p.settings.gravity[1] = 0;
+    Transform ft; Collider fc; RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Entity frame = make(w, ft, fc, &fr);
+    Entity wheel = box_at(w, 0, 0, 0, 0.5f);
+    Joint j; j.type = uint32_t(JointType::Hinge); j.a = frame; j.b = wheel; j.axis_a[1] = 0; j.axis_b[1] = 0; j.axis_a[2] = 1; j.axis_b[2] = 1; j.motor_speed = 2; j.motor_torque = 50;
+    j.collide_connected = 0;
+    make_joint(w, j);
+    run(p, w, 2);
+    CHECK(std::fabs(w.get<RigidBody>(wheel)->angular_velocity[2] - 2) < 0.1f);
+    CHECK(std::fabs(w.get<RigidBody>(wheel)->angular_velocity[0]) < 0.05f);
+  }
+  // distance joint: rigid rod keeps the length; a spring oscillates about the rest length
+  {
+    World w; PhysicsWorld p; p.settings.allow_sleep = false;
+    Transform pt; pt.position[1] = 8; Collider pc; RigidBody pr; pr.type = uint32_t(BodyType::Static);
+    Entity top = make(w, pt, pc, &pr);
+    Entity rod = ball_at(w, 0, 5, 0), spring = ball_at(w, 3, 5, 0);
+    Joint j; j.type = uint32_t(JointType::Distance); j.a = top; j.b = rod; j.rest_length = 3;
+    make_joint(w, j);
+    Joint s; s.type = uint32_t(JointType::Distance); s.a = top; s.b = spring; s.anchor_b[1] = 0; s.rest_length = 3.4f; s.frequency = 1.5f; s.damping_ratio = 0.05f;
+    s.anchor_a[0] = 3;  // spring from the point above it
+    make_joint(w, s);
+    float ymin = 1e9f, ymax = -1e9f;
+    int crossings = 0;
+    bool above = true;
+    for (int i = 0; i < 600; ++i) {
+      p.step(w, 1.f / 120);
+      const float d = 8 - T(w, rod).position[1];
+      CHECK(std::fabs(d - 3) < 0.1f || std::fabs(std::sqrt(d * d + T(w, rod).position[0] * T(w, rod).position[0]) - 3) < 0.1f);
+      const float sy = T(w, spring).position[1];
+      ymin = std::fmin(ymin, sy); ymax = std::fmax(ymax, sy);
+      if ((sy > 4.5f) != above) { above = !above; ++crossings; }
+    }
+    // a 1.5 Hz spring bobs a visible amount around its equilibrium instead of locking or snapping
+    CHECK(ymax - ymin > 0.5f && ymax - ymin < 1.3f);
+    CHECK(crossings >= 11 && crossings <= 16);  // 5 s at 1.5 Hz = 15 crossings of the equilibrium height
+  }
+  // fixed joint: two boxes welded at an angle keep their relative pose while they tumble
+  {
+    World w; PhysicsWorld p; floor_box(w); p.settings.allow_sleep = false;
+    const float th = 0.4f;
+    Entity a = box_at(w, 0, 3, 0), b = box_at(w, 0.5f + 0.5f * std::cos(th), 3, -0.5f * std::sin(th));
+    w.get<Transform>(b)->rotation[1] = std::sin(th / 2); w.get<Transform>(b)->rotation[3] = std::cos(th / 2);
+    w.get<RigidBody>(a)->angular_velocity[1] = 2;
+    Joint j; j.type = uint32_t(JointType::Fixed); j.a = a; j.b = b; j.anchor_a[0] = 0.5f; j.anchor_b[0] = -0.5f;
+    make_joint(w, j);
+    const float lx0 = 0.5f + 0.5f * std::cos(th), lz0 = -0.5f * std::sin(th);
+    float err = 0, rot_err = 0;
+    for (int i = 0; i < 600; ++i) {
+      p.step(w, 1.f / 120);
+      const Transform ta = T(w, a), tb = T(w, b);
+      const float ya = 2 * std::atan2(ta.rotation[1], ta.rotation[3]), yb = 2 * std::atan2(tb.rotation[1], tb.rotation[3]);
+      const float dx = tb.position[0] - ta.position[0], dz = tb.position[2] - ta.position[2];
+      const float lx = std::cos(ya) * dx - std::sin(ya) * dz, lz = std::sin(ya) * dx + std::cos(ya) * dz;
+      if (i > 20 && i < 90) { err = std::fmax(err, std::fabs(lx - lx0) + std::fabs(lz - lz0)); rot_err = std::fmax(rot_err, std::fabs(yb - ya - th)); }  // while airborne
+    }
+    CHECK(err < 0.1f && rot_err < 0.1f);
+  }
+  // a chain of 8 spheres slung between two fixed points stays connected and settles
+  {
+    World w; PhysicsWorld p; p.settings.iterations = 20;
+    RigidBody fr; fr.type = uint32_t(BodyType::Static);
+    Collider sc; sc.shape = uint32_t(ColliderShape::Sphere); sc.size[0] = 0.15f;
+    Transform l; l.position[0] = -4; l.position[1] = 5; Transform r = l; r.position[0] = 3;  // 7 m apart, 8 m of chain: it sags
+    Entity left = make(w, l, sc, &fr), right = make(w, r, sc, &fr);
+    std::vector<Entity> links;
+    for (int i = 0; i < 8; ++i) { links.push_back(ball_at(w, -3.5f + i * 1.0f, 5, 0, 0.15f)); w.get<RigidBody>(links.back())->linear_damping = 1.5f; }
+    Entity prev = left;
+    for (int i = 0; i < 8; ++i) {
+      Joint j; j.type = uint32_t(JointType::Ball); j.a = prev; j.b = links[i];
+      j.anchor_a[0] = i == 0 ? 0.f : 0.5f; j.anchor_b[0] = i == 0 ? -0.f : -0.5f;
+      if (i == 0) { j.anchor_a[0] = 0; j.anchor_b[0] = -0.5f; }
+      make_joint(w, j);
+      prev = links[i];
+    }
+    Joint j; j.type = uint32_t(JointType::Ball); j.a = prev; j.b = right; j.anchor_a[0] = 0.5f;
+    make_joint(w, j);
+    run(p, w, 10);
+    for (Entity e : links) CHECK(std::isfinite(T(w, e).position[1]) && T(w, e).position[1] < 5.0f && T(w, e).position[1] > 1.5f);
+    // adjacent links are about a link apart (anchors 1 m apart), the ends are attached
+    for (int i = 0; i + 1 < 8; ++i) {
+      const Transform a = T(w, links[i]), b = T(w, links[i + 1]);
+      const float d = std::sqrt(std::pow(a.position[0] - b.position[0], 2) + std::pow(a.position[1] - b.position[1], 2));
+      CHECK(d > 0.8f && d < 1.2f);
+    }
+    CHECK(speed(w, links[3]) < 0.2f);
+  }
+  // breakable joint: a heavy weight snaps a weak one
+  {
+    World w; PhysicsWorld p; p.settings.allow_sleep = false;
+    Transform pt; pt.position[1] = 8; Collider pc; RigidBody pr; pr.type = uint32_t(BodyType::Static);
+    Entity top = make(w, pt, pc, &pr);
+    Entity weight = box_at(w, 0, 5, 0, 0.5f, 20.f);
+    Joint j; j.type = uint32_t(JointType::Distance); j.a = top; j.b = weight; j.rest_length = 3; j.break_force = 100;
+    Entity je = make_joint(w, j);
+    CHECK(w.has<Joint>(je));
+    run(p, w, 1.0f);
+    CHECK(!w.has<Joint>(je));            // 20 kg * 9.81 = 196 N > 100 N
+    CHECK(T(w, weight).position[1] < 2.0f);  // falling
+    Entity light = box_at(w, 4, 5, 0, 0.5f, 2.f);
+    Joint k = j; k.b = light; k.anchor_a[0] = 4;
+    Entity ke = make_joint(w, k);
+    run(p, w, 1.0f);
+    CHECK(w.has<Joint>(ke));             // 2 kg * 9.81 = 20 N holds
+  }
+  // connected bodies do not collide unless asked to
+  {
+    World w; PhysicsWorld p; p.settings.gravity[1] = 0; p.settings.allow_sleep = false;
+    Entity a = box_at(w, 0, 0, 0), b = box_at(w, 0.3f, 0, 0);
+    Joint j; j.type = uint32_t(JointType::Ball); j.a = a; j.b = b; j.anchor_a[0] = 0.15f; j.anchor_b[0] = -0.15f;
+    make_joint(w, j);
+    run(p, w, 1);
+    CHECK(std::fabs(T(w, b).position[0] - 0.3f) < 0.05f);  // no repulsion
+    World w2; PhysicsWorld p2; p2.settings.gravity[1] = 0; p2.settings.allow_sleep = false;
+    Entity a2 = box_at(w2, 0, 0, 0), b2 = box_at(w2, 0.3f, 0, 0);
+    Joint j2 = j; j2.a = a2; j2.b = b2; j2.collide_connected = 1;
+    make_joint(w2, j2);
+    run(p2, w2, 1);
+    CHECK(T(w2, b2).position[0] > 0.6f || T(w2, a2).position[0] < -0.3f);  // pushed apart (the joint fights it, so only partially)
+  }
   // scene round trip of the components
   {
     World w; SceneSchema schema; CoreComponents core = register_core_components(w, schema); (void)core;
     Entity b = box_at(w, 1, 2, 3);
     w.get<RigidBody>(b)->mass = 7;
     w.get<Collider>(b)->size[1] = 0.25f;
+    Entity bb = box_at(w, 0, 0, 0);
+    Entity je = w.create();
+    Joint jj; jj.type = uint32_t(JointType::Hinge); jj.a = b; jj.b = bb; jj.limit_max = 1.5f; jj.frequency = 3;
+    w.add(je, jj);
     const json::Value doc = scene_to_json(w, schema);
     World w2; SceneSchema schema2; register_core_components(w2, schema2);
     scene_from_json(w2, schema2, doc);
-    int n = 0;
-    w2.each<RigidBody, Collider>([&](Entity, RigidBody& rb, Collider& c) { ++n; CHECK(rb.mass == 7 && c.size[1] == 0.25f); });
-    CHECK(n == 1);
+    int nj = 0;
+    w2.each<Joint>([&](Entity, Joint& j) { ++nj; CHECK(j.type == uint32_t(JointType::Hinge) && j.limit_max == 1.5f && j.frequency == 3 && j.a.valid() && j.b.valid() && j.a != j.b); });
+    CHECK(nj == 1);
+    int n = 0, sevens = 0;
+    w2.each<RigidBody, Collider>([&](Entity, RigidBody& rb, Collider& c) { ++n; if (rb.mass == 7) { ++sevens; CHECK(c.size[1] == 0.25f); } });
+    CHECK(n == 2 && sevens == 1);
   }
   std::puts("physics OK");
 }

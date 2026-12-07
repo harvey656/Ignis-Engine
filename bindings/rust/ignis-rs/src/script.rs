@@ -69,6 +69,41 @@ struct RawHost {
     physics_set_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
     physics_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut f32) -> i32>,
     physics_raycast: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, f32, *mut RayHitRaw) -> u32>,
+    // joints and sleeping: present only if `size` covers them
+    physics_add_joint: Option<unsafe extern "C" fn(*mut c_void, *const JointDesc, *mut ffi::IgnisEntity) -> i32>,
+    physics_wake: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> i32>,
+    physics_is_sleeping: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> u32>,
+}
+/// A joint between two bodies (or a body and the world: pass [`Entity::NONE`], then anchors and axes are world-space).
+/// Anchors are local to each entity's origin and axes. Build with [`JointDesc::ball`] / [`hinge`](JointDesc::hinge) /
+/// [`distance`](JointDesc::distance) / [`fixed`](JointDesc::fixed) and refine with the struct fields.
+#[derive(Clone, Copy, Debug)] #[repr(C)]
+pub struct JointDesc {
+    pub kind: u32, pub a: Entity, pub b: Entity,
+    pub anchor_a: [f32; 3], pub anchor_b: [f32; 3], pub axis_a: [f32; 3], pub axis_b: [f32; 3],
+    pub limit_min: f32, pub limit_max: f32, pub motor_speed: f32, pub motor_torque: f32,
+    pub rest_length: f32, pub frequency: f32, pub damping_ratio: f32, pub break_force: f32, pub collide_connected: u32,
+}
+impl JointDesc {
+    fn base(kind: u32, a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3]) -> Self {
+        Self { kind, a, b, anchor_a, anchor_b, axis_a: [0.0, 1.0, 0.0], axis_b: [0.0, 1.0, 0.0], limit_min: 0.0, limit_max: 0.0, motor_speed: 0.0, motor_torque: 0.0,
+               rest_length: 0.0, frequency: 0.0, damping_ratio: 0.0, break_force: 0.0, collide_connected: 0 }
+    }
+    /// Ball-and-socket: the two anchor points coincide.
+    pub fn ball(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3]) -> Self { Self::base(0, a, b, anchor_a, anchor_b) }
+    /// Hinge about `axis` (given in each entity's local frame, or in world space for the world).
+    pub fn hinge(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], axis_a: [f32; 3], axis_b: [f32; 3]) -> Self {
+        Self { axis_a, axis_b, ..Self::base(1, a, b, anchor_a, anchor_b) }
+    }
+    /// Keeps the anchors `length` apart (<= 0: as far apart as they start); `frequency > 0` makes it a spring.
+    pub fn distance(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3], length: f32) -> Self { Self { rest_length: length, ..Self::base(2, a, b, anchor_a, anchor_b) } }
+    /// Welds the two bodies at their current relative pose.
+    pub fn fixed(a: Entity, b: Entity, anchor_a: [f32; 3], anchor_b: [f32; 3]) -> Self { Self::base(3, a, b, anchor_a, anchor_b) }
+    pub fn limits(self, min: f32, max: f32) -> Self { Self { limit_min: min, limit_max: max, ..self } }
+    pub fn motor(self, speed: f32, torque: f32) -> Self { Self { motor_speed: speed, motor_torque: torque, ..self } }
+    pub fn spring(self, frequency: f32, damping_ratio: f32) -> Self { Self { frequency, damping_ratio, ..self } }
+    pub fn breaking(self, force: f32) -> Self { Self { break_force: force, ..self } }
+    pub fn collide_connected(self) -> Self { Self { collide_connected: 1, ..self } }
 }
 /// Body kinds and shapes of a [`BodyDesc`].
 pub struct BodyType; impl BodyType { pub const STATIC: u32 = 0; pub const DYNAMIC: u32 = 1; pub const KINEMATIC: u32 = 2; }
@@ -172,7 +207,7 @@ impl Context<'_> {
         let p = unsafe { f(h.user, model) };
         if p.is_null() { None } else { Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()) }
     }
-    fn has_physics_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_physics_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_joint) } }
     /// Makes `e` (which needs a `Transform`) a collider / rigid body. The host simulates it from then on and writes its `Transform`.
     pub fn add_body(&mut self, e: Entity, d: &BodyDesc) -> Result<(), Error> {
         let h = self.host();
@@ -204,6 +239,24 @@ impl Context<'_> {
         let mut r = RayHitRaw { entity: ffi::IgnisEntity { index: 0, generation: 0 }, distance: 0.0, point: [0.0; 3], normal: [0.0; 3] };
         if unsafe { f(h.user, origin.as_ptr(), dir.as_ptr(), max_distance, &mut r) } == 0 { return None; }
         Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
+    }
+    fn has_joint_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Creates a joint (an entity of its own: `ctx.world.despawn(joint)` removes it). Both endpoints need colliders ([`add_body`](Self::add_body)).
+    pub fn add_joint(&mut self, d: &JointDesc) -> Result<Entity, Error> {
+        let h = self.host();
+        let f = match h.physics_add_joint { Some(f) if self.has_joint_api() => f, _ => return Err(Error::InvalidArg) };
+        let mut out = ffi::IgnisEntity { index: u32::MAX, generation: 0 };
+        check(unsafe { f(h.user, d, &mut out) })?;
+        Ok(out.into())
+    }
+    /// Wakes a sleeping body together with everything resting on it or joined to it.
+    pub fn wake_body(&mut self, e: Entity) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_wake { Some(f) if self.has_joint_api() => check(unsafe { f(h.user, e.into()) }), _ => Err(Error::InvalidArg) }
+    }
+    pub fn is_sleeping(&self, e: Entity) -> bool {
+        let h = self.host();
+        match h.physics_is_sleeping { Some(f) if self.has_joint_api() => unsafe { f(h.user, e.into()) != 0 }, _ => false }
     }
     pub fn primitive(&self, p: Primitive) -> u32 { let h = self.host(); unsafe { (h.mesh_primitive)(h.user, p as u32) } }
     pub fn create_material(&self, m: &MaterialDesc) -> u32 { let h = self.host(); unsafe { (h.create_material)(h.user, m) } }

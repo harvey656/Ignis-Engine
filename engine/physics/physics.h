@@ -5,11 +5,20 @@
 //              scale component). No RigidBody => a static collider.
 //   RigidBody  type (static / dynamic / kinematic), mass, material (restitution, friction), damping, and the velocities.
 //
+//   Joint      lives on its own entity and ties two bodies (or one body and the world) together: ball-socket, hinge (limits,
+//              motor), distance (rigid or spring) and fixed joints, optionally breakable. Both endpoints need Transform + Collider
+//              (+ RigidBody); an invalid `a` or `b` means "the world" (anchors / axes are then world-space).
+//
+// Sleeping: islands of dynamic bodies (linked by contacts and joints) that stay slow for `sleep_time` seconds are frozen and cost
+// almost nothing; they wake when an active body touches them, when a partner moves, disappears or is teleported, when you change their
+// Transform or velocity, or via PhysicsWorld::wake.
+//
 // The Transform of a body entity is the single source of truth: PhysicsWorld reads it every update (so teleporting works) and
 // writes it back for dynamic and kinematic bodies. Bodies are treated as world-space roots (do not parent them). Kinematic bodies are
 // moved by their own velocities (or by you) and push dynamic ones around without being pushed back. Fixed-step simulation with an
 // accumulator; no sleeping, joints or continuous collision detection (fast thin objects can tunnel).
 // Shapes are placed with their centre at the collider offset, which is also the centre of mass.
+// (Joint anchors are relative to the entity's origin, in its local axes.)
 #pragma once
 #include <cstdint>
 #include <unordered_map>
@@ -32,6 +41,9 @@ struct RigidBody {
   float angular_damping = 0.05f;
   float linear_velocity[3] = {0, 0, 0};
   float angular_velocity[3] = {0, 0, 0};  // radians per second, world axes
+  uint32_t keep_awake = 0;  // 1: never goes to sleep
+  uint32_t sleeping = 0;    // state (written by the simulation; clear it to wake the body)
+  float sleep_time = 0;     // state: seconds spent slow
 };
 
 struct Collider {
@@ -40,11 +52,35 @@ struct Collider {
   float offset[3] = {0, 0, 0};  // local, before scale
 };
 
+enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3 };
+
+struct Joint {
+  uint32_t type = uint32_t(JointType::Ball);
+  Entity a, b;  // invalid (or dead) = the world
+  float anchor_a[3] = {0, 0, 0};  // local to the entity (world-space if the endpoint is the world)
+  float anchor_b[3] = {0, 0, 0};
+  float axis_a[3] = {0, 1, 0};    // hinge axis, local (the engine normalises; zero = +Y)
+  float axis_b[3] = {0, 1, 0};
+  float limit_min = 0, limit_max = 0;  // hinge: radians of b relative to a about the axis, measured from the initial pose; equal = no limit
+  float motor_speed = 0, motor_torque = 0;  // hinge: target relative angular speed and the most torque to reach it (0 = no motor)
+  float rest_length = 0;                // distance: <= 0 takes the initial distance
+  float frequency = 0, damping_ratio = 0;  // distance: frequency > 0 makes it a spring (Hz)
+  float break_force = 0;                // > 0: the joint is removed when it needs more force than this
+  uint32_t collide_connected = 0;       // 1: the two bodies still collide with each other
+  uint32_t ready = 0;                   // internal: reference pose captured (do not set)
+  float ref_b[3] = {1, 0, 0};           // internal (hinge angle reference)
+  float ref_rot[4] = {0, 0, 0, 1};      // internal (fixed: relative orientation)
+};
+
 struct PhysicsSettings {
   float gravity[3] = {0, -9.81f, 0};
   float fixed_dt = 1.f / 120.f;
   int max_steps = 8;     // per update(); the rest of the time is dropped
   int iterations = 12;   // solver iterations per step
+  bool allow_sleep = true;
+  float sleep_linear = 0.08f;   // m/s and rad/s below which a body counts as resting
+  float sleep_angular = 0.12f;
+  float sleep_time = 0.5f;      // seconds of resting before an island falls asleep
 };
 
 struct ContactEvent {  // one per touching pair and step, strongest contact point
@@ -64,6 +100,7 @@ struct RayHit {
 
 class PhysicsWorld {
 public:
+  struct JointImpulses { float p[3] = {0, 0, 0}; float ang[3] = {0, 0, 0}; float lim_lo = 0, lim_hi = 0, motor = 0, dist = 0; };  // solver warm-start state
   PhysicsSettings settings;
 
   // Advances the simulation by `dt` seconds of real time (fixed sub-steps).
@@ -74,11 +111,21 @@ public:
   // Contacts of the most recent update().
   const std::vector<ContactEvent>& contacts() const { return events_; }
 
+  // Wakes the body and everything it is resting on / connected to.
+  void wake(World& world, Entity e);
+  bool is_sleeping(World& world, Entity e) const;
+
   // Closest collider hit by a ray (direction need not be normalised). Works on the current Transforms.
   bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit) const;
 
 private:
   struct PairImpulses { float p[4][3]; float pos[4][3]; int count = 0; };
+  struct Sleeper { uint32_t island = 0; std::vector<uint32_t> partners, members; };  // partners: entity indices it rests on / hangs from
+  struct Pose { float p[3]; float q[4]; };
+  std::unordered_map<uint32_t, JointImpulses> jprev_;  // by joint entity index
+  std::unordered_map<uint32_t, Sleeper> sleepers_;     // by body entity index
+  std::unordered_map<uint32_t, Pose> poses_;           // where the simulation left each body (to notice teleports)
+  uint32_t next_island_ = 1;
   std::unordered_map<uint64_t, PairImpulses> prev_;
   std::vector<ContactEvent> events_;
   float accumulator_ = 0;

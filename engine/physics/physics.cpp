@@ -69,6 +69,10 @@ struct Body {
   M3 inv_I;         // world
   float restitution = 0, friction = 0.5f, lin_damp = 0, ang_damp = 0;
   V3 lo, hi;
+  float real_inv_m = 0;      // inv_m while awake (inv_m is 0 while asleep)
+  bool asleep = false, keep_awake = false, moved = false, moving = false;
+  uint32_t island = 0;
+  float sleep_t = 0;
 };
 
 void update_derived(Body& b) {
@@ -341,23 +345,78 @@ void PhysicsWorld::update(World& world, float dt) {
 
 void PhysicsWorld::step(World& world, float dt) { run(world, dt, 1); }
 
+namespace {
+
+inline bool is_active(const Body& b) {  // can push other bodies: awake dynamic or moving kinematic
+  if (b.type == BodyType::Dynamic) return !b.asleep;
+  if (b.type == BodyType::Kinematic) return b.moving;
+  return false;
+}
+
+M3 mat_add(const M3& a, const M3& b) {
+  M3 r;
+  for (int i = 0; i < 3; ++i) r.c[i] = a.c[i] + b.c[i];
+  return r;
+}
+bool invert3(const M3& m, M3* out) {
+  const V3 c0 = m.c[0], c1 = m.c[1], c2 = m.c[2];
+  const V3 r0 = cross(c1, c2), r1 = cross(c2, c0), r2 = cross(c0, c1);
+  const float det = dot(c0, r0);
+  if (std::fabs(det) < 1e-12f) return false;
+  const float id = 1.f / det;
+  // inverse rows are r0, r1, r2 (scaled); columns of the inverse:
+  out->c[0] = {r0.x * id, r1.x * id, r2.x * id};
+  out->c[1] = {r0.y * id, r1.y * id, r2.y * id};
+  out->c[2] = {r0.z * id, r1.z * id, r2.z * id};
+  return true;
+}
+
+struct JointRT {
+  Entity je;
+  Joint j;
+  int a = 0, b = 0;  // body indices (the last body is the world)
+  PhysicsWorld::JointImpulses acc;
+  bool broken = false;
+  // per-step
+  V3 rA, rB, ua, ub, t1, t2, n;
+  M3 Kinv;
+  float err_ang[2] = {0, 0};
+  V3 err_vec;      // fixed: orientation error
+  V3 err_lin;
+  float theta = 0, dist_c = 0, k_dist = 0, gamma = 0, bias_d = 0;
+  float lim_mass = 0, ang_mass[2] = {0, 0};
+  M3 Kang;
+  bool kang_ok = false;
+};
+
+}  // namespace
+
 void PhysicsWorld::run(World& world, float dt, int steps) {
-  // gather (collect entities first: component access is not allowed while iterating)
+  // ---- gather (collect entities first: component access is not allowed while iterating) ----
   std::vector<Entity> ents;
   world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { ents.push_back(e); });
   std::vector<Body> bodies;
-  bodies.reserve(ents.size());
+  bodies.reserve(ents.size() + 1);
+  std::unordered_map<uint32_t, int> body_of;
   const ComponentId rb_id = world.component<RigidBody>();
   for (Entity e : ents) {
-    Body b = make_body(e, *world.get<Transform>(e), *world.get<Collider>(e));
+    const Transform& tr = *world.get<Transform>(e);
+    Body b = make_body(e, tr, *world.get<Collider>(e));
+    if (const auto pit = poses_.find(e.index); pit != poses_.end()) {
+      const Pose& po = pit->second;
+      const float dq = std::fabs(po.q[0] * tr.rotation[0] + po.q[1] * tr.rotation[1] + po.q[2] * tr.rotation[2] + po.q[3] * tr.rotation[3]);
+      b.moved = std::fabs(po.p[0] - tr.position[0]) + std::fabs(po.p[1] - tr.position[1]) + std::fabs(po.p[2] - tr.position[2]) > 1e-5f || dq < 0.9999999f;
+    }
     if (world.has_raw(e, rb_id)) {
-      const RigidBody& rb = *world.get<RigidBody>(e);
+      RigidBody& rb = *world.get<RigidBody>(e);
       b.has_rb = true;
       b.type = rb.type == uint32_t(BodyType::Dynamic) ? BodyType::Dynamic : rb.type == uint32_t(BodyType::Kinematic) ? BodyType::Kinematic : BodyType::Static;
       b.restitution = rb.restitution;
       b.friction = rb.friction;
       b.lin_damp = rb.linear_damping;
       b.ang_damp = rb.angular_damping;
+      b.keep_awake = rb.keep_awake != 0;
+      b.sleep_t = rb.sleep_time;
       if (b.type != BodyType::Static) { b.v = v3(rb.linear_velocity); b.w = v3(rb.angular_velocity); }
       if (b.type == BodyType::Dynamic && rb.mass > 1e-6f) {
         const float m = rb.mass;
@@ -372,25 +431,122 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
       } else if (b.type == BodyType::Dynamic) {
         b.type = BodyType::Static;  // zero mass: immovable
       }
+      b.real_inv_m = b.inv_m;
+      if (b.type == BodyType::Dynamic && rb.sleeping) {
+        const auto it = sleepers_.find(e.index);
+        if (it != sleepers_.end()) { b.asleep = true; b.island = it->second.island; b.inv_m = 0; }
+      }
+      if (b.type == BodyType::Kinematic) b.moving = b.moved || dot(b.v, b.v) > 1e-12f || dot(b.w, b.w) > 1e-12f;
       update_derived(b);
     }
+    body_of[e.index] = int(bodies.size());
     bodies.push_back(b);
   }
+  const int nreal = int(bodies.size());
+  {  // the world as a static body for joints
+    Body wb;
+    wb.type = BodyType::Static;
+    bodies.push_back(wb);
+  }
+  auto wake_island = [&](uint32_t island) {
+    for (Body& b : bodies) {
+      if (b.asleep && b.island == island) {
+        b.asleep = false;
+        b.inv_m = b.real_inv_m;
+        b.sleep_t = 0;
+        update_derived(b);
+        sleepers_.erase(b.e.index);
+      }
+    }
+  };
+  // sleepers that were disturbed since the last update: moved or pushed by the user, or a partner moved / disappeared
+  std::vector<uint32_t> to_wake;
+  for (const Body& b : bodies) {
+    if (!b.asleep) continue;
+    bool wake = b.moved || dot(b.v, b.v) > 1e-12f || dot(b.w, b.w) > 1e-12f;
+    if (!wake) {
+      const Sleeper& sl = sleepers_[b.e.index];
+      for (uint32_t mi : sl.members) if (!body_of.count(mi)) { wake = true; break; }  // an island mate disappeared
+      for (uint32_t pi : sl.partners) {
+        if (wake) break;
+        const auto it = body_of.find(pi);
+        if (it == body_of.end()) { wake = true; break; }
+        const Body& p = bodies[it->second];
+        if (p.moved || (p.type == BodyType::Kinematic && p.moving)) { wake = true; break; }
+      }
+    }
+    if (wake) to_wake.push_back(b.island);
+  }
+  for (uint32_t isl : to_wake) wake_island(isl);
+
+  // ---- joints ----
+  std::vector<JointRT> joints;
+  std::vector<std::pair<uint64_t, bool>> no_collide;  // sorted pair keys of connected bodies
+  {
+    std::vector<Entity> jes;
+    world.each<Joint>([&](Entity e, Joint&) { jes.push_back(e); });
+    for (Entity je : jes) {
+      JointRT jr;
+      jr.je = je;
+      jr.j = *world.get<Joint>(je);
+      auto find_body = [&](Entity e) { const auto it = body_of.find(e.index); return it != body_of.end() && bodies[it->second].e == e ? it->second : -1; };
+      const int ia = jr.j.a.valid() ? find_body(jr.j.a) : nreal, ib = jr.j.b.valid() ? find_body(jr.j.b) : nreal;
+      if (ia < 0 || ib < 0 || ia == ib) continue;  // endpoint missing: inactive
+      jr.a = ia;
+      jr.b = ib;
+      Joint& j = jr.j;
+      const Body &A = bodies[ia], &B = bodies[ib];
+      if (!j.ready) {
+        const V3 axa = norm(v3(j.axis_a));
+        V3 ra, rbv;
+        tangents(axa, ra, rbv);
+        put(j.ref_b, mul_t(B.R, mul(A.R, ra)));
+        const Quat ca = {-A.q.x, -A.q.y, -A.q.z, A.q.w};
+        const Quat rel = qmul(ca, B.q);
+        j.ref_rot[0] = rel.x; j.ref_rot[1] = rel.y; j.ref_rot[2] = rel.z; j.ref_rot[3] = rel.w;
+        if (j.rest_length <= 0) {
+          const V3 pa = A.pos + mul(A.R, v3(j.anchor_a) - A.local_offset), pb = B.pos + mul(B.R, v3(j.anchor_b) - B.local_offset);
+          j.rest_length = len(pb - pa);
+        }
+        j.ready = 1;
+        *world.get<Joint>(je) = j;
+      }
+      if (const auto it = jprev_.find(je.index); it != jprev_.end()) jr.acc = it->second;
+      joints.push_back(jr);
+      if (!j.collide_connected && ia != nreal && ib != nreal) {
+        const uint32_t x = std::min(bodies[ia].e.index, bodies[ib].e.index), y = std::max(bodies[ia].e.index, bodies[ib].e.index);
+        no_collide.push_back({(uint64_t(x) << 32) | y, true});
+      }
+    }
+    std::sort(no_collide.begin(), no_collide.end());
+    // a sleeping body joined to an active one wakes together
+    for (const JointRT& jr : joints) {
+      const Body &A = bodies[jr.a], &B = bodies[jr.b];
+      if (A.asleep && !B.asleep && B.type != BodyType::Static) wake_island(A.island);
+      else if (B.asleep && !A.asleep && A.type != BodyType::Static) wake_island(B.island);
+    }
+  }
+  auto connected = [&](uint32_t x, uint32_t y) {
+    if (no_collide.empty()) return false;
+    if (x > y) std::swap(x, y);
+    return std::binary_search(no_collide.begin(), no_collide.end(), std::make_pair((uint64_t(x) << 32) | y, true));
+  };
 
   const V3 g = v3(settings.gravity);
   std::unordered_map<uint64_t, ContactEvent> events;
   std::unordered_map<uint64_t, PairImpulses> next;
   for (int step = 0; step < steps; ++step) {
-    for (Body& b : bodies) {
-      if (b.type == BodyType::Dynamic) {
+    for (int i = 0; i < nreal; ++i) {
+      Body& b = bodies[i];
+      if (b.type == BodyType::Dynamic && !b.asleep) {
         b.v += g * dt;
         b.v = b.v * std::max(0.f, 1.f - b.lin_damp * dt);
         b.w = b.w * std::max(0.f, 1.f - b.ang_damp * dt);
       }
     }
-    // broadphase: sweep along x
-    std::vector<int> order(bodies.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = int(i);
+    // broadphase: sweep along x; a pair needs at least one active body
+    std::vector<int> order(nreal);
+    for (int i = 0; i < nreal; ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](int a, int c) { return bodies[a].lo.x < bodies[c].lo.x; });
     std::vector<Manifold> ms;
     for (size_t oi = 0; oi < order.size(); ++oi) {
@@ -399,8 +555,10 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         if (bodies[ib].lo.x > bodies[ia].hi.x) break;
         if (bodies[ia].e.index > bodies[ib].e.index) std::swap(ia, ib);
         const Body &A = bodies[ia], &B = bodies[ib];
-        if (A.inv_m == 0 && B.inv_m == 0) continue;
+        if (!is_active(A) && !is_active(B)) continue;
+        if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) continue;
         if (A.lo.y > B.hi.y || B.lo.y > A.hi.y || A.lo.z > B.hi.z || B.lo.z > A.hi.z) continue;
+        if (connected(A.e.index, B.e.index)) continue;
         Manifold m;
         if (!collide(A, B, m)) continue;
         m.a = ia;
@@ -412,10 +570,21 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         ms.push_back(m);
       }
     }
+    // an active body touching a sleeper wakes its whole island
+    for (int pass = 0; pass < 2; ++pass) {
+      bool any = false;
+      for (const Manifold& m : ms) {
+        const Body &A = bodies[m.a], &B = bodies[m.b];
+        if (A.asleep && is_active(B)) { wake_island(A.island); any = true; }
+        else if (B.asleep && is_active(A)) { wake_island(B.island); any = true; }
+      }
+      if (!any) break;
+    }
     // pre-step: effective masses, bias, warm start
     const float beta = 0.2f / dt, slop = 0.005f;
     for (Manifold& m : ms) {
       Body &A = bodies[m.a], &B = bodies[m.b];
+      if (A.inv_m == 0 && B.inv_m == 0) { m.count = 0; continue; }
       const auto pit = prev_.find(m.key);
       for (int i = 0; i < m.count; ++i) {
         Contact& c = m.c[i];
@@ -450,7 +619,147 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         B.w += mul(B.inv_I, cross(c.rB, P));
       }
     }
+
+    // joint pre-step
+    auto apply_lin = [&](Body& A, Body& B, V3 rA, V3 rB, V3 P) {
+      A.v -= P * A.inv_m; A.w -= mul(A.inv_I, cross(rA, P));
+      B.v += P * B.inv_m; B.w += mul(B.inv_I, cross(rB, P));
+    };
+    auto apply_ang = [&](Body& A, Body& B, V3 L) { A.w -= mul(A.inv_I, L); B.w += mul(B.inv_I, L); };
+    const float jbeta = 0.2f / dt;
+    for (JointRT& jr : joints) {
+      if (jr.broken) continue;
+      Body &A = bodies[jr.a], &B = bodies[jr.b];
+      const Joint& j = jr.j;
+      jr.rA = mul(A.R, v3(j.anchor_a) - A.local_offset);
+      jr.rB = mul(B.R, v3(j.anchor_b) - B.local_offset);
+      const V3 pa = A.pos + jr.rA, pb = B.pos + jr.rB;
+      jr.err_lin = pb - pa;
+      const JointType type = JointType(j.type);
+      jr.kang_ok = false;
+      jr.ua = mul(A.R, norm(v3(j.axis_a)));
+      jr.ub = mul(B.R, norm(v3(j.axis_b)));
+      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed) {
+        M3 K;
+        for (int i = 0; i < 3; ++i) {
+          const V3 e = i == 0 ? V3{1, 0, 0} : i == 1 ? V3{0, 1, 0} : V3{0, 0, 1};
+          K.c[i] = e * (A.inv_m + B.inv_m) + cross(mul(A.inv_I, cross(jr.rA, e)), jr.rA) + cross(mul(B.inv_I, cross(jr.rB, e)), jr.rB);
+        }
+        if (!invert3(K, &jr.Kinv)) jr.Kinv = M3{{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}};
+      }
+      if (type == JointType::Hinge) {
+        tangents(jr.ua, jr.t1, jr.t2);
+        const V3 e = cross(jr.ua, jr.ub);
+        jr.err_ang[0] = dot(e, jr.t1);
+        jr.err_ang[1] = dot(e, jr.t2);
+        auto amass = [&](V3 d) { const float k = dot(d, mul(A.inv_I, d)) + dot(d, mul(B.inv_I, d)); return k > 0 ? 1.f / k : 0.f; };
+        jr.ang_mass[0] = amass(jr.t1);
+        jr.ang_mass[1] = amass(jr.t2);
+        jr.lim_mass = amass(jr.ua);
+        V3 ra, rbv;
+        tangents(norm(v3(j.axis_a)), ra, rbv);
+        const V3 wa = mul(A.R, ra), wb = mul(B.R, v3(j.ref_b));
+        jr.theta = std::atan2(dot(cross(wa, wb), jr.ua), dot(wa, wb));
+      } else if (type == JointType::Fixed) {
+        const Quat ref = {j.ref_rot[0], j.ref_rot[1], j.ref_rot[2], j.ref_rot[3]};
+        const Quat target = qmul(A.q, ref);
+        const Quat tc = {-target.x, -target.y, -target.z, target.w};
+        Quat qe = qmul(B.q, tc);
+        if (qe.w < 0) qe = {-qe.x, -qe.y, -qe.z, -qe.w};
+        jr.err_vec = V3{qe.x, qe.y, qe.z} * 2.f;
+        jr.Kang = mat_add(A.inv_I, B.inv_I);
+        M3 kinv;
+        jr.kang_ok = invert3(jr.Kang, &kinv);
+        jr.Kang = kinv;
+      } else if (type == JointType::Distance) {
+        const float l = len(jr.err_lin);
+        jr.n = l > 1e-6f ? jr.err_lin * (1.f / l) : V3{0, 1, 0};
+        jr.dist_c = l - j.rest_length;
+        const V3 ra = cross(jr.rA, jr.n), rb = cross(jr.rB, jr.n);
+        float k = A.inv_m + B.inv_m + dot(ra, mul(A.inv_I, ra)) + dot(rb, mul(B.inv_I, rb));
+        if (k <= 0) k = 1e-9f;
+        jr.k_dist = k;
+        if (j.frequency > 0) {
+          const float omega = 6.2831853f * j.frequency, m = 1.f / k;
+          const float d = 2.f * m * j.damping_ratio * omega, kk = m * omega * omega;
+          float gamma = dt * (d + dt * kk);
+          gamma = gamma > 0 ? 1.f / gamma : 0.f;
+          jr.gamma = gamma;
+          jr.bias_d = jr.dist_c * dt * kk * gamma;
+        } else {
+          jr.gamma = 0;
+          jr.bias_d = jbeta * jr.dist_c;
+        }
+      }
+      // warm start
+      const V3 Pl = v3(jr.acc.p);
+      if (type == JointType::Ball || type == JointType::Hinge || type == JointType::Fixed) apply_lin(A, B, jr.rA, jr.rB, Pl);
+      if (type == JointType::Hinge) {
+        apply_ang(A, B, jr.t1 * jr.acc.ang[0] + jr.t2 * jr.acc.ang[1] + jr.ua * (jr.acc.lim_lo + jr.acc.lim_hi + jr.acc.motor));
+      } else if (type == JointType::Fixed) {
+        apply_ang(A, B, v3(jr.acc.ang));
+      } else if (type == JointType::Distance) {
+        apply_lin(A, B, jr.rA, jr.rB, jr.n * jr.acc.dist);
+      }
+    }
+
     for (int it = 0; it < settings.iterations; ++it) {
+      for (JointRT& jr : joints) {
+        if (jr.broken) continue;
+        Body &A = bodies[jr.a], &B = bodies[jr.b];
+        const Joint& j = jr.j;
+        const JointType type = JointType(j.type);
+        if (type == JointType::Distance) {
+          const V3 dv = B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA);
+          const float lam = -(dot(dv, jr.n) + jr.bias_d + jr.gamma * jr.acc.dist) / (jr.k_dist + jr.gamma);
+          jr.acc.dist += lam;
+          apply_lin(A, B, jr.rA, jr.rB, jr.n * lam);
+          continue;
+        }
+        if (type == JointType::Hinge) {
+          if (j.motor_torque > 0) {
+            const float cdot = dot(B.w - A.w, jr.ua);
+            const float old = jr.acc.motor, maxi = j.motor_torque * dt;
+            jr.acc.motor = std::clamp(old + (j.motor_speed - cdot) * jr.lim_mass, -maxi, maxi);
+            apply_ang(A, B, jr.ua * (jr.acc.motor - old));
+          }
+          if (j.limit_max > j.limit_min) {
+            const float cdot = dot(B.w - A.w, jr.ua);
+            // lower limit: theta' >= -(theta - min) / dt (looser than that when not yet at the limit)
+            {
+              const float c = jr.theta - j.limit_min, k = c >= 0 ? 1.f / dt : jbeta;
+              const float old = jr.acc.lim_lo;
+              jr.acc.lim_lo = std::max(old + (-c * k - cdot) * jr.lim_mass, 0.f);
+              apply_ang(A, B, jr.ua * (jr.acc.lim_lo - old));
+            }
+            {
+              const float cdot2 = dot(B.w - A.w, jr.ua);
+              const float c = j.limit_max - jr.theta, k = c >= 0 ? 1.f / dt : jbeta;
+              const float old = jr.acc.lim_hi;
+              jr.acc.lim_hi = std::min(old + (c * k - cdot2) * jr.lim_mass, 0.f);
+              apply_ang(A, B, jr.ua * (jr.acc.lim_hi - old));
+            }
+          }
+          for (int r = 0; r < 2; ++r) {
+            const V3 t = r == 0 ? jr.t1 : jr.t2;
+            const float cdot = dot(B.w - A.w, t);
+            const float lam = -(cdot + jbeta * jr.err_ang[r]) * jr.ang_mass[r];
+            jr.acc.ang[r] += lam;
+            apply_ang(A, B, t * lam);
+          }
+        } else if (type == JointType::Fixed && jr.kang_ok) {
+          const V3 rhs = -(B.w - A.w) - jr.err_vec * jbeta;
+          const V3 lam = mul(jr.Kang, rhs);
+          jr.acc.ang[0] += lam.x; jr.acc.ang[1] += lam.y; jr.acc.ang[2] += lam.z;
+          apply_ang(A, B, lam);
+        }
+        // point constraint (ball / hinge / fixed)
+        const V3 dv = B.v + cross(B.w, jr.rB) - A.v - cross(A.w, jr.rA);
+        const V3 bias = jr.err_lin * jbeta;
+        const V3 lam = mul(jr.Kinv, -(dv + bias));
+        jr.acc.p[0] += lam.x; jr.acc.p[1] += lam.y; jr.acc.p[2] += lam.z;
+        apply_lin(A, B, jr.rA, jr.rB, lam);
+      }
       for (Manifold& m : ms) {
         Body &A = bodies[m.a], &B = bodies[m.b];
         for (int i = 0; i < m.count; ++i) {
@@ -477,8 +786,18 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
         }
       }
     }
+    // joints: remember impulses, break the overloaded ones
+    for (JointRT& jr : joints) {
+      if (jr.broken) continue;
+      jprev_[jr.je.index] = jr.acc;
+      if (jr.j.break_force > 0) {
+        const float imp = len(v3(jr.acc.p)) + len(v3(jr.acc.ang)) + std::fabs(jr.acc.dist) + std::fabs(jr.acc.lim_lo) + std::fabs(jr.acc.lim_hi);
+        if (imp / dt > jr.j.break_force) jr.broken = true;
+      }
+    }
     // store warm-start data and events
     for (const Manifold& m : ms) {
+      if (m.count == 0) continue;
       PairImpulses pi;
       pi.count = m.count;
       float total = 0, deepest = -1;
@@ -502,29 +821,129 @@ void PhysicsWorld::run(World& world, float dt, int steps) {
     prev_.swap(next);
     next.clear();
     // integrate
-    for (Body& b : bodies) {
-      if (b.type == BodyType::Static) continue;
+    for (int i = 0; i < nreal; ++i) {
+      Body& b = bodies[i];
+      if (b.type == BodyType::Static || b.asleep) continue;
       b.pos += b.v * dt;
       const Quat dq = qmul(Quat{b.w.x, b.w.y, b.w.z, 0}, b.q);
       b.q = qnorm(Quat{b.q.x + 0.5f * dt * dq.x, b.q.y + 0.5f * dt * dq.y, b.q.z + 0.5f * dt * dq.z, b.q.w + 0.5f * dt * dq.w});
       update_derived(b);
     }
+
+    // ---- sleeping ----
+    if (settings.allow_sleep) {
+      std::vector<int> parent(nreal);
+      for (int i = 0; i < nreal; ++i) parent[i] = i;
+      auto find = [&](int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+      auto unite = [&](int x, int y) { x = find(x); y = find(y); if (x != y) parent[x] = y; };
+      std::vector<char> blocked(nreal, 0);
+      auto link = [&](int x, int y) {
+        if (x >= nreal || y >= nreal) return;
+        const bool dx = bodies[x].type == BodyType::Dynamic, dy = bodies[y].type == BodyType::Dynamic;
+        if (dx && dy) unite(x, y);
+        else if (dx && is_active(bodies[y]) && bodies[y].type == BodyType::Kinematic) blocked[x] = 1;
+        else if (dy && is_active(bodies[x]) && bodies[x].type == BodyType::Kinematic) blocked[y] = 1;
+      };
+      for (const Manifold& m : ms) if (m.count > 0) link(m.a, m.b);
+      for (const JointRT& jr : joints) if (!jr.broken) link(jr.a, jr.b);
+      const float lin2 = settings.sleep_linear * settings.sleep_linear, ang2 = settings.sleep_angular * settings.sleep_angular;
+      std::vector<float> min_t(nreal, 1e30f);
+      std::vector<char> any_block(nreal, 0), member(nreal, 0);
+      for (int i = 0; i < nreal; ++i) {
+        Body& b = bodies[i];
+        if (b.type != BodyType::Dynamic || b.asleep) continue;
+        if (b.keep_awake || dot(b.v, b.v) > lin2 || dot(b.w, b.w) > ang2) b.sleep_t = 0;
+        else b.sleep_t += dt;
+        const int r = find(i);
+        member[i] = 1;
+        min_t[r] = std::min(min_t[r], b.sleep_t);
+        if (blocked[i]) any_block[r] = 1;
+      }
+      std::unordered_map<int, std::vector<uint32_t>> partners;
+      std::vector<int> sleeping_roots;
+      for (int i = 0; i < nreal; ++i) {
+        if (!member[i] || find(i) != i) continue;
+        if (min_t[i] >= settings.sleep_time && !any_block[i]) sleeping_roots.push_back(i);
+      }
+      if (!sleeping_roots.empty()) {
+        std::unordered_map<int, uint32_t> island_of;
+        for (int r : sleeping_roots) island_of[r] = next_island_++;
+        auto add_partner = [&](int self, int other) {
+          if (other >= nreal) return;
+          const int r = find(self);
+          if (!island_of.count(r)) return;
+          if (bodies[other].type == BodyType::Dynamic && find(other) == r) return;
+          partners[r].push_back(bodies[other].e.index);
+        };
+        for (const Manifold& m : ms) if (m.count > 0) { if (m.a < nreal && bodies[m.a].type == BodyType::Dynamic) add_partner(m.a, m.b); if (m.b < nreal && bodies[m.b].type == BodyType::Dynamic) add_partner(m.b, m.a); }
+        for (const JointRT& jr : joints) if (!jr.broken) { if (jr.a < nreal && bodies[jr.a].type == BodyType::Dynamic) add_partner(jr.a, jr.b); if (jr.b < nreal && bodies[jr.b].type == BodyType::Dynamic) add_partner(jr.b, jr.a); }
+        std::unordered_map<int, std::vector<uint32_t>> island_members;
+        for (int i = 0; i < nreal; ++i) if (member[i] && island_of.count(find(i))) island_members[find(i)].push_back(bodies[i].e.index);
+        for (int i = 0; i < nreal; ++i) {
+          if (!member[i]) continue;
+          const auto it = island_of.find(find(i));
+          if (it == island_of.end()) continue;
+          Body& b = bodies[i];
+          b.asleep = true;
+          b.island = it->second;
+          b.v = {};
+          b.w = {};
+          b.inv_m = 0;
+          update_derived(b);
+          Sleeper& s = sleepers_[b.e.index];
+          s.island = b.island;
+          s.partners = partners[find(i)];
+          s.members = island_members[find(i)];
+        }
+      }
+    }
   }
-  // write back
+  // ---- write back ----
+  const ComponentId joint_id = world.component<Joint>();
   for (const Body& b : bodies) {
-    if (b.type == BodyType::Static) continue;
+    if (b.e.index == ~0u) continue;
     Transform* t = world.get<Transform>(b.e);
-    put(t->position, b.pos - mul(b.R, b.local_offset));
-    t->rotation[0] = b.q.x; t->rotation[1] = b.q.y; t->rotation[2] = b.q.z; t->rotation[3] = b.q.w;
-    RigidBody* rb = world.get<RigidBody>(b.e);
-    put(rb->linear_velocity, b.v);
-    put(rb->angular_velocity, b.w);
+    if (b.type != BodyType::Static) {
+      put(t->position, b.pos - mul(b.R, b.local_offset));
+      t->rotation[0] = b.q.x; t->rotation[1] = b.q.y; t->rotation[2] = b.q.z; t->rotation[3] = b.q.w;
+      RigidBody* rb = world.get<RigidBody>(b.e);
+      put(rb->linear_velocity, b.v);
+      put(rb->angular_velocity, b.w);
+      rb->sleeping = b.asleep ? 1 : 0;
+      rb->sleep_time = b.sleep_t;
+    }
+    Pose& po = poses_[b.e.index];
+    for (int i = 0; i < 3; ++i) po.p[i] = t->position[i];
+    for (int i = 0; i < 4; ++i) po.q[i] = t->rotation[i];
   }
+  for (const JointRT& jr : joints) {
+    if (jr.broken) { if (world.has_raw(jr.je, joint_id)) world.remove_raw(jr.je, joint_id); jprev_.erase(jr.je.index); }
+  }
+  // forget bookkeeping of things that no longer exist
+  for (auto it = sleepers_.begin(); it != sleepers_.end();) it = body_of.count(it->first) ? std::next(it) : sleepers_.erase(it);
+  for (auto it = poses_.begin(); it != poses_.end();) it = body_of.count(it->first) ? std::next(it) : poses_.erase(it);
   events_.clear();
   for (auto& [k, ev] : events) events_.push_back(ev);
   std::sort(events_.begin(), events_.end(), [](const ContactEvent& x, const ContactEvent& y) {
     return x.a.index != y.a.index ? x.a.index < y.a.index : x.b.index < y.b.index;
   });
+}
+
+void PhysicsWorld::wake(World& world, Entity e) {
+  if (!world.alive(e) || !world.has<RigidBody>(e)) return;
+  const auto it = sleepers_.find(e.index);
+  if (it == sleepers_.end()) { world.get<RigidBody>(e)->sleep_time = 0; return; }
+  const uint32_t island = it->second.island;
+  std::vector<uint32_t> members;
+  for (const auto& [idx, s] : sleepers_) if (s.island == island) members.push_back(idx);
+  for (uint32_t idx : members) sleepers_.erase(idx);
+  world.each<RigidBody>([&](Entity en, RigidBody& rb) {
+    if (std::find(members.begin(), members.end(), en.index) != members.end()) { rb.sleeping = 0; rb.sleep_time = 0; }
+  });
+}
+
+bool PhysicsWorld::is_sleeping(World& world, Entity e) const {
+  return world.alive(e) && world.has<RigidBody>(e) && world.get<RigidBody>(e)->sleeping != 0 && sleepers_.count(e.index) != 0;
 }
 
 // ---- queries ---------------------------------------------------------------------------------------------------------

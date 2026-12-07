@@ -99,6 +99,21 @@ typedef struct IgnisRayHit {
   float point[3], normal[3];
 } IgnisRayHit;
 
+enum { IGNIS_JOINT_BALL = 0, IGNIS_JOINT_HINGE = 1, IGNIS_JOINT_DISTANCE = 2, IGNIS_JOINT_FIXED = 3 };
+typedef struct IgnisJointDesc {
+  uint32_t type;
+  IgnisEntity a, b;       /* index IGNIS_NO_ENTITY (0xFFFFFFFF) = the world (anchors and axes are then world-space) */
+  float anchor_a[3], anchor_b[3];  /* local to each entity (its origin and axes) */
+  float axis_a[3], axis_b[3];      /* hinge axis, local */
+  float limit_min, limit_max;      /* hinge, radians from the initial pose; equal = unlimited */
+  float motor_speed, motor_torque; /* hinge motor (torque 0 = off) */
+  float rest_length;               /* distance: <= 0 takes the initial length */
+  float frequency, damping_ratio;  /* distance: frequency > 0 = spring (Hz) */
+  float break_force;               /* > 0: removed when the joint needs more force */
+  uint32_t collide_connected;
+} IgnisJointDesc;
+#define IGNIS_NO_ENTITY 0xFFFFFFFFu
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -135,6 +150,11 @@ typedef struct IgnisHost {
   IgnisResult (*physics_set_velocity)(void* user, IgnisEntity e, const float velocity[3]);
   IgnisResult (*physics_velocity)(void* user, IgnisEntity e, float out[3]);
   uint32_t (*physics_raycast)(void* user, const float origin[3], const float dir[3], float max_distance, IgnisRayHit* out); /* 1 = hit */
+  /* Joints and sleeping; members below exist only if `size` covers them (check against offsetof(IgnisHost, physics_is_sleeping) + sizeof(void*)).
+   * A joint is an entity of its own: destroy that entity to remove the joint. Both endpoints need a collider (physics_add_body). */
+  IgnisResult (*physics_add_joint)(void* user, const IgnisJointDesc* desc, IgnisEntity* out_joint);
+  IgnisResult (*physics_wake)(void* user, IgnisEntity e);   /* wakes the body and its island */
+  uint32_t (*physics_is_sleeping)(void* user, IgnisEntity e);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

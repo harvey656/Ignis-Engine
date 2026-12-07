@@ -257,6 +257,33 @@ uint32_t host_phys_raycast(void* user, const float o[3], const float d[3], float
   }
   return 1;
 }
+IgnisResult host_phys_add_joint(void* user, const IgnisJointDesc* d, IgnisEntity* out) {
+  World& w = cpp_world(static_cast<HostState*>(user)->cworld);
+  if (!d || d->type > IGNIS_JOINT_FIXED) return IGNIS_ERR_INVALID_ARG;
+  Joint j;
+  j.type = d->type;
+  j.a = d->a.index == IGNIS_NO_ENTITY ? Entity{} : Entity{d->a.index, d->a.generation};
+  j.b = d->b.index == IGNIS_NO_ENTITY ? Entity{} : Entity{d->b.index, d->b.generation};
+  for (int i = 0; i < 3; ++i) { j.anchor_a[i] = d->anchor_a[i]; j.anchor_b[i] = d->anchor_b[i]; j.axis_a[i] = d->axis_a[i]; j.axis_b[i] = d->axis_b[i]; }
+  j.limit_min = d->limit_min; j.limit_max = d->limit_max;
+  j.motor_speed = d->motor_speed; j.motor_torque = d->motor_torque;
+  j.rest_length = d->rest_length; j.frequency = d->frequency; j.damping_ratio = d->damping_ratio;
+  j.break_force = d->break_force; j.collide_connected = d->collide_connected;
+  const Entity e = w.create();
+  w.add(e, j);
+  if (out) *out = {e.index, e.generation};
+  return IGNIS_OK;
+}
+IgnisResult host_phys_wake(void* user, IgnisEntity e) {
+  auto* h = static_cast<HostState*>(user);
+  if (!host_body(user, e)) return IGNIS_ERR_INVALID_ARG;
+  h->physics.wake(cpp_world(h->cworld), Entity{e.index, e.generation});
+  return IGNIS_OK;
+}
+uint32_t host_phys_is_sleeping(void* user, IgnisEntity e) {
+  auto* h = static_cast<HostState*>(user);
+  return h->physics.is_sleeping(cpp_world(h->cworld), Entity{e.index, e.generation}) ? 1 : 0;
+}
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
 
@@ -340,6 +367,9 @@ int run(const Options& opt) {
   host.physics_set_velocity = host_phys_set_velocity;
   host.physics_velocity = host_phys_velocity;
   host.physics_raycast = host_phys_raycast;
+  host.physics_add_joint = host_phys_add_joint;
+  host.physics_wake = host_phys_wake;
+  host.physics_is_sleeping = host_phys_is_sleeping;
   host.quit = host_quit;
   host.log = host_log;
   ScriptRuntime rt(cworld, host);
