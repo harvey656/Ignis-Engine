@@ -265,6 +265,7 @@ private:
   std::unordered_map<uint32_t, D3D12BufferRef> imported_buffers_;
   std::vector<ComPtr<ID3D12Resource>> device_bufs_;
   // pipeline library
+  std::vector<char> library_blob_;  // must outlive library_ (declared first => destroyed after it)
   ComPtr<ID3D12PipelineLibrary> library_;
   size_t library_loaded_bytes_ = 0;
   uint32_t pso_hits_ = 0;

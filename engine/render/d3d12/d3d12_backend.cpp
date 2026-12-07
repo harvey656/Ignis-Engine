@@ -171,7 +171,7 @@ void D3D12Backend::init(const D3D12BackendDesc& desc) {
   pipeline_cache_path_ = desc.pipeline_cache_path;
   if (ComPtr<ID3D12Device1> dev1; SUCCEEDED(device_.As(&dev1))) {
     static const IID kLibIid = {0xc64226a8, 0x9201, 0x46af, {0xb4, 0xcc, 0x53, 0xfb, 0x9f, 0xf7, 0x41, 0x4f}};
-    std::vector<char> blob;
+    std::vector<char>& blob = library_blob_;  // the library reads from this memory for its whole lifetime
     if (!pipeline_cache_path_.empty()) {
       std::ifstream f(pipeline_cache_path_, std::ios::binary);
       if (f) blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());

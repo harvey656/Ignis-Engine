@@ -120,6 +120,7 @@ static void test_imported(D3D12Backend& be) {
 
 static void test_pipeline_cache() {
   const std::string path = "ignis_test_d3d12_pso.cache";
+  bool have_pso = false;
   std::remove(path.c_str());
   {
     auto be = make(path);
@@ -130,6 +131,11 @@ static void test_pipeline_cache() {
     }
     CHECK(be->pipeline_cache_loaded_bytes() == 0);
     CHECK(be->pipeline_cache_size() > 0);
+    try {  // with an HLSL compiler, store a real PSO so the next run can load it
+      auto pso = D3D12Pipelines::compute(*be, L"ops", hlsl::kOps);
+      have_pso = true;
+      CHECK(be->pipeline_cache_hits() == 0);
+    } catch (const std::runtime_error&) {}
   }  // shutdown writes the library
   std::vector<char> blob;
   {
@@ -141,6 +147,10 @@ static void test_pipeline_cache() {
   {
     auto be = make(path);
     CHECK(be->pipeline_cache_loaded_bytes() == blob.size());
+    if (have_pso) {  // served from the library, no compile of the pipeline state
+      auto pso = D3D12Pipelines::compute(*be, L"ops", hlsl::kOps);
+      CHECK(pso && be->pipeline_cache_hits() == 1);
+    }
   }
   auto write = [&](const std::vector<char>& d) { std::ofstream f(path, std::ios::binary | std::ios::trunc); f.write(d.data(), std::streamsize(d.size())); };
   write(std::vector<char>(300, 'x'));  // garbage must be rejected by the runtime, leaving a working empty library
