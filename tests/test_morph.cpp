@@ -1,5 +1,6 @@
 // glTF morph targets: loading (targets, default and node weights, weights animation), per-node mesh copies, CPU morphing of the
 // vertices (positions, normals, bounds, revision), and loader validation.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -82,6 +83,7 @@ int main() {
       size_t n;
       while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
       std::fclose(f);
+      text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());  // (a Windows checkout may have CRLF line ends)
     }
     auto replace = [&](const std::string& from, const std::string& to) {
       std::string t = text;
