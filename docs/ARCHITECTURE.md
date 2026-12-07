@@ -67,3 +67,16 @@ Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes on
 4. JSON scene/prefab serialization (deterministic output), reflection layer, `[IgnisExport]`.
 5. Hot reload of C++ modules; Rust module loader; C# host (NativeAOT).
 6. Editor shell, then Lumina GI / meshlets / audio / netcode as separate modules.
+
+## Direct3D 12 backend (`engine/render/d3d12`)
+
+Mirrors the Vulkan backend's contract: legacy resource barriers with CPU-tracked state, placed resources in one heap per
+alias slot (+ aliasing barriers), a DIRECT and a COMPUTE queue each with its own fence, batches submitted at `end_frame`
+in creation order with cross-queue waits, and a universal root signature (4 SRV + 4 UAV table, 4 root constants, static
+sampler). Barriers a compute list cannot perform (e.g. RENDER_TARGET -> SRV) are bounced through a graphics batch.
+
+**Verification status (be honest about it):** cross-built with mingw-w64 and run under Wine/vkd3d on Mesa lavapipe
+(`cmake/toolchain-mingw-w64.cmake`, `tools/run-wine.sh`). Under Wine, `D3DCompile` cannot build the demo HLSL, so
+`test_d3d12` runs a shader-free subset there (clears, copies, state transitions, graphics<->compute queue sync, readback).
+The HLSL demo (triangle, tonemap, compute chain, particles) is written but **unexecuted**; it needs a real Windows D3D12
+driver. The Microsoft debug layer, MSVC builds, windowed swapchains and real GPUs are untested.

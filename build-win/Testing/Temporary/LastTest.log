@@ -1,0 +1,25 @@
+Start testing: Dec 07 01:42 UTC
+----------------------------------------------------------
+5/5 Testing: d3d12
+5/5 Test: d3d12
+Command: "/home/user/Ignis-Engine/tools/run-wine.sh" "/home/user/Ignis-Engine/build-win/test_d3d12.exe"
+Directory: /home/user/Ignis-Engine/build-win
+"d3d12" start time: Dec 07 01:42 UTC
+Output:
+----------------------------------------------------------
+[ignis] validation requested but the D3D12 debug layer is unavailable (install Graphics Tools)
+adapter: NVIDIA GeForce GTX 470, debug layer: not available
+no HLSL compiler (HLSL compile of VSMain failed (hr=0x80004001): ?): shader sections skipped
+submissions: 24, cross-queue waits: 18
+d3d12 OK (shader-free subset)
+X connection to :99 broken (explicit kill or server shutdown).
+X connection to :99 broken (explicit kill or server shutdown).
+<end of output>
+Test time =   2.31 sec
+----------------------------------------------------------
+Test Passed.
+"d3d12" end time: Dec 07 01:42 UTC
+"d3d12" time elapsed: 00:00:02
+----------------------------------------------------------
+
+End testing: Dec 07 01:42 UTC
