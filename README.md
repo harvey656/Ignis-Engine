@@ -15,7 +15,12 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | Rust bindings (`bindings/rust/ignis-rs`) | wrap the ABI, tests pass |
 | Vulkan 1.3 backend (`engine/render/vulkan/`) | working: dynamic rendering, sync2, VMA, swapchain + resize, offscreen/readback, graph-driven barriers, transient image **and buffer** aliasing, **async compute** (second queue, timeline-semaphore sync) |
 | SDL3 window layer (`engine/platform/`) | working (X11 verified; other platforms untested) |
-| D3D12 backend, editor, Lumina GI, scripting, JSON scenes | **not started** |
+| D3D12 backend (`engine/render/d3d12/`) | working on Windows: same graph semantics, windowed + headless, pipeline library, bindless. Verified in CI on WARP (software), not on real GPUs |
+| JSON scenes + component schemas | working; schemas are registrable from the C ABI and Rust |
+| glTF 2.0 loader (`engine/asset/`) | working: `.gltf`/`.glb`, embedded/external buffers and images, sparse accessors, PBR material parameters |
+| Transform / Parent / Camera / MeshRenderer + parallel transform propagation | working (`engine/scene/transform.h`) |
+| Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, one directional light |
+| Editor, Lumina GI, scripting | **not started** |
 
 ## Build & test
 
@@ -29,6 +34,9 @@ ctest --test-dir build --output-on-failure
 ./build/vk_triangle                            # windowed Vulkan demo (Esc to quit)
 ./build/vk_triangle --particles                # + GPU particle sim on the async-compute queue
 ./build/vk_triangle --headless out.ppm         # offscreen render, no display required
+./build/fly_camera                             # fly through the demo scene: hold right mouse + WASD/QE, Shift = fast
+./build/fly_camera --gltf samples/assets/checker_cubes.gltf   # any .gltf/.glb, auto-framed
+./build/fly_camera --headless out.png          # offscreen frame as PNG; add --api d3d12 on Windows
 ```
 
 The Vulkan tests (`vulkan_headless`, `vulkan_async`) run on any Vulkan 1.3 device, including software ones (Mesa lavapipe), with validation layers **and synchronization validation** on, and report SKIP if no device exists. `IGNIS_COMPUTE_MODE=shared|separate|dedicated` forces how async compute maps to queues (for testing). Set `IGNIS_VALIDATION=1` to enable validation in any program.

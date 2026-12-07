@@ -9,6 +9,8 @@ namespace ignis {
 
 struct Window::Impl {
   SDL_Window* win = nullptr;
+  float mouse_dx = 0, mouse_dy = 0;
+  bool looking = false;
 };
 
 std::unique_ptr<Window> Window::create(const std::string& title, uint32_t w, uint32_t h, std::string* error, WindowApi api) {
@@ -45,9 +47,49 @@ bool Window::pump() {
   while (SDL_PollEvent(&e)) {
     if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) running = false;
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) running = false;
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
+      impl_->looking = true;
+      SDL_SetWindowRelativeMouseMode(impl_->win, true);
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) {
+      impl_->looking = false;
+      SDL_SetWindowRelativeMouseMode(impl_->win, false);
+    }
+    if (e.type == SDL_EVENT_MOUSE_MOTION && impl_->looking) {
+      impl_->mouse_dx += e.motion.xrel;
+      impl_->mouse_dy += e.motion.yrel;
+    }
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && impl_->looking) {
+      impl_->looking = false;
+      SDL_SetWindowRelativeMouseMode(impl_->win, false);
+    }
   }
   return running;
 }
+
+bool Window::key_down(Key k) const {
+  const bool* state = SDL_GetKeyboardState(nullptr);
+  switch (k) {
+    case Key::W: return state[SDL_SCANCODE_W];
+    case Key::A: return state[SDL_SCANCODE_A];
+    case Key::S: return state[SDL_SCANCODE_S];
+    case Key::D: return state[SDL_SCANCODE_D];
+    case Key::Q: return state[SDL_SCANCODE_Q];
+    case Key::E: return state[SDL_SCANCODE_E];
+    case Key::Space: return state[SDL_SCANCODE_SPACE];
+    case Key::Shift: return state[SDL_SCANCODE_LSHIFT] || state[SDL_SCANCODE_RSHIFT];
+    case Key::Ctrl: return state[SDL_SCANCODE_LCTRL] || state[SDL_SCANCODE_RCTRL];
+  }
+  return false;
+}
+
+void Window::consume_mouse_delta(float& dx, float& dy) {
+  dx = impl_->mouse_dx;
+  dy = impl_->mouse_dy;
+  impl_->mouse_dx = impl_->mouse_dy = 0;
+}
+
+bool Window::looking() const { return impl_->looking; }
 
 void Window::resize(uint32_t w, uint32_t h) { SDL_SetWindowSize(impl_->win, int(w), int(h)); }
 

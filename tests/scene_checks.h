@@ -50,4 +50,25 @@ inline void check_demo_scene_render(const std::vector<uint8_t>& px, uint32_t w, 
   CHECK(occluded[0] > occluded[2] * 1.4f);
 }
 
+// samples/assets/checker_cubes.gltf seen through its own camera: an opaque textured cube (yellow/blue checker) on the left
+// and a smaller translucent, double-sided red-tinted child cube on the right.
+inline void check_checker_cubes_render(const std::vector<uint8_t>& px, uint32_t w, uint32_t h, const SceneRenderStats& stats) {
+  CHECK(stats.draws == 2 && stats.opaque == 1 && stats.blend == 1);
+  size_t yellow = 0, blue = 0, red = 0, background = 0;
+  for (uint32_t y = 0; y < h; ++y)
+    for (uint32_t x = 0; x < w; ++x) {
+      const uint8_t* p = &px[(size_t(y) * w + x) * 4];
+      if (x < w / 2) {
+        if (p[0] > 200 && p[1] > 150 && p[2] < 120) ++yellow;
+        if (p[2] > 150 && p[0] < 100) ++blue;
+      } else if (p[0] > p[1] + 40 && p[0] > p[2] + 40) {
+        ++red;
+      }
+      if (x == 0 || y == 0) ++background;
+    }
+  std::printf("checker cubes: yellow %zu, blue %zu, red %zu\n", yellow, blue, red);
+  CHECK(yellow > 100 && blue > 100);  // the texture reached the shader with both checker colours
+  CHECK(red > 50);                    // the blended child drawn through the node hierarchy (right of the parent)
+}
+
 }  // namespace ignis

@@ -9,13 +9,18 @@
 #include "png_write.h"
 #include "render/d3d12/d3d12_scene_renderer.h"
 #include "scene_checks.h"
+#ifdef IGNIS_WITH_ASSETS
+#include "asset/gltf.h"
+#include "asset/instantiate.h"
+#include "asset/scene_assets_gltf.h"
+#endif
 using namespace ignis;
 
 int main() {
   D3D12BackendDesc desc;
   desc.validation = true;
-  desc.width = 320;
-  desc.height = 240;
+  desc.width = 480;
+  desc.height = 270;
   desc.prefer_warp = std::getenv("IGNIS_D3D12_WARP") != nullptr;
   std::string err;
   auto be = D3D12Backend::create(desc, &err);
@@ -38,9 +43,32 @@ int main() {
     }
     CHECK(be->read_back(px, w, h));
   }
-  CHECK(w == 320 && h == 240);
+  CHECK(w == 480 && h == 270);
   if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/d3d12_scene.png", px.data(), w, h);
   check_demo_scene_render(px, w, h, world, scene, stats);
+#ifdef IGNIS_WITH_ASSETS
+  {  // the whole pipeline: .gltf file -> SceneAssets + entities -> propagate -> render, through the glTF's own camera
+    gltf::Asset asset = gltf::load_file(IGNIS_SAMPLE_ASSETS "/checker_cubes.gltf");
+    SceneAssets assets;
+    CHECK(append_gltf(assets, asset).mesh_base == 0);
+    World gw;
+    std::vector<Entity> nodes = instantiate(gw, asset);
+    CHECK(nodes.size() == 3 && nodes[2].valid() && gw.has<Camera>(nodes[2]));
+    propagate_transforms(gw);
+    SceneRenderStats gs;
+    {
+      D3D12SceneRenderer gr(*be, assets);
+      for (int i = 0; i < 3; ++i) {
+        CHECK(be->acquire());
+        if (i == 2) be->request_readback();
+        gs = gr.render(*be, gw, nodes[2]);
+      }
+      CHECK(be->read_back(px, w, h));
+    }
+    if (const char* dir = std::getenv("IGNIS_DUMP_DIR")) write_png_rgba(std::string(dir) + "/d3d12_gltf.png", px.data(), w, h);
+    check_checker_cubes_render(px, w, h, gs);
+  }
+#endif
   CHECK(be->validation_messages() == 0);
   std::puts("d3d12_scene OK");
 }

@@ -129,7 +129,8 @@ load/validate/reject paths are exercised).
   from and saved to `pipeline_cache_path`; the runtime rejects foreign/corrupt blobs. (mingw-w64's headers lack the
   interface, so `d3d12_backend.h` declares it from Microsoft's published layout/IID.)
 - **Bindless:** one persistent shader-visible heap with an unbounded `Texture2D t[] : register(t0, space0)` table and an
-  unbounded `RWByteAddressBuffer b[] : register(u0, space1)` table plus 8 root constants. Needs resource binding tier 3
+  unbounded `RWByteAddressBuffer b[] : register(u0, space1)` table plus 32 root constants (b0) and three static samplers
+  (s0 clamp, s1 repeat, s2 mirror, all trilinear). Needs resource binding tier 3
   (`bindless_supported()`). D3D12 differs from Vulkan here: buffers are UAV views, so passes touching them declare
   `StorageWrite` (UNORDERED_ACCESS state) even when only reading.
 
@@ -184,3 +185,31 @@ and load through the JSON scene format; `WorldMatrix` is derived data and has no
 - Every call recomputes every matrix; there is no dirty tracking yet.
 - `instantiate(world, gltf_asset)` (`engine/asset/instantiate.h`) turns a glTF scene into entities
   (matrix nodes are decomposed to TRS; shear is discarded).
+
+## Renderable scenes (forward renderer, `engine/render/scene_*`, `*_scene_renderer.*`)
+
+Content path: glTF (`append_gltf`) or procedural code fills a backend-neutral `SceneAssets` (interleaved 32-byte
+vertices + uint32 indices per mesh, one `SubMesh` per primitive with bounds and a material; RGBA8 textures with a CPU
+mip chain, averaged in linear light for sRGB; base-colour materials). `instantiate()` creates the entities
+(`Transform`, `Parent`, `MeshRenderer`, `Camera`), `propagate_transforms()` writes `WorldMatrix`, and each frame
+`build_draw_list()` (backend-neutral) frustum-culls submeshes against their world AABBs and splits them into opaque
+(grouped by material, front to back) and blended (back to front) lists.
+
+Both renderers consume the same `DrawConstants` block (128 bytes: MVP, colour, normal matrix, bindless texture slot,
+flags, alpha cutoff) as Vulkan push constants / D3D12 root constants, and the same lighting model, so the GLSL
+(`shaders/mesh.*`) and HLSL (embedded in `d3d12_scene_renderer.cpp`) are line-for-line equivalents. Meshes are uploaded
+once (staging copy to device-local buffers), textures once with all mips; textures live in the bindless table, so a draw
+is: set constants, bind mesh if changed, `DrawIndexed`. The graph per frame is `forward` (RGBA16F colour + D32 depth,
+both transient) then `tonemap` (ACES) into the backbuffer. Clip space is Y-up on both APIs (the Vulkan viewport has
+negative height), front faces are CCW, depth is [0,1] with LESS.
+
+Deliberate limits of v1: one fixed directional light plus hemisphere ambient (no shadows, no PBR); only the base-colour
+texture is used (metal/rough, normal, occlusion, emissive maps, vertex colours, UV set 1 and KHR_texture_transform are
+parsed but ignored); sampler filters other than trilinear are ignored (wrap mode follows `wrapS`); no instancing, no
+GPU-driven culling; no MSAA. The mesh vertex layout is fixed.
+
+Tests: `scene_view` (CPU: culling, sorting, normal matrix, mips, glTF append), `vulkan_scene` and `d3d12_scene` (render
+the demo scene and `samples/assets/checker_cubes.gltf` headless and hold both backends to the same pixel probes:
+placement, depth occlusion, texturing, blending, culling; validation layers on). The D3D12 renderer's HLSL cannot be
+compiled under Wine, so it is only exercised in the `windows-d3d12` CI job (WARP). `samples/fly_camera` is the
+interactive sample (`FlyCamera` in `engine/scene/fly_camera.h` is the input-agnostic controller).

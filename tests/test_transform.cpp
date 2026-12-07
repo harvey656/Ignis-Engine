@@ -3,6 +3,7 @@
 #include <random>
 
 #include "check.h"
+#include "scene/fly_camera.h"
 #include "scene/transform.h"
 using namespace ignis;
 
@@ -166,6 +167,46 @@ int main() {
     CHECK(threw);
     SaveOptions so; so.allow_unschematized = true;
     CHECK(scene_to_string(a, sa, 2, so).find("WorldMatrix") == std::string::npos);
+  }
+  // ---- fly camera: the transform's -Z axis is the controller's forward vector, moves follow the view ----
+  {
+    FlyCamera fc;
+    fc.position[0] = 1; fc.position[1] = 2; fc.position[2] = 3;
+    FlyCameraInput in;
+    in.look_dx = -200; in.look_dy = -100;   // turn left and look up
+    fc.apply(0.f, in);
+    CHECK(near(fc.yaw, 0.5f) && near(fc.pitch, 0.25f));
+    Mat4 m = compose(fc.transform());
+    float f[3];
+    fc.forward_vector(f);
+    CHECK(near(-m.at(0, 2), f[0]) && near(-m.at(1, 2), f[1]) && near(-m.at(2, 2), f[2]));
+    float r[3];
+    fc.right_vector(r);
+    CHECK(near(m.at(0, 0), r[0]) && near(m.at(1, 0), r[1]) && near(m.at(2, 0), r[2]));
+    // forward motion advances along the view direction; fast multiplies speed; vertical is world-up
+    FlyCamera g;
+    FlyCameraInput walk; walk.forward = 1;
+    g.apply(0.5f, walk);
+    CHECK(near(g.position[2], 8 - 2) && near(g.position[1], 2));
+    walk.fast = true;
+    g.apply(0.25f, walk);
+    CHECK(near(g.position[2], 8 - 2 - 4));
+    FlyCameraInput rise; rise.up = 1; g.apply(1.f, rise);
+    CHECK(near(g.position[1], 6));
+    FlyCameraInput strafe; strafe.right = 1; g.yaw = 1.5707963f; g.apply(1.f, strafe);  // facing -X: right is -Z... (cos, 0, -sin)
+    CHECK(near(g.position[0], 0 + std::cos(1.5707963f) * 4) && near(g.position[2], 2 - 4));
+    // pitch is clamped, look_at points the camera at the target
+    FlyCameraInput up; up.look_dy = -1e6f; g.apply(0.f, up);
+    CHECK(g.pitch < 1.5708f && g.pitch > 1.55f);
+    FlyCamera h; h.position[0] = 0; h.position[1] = 0; h.position[2] = 0;
+    const float target[3] = {0, 0, -10};
+    h.look_at(target);
+    CHECK(near(h.yaw, 0) && near(h.pitch, 0));
+    const float target2[3] = {-5, 5, 0};
+    h.look_at(target2);
+    float hf[3]; h.forward_vector(hf);
+    const float len = std::sqrt(50.f);
+    CHECK(near(hf[0], -5 / len) && near(hf[1], 5 / len) && near(hf[2], 0));
   }
   std::puts("transform OK");
 }

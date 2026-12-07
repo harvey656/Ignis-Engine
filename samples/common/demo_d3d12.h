@@ -78,7 +78,7 @@ VOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 float4 PSMain(VOut i) : SV_Target { return float4(i.col, 1.0); }
 )";
 
-// Bindless: matches the backend's bindless root signature (tables at t0/space0 and u0/space1, 8 root constants at b0).
+// Bindless: matches the backend's bindless root signature (tables at t0/space0 and u0/space1, root constants at b0).
 // Buffers are UAV views, so passes using them declare StorageWrite. SM 5.1 is required for register spaces.
 inline const char* kBindless = R"(
 Texture2D<float4> gTextures[4096] : register(t0, space0);

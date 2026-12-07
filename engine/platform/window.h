@@ -11,6 +11,8 @@ namespace ignis {
 // Which graphics API the window will be used with (SDL needs to know at creation time for some APIs).
 enum class WindowApi { Vulkan, None /* D3D12 / CPU: plain native window */ };
 
+enum class Key { W, A, S, D, Q, E, Space, Shift, Ctrl };
+
 class Window {
 public:
   // Returns nullptr (and sets *error) when no display / SDL failure.
@@ -22,6 +24,10 @@ public:
 
   // Pump OS events. Returns false once the user asked to quit (close button / Escape).
   bool pump();
+  // Input, valid after pump(). Holding the right mouse button captures the mouse (relative mode) for looking around.
+  bool key_down(Key k) const;
+  void consume_mouse_delta(float& dx, float& dy);  // motion accumulated since the last call (only while looking)
+  bool looking() const;                            // right button held
   void resize(uint32_t w, uint32_t h);              // request a new client size
   void pixel_size(uint32_t& w, uint32_t& h) const;  // drawable size in pixels (HiDPI aware)
 
