@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "abi/abi_internal.h"
+#include "audio/audio_host.h"
 #include "ignis/script.h"
 #include "physics/physics.h"
 #include "render/scene_assets.h"
@@ -34,6 +35,7 @@ struct HostState {
   bool quit = false;
   uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};
   bool collide_gltf = false;
+  std::unique_ptr<audio::AudioHost> audio;  // null until host_enable_audio
 };
 
 
@@ -43,6 +45,10 @@ IgnisResult host_load_gltf(HostState& hs, const char* path);
 IgnisResult host_load_graph(HostState& hs, uint32_t model, const char* path);
 IgnisResult host_set_graph_float(HostState& hs, uint32_t model, const char* name, float v);
 #endif
+
+// Creates hs.audio (engine, sound bank, AudioSystem) and registers the audio components in the world's scene schema (so call it before loading scenes
+// that use them). The caller drives hs.audio->update(dt) each frame and either opens an audio device or starts the offline capture.
+audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cfg = {});
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

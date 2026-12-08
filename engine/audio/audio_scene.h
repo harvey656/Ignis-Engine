@@ -19,22 +19,24 @@
 
 namespace ignis::audio {
 
+// Scene files load omitted fields as zero, so every field here is neutral at zero: gains are in dB, pitch in semitones, switches are "turn off" flags.
 struct AudioSource {
   char sound[128] = {};      // path of a .sound asset or of a clip file
   char bus[24] = {};         // override of the sound's bus ("" = from the sound)
-  float volume = 1.f, pitch = 1.f;
+  float volume_db = 0.f;     // added to the sound's own volume
+  float pitch_semitones = 0.f;
   uint32_t loop = 0;         // 0 = from the sound, 1 = force loop, 2 = force one-shot
-  uint32_t spatial = 1;      // 0 = plays "in the head" (UI / music)
+  uint32_t flat = 0;         // 1: not placed in the world ("in the head": UI, music)
   float min_distance = 0.f, max_distance = 0.f;  // 0 = from the sound
   uint32_t play_on_start = 0;  // starts when the entity is first seen by the system
   uint32_t play = 0;           // set to 1 to (re)start; the system clears it
-  uint32_t occlusion = 1;      // 1: ray-cast against colliders between listener and source
+  uint32_t no_occlusion = 0;   // 1: do not ray-cast for walls between listener and source
   uint32_t stop = 0;           // set to 1 to stop; the system clears it
   uint32_t playing = 0;        // state: written by the system
 };
 
 struct AudioListener {
-  uint32_t active = 1;       // the first active listener wins
+  uint32_t disabled = 0;     // the first enabled listener wins
 };
 
 enum class ZoneShape : uint32_t { Sphere = 0, Box = 1 };
@@ -43,17 +45,18 @@ struct ReverbZone {
   uint32_t shape = uint32_t(ZoneShape::Sphere);
   float size[3] = {10.f, 10.f, 10.f};  // sphere: size[0] = radius; box: half extents (before the entity's scale)
   float blend_distance = 2.f;          // metres over which the zone fades in as the listener approaches / enters
-  float room_size = 1.f, decay_s = 1.8f, damping = 0.4f, predelay_ms = 15.f;  // the reverb node's character
+  float room_size = 0.f, decay_s = 0.f;  // 0 = the reverb's default (1.0 / 1.8 s)
+  float damping = 0.4f, predelay_ms = 15.f;  // the reverb node's character
   float send = 0.3f;                   // how much of each source feeds the reverb inside the zone (0..1)
-  float wet = 1.f;                     // return level of the reverb bus (linear)
+  float wet_db = 0.f;                  // return level of the reverb bus
   int32_t priority = 0;                // overlapping zones blend by weight; higher priority zones displace lower ones
 };
 
 struct ImpactSound {
   char sound[128] = {};
-  float volume = 1.f;
-  float min_impulse = 1.f, max_impulse = 20.f;  // N*s: below min nothing plays; at max the sound is at full volume
-  float cooldown_s = 0.08f;
+  float volume_db = 0.f;
+  float min_impulse = 0.f, max_impulse = 0.f;  // N*s: below min nothing plays; at max the sound is at full volume (0 = 1 / 20)
+  float cooldown_s = 0.f;                      // 0 = 0.08 s per entity
 };
 
 // Registers the components with the world and the scene schema (JSON scenes, editor inspector, ...).

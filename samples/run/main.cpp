@@ -11,10 +11,17 @@
 //   --api vulkan|d3d12                      backend (default: vulkan, or d3d12 in a build without Vulkan)
 //   --headless OUT.png --frames N           offscreen: run N frames at a fixed 1/60 s step and write the last as a PNG
 //   --hdr FILE.hdr                          image-based lighting from a Radiance HDR map
+//   --audio-out OUT.wav                     render the game's audio offline (no device, exactly in step with the frames) and write it as a 32-bit float WAV;
+//                                           with --headless this is how to hear a scripted scene without a window (docs/AUDIO.md)
+//   --mixer FILE.json                       use a project mixer file instead of the default mixer
+//   --binaural                              headphone spatialisation (parametric head model) instead of speaker panning
+//   --audio-channels N                      output layout: 1, 2 (default), 4, 6 (5.1) or 8 (7.1)
+//   --no-audio                              no audio device (sources still load, nothing plays)
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +32,7 @@
 #include <vector>
 
 #include "abi/abi_internal.h"
+#include "platform/audio_device.h"
 #include "png_write.h"
 #include "scene/fly_camera.h"
 #include "physics/hull.h"
@@ -47,7 +55,9 @@ using namespace ignis;
 namespace {
 
 struct Options {
-  std::string api, script, scene, gltf, hdr, headless_png;
+  std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer;
+  bool no_audio = false, binaural = false;
+  uint32_t audio_channels = 2;
   int frames = -1;
   std::string graph;
   std::vector<std::pair<std::string, float>> params;
@@ -116,6 +126,29 @@ int run(const Options& opt) {
 #ifdef IGNIS_WITH_ASSETS
   hs.autoplay = opt.play;
 #endif
+  // audio: created before the scene so AudioSource / ReverbZone / ... components are known to the loader
+  std::unique_ptr<AudioDevice> audio_device;  // (declared after hs: closed first)
+  {
+    audio::EngineConfig ac;
+    ac.channels = opt.audio_channels;
+    audio::AudioHost& audio = host_enable_audio(hs, ac);
+    if (opt.binaural) audio.engine.set_spatial_mode(audio::SpatialMode::Binaural);
+    if (!opt.mixer.empty()) {
+      if (!audio::load_mixer_file(audio.engine, opt.mixer, &err)) { std::fprintf(stderr, "mixer: %s\n", err.c_str()); return 1; }
+    }
+    if (headless || !opt.audio_out.empty()) {
+      audio.start_capture();  // offline: no device, the audio advances with the (fixed-step) frames
+    } else if (!opt.no_audio) {
+      audio_device = AudioDevice::open(audio.engine, &err);
+      if (audio_device) {
+        const auto& di = audio_device->info();
+        std::printf("audio: %s / %s, %u Hz x %u (engine %u Hz x %u), buffer %u frames\n", di.driver.c_str(), di.device.c_str(), di.device_rate, di.device_channels,
+                    di.engine_rate, di.engine_channels, di.buffer_frames);
+      } else {
+        std::fprintf(stderr, "audio: no output device (%s); continuing without sound\n", err.c_str());
+      }
+    }
+  }
   ScriptRuntime rt(cworld, host);
   rt.set_hot_reload(opt.hot_reload);
 
@@ -201,6 +234,7 @@ int run(const Options& opt) {
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
+    hs.audio->update(dt);
     const uint32_t morphed = update_morphs(world, assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : app.gpu_morph_targets());
     if (morphed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
@@ -216,6 +250,16 @@ int run(const Options& opt) {
     ++frame;
   }
   rt.shutdown();
+  audio_device.reset();
+  if (!opt.audio_out.empty()) {
+    const auto& pcm = hs.audio->captured();
+    float peak = 0.f;
+    for (float v : pcm) peak = std::max(peak, std::fabs(v));
+    if (!hs.audio->write_capture(opt.audio_out, &err)) { std::fprintf(stderr, "audio-out: %s\n", err.c_str()); return 1; }
+    if (!hs.audio->system.last_error().empty()) std::fprintf(stderr, "audio: %s\n", hs.audio->system.last_error().c_str());
+    std::printf("wrote %s: %.2f s, %u channels, peak %.1f dBFS\n", opt.audio_out.c_str(), double(pcm.size() / hs.audio->engine.channels()) / double(hs.audio->engine.sample_rate()),
+                hs.audio->engine.channels(), peak > 1e-9f ? double(20.f * std::log10(peak)) : -200.0);
+  }
   if (headless) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
@@ -240,6 +284,11 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--hdr") && i + 1 < argc) opt.hdr = argv[++i];
     else if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) opt.frames = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--headless") && i + 1 < argc) opt.headless_png = argv[++i];
+    else if (!std::strcmp(argv[i], "--audio-out") && i + 1 < argc) opt.audio_out = argv[++i];
+    else if (!std::strcmp(argv[i], "--mixer") && i + 1 < argc) opt.mixer = argv[++i];
+    else if (!std::strcmp(argv[i], "--audio-channels") && i + 1 < argc) opt.audio_channels = uint32_t(std::atoi(argv[++i]));
+    else if (!std::strcmp(argv[i], "--binaural")) opt.binaural = true;
+    else if (!std::strcmp(argv[i], "--no-audio")) opt.no_audio = true;
     else if (!std::strcmp(argv[i], "--validation")) opt.validation = true;
     else if (!std::strcmp(argv[i], "--fly")) opt.fly = true;
     else if (!std::strcmp(argv[i], "--play")) opt.play = true;

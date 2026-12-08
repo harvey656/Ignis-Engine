@@ -222,6 +222,11 @@ std::vector<std::byte> Document::default_component(ComponentId comp) const {
   if (comp == core.mesh_renderer) return bytes_of(MeshRenderer{});
   if (comp == core.light) return bytes_of(Light{});
   if (comp == core.name) { Name n; fit_name("Entity", n); return bytes_of(n); }
+  if (const auto* def = schema.defaults(comp); def && def->size() == world.info(comp).size) {  // the component's C++ defaults (Collider layer / mask, RigidBody mass, ...)
+    bool has_entity = false;  // entity fields travel as uids in a snapshot: leave those components zeroed (uid 0 = null)
+    if (const auto* fs = schema.fields(comp)) for (const auto& f : *fs) has_entity |= f.type == FieldType::Entity;
+    if (!has_entity) return *def;
+  }
   return std::vector<std::byte>(world.info(comp).size);  // zero; Entity fields = uid 0 = null
 }
 

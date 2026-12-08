@@ -180,7 +180,7 @@ int main() {
   {
     Rig r;
     Transform t; t.position[0] = 4;
-    AudioSource a; std::snprintf(a.sound, sizeof a.sound, "sfx/door.sound"); a.volume = 0.5f; a.loop = 1; a.max_distance = 12.f;
+    AudioSource a; std::snprintf(a.sound, sizeof a.sound, "sfx/door.sound"); a.volume_db = -6.f; a.pitch_semitones = 12.f; a.loop = 1; a.max_distance = 12.f;
     ReverbZone z; z.shape = uint32_t(ZoneShape::Box); z.size[1] = 3.f; z.decay_s = 4.f; z.priority = -2;
     r.w.create(t, a, z, ImpactSound{});
     const std::string text = scene_to_string(r.w, r.schema, 2, [] { SaveOptions o; o.allow_unschematized = true; return o; }());
@@ -189,8 +189,22 @@ int main() {
     int n = 0;
     r2.w.each<AudioSource, ReverbZone>([&](Entity, AudioSource& s, ReverbZone& zz) {
       ++n;
-      CHECK(std::string(s.sound) == "sfx/door.sound" && s.volume == 0.5f && s.loop == 1 && s.max_distance == 12.f);
+      CHECK(std::string(s.sound) == "sfx/door.sound" && s.volume_db == -6.f && s.pitch_semitones == 12.f && s.loop == 1 && s.max_distance == 12.f);
       CHECK(zz.shape == uint32_t(ZoneShape::Box) && zz.size[1] == 3.f && zz.decay_s == 4.f && zz.priority == -2);
+    });
+    CHECK(n == 1);
+  }
+
+  // ---- omitted fields take the component's C++ defaults ----------------------------------------------------------------------------------------
+  {
+    Rig r;
+    scene_from_string(r.w, r.schema, R"({"format":"ignis-scene","version":1,"entities":[{"components":{"ReverbZone":{"size":[4,4,4]},"AudioSource":{"sound":"x.sound"},
+      "AudioListener":{}}}]})");
+    int n = 0;
+    r.w.each<ReverbZone, AudioSource>([&](Entity, ReverbZone& z, AudioSource& a) {
+      ++n;
+      CHECK(z.damping == 0.4f && z.predelay_ms == 15.f && z.send == 0.3f && z.blend_distance == 2.f && z.size[0] == 4.f);
+      CHECK(a.volume_db == 0.f && a.pitch_semitones == 0.f && a.flat == 0 && a.no_occlusion == 0);
     });
     CHECK(n == 1);
   }
@@ -291,7 +305,7 @@ int main() {
       Rig r;
       r.listener(listener_x, 0, 0);
       if (zone) {
-        Transform t; ReverbZone z; z.size[0] = 10.f; z.decay_s = 6.f; z.send = 1.f; z.wet = 1.f; z.damping = 0.1f;
+        Transform t; ReverbZone z; z.size[0] = 10.f; z.decay_s = 6.f; z.send = 1.f; z.wet_db = 0.f; z.damping = 0.1f;
         r.w.create(t, z);
       }
       r.source(kTone, 0, 0, -2, false);   // a 0.5 s one-shot

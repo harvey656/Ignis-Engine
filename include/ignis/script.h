@@ -176,6 +176,17 @@ typedef struct IgnisHost {
   /* member exists only if `size` covers it (offsetof(IgnisHost, set_morph_weights) + sizeof(void*)) */
   /* sets the morph target weights of an entity that has a MorphWeights component (glTF nodes with morph targets get one): count values, at most 32 */
   IgnisResult (*set_morph_weights)(void* user, IgnisEntity e, const float* weights, uint32_t count);
+  /* Audio (docs/AUDIO.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, audio_play) + sizeof(void*)).
+   * Sources placed in the scene (AudioSource components) need no calls: the host starts and moves them. These are for sounds a script triggers itself. */
+  /* Plays a .sound asset or a clip file (wav / ogg / flac / mp3). pos: world position, or NULL for a sound that is not placed in the world (UI, music).
+   * volume / pitch multiply the sound's own settings (1 = unchanged). Returns a voice handle, or 0 when nothing played (see the host log). */
+  uint32_t (*audio_play)(void* user, const char* sound, const float* pos, float volume, float pitch);
+  IgnisResult (*audio_stop)(void* user, uint32_t voice, float fade_seconds);
+  uint32_t (*audio_is_playing)(void* user, uint32_t voice);  /* 1 while the voice is alive */
+  /* Moves / changes a playing voice. pos and vel may be NULL (unchanged); volume / pitch < 0 leave them as they are. */
+  IgnisResult (*audio_set_voice)(void* user, uint32_t voice, const float* pos, const float* vel, float volume, float pitch);
+  /* Sets the volume (dB) and mute of a mixer bus: "sfx", "music", "voice", "ambient" of the default mixer, or any gain node of the project mixer by name. */
+  IgnisResult (*audio_set_bus)(void* user, const char* bus, float volume_db, uint32_t mute);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

@@ -82,7 +82,16 @@ struct RawHost {
     mesh_create: Option<unsafe extern "C" fn(*mut c_void, *const f32, u32, *const u32, u32) -> u32>,
     physics_set_rolling_resistance: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32) -> i32>,
     set_morph_weights: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, u32) -> i32>,
+    // audio: present only if `size` covers them
+    audio_play: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const f32, f32, f32) -> u32>,
+    audio_stop: Option<unsafe extern "C" fn(*mut c_void, u32, f32) -> i32>,
+    audio_is_playing: Option<unsafe extern "C" fn(*mut c_void, u32) -> u32>,
+    audio_set_voice: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32, *const f32, f32, f32) -> i32>,
+    audio_set_bus: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32, u32) -> i32>,
 }
+/// Handle of a playing sound (see [`Context::play_sound`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Voice(pub u32);
 #[repr(C)] struct TriggerEventRaw { trigger: ffi::IgnisEntity, other: ffi::IgnisEntity, enter: u32 }
 /// A body started (`enter`) or stopped overlapping a trigger collider; see [`Context::trigger_events`].
 #[derive(Clone, Copy, Debug)]
@@ -289,7 +298,8 @@ impl Context<'_> {
     fn has_filter_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, mesh_create) } }
     fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_rolling_resistance) } }
     fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, set_morph_weights) } }
-    fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, audio_play) } }
+    fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -418,6 +428,40 @@ impl Context<'_> {
     pub fn set_morph_weights(&mut self, e: Entity, weights: &[f32]) -> Result<(), Error> {
         let h = self.host();
         match h.set_morph_weights { Some(f) if self.has_morph_api() => check(unsafe { f(h.user, e.into(), weights.as_ptr(), weights.len() as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Plays a `.sound` asset or a clip file (wav / ogg / flac / mp3). `pos`: a world position, or `None` for a sound that is not placed in the
+    /// world (UI, music). `volume` / `pitch` multiply the sound's own settings. Returns the voice, or `None` if nothing played (the host logs why).
+    pub fn play_sound(&mut self, sound: &str, pos: Option<[f32; 3]>, volume: f32, pitch: f32) -> Option<Voice> {
+        let h = self.host();
+        let f = h.audio_play.filter(|_| self.has_audio_api())?;
+        let c = CString::new(sound).ok()?;
+        let p = pos.map(|p| p.as_ptr()).unwrap_or(std::ptr::null());
+        let v = unsafe { f(h.user, c.as_ptr(), p, volume, pitch) };
+        if v == 0 { None } else { Some(Voice(v)) }
+    }
+    /// Stops a voice, fading out over `fade_seconds`.
+    pub fn stop_sound(&mut self, v: Voice, fade_seconds: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.audio_stop { Some(f) if self.has_audio_api() => check(unsafe { f(h.user, v.0, fade_seconds) }), _ => Err(Error::InvalidArg) }
+    }
+    /// True while the voice is still playing.
+    pub fn sound_playing(&self, v: Voice) -> bool {
+        let h = self.host();
+        match h.audio_is_playing { Some(f) if self.has_audio_api() => unsafe { f(h.user, v.0) != 0 }, _ => false }
+    }
+    /// Moves / changes a playing voice. `None` leaves position and velocity alone; negative `volume` / `pitch` leave those alone.
+    pub fn set_voice(&mut self, v: Voice, pos: Option<[f32; 3]>, vel: Option<[f32; 3]>, volume: f32, pitch: f32) -> Result<(), Error> {
+        let h = self.host();
+        let f = match h.audio_set_voice { Some(f) if self.has_audio_api() => f, _ => return Err(Error::InvalidArg) };
+        let p = pos.as_ref().map(|p| p.as_ptr()).unwrap_or(std::ptr::null());
+        let q = vel.as_ref().map(|p| p.as_ptr()).unwrap_or(std::ptr::null());
+        check(unsafe { f(h.user, v.0, p, q, volume, pitch) })
+    }
+    /// Sets the volume (dB) and mute of a mixer bus ("sfx", "music", "voice", "ambient", or any gain node of the project mixer).
+    pub fn set_bus(&mut self, bus: &str, volume_db: f32, mute: bool) -> Result<(), Error> {
+        let h = self.host();
+        let c = CString::new(bus).map_err(|_| Error::InvalidArg)?;
+        match h.audio_set_bus { Some(f) if self.has_audio_api() => check(unsafe { f(h.user, c.as_ptr(), volume_db, mute as u32) }), _ => Err(Error::InvalidArg) }
     }
     pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
     pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }

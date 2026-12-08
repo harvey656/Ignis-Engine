@@ -11,10 +11,13 @@
 //   }
 //
 // Entity-valued fields are stored as an index into the "entities" array (null = invalid entity) and remapped on load.
-// Missing fields load as zero; unknown components/fields, type/range errors and bad entity references throw SceneError.
+// Missing fields load as the component's C++ default (`T{}`) when it was registered through the typed add<T>, and as zero when it was registered by
+// size (e.g. through the C ABI); unknown components/fields, type/range errors and bad entity references throw SceneError.
 // Entities are written grouped by archetype, so order is stable for a given world but not creation order.
 #pragma once
+#include <cstddef>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "core/ecs.h"
@@ -47,8 +50,15 @@ public:
   // Typed convenience: binds the world's component<T>() id (the one create/add/get use) to the scene name `name`.
   template <class T>
   ComponentId add(World& world, const std::string& name, std::vector<FieldDesc> fields) {
-    return add_id(world.component<T>(), world.info(world.component<T>()).size, name, std::move(fields));
+    const ComponentId id = add_id(world.component<T>(), world.info(world.component<T>()).size, name, std::move(fields));
+    static_assert(std::is_trivially_copyable_v<T>);
+    const T def{};
+    set_defaults(id, &def, sizeof(T));
+    return id;
   }
+  // The bytes a component starts from before a scene's fields are applied (zeroes when never set).
+  void set_defaults(ComponentId id, const void* bytes, size_t size);
+  const std::vector<std::byte>* defaults(ComponentId id) const;
 
   // Binds an already-registered component id to a scene name and field layout.
   ComponentId add_id(ComponentId id, uint32_t size, const std::string& name, std::vector<FieldDesc> fields);
@@ -58,7 +68,7 @@ public:
   ComponentId find(const std::string& name) const;  // kInvalidComponent if unknown
 
 private:
-  struct Entry { ComponentId id; std::string name; std::vector<FieldDesc> fields; };
+  struct Entry { ComponentId id; std::string name; std::vector<FieldDesc> fields; std::vector<std::byte> defaults; };
   std::vector<Entry> entries_;
 };
 

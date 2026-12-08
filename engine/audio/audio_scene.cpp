@@ -18,17 +18,17 @@ AudioComponents register_audio_components(World& world, SceneSchema& schema) {
   c.source = schema.add<AudioSource>(world, "AudioSource",
                                      {{"sound", FieldType::String, offsetof(AudioSource, sound), uint32_t(sizeof(AudioSource::sound))},
                                       {"bus", FieldType::String, offsetof(AudioSource, bus), uint32_t(sizeof(AudioSource::bus))},
-                                      {"volume", FieldType::F32, offsetof(AudioSource, volume)},
-                                      {"pitch", FieldType::F32, offsetof(AudioSource, pitch)},
+                                      {"volume_db", FieldType::F32, offsetof(AudioSource, volume_db)},
+                                      {"pitch_semitones", FieldType::F32, offsetof(AudioSource, pitch_semitones)},
                                       {"loop", FieldType::U32, offsetof(AudioSource, loop)},
-                                      {"spatial", FieldType::U32, offsetof(AudioSource, spatial)},
+                                      {"flat", FieldType::U32, offsetof(AudioSource, flat)},
                                       {"min_distance", FieldType::F32, offsetof(AudioSource, min_distance)},
                                       {"max_distance", FieldType::F32, offsetof(AudioSource, max_distance)},
                                       {"play_on_start", FieldType::U32, offsetof(AudioSource, play_on_start)},
                                       {"play", FieldType::U32, offsetof(AudioSource, play)},
-                                      {"occlusion", FieldType::U32, offsetof(AudioSource, occlusion)},
+                                      {"no_occlusion", FieldType::U32, offsetof(AudioSource, no_occlusion)},
                                       {"stop", FieldType::U32, offsetof(AudioSource, stop)}});
-  c.listener = schema.add<AudioListener>(world, "AudioListener", {{"active", FieldType::U32, offsetof(AudioListener, active)}});
+  c.listener = schema.add<AudioListener>(world, "AudioListener", {{"disabled", FieldType::U32, offsetof(AudioListener, disabled)}});
   c.zone = schema.add<ReverbZone>(world, "ReverbZone",
                                   {{"shape", FieldType::U32, offsetof(ReverbZone, shape)},
                                    {"size", FieldType::F32, offsetof(ReverbZone, size), 3},
@@ -38,11 +38,11 @@ AudioComponents register_audio_components(World& world, SceneSchema& schema) {
                                    {"damping", FieldType::F32, offsetof(ReverbZone, damping)},
                                    {"predelay_ms", FieldType::F32, offsetof(ReverbZone, predelay_ms)},
                                    {"send", FieldType::F32, offsetof(ReverbZone, send)},
-                                   {"wet", FieldType::F32, offsetof(ReverbZone, wet)},
+                                   {"wet_db", FieldType::F32, offsetof(ReverbZone, wet_db)},
                                    {"priority", FieldType::I32, offsetof(ReverbZone, priority)}});
   c.impact = schema.add<ImpactSound>(world, "ImpactSound",
                                      {{"sound", FieldType::String, offsetof(ImpactSound, sound), uint32_t(sizeof(ImpactSound::sound))},
-                                      {"volume", FieldType::F32, offsetof(ImpactSound, volume)},
+                                      {"volume_db", FieldType::F32, offsetof(ImpactSound, volume_db)},
                                       {"min_impulse", FieldType::F32, offsetof(ImpactSound, min_impulse)},
                                       {"max_impulse", FieldType::F32, offsetof(ImpactSound, max_impulse)},
                                       {"cooldown_s", FieldType::F32, offsetof(ImpactSound, cooldown_s)}});
@@ -105,8 +105,8 @@ void AudioSystem::update_zones(const Listener& l, float) {
   for (const auto& z : zs) {  // priority order: each zone takes its weight out of what is left for the lower ones
     const float eff = z.w * remaining;
     remaining *= 1.f - z.w;
-    size += eff * z.z->room_size; decay += eff * z.z->decay_s; damp += eff * z.z->damping; pre += eff * z.z->predelay_ms;
-    send += eff * z.z->send; wet += eff * z.z->wet;
+    size += eff * (z.z->room_size > 0.f ? z.z->room_size : 1.f); decay += eff * (z.z->decay_s > 0.f ? z.z->decay_s : 1.8f); damp += eff * z.z->damping; pre += eff * z.z->predelay_ms;
+    send += eff * z.z->send; wet += eff * db_to_gain(z.z->wet_db);
   }
   // the rest belongs to "no zone": keep the reverb's current character (so a tail does not change shape while leaving) but no feed
   Graph& g = engine_.graph();
@@ -137,7 +137,7 @@ void AudioSystem::update(float dt) {
   Listener l = prev_listener_;
   bool found = false;
   world_.each<AudioListener, WorldMatrix>([&](Entity, AudioListener& a, WorldMatrix& wm) {
-    if (found || !a.active) return;
+    if (found || a.disabled) return;
     found = true;
     const float* m = wm.m.m;
     l.pos[0] = m[12]; l.pos[1] = m[13]; l.pos[2] = m[14];
@@ -197,11 +197,11 @@ void AudioSystem::update(float dt) {
     if (want && a.sound[0]) {
       if (st.voice) engine_.stop(st.voice, 0.01f);
       PlayOverrides ov;
-      ov.volume = a.volume;
-      ov.pitch = a.pitch;
+      ov.volume = db_to_gain(a.volume_db);
+      ov.pitch = std::pow(2.f, a.pitch_semitones / 12.f);
       ov.loop = a.loop == 1 ? 1 : a.loop == 2 ? 0 : -1;
       ov.bus = a.bus[0] ? a.bus : nullptr;
-      ov.spatial = a.spatial ? 1 : 0;
+      ov.spatial = a.flat ? 0 : 1;
       ov.min_distance = a.min_distance;
       ov.max_distance = a.max_distance;
       PlayParams p;
@@ -211,8 +211,8 @@ void AudioSystem::update(float dt) {
         std::memcpy(p.vel, vel, sizeof vel);
         const auto def = bank_.get(a.sound);
         st.reverb_send = def ? def->reverb_send : 1.f;
-        p.send = a.spatial ? send_ * st.reverb_send : 0.f;
-        if (a.spatial && st.reverb_send > 0.f) p.send = std::max(p.send, 1e-4f);  // attach the send now so a later zone can raise it
+        p.send = !a.flat ? send_ * st.reverb_send : 0.f;
+        if (!a.flat && st.reverb_send > 0.f) p.send = std::max(p.send, 1e-4f);  // attach the send now so a later zone can raise it
         st.send = p.send;
         st.looping = p.loop;
         st.occlusion = st.target = 0.f;
@@ -223,14 +223,14 @@ void AudioSystem::update(float dt) {
       }
     }
     a.playing = st.voice ? 1u : 0u;
-    if (!st.voice || !a.spatial) return;
+    if (!st.voice || a.flat) return;
 
     VoiceUpdate u;
     u.mask = VoiceUpdate::Pos | VoiceUpdate::Vel;
     std::memcpy(u.pos, pos, sizeof pos);
     std::memcpy(u.vel, vel, sizeof vel);
     // occlusion: one ray from the listener to the emitter, staggered per source
-    if (a.occlusion && physics_ && found) {
+    if (!a.no_occlusion && physics_ && found) {
       st.timer += dt;
       if (st.timer >= cfg.occlusion_interval_s) {
         st.timer = std::fmod(st.timer, std::max(cfg.occlusion_interval_s, 1e-3f));
@@ -280,15 +280,17 @@ void AudioSystem::update(float dt) {
       for (Entity e : {c.a, c.b}) {
         if (!world_.alive(e)) continue;
         ImpactSound* im = world_.get<ImpactSound>(e);
-        if (!im || !im->sound[0] || c.impulse < im->min_impulse) continue;
+        if (!im || !im->sound[0]) continue;
+        const float min_imp = im->min_impulse > 0.f ? im->min_impulse : 1.f, max_imp = im->max_impulse > 0.f ? im->max_impulse : 20.f;
+        if (c.impulse < min_imp) continue;
         if (prev >= 0.f && c.impulse < prev * 3.f) continue;  // a continuing contact: only a fresh hit makes noise
         if (played >= cfg.max_impacts_per_frame) break;
         auto& last = impact_last_[key_of(e)];
-        if (last > 0.0 && time_ - last < double(im->cooldown_s)) continue;
+        if (last > 0.0 && time_ - last < double(im->cooldown_s > 0.f ? im->cooldown_s : 0.08f)) continue;
         last = time_ + 1e-9;
-        const float t = std::clamp((c.impulse - im->min_impulse) / std::max(im->max_impulse - im->min_impulse, 1e-3f), 0.f, 1.f);
+        const float t = std::clamp((c.impulse - min_imp) / std::max(max_imp - min_imp, 1e-3f), 0.f, 1.f);
         PlayOverrides ov;
-        ov.volume = im->volume * (0.1f + 0.9f * std::sqrt(t));
+        ov.volume = db_to_gain(im->volume_db) * (0.1f + 0.9f * std::sqrt(t));
         PlayParams p;
         std::string err;
         if (!bank_.prepare(im->sound, &p, ov, &err)) { error_ = err; continue; }

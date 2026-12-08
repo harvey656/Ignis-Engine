@@ -415,6 +415,51 @@ IgnisResult host_set_morph_weights(void* user, IgnisEntity e, const float* w, ui
   mw->count = count;
   return IGNIS_OK;
 }
+// ---- audio ----
+void host_log(void*, const char* msg);
+audio::AudioHost* host_audio(void* user) { return static_cast<HostState*>(user)->audio.get(); }
+uint32_t host_audio_play(void* user, const char* sound, const float* pos, float volume, float pitch) {
+  audio::AudioHost* a = host_audio(user);
+  if (!a || !sound) return 0;
+  audio::PlayOverrides ov;
+  ov.volume = volume > 0.f ? volume : 1.f;
+  ov.pitch = pitch > 0.f ? pitch : 1.f;
+  ov.spatial = pos ? 1 : 0;
+  audio::PlayParams p;
+  std::string err;
+  if (!a->bank.prepare(sound, &p, ov, &err)) { host_log(nullptr, ("audio: " + err).c_str()); return 0; }
+  if (pos) std::memcpy(p.pos, pos, sizeof p.pos);
+  const uint32_t id = a->engine.play(p, &err);
+  if (!id) host_log(nullptr, ("audio: " + err).c_str());
+  return id;
+}
+IgnisResult host_audio_stop(void* user, uint32_t voice, float fade) {
+  audio::AudioHost* a = host_audio(user);
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  a->engine.stop(voice, fade >= 0.f ? fade : 0.02f);
+  return IGNIS_OK;
+}
+uint32_t host_audio_is_playing(void* user, uint32_t voice) {
+  audio::AudioHost* a = host_audio(user);
+  return a && a->engine.is_playing(voice) ? 1u : 0u;
+}
+IgnisResult host_audio_set_voice(void* user, uint32_t voice, const float* pos, const float* vel, float volume, float pitch) {
+  audio::AudioHost* a = host_audio(user);
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  audio::VoiceUpdate u;
+  if (pos) { u.mask |= audio::VoiceUpdate::Pos; std::memcpy(u.pos, pos, sizeof u.pos); }
+  if (vel) { u.mask |= audio::VoiceUpdate::Vel; std::memcpy(u.vel, vel, sizeof u.vel); }
+  if (volume >= 0.f) { u.mask |= audio::VoiceUpdate::Volume; u.volume = volume; }
+  if (pitch >= 0.f) { u.mask |= audio::VoiceUpdate::Pitch; u.pitch = pitch; }
+  a->engine.update_voice(voice, u);
+  return IGNIS_OK;
+}
+IgnisResult host_audio_set_bus(void* user, const char* bus, float volume_db, uint32_t mute) {
+  audio::AudioHost* a = host_audio(user);
+  if (!a || !bus) return IGNIS_ERR_INVALID_ARG;
+  const bool ok = a->engine.set_bus_volume_db(bus, volume_db) & a->engine.set_bus_mute(bus, mute != 0);
+  return ok ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -426,6 +471,13 @@ IgnisResult host_load_gltf(HostState& hs, const char* path) { return host_gltf(&
 IgnisResult host_load_graph(HostState& hs, uint32_t model, const char* path) { return host_graph_load(&hs, model, path); }
 IgnisResult host_set_graph_float(HostState& hs, uint32_t model, const char* name, float v) { return host_graph_set_float(&hs, model, name, v); }
 #endif
+
+audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cfg) {
+  World& w = cpp_world(hs.cworld);
+  audio::register_audio_components(w, cpp_schema(hs.cworld));
+  hs.audio = std::make_unique<audio::AudioHost>(w, &hs.physics, cfg);
+  return *hs.audio;
+}
 
 void fill_host(IgnisHost& host, HostState& hs) {
   host.size = sizeof(IgnisHost);
@@ -470,6 +522,11 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.mesh_create = host_mesh_create;
   host.physics_set_rolling_resistance = host_phys_set_rolling;
   host.set_morph_weights = host_set_morph_weights;
+  host.audio_play = host_audio_play;
+  host.audio_stop = host_audio_stop;
+  host.audio_is_playing = host_audio_is_playing;
+  host.audio_set_voice = host_audio_set_voice;
+  host.audio_set_bus = host_audio_set_bus;
   host.quit = host_quit;
   host.log = host_log;
 }

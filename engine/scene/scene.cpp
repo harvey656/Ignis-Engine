@@ -91,8 +91,19 @@ ComponentId SceneSchema::add_id(ComponentId id, uint32_t size, const std::string
     if (e.name == name && e.id != id) throw SceneError("scene schema: name '" + name + "' already bound to another component");
     if (e.id == id) { e.name = name; e.fields = std::move(fields); return id; }
   }
-  entries_.push_back({id, name, std::move(fields)});
+  entries_.push_back({id, name, std::move(fields), {}});
   return id;
+}
+
+void SceneSchema::set_defaults(ComponentId id, const void* bytes, size_t size) {
+  for (auto& e : entries_)
+    if (e.id == id) { e.defaults.assign(static_cast<const std::byte*>(bytes), static_cast<const std::byte*>(bytes) + size); return; }
+}
+
+const std::vector<std::byte>* SceneSchema::defaults(ComponentId id) const {
+  for (auto& e : entries_)
+    if (e.id == id) return e.defaults.empty() ? nullptr : &e.defaults;
+  return nullptr;
 }
 
 const std::string& SceneSchema::name_of(ComponentId id) const {
@@ -220,6 +231,7 @@ std::vector<Entity> scene_from_json(World& world, const SceneSchema& schema, con
         if (!cval.is_object()) throw SceneError("scene: " + cname + ": expected an object");
         const auto& fields = *schema.fields(id);
         std::vector<std::byte> buf(world.info(id).size, std::byte{0});
+        if (const auto* def = schema.defaults(id); def && def->size() == buf.size()) buf = *def;
         for (auto& [fname, fval] : cval.as_object()) {
           const FieldDesc* fd = nullptr;
           for (auto& f : fields) if (f.name == fname) fd = &f;
