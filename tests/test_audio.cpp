@@ -4,6 +4,11 @@
 #include <functional>
 #include <vector>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "audio/decode.h"
 #include "audio/graph.h"
 #include "check.h"
 using namespace ignis::audio;
@@ -297,6 +302,83 @@ int main() {
     g.set_edge_gain(in, m, 1.f);
     auto o2 = run(g, 2, [](Block& b, int) { for (uint32_t i = 0; i < kBlock; ++i) b.ch[0][i] = 1.f; }, in);
     CHECK(near(o2[0], 0.5f, 1e-3f) && near(o2.back(), 1.f, 1e-3f) && o2[10] > o2[5]);  // ramped across the first block
+  }
+
+  // ---- decoders: all four formats, streaming reads, seeking, memory and file sources, error paths, WAV writer -------------------------------------------------
+  {
+    const std::string dir = std::string(IGNIS_SAMPLE_ASSETS) + "/audio/";
+    // frequency estimate from rising zero crossings (channel `ch` of an interleaved buffer)
+    auto freq_of = [](const std::vector<float>& s, uint32_t channels, uint32_t ch, double sr, size_t from, size_t to) {
+      int crossings = 0;
+      for (size_t i = from + 1; i < to; ++i)
+        if (s[(i - 1) * channels + ch] < 0.f && s[i * channels + ch] >= 0.f) ++crossings;
+      return double(crossings) * sr / double(to - from);
+    };
+    for (const char* ext : {"wav", "ogg", "flac", "mp3"}) {
+      DecodedAudio a;
+      std::string err;
+      CHECK(decode_file(dir + "tone." + ext, &a, &err));
+      CHECK(a.fmt.channels == 2 && a.fmt.sample_rate == 44100);
+      CHECK(a.fmt.frames >= 22050 && a.fmt.frames <= 22050 + 2400);  // lossy encoders add a little padding
+      CHECK(a.samples.size() == size_t(a.fmt.frames * 2));
+      // skip the codec's start-up transient
+      const size_t from = 3000, to = 20000;
+      CHECK(near(float(freq_of(a.samples, 2, 0, 44100, from, to)), 440.f, 15.f));   // left is 440 Hz, right 880 Hz
+      CHECK(near(float(freq_of(a.samples, 2, 1, 44100, from, to)), 880.f, 25.f));
+      float pk = 0;
+      for (size_t i = 6000; i < 20000; ++i) pk = std::max(pk, std::fabs(a.samples[i * 2]));
+      CHECK(pk > 0.1f && pk < 0.15f);  // ffmpeg sine amplitude is 1/8
+      // streaming + seek: reading in odd chunk sizes gives the same samples as the one-shot decode, and seeking back reproduces them
+      auto d = open_decoder_file(dir + std::string("tone.") + ext, &err);
+      CHECK(d && d->format().channels == 2);
+      std::vector<float> buf(777 * 2), all;
+      for (;;) { const uint64_t g = d->read(buf.data(), 777); if (!g) break; all.insert(all.end(), buf.begin(), buf.begin() + std::ptrdiff_t(g * 2)); }
+      CHECK(all.size() == a.samples.size());
+      CHECK(d->seek(5000));
+      std::vector<float> again(1000 * 2);
+      CHECK(d->read(again.data(), 1000) == 1000);
+      float maxd = 0;
+      for (size_t i = 0; i < again.size(); ++i) maxd = std::max(maxd, std::fabs(again[i] - a.samples[5000 * 2 + i]));
+      CHECK(maxd < 0.02f);  // MP3 / Vorbis seeks land with tiny differences; lossless ones are exact
+      if (std::string(ext) == "wav" || std::string(ext) == "flac") CHECK(maxd == 0.f);
+      // the memory source decodes the same
+      std::ifstream f(dir + std::string("tone.") + ext, std::ios::binary);
+      std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      auto dm = open_decoder_memory(bytes.data(), bytes.size(), &err);
+      CHECK(dm && dm->format().sample_rate == 44100);
+      std::vector<float> first(500 * 2);
+      CHECK(dm->read(first.data(), 500) == 500);
+      float md = 0;
+      for (size_t i = 0; i < first.size(); ++i) md = std::max(md, std::fabs(first[i] - a.samples[i]));
+      CHECK(md < 1e-6f);
+    }
+    DecodedAudio m;
+    std::string err;
+    CHECK(decode_file(dir + "mono22k.wav", &m, &err) && m.fmt.channels == 1 && m.fmt.sample_rate == 22050 && m.fmt.frames == 8820);
+    CHECK(near(float(freq_of(m.samples, 1, 0, 22050, 500, 8000)), 1000.f, 20.f));
+    // length limit, missing file, garbage
+    DecodedAudio x;
+    CHECK(!decode_file(dir + "tone.wav", &x, &err, 1000) && err.find("longer") != std::string::npos);
+    CHECK(!decode_file(dir + "missing.wav", &x, &err) && err.find("cannot open") != std::string::npos);
+    const std::string junk = (std::filesystem::temp_directory_path() / "ignis_audio_junk.wav").string();
+    { std::ofstream j(junk, std::ios::binary); j << "this is not audio at all, just text"; }
+    CHECK(!decode_file(junk, &x, &err) && err.find("not a WAV") != std::string::npos);
+    { std::ofstream j(junk, std::ios::binary); j << "RIFF....WAVEjunkjunkjunk"; }  // right magic, broken body
+    CHECK(!decode_file(junk, &x, &err));
+    { std::ofstream j(junk, std::ios::binary); j << "OggS"; }
+    CHECK(!decode_file(junk, &x, &err));
+    // WAV writer round trip: 16-bit within one LSB, float exactly
+    std::vector<float> src(2000 * 2);
+    for (size_t i = 0; i < src.size(); ++i) src[i] = 0.9f * std::sin(float(i) * 0.05f);
+    const std::string w16 = (std::filesystem::temp_directory_path() / "ignis_audio_16.wav").string(), w32 = (std::filesystem::temp_directory_path() / "ignis_audio_32.wav").string();
+    CHECK(write_wav(w16, src.data(), 2000, 2, 48000, false) && write_wav(w32, src.data(), 2000, 2, 48000, true));
+    DecodedAudio r16, r32;
+    CHECK(decode_file(w16, &r16) && decode_file(w32, &r32));
+    CHECK(r16.fmt.sample_rate == 48000 && r16.fmt.frames == 2000 && r32.fmt.frames == 2000);
+    float e16 = 0, e32 = 0;
+    for (size_t i = 0; i < src.size(); ++i) { e16 = std::max(e16, std::fabs(r16.samples[i] - src[i])); e32 = std::max(e32, std::fabs(r32.samples[i] - src[i])); }
+    CHECK(e16 < 1.f / 32000.f && e32 == 0.f);
+    std::filesystem::remove(junk); std::filesystem::remove(w16); std::filesystem::remove(w32);
   }
 
   std::puts("audio OK");

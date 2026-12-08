@@ -61,6 +61,8 @@ else()
   target_compile_options(ignis_audio PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+include(cmake/IgnisAudioDeps.cmake)  # ignis_audio_codecs: WAV / OGG / FLAC / MP3 decoding (fetches dr_libs; stb comes with it)
+
 # Stable C ABI (consumed by Rust, C#, Luau, ...)
 if(IGNIS_SHARED)
   add_library(ignis SHARED engine/abi/abi.cpp)
@@ -160,7 +162,8 @@ if(IGNIS_BUILD_TESTS)
     add_test(NAME ${name} COMMAND test_${name})
   endforeach()
   add_executable(test_audio tests/test_audio.cpp)
-  target_link_libraries(test_audio PRIVATE ignis_audio)
+  target_link_libraries(test_audio PRIVATE ignis_audio_codecs)
+  target_compile_definitions(test_audio PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
   add_test(NAME audio COMMAND test_audio)
   add_executable(bench_physics tests/bench_physics.cpp)  # not a test: milliseconds per step for heavy scenes
   target_link_libraries(bench_physics PRIVATE ignis)
