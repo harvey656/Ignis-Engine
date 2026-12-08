@@ -10,6 +10,7 @@
 using namespace ignis;
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep the log when the process dies
   D3D12BackendDesc desc;
   desc.validation = true;
   desc.width = 480;
@@ -23,12 +24,15 @@ int main() {
 
   ParticleTestScene scene;
   propagate_transforms(scene.world);
+  std::puts("creating renderer");
   D3D12SceneRenderer renderer(*be, scene.assets);
+  std::puts("renderer ready");
   int shots = 0;
   ParticleRenderFn r;
   r.fn = [&](const ParticleFrame* pf, SceneRenderStats* stats) {
     SceneRenderOptions opt;
     opt.particles = pf;
+    std::printf("render %d: %zu instances, %zu batches\n", shots, pf ? pf->instances.size() : size_t(0), pf ? pf->batches.size() : size_t(0));
     for (int i = 0; i < 3; ++i) {
       CHECK(be->acquire());
       if (i == 2) be->request_readback();
