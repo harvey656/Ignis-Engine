@@ -32,6 +32,7 @@
 #include "platform/window.h"
 #include "png_write.h"
 #include "scene_app.h"
+#include "ui_demo.h"
 #include "vfx/vfx_render.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include "demo_renderer.h"
@@ -251,6 +252,33 @@ bool render_scene(Scene& s, uint32_t w, uint32_t h, bool validation, bool cpu_mo
   return true;
 }
 
+// Compares a frame against tests/golden/<name>.png (downscaled 4x): flat frames and validation messages fail, mean / outlier differences grade the rest.
+void golden_check(Report& rep, const Options& opt, const std::string& label, const std::string& name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h,
+                  uint32_t vm) {
+  uint32_t dw, dh;
+  std::vector<uint8_t> thumb = downscale4(px, w, h, dw, dh);
+  const std::string gp = opt.golden + "/" + name + ".png";
+  if (opt.update_golden) {
+    write_png_rgba(gp, thumb.data(), dw, dh);
+    rep.add("INFO", label, "golden written: " + gp);
+    return;
+  }
+  std::string status = "PASS", detail;
+  if (!non_flat(px, 50)) { rep.add("FAIL", label, "the frame is (almost) flat"); return; }
+  if (vm) { rep.add("FAIL", label, fmt("%u validation messages", vm)); return; }
+  std::ifstream f(gp, std::ios::binary);
+  if (!f) { rep.add("SKIP", label, "no golden image " + gp); return; }
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  DecodedImage g = decode_image(bytes.data(), bytes.size());
+  if (g.width != dw || g.height != dh) { rep.add("FAIL", label, "golden has another size"); return; }
+  const Diff d = compare(thumb, g.rgba);
+  detail = fmt("mean abs diff %.2f/255, %.2f%% of pixels differ by more than 32 (max %d)", d.mean, d.bad_pct, d.max);
+  if (d.mean > 6.0 || d.bad_pct > 5.0) status = "FAIL";
+  else if (d.mean > 2.0 || d.bad_pct > 1.0) status = "WARN";
+  if (status == "FAIL" && opt.report_only) status = "WARN";
+  rep.add(status, label, detail);
+}
+
 // ---- checks (generic over the backend) -----------------------------------------------------------------------------------------------
 template <class App>
 void check_render(Report& rep, const Options& opt, const std::string& api) {
@@ -263,28 +291,7 @@ void check_render(Report& rep, const Options& opt, const std::string& api) {
       uint32_t w = 0, h = 0, vm = 0;
       std::string err;
       if (!render_scene<App>(*sc, W, H, true, false, px, w, h, &vm, nullptr, &err)) { rep.add("FAIL", label, err); continue; }
-      uint32_t dw, dh;
-      std::vector<uint8_t> thumb = downscale4(px, w, h, dw, dh);
-      const std::string gp = opt.golden + "/" + name + ".png";
-      if (opt.update_golden) {
-        write_png_rgba(gp, thumb.data(), dw, dh);
-        rep.add("INFO", label, "golden written: " + gp);
-        continue;
-      }
-      std::string status = "PASS", detail;
-      if (!non_flat(px, 50)) { rep.add("FAIL", label, "the frame is (almost) flat"); continue; }
-      if (vm) { rep.add("FAIL", label, fmt("%u validation messages", vm)); continue; }
-      std::ifstream f(gp, std::ios::binary);
-      if (!f) { rep.add("SKIP", label, "no golden image " + gp); continue; }
-      std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-      DecodedImage g = decode_image(bytes.data(), bytes.size());
-      if (g.width != dw || g.height != dh) { rep.add("FAIL", label, "golden has another size"); continue; }
-      const Diff d = compare(thumb, g.rgba);
-      detail = fmt("mean abs diff %.2f/255, %.2f%% of pixels differ by more than 32 (max %d)", d.mean, d.bad_pct, d.max);
-      if (d.mean > 6.0 || d.bad_pct > 5.0) status = "FAIL";
-      else if (d.mean > 2.0 || d.bad_pct > 1.0) status = "WARN";
-      if (status == "FAIL" && opt.report_only) status = "WARN";
-      rep.add(status, label, detail);
+      golden_check(rep, opt, label, name, px, w, h, vm);
     } catch (const std::exception& e) {
       rep.add("FAIL", label, std::string("exception: ") + e.what());
     }
@@ -304,6 +311,41 @@ void check_render(Report& rep, const Options& opt, const std::string& api) {
     }
   } catch (const std::exception& e) {
     rep.add("FAIL", api + " morph gpu vs cpu", std::string("exception: ") + e.what());
+  }
+}
+
+// The runtime UI over a cleared target (no scene): the demo menu at scale 1.5, compared with tests/golden/ui.png.
+template <class App>
+void check_ui(Report& rep, const Options& opt, const std::string& api) {
+  const std::string label = api + " render ui";
+  try {
+    std::string err;
+    auto regular = ui::Font::from_file(std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans.ttf", &err);
+    auto bold = ui::Font::from_file(std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans-Bold.ttf", &err);
+    if (!regular || !bold) { rep.add("FAIL", label, "fonts: " + err); return; }
+    SceneAssets assets;
+    App app;
+    app.width = 960;
+    app.height = 540;
+    if (!app.init(nullptr, true, assets, &err)) { rep.add("FAIL", label, err); return; }
+    ui::Tree tree;
+    build_ui_demo(tree, regular, bold);
+    ui::GlyphAtlas atlas;
+    ui::UiFrame frame;
+    tree.layout(640.f, 360.f);
+    ui::build_draw(tree, atlas, 1.5f, &frame);
+    const float clear[4] = {0, 0, 0, 1};
+    for (int i = 0; i < 3; ++i) {
+      if (!app.acquire()) { rep.add("FAIL", label, "acquire failed"); return; }
+      if (i == 2) app.request_readback();
+      app.ui_renderer().render(*app.be, frame, atlas, clear);
+    }
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    if (!app.read_back(px, w, h)) { rep.add("FAIL", label, "readback failed"); return; }
+    golden_check(rep, opt, label, "ui", px, w, h, app.validation_messages());
+  } catch (const std::exception& e) {
+    rep.add("FAIL", label, std::string("exception: ") + e.what());
   }
 }
 
@@ -555,6 +597,7 @@ bool run_api(Report& rep, const Options& opt) {
   }
   rep.add("INFO", api + " adapter", adapter + (is_software(adapter) ? "  (SOFTWARE RASTERISER: this run validates the tool, not a GPU)" : ""));
   check_render<typename Api::App>(rep, opt, api);
+  check_ui<typename Api::App>(rep, opt, api);
   Api::async_compute(rep, opt);
   check_perf<typename Api::App>(rep, opt, api);
   if (opt.window) check_resize<typename Api::App>(rep, opt, api);

@@ -10,9 +10,11 @@
 #include "render/scene_view.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include "render/vulkan/vk_scene_renderer.h"
+#include "render/vulkan/vk_ui_renderer.h"
 #endif
 #ifdef IGNIS_WITH_D3D12_BACKEND
 #include "render/d3d12/d3d12_scene_renderer.h"
+#include "render/d3d12/d3d12_ui_renderer.h"
 #endif
 
 namespace ignis {
@@ -22,8 +24,10 @@ struct VulkanApp {
   static constexpr WindowApi kWindowApi = WindowApi::Vulkan;
   std::unique_ptr<VulkanBackend> be;
   std::unique_ptr<VkSceneRenderer> renderer;
+  std::unique_ptr<VkUiRenderer> ui;    // made on first use (ui_renderer())
   uint32_t width = 960, height = 540;  // headless target size (set before init)
   const char* adapter() const { return be->device_name(); }
+  VkUiRenderer& ui_renderer() { if (!ui) ui = std::make_unique<VkUiRenderer>(*be); return *ui; }
   bool init(Window* w, bool validation, const SceneAssets& assets, std::string* err) {
     VulkanBackendDesc d;
     d.validation = validation;
@@ -55,9 +59,11 @@ struct D3D12App {
   static constexpr WindowApi kWindowApi = WindowApi::None;
   std::unique_ptr<D3D12Backend> be;
   std::unique_ptr<D3D12SceneRenderer> renderer;
+  std::unique_ptr<D3D12UiRenderer> ui;  // made on first use (ui_renderer())
   uint32_t width = 960, height = 540;  // headless target size (set before init)
   const char* adapter() const { return be->adapter_name(); }
-  ~D3D12App() { renderer.reset(); }  // before the backend
+  D3D12UiRenderer& ui_renderer() { if (!ui) ui = std::make_unique<D3D12UiRenderer>(*be); return *ui; }
+  ~D3D12App() { ui.reset(); renderer.reset(); }  // before the backend
   bool init(Window* w, bool validation, const SceneAssets& assets, std::string* err) {
     D3D12BackendDesc d;
     d.validation = validation;
