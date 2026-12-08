@@ -35,13 +35,33 @@ struct ParticleBatch {
   uint32_t columns = 1, rows = 1;          // flipbook grid
   float soft_distance = 0.f;               // metres over which the sprite fades out against opaque geometry behind it (0 = hard edge)
   float stretch_speed = 0.05f, stretch_length = 1.f;  // stretched: quad length = size * stretch_length + |velocity| * stretch_speed
+  bool ribbon = false;                     // quads are trail segments: the untextured soft dot fades across the width only, so segments join seamlessly
+  bool lit = false;                        // shaded by the scene's lights (a sphere-shaped normal over the quad) instead of drawn emissive
+};
+
+// A particle drawn as a mesh: a regular scene draw (lit by the scene's lights, shadow-free, not a caster) with the particle's colour multiplied into
+// the material's base colour. A colour alpha below 1 turns an opaque material into an alpha-blended one for that draw.
+struct ParticleMesh {
+  uint32_t mesh = kNoAsset;      // SceneAssets::meshes index
+  uint32_t material = kNoAsset;  // kNoAsset: each submesh's own material
+  float model[16];               // column-major world matrix
+  float color[4];                // linear RGBA multiplied into the base colour
+};
+
+// A light a particle carries (a point light, added to the scene's lights after the world's own; at most sceneblock::kMaxLights in total).
+struct ParticleLight {
+  float position[3];
+  float range;                   // metres (0 = unbounded inverse-square)
+  float radiance[3];             // colour * intensity
 };
 
 struct ParticleFrame {
   std::vector<ParticleInstance> instances;
   std::vector<ParticleBatch> batches;
-  void clear() { instances.clear(); batches.clear(); }
-  bool empty() const { return instances.empty() || batches.empty(); }
+  std::vector<ParticleMesh> meshes;
+  std::vector<ParticleLight> lights;
+  void clear() { instances.clear(); batches.clear(); meshes.clear(); lights.clear(); }
+  bool empty() const { return instances.empty() || batches.empty(); }  // no sprite quads (meshes and lights are separate)
   bool any_soft() const {
     for (const auto& b : batches)
       if (b.count && b.soft_distance > 0.f) return true;
@@ -59,11 +79,11 @@ struct ParticleConstants {
   uint32_t depth;        // bindless slot of the scene depth image (r = clip depth), ~0 = none
   uint32_t columns, rows;
   float soft_distance, stretch_speed, stretch_length;
-  uint32_t flags;        // kParticleOrtho | kParticlePremultiplied | kParticleStretched
+  uint32_t flags;        // kParticleOrtho | kParticlePremultiplied | kParticleStretched | kParticleLit | kParticleRibbon
   float pad[8];
 };
 static_assert(sizeof(ParticleConstants) == 96);
-constexpr uint32_t kParticleOrtho = 1, kParticlePremultiplied = 2, kParticleStretched = 4;
+constexpr uint32_t kParticleOrtho = 1, kParticlePremultiplied = 2, kParticleStretched = 4, kParticleLit = 8, kParticleRibbon = 16;
 
 // Near / far of a perspective or orthographic projection with clip depth 0..1 (false if neither).
 inline bool particle_near_far(const float* proj /* column-major */, float* n, float* f, bool* ortho) {

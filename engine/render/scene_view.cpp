@@ -1,8 +1,11 @@
 #include "render/scene_view.h"
+#include "render/particle_view.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 namespace ignis {
 
@@ -99,6 +102,77 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   });
   std::stable_sort(out.blend.begin(), out.blend.end(), [](const DrawItem& a, const DrawItem& b) { return a.view_depth > b.view_depth; });
   return out;
+}
+
+void append_particle_meshes(DrawList* list, const SceneAssets& assets, const ParticleFrame& frame, std::vector<MaterialData>* extra) {
+  if (frame.meshes.empty() || !list->has_camera) return;
+  Plane planes[6];
+  frustum_planes(list->view_proj, planes);
+  std::map<std::array<uint32_t, 5>, uint32_t> tinted;  // (material, quantised colour) -> index of the tinted copy
+  auto material_for = [&](uint32_t base, const float color[4]) -> uint32_t {
+    uint32_t q[4];
+    bool white = true;
+    for (int i = 0; i < 4; ++i) {
+      q[i] = uint32_t(std::clamp(color[i], 0.f, 8.f) * 32.f + 0.5f);
+      white = white && q[i] == 32u;
+    }
+    if (white) return base;
+    const std::array<uint32_t, 5> key = {base, q[0], q[1], q[2], q[3]};
+    if (auto it = tinted.find(key); it != tinted.end()) return it->second;
+    const size_t total = assets.materials.size() + extra->size();
+    if (total >= sceneblock::kMaxBlockMaterials) return base;  // out of block space: draw untinted
+    MaterialData m = assets.materials[base];
+    for (int i = 0; i < 4; ++i) m.base_color[i] *= float(q[i]) / 32.f;
+    if (q[3] < 32u && m.alpha == MaterialAlpha::Opaque) m.alpha = MaterialAlpha::Blend;
+    const uint32_t idx = uint32_t(total);
+    extra->push_back(m);
+    tinted[key] = idx;
+    return idx;
+  };
+  for (const ParticleMesh& pm : frame.meshes) {
+    if (pm.mesh >= assets.meshes.size()) continue;
+    const MeshData& mesh = assets.meshes[pm.mesh];
+    Mat4 model;
+    std::memcpy(model.m, pm.model, sizeof model.m);
+    for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
+      const SubMesh& sm = mesh.submeshes[si];
+      const uint32_t base = pm.material != kNoAsset ? pm.material : sm.material;
+      if (base >= assets.materials.size()) continue;
+      float corners[8][3];
+      for (int k = 0; k < 8; ++k) {
+        const float lx = (k & 1) ? sm.bmax[0] : sm.bmin[0], ly = (k & 2) ? sm.bmax[1] : sm.bmin[1], lz = (k & 4) ? sm.bmax[2] : sm.bmin[2];
+        for (int a = 0; a < 3; ++a) corners[k][a] = model.at(a, 0) * lx + model.at(a, 1) * ly + model.at(a, 2) * lz + model.at(a, 3);
+      }
+      if (aabb_outside(planes, corners)) { ++list->culled; continue; }
+      DrawItem it;
+      it.mesh = pm.mesh;
+      it.submesh = si;
+      it.material = material_for(base, pm.color);
+      it.model = model;
+      it.prev_model = model;
+      const float cx = (sm.bmin[0] + sm.bmax[0]) * 0.5f, cy = (sm.bmin[1] + sm.bmax[1]) * 0.5f, cz = (sm.bmin[2] + sm.bmax[2]) * 0.5f;
+      float wp[3];
+      for (int a = 0; a < 3; ++a) wp[a] = model.at(a, 0) * cx + model.at(a, 1) * cy + model.at(a, 2) * cz + model.at(a, 3);
+      it.view_depth = -(list->view.at(2, 0) * wp[0] + list->view.at(2, 1) * wp[1] + list->view.at(2, 2) * wp[2] + list->view.at(2, 3));
+      const MaterialData& mat = it.material < assets.materials.size() ? assets.materials[it.material] : (*extra)[it.material - assets.materials.size()];
+      (mat.alpha == MaterialAlpha::Blend ? list->blend : list->opaque).push_back(it);
+    }
+  }
+  std::stable_sort(list->blend.begin(), list->blend.end(), [](const DrawItem& a, const DrawItem& b) { return a.view_depth > b.view_depth; });
+}
+
+void append_particle_lights(std::vector<SceneLight>* lights, const ParticleFrame& frame) {
+  for (const ParticleLight& pl : frame.lights) {
+    if (lights->size() >= sceneblock::kMaxLights) break;
+    SceneLight l;
+    l.type = uint32_t(LightType::Point);
+    for (int i = 0; i < 3; ++i) {
+      l.position[i] = pl.position[i];
+      l.radiance[i] = pl.radiance[i];
+    }
+    l.range = pl.range;
+    lights->push_back(l);
+  }
 }
 
 SkinPalette build_skin_palette(World& world, const SceneAssets& assets) {
@@ -507,7 +581,8 @@ bool projection_near_far(const Mat4& proj, float* n, float* f) {
 
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& slot, std::vector<float>* out) {
   using namespace sceneblock;
-  const size_t nmat = std::min<size_t>(in.assets->materials.size(), kMaxBlockMaterials);
+  const size_t nbase = in.assets->materials.size();
+  const size_t nmat = std::min<size_t>(nbase + (in.extra_materials ? in.extra_materials->size() : 0), kMaxBlockMaterials);
   const size_t pal_f4 = in.palette ? in.palette->data.size() / 4 : 0;
   const size_t pal_base = kMaterials + nmat * kMaterialStride;
   out->assign((pal_base + 2 * pal_f4) * 4, 0.f);
@@ -597,7 +672,7 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     p[14] = !sh ? -1.f : (int(i) == spot_light ? float(sh->spot_tile) : (int(i) == point_light ? float(sh->point_tile) : -1.f));
   }
   for (size_t i = 0; i < nmat; ++i) {
-    const MaterialData& m = in.assets->materials[i];
+    const MaterialData& m = i < nbase ? in.assets->materials[i] : (*in.extra_materials)[i - nbase];
     float* p = v4(kMaterials + uint32_t(i) * kMaterialStride);
     std::memcpy(p, m.base_color, 16);
     p[4] = m.emissive[0]; p[5] = m.emissive[1]; p[6] = m.emissive[2]; p[7] = m.normal_scale;

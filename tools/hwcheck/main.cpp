@@ -145,10 +145,13 @@ struct Scene {
   std::unique_ptr<vfx::VfxSystem> vfx;
   ParticleFrame pframe;
   std::map<std::string, uint32_t> sprites;
+  vfx::TrailStore trails;
   void step_particles() {
     if (!vfx) return;
     vfx->update(1.f / 60.f);
     vfx::ParticleBuildOptions bo;
+    bo.trails = &trails;
+    bo.dt = 1.f / 60.f;
     bo.material = [&](const std::string& path) {
       auto it = sprites.find(path);
       if (it != sprites.end()) return it->second;

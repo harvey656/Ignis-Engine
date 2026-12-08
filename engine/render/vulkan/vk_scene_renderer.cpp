@@ -671,6 +671,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
     ParticleFrame particles;
+    std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
@@ -690,6 +691,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
+    if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -700,6 +702,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     if (opt.taa) motion_.apply(&st->dl, &st->palette);
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
+    append_particle_lights(&st->lights, st->particles);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
@@ -708,7 +711,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
-  stats.particles = uint32_t(st->particles.instances.size());
+  stats.particles = uint32_t(st->particles.instances.size() + st->particles.meshes.size());
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -783,6 +786,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     SceneBlockInputs in;
     in.list = &st->dl;
     in.assets = assets_;
+    in.extra_materials = &st->extra_materials;
     in.lights = &st->lights;
     in.env = &st->env;
     in.shadow = &st->shadow;
@@ -839,7 +843,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     vkCmdSetScissor(cb, 0, 1, &sc);
   };
   // mode: 0 forward, 1 shadow caster, 2 depth pre-pass
-  auto draw_items = [this](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile, VkPipeline* bound_pipe,
+  auto draw_items = [this, st](VkCommandBuffer cb, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile, VkPipeline* bound_pipe,
                            uint32_t aux = ~0u) {
     uint32_t bound_mesh = kNone;
     for (const DrawItem& it : items) {
@@ -847,7 +851,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       const GpuMesh& gm = meshes_[it.mesh];
       if (gm.vertices.buffer == VK_NULL_HANDLE) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
-      const MaterialData& mat = assets_->materials[it.material];
+      const MaterialData& mat = material_at(*assets_, st->extra_materials, it.material);
       const bool skinned = it.skin_offset != ~0u && sm.skinned && gm.skin.buffer != VK_NULL_HANDLE;
       VkPipeline pipe = mode == 1   ? (skinned ? shadow_skin_pipeline_ : shadow_pipeline_)
                         : mode == 2 ? (skinned ? prepass_skin_pipeline_ : prepass_pipeline_)
@@ -1085,7 +1089,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                    pc.stretch_speed = pb.stretch_speed;
                    pc.stretch_length = pb.stretch_length;
                    pc.flags = (ortho ? kParticleOrtho : 0u) | (pb.blend == ParticleBlend::Premultiplied ? kParticlePremultiplied : 0u) |
-                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u);
+                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u) | (pb.lit ? kParticleLit : 0u) | (pb.ribbon ? kParticleRibbon : 0u);
                    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
                    vkCmdDraw(cb, 6, pb.count, 0, pb.first);
                  }

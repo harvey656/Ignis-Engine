@@ -38,11 +38,21 @@ struct ParticleTestScene {
     sheet.wrap = WrapMode::Clamp;
     sheet.alpha = MaterialAlpha::Blend;
     sheet.unlit = true;
-    assets.materials = {wall, sheet};
-    assets.meshes.push_back(make_box_mesh(1.5f, 1.5f, 0.05f, 0));  // a wall in the z = 0 plane, front face at z = 0.05
+    MaterialData lit;  // 2: a lit white surface (shows the scene's lights, including the particles')
+    lit.base_color[0] = lit.base_color[1] = lit.base_color[2] = 0.8f;
+    lit.roughness = 1.f;
+    assets.materials = {wall, sheet, lit};
+    assets.meshes.push_back(make_box_mesh(1.5f, 1.5f, 0.05f, 0));
+    assets.meshes.push_back(make_box_mesh(8.f, 8.f, 0.05f, 2));  // 1: the lit backdrop (add_lit_backdrop)  // a wall in the z = 0 plane, front face at z = 0.05
     camera = world.create(Transform{}, Camera{});
     world.get<Transform>(camera)->position[2] = 5.f;
     world.create(Transform{}, Light{});
+  }
+  void add_lit_backdrop() {  // behind the origin, facing the camera
+    Transform t;
+    t.position[2] = -3.f;
+    world.create(t, MeshRenderer{1, kNoAsset});
+    propagate_transforms(world);
   }
   void add_wall() {
     Transform t;
@@ -187,6 +197,89 @@ inline void check_particle_render(ParticleTestScene& s, const ParticleRenderFn& 
     const uint8_t* pa = pixel(a, 2.5f, 0, z);
     const uint8_t* pb = pixel(b, 2.5f, 0, z);
     CHECK(std::abs(int(pa[0]) - int(pb[0])) < 3 && pa[0] > 180);
+  }
+
+  // ---- lit particles: a sphere-shaped normal under the scene's lights ----
+  {
+    auto lit_frame = [&](bool lit, std::vector<ParticleInstance> inst, std::vector<ParticleLight> lights) {
+      ParticleFrame f = frame_of(ParticleBlend::Alpha, ParticleMode::Billboard, std::move(inst), 2, 2, 1);
+      f.batches[0].lit = lit;
+      f.lights = std::move(lights);
+      return f;
+    };
+    // an opaque red cell (frame 0), 2 m wide at the origin. The test scene's sun travels along -Z, straight at a camera-facing surface.
+    const ParticleInstance red = particle(0, 0, 0.5f, 2.f, 0.2f, 0.2f, 0.2f, 1, 0.f, 0.f);  // in front of the wall that is still in the scene
+    ParticleFrame unlit = lit_frame(false, {red}, {}), lit = lit_frame(true, {red}, {});
+    const auto pu = render(&unlit, &st), pl = render(&lit, &st);
+    const uint8_t* uc = pixel(pu, 0.f, 0.f, 0.5f);
+    const uint8_t* ue = pixel(pu, 0.8f, 0.f, 0.5f);
+    const uint8_t* lc = pixel(pl, 0.f, 0.f, 0.5f);
+    const uint8_t* le = pixel(pl, 0.8f, 0.f, 0.5f);
+    std::printf("lit particles, red channel: unlit centre %d edge %d; lit centre %d edge %d\n", uc[0], ue[0], lc[0], le[0]);
+    CHECK(std::abs(int(uc[0]) - int(ue[0])) < 3);   // unlit sprites are flat
+    CHECK(lc[0] > le[0] + 8);                         // the face towards the sun is brighter than the rim
+    CHECK(lc[0] != uc[0]);                            // and shading changed the colour at all
+    // a particle light on one side: that side of a lit particle is brighter than the other
+    ParticleFrame side = lit_frame(true, {red}, {ParticleLight{{-3.f, 0.f, 1.5f}, 0.f, {60.f, 60.f, 60.f}}});
+    const auto ps = render(&side, &st);
+    CHECK(st.lights == 2);                            // the sun and the particle light
+    const uint8_t* left = pixel(ps, -0.6f, 0.f, 0.5f);
+    const uint8_t* right = pixel(ps, 0.6f, 0.f, 0.5f);
+    std::printf("lit particle with a light on its left: left %d right %d\n", left[0], right[0]);
+    CHECK(left[0] > right[0] + 8);
+  }
+
+  // ---- particle lights shine on scene geometry ----
+  {
+    s.add_lit_backdrop();
+    const auto base = render(nullptr, &st);
+    const uint32_t base_lights = st.lights;
+    ParticleFrame f;
+    f.lights.push_back(ParticleLight{{2.5f, 0.f, -2.f}, 0.f, {20.f, 20.f, 20.f}});  // 1 m in front of the backdrop, to the right of the wall
+    const auto px = render(&f, &st);
+    CHECK(st.lights == base_lights + 1);
+    const uint8_t* near_lit = pixel(px, 2.5f, 0.f, -3.f);
+    const uint8_t* far_lit = pixel(px, -2.8f, 0.f, -3.f);
+    const uint8_t* near_base = pixel(base, 2.5f, 0.f, -3.f);
+    const uint8_t* far_base = pixel(base, -2.8f, 0.f, -3.f);
+    std::printf("particle light on a lit wall: near %d (was %d), far %d (was %d)\n", near_lit[0], near_base[0], far_lit[0], far_base[0]);
+    CHECK(near_lit[0] > near_base[0] + 20);
+    CHECK(far_lit[0] < near_lit[0]);
+    CHECK(std::abs(int(far_lit[0]) - int(far_base[0])) < int(near_lit[0] - near_base[0]) / 2);  // the glow falls off with distance
+  }
+
+  // ---- mesh particles: a scene mesh drawn per particle, colour-tinted ----
+  {
+    const auto bg = render(nullptr, &st);
+    auto mesh_frame = [&](float r, float g, float b, float a) {
+      ParticleFrame f;
+      ParticleMesh pm{};
+      pm.mesh = 0;
+      pm.material = 2;  // the lit white material (the wall's unlit grey would hide the tint against the wall)
+      pm.color[0] = r; pm.color[1] = g; pm.color[2] = b; pm.color[3] = a;
+      const float sz = 0.4f;  // the wall mesh is 3 x 3 x 0.1: scaled to 1.2 x 1.2 x 0.04
+      pm.model[0] = pm.model[5] = pm.model[10] = sz;
+      pm.model[12] = 0.f; pm.model[13] = 0.f; pm.model[14] = 1.f;
+      pm.model[15] = 1.f;
+      f.meshes.push_back(pm);
+      return f;
+    };
+    ParticleFrame white = mesh_frame(1, 1, 1, 1), red = mesh_frame(1, 0.1f, 0.1f, 1), half = mesh_frame(1, 0.1f, 0.1f, 0.5f);
+    const auto pw = render(&white, &st);
+    CHECK(st.particles == 1);
+    const auto pr = render(&red, &st);
+    const auto ph = render(&half, &st);
+    const uint8_t* w0 = pixel(pw, 0.f, 0.f, 1);
+    const uint8_t* r0 = pixel(pr, 0.f, 0.f, 1);
+    const uint8_t* h0 = pixel(ph, 0.f, 0.f, 1);
+    const uint8_t* b0 = pixel(bg, 0.f, 0.f, 1);
+    std::printf("mesh particle at the centre: white %d,%d,%d red-tinted %d,%d,%d half-transparent %d,%d,%d background %d,%d,%d\n", w0[0], w0[1], w0[2], r0[0], r0[1], r0[2],
+                h0[0], h0[1], h0[2], b0[0], b0[1], b0[2]);
+    CHECK(std::abs(int(w0[0]) - int(b0[0])) + std::abs(int(w0[1]) - int(b0[1])) > 20);  // the mesh is drawn
+    CHECK(r0[0] > r0[1] + 20 && r0[0] > r0[2] + 20);                                      // tinted red
+    const uint8_t* out = pixel(pw, 1.2f, 0.f, 1);
+    CHECK(std::abs(int(out[0]) - int(pixel(bg, 1.2f, 0.f, 1)[0])) < 3);                    // outside its extent: untouched
+    CHECK(h0[1] > std::min<int>(r0[1], b0[1]) && h0[1] != r0[1] && h0[1] != b0[1]);        // alpha 0.5 blends with what is behind it
   }
 }
 

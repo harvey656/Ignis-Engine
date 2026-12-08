@@ -489,8 +489,10 @@ VfxHost& host_enable_vfx(HostState& hs) {
   return *hs.vfx;
 }
 
-void VfxHost::build(const Mat4& view, SceneAssets* assets) {
+void VfxHost::build(const Mat4& view, SceneAssets* assets, float dt) {
   vfx::ParticleBuildOptions bo;
+  bo.trails = &trails;
+  bo.dt = dt;
 #ifdef IGNIS_WITH_ASSETS
   if (assets)
     bo.material = [&](const std::string& path) {
@@ -501,6 +503,20 @@ void VfxHost::build(const Mat4& view, SceneAssets* assets) {
       if (m == kNoAsset) error = err;
       sprites[path] = m;
       return m;
+    };
+  if (assets)
+    bo.mesh = [&](const std::string& path) {
+      auto it = meshes.find(path);
+      if (it != meshes.end()) return it->second;
+      uint32_t first = kNoAsset;
+      try {
+        gltf::Asset asset = gltf::load_file(path);
+        if (!asset.meshes.empty()) first = append_gltf(*assets, asset).mesh_base;
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      meshes[path] = first;
+      return first;
     };
 #else
   (void)assets;

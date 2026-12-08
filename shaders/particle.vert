@@ -16,6 +16,7 @@ layout(push_constant) uniform PC {
 layout(location = 0) out vec2 vUV;
 layout(location = 1) out vec4 vColor;
 layout(location = 2) flat out float vFrame;
+layout(location = 3) out vec3 vWorld;
 const vec2 kCorner[6] = vec2[6](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
 void main() {
   vec2 q = kCorner[gl_VertexIndex];
@@ -37,7 +38,8 @@ void main() {
     vec2 r = vec2(c * q.x - s * q.y, s * q.x + c * q.y) * (0.5 * size);
     offs = pc.right * r.x + pc.up * r.y;
   }
-  gl_Position = mat4(S[0], S[1], S[2], S[3]) * vec4(center + offs, 1.0);
+  vWorld = center + offs;
+  gl_Position = mat4(S[0], S[1], S[2], S[3]) * vec4(vWorld, 1.0);
   vUV = vec2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
   vColor = aColor;
   vFrame = aFrame.x;

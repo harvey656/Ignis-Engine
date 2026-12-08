@@ -33,6 +33,11 @@ struct SkinPalette {
 // Needs WorldMatrix on the joint entities (run propagate_transforms first). Only skins referenced by a SkinRef are computed.
 SkinPalette build_skin_palette(World& world, const SceneAssets& assets);
 
+// Material `index` of a frame: the assets' own, or one of the per-frame extra materials (tinted copies made for mesh particles) that follow them.
+inline const MaterialData& material_at(const SceneAssets& a, const std::vector<MaterialData>& extra, uint32_t index) {
+  return index < a.materials.size() ? a.materials[index] : extra[index - a.materials.size()];
+}
+
 struct DrawList {
   Mat4 view, proj, view_proj;
   float camera_position[3] = {0, 0, 0};
@@ -51,6 +56,12 @@ struct ViewSpec {
 bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 
 DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette = nullptr);
+
+struct ParticleFrame;  // render/particle_view.h
+// Adds the frame's mesh particles to the draw list as unkeyed items (frustum culled; one per submesh). Particles whose colour is not white get a tinted
+// copy of their material, appended to `extra_materials` (indices follow assets.materials, see material_at); copies are shared between equal colours.
+// Call before the list is jittered / sorted for anything else; the blend list is re-sorted back-to-front.
+void append_particle_meshes(DrawList* list, const SceneAssets& assets, const ParticleFrame& frame, std::vector<MaterialData>* extra_materials);
 
 // Remembers each entity's world matrix from the previous frame, so the depth pre-pass can write per-pixel motion vectors
 // (object motion as well as camera motion). Entities that were not drawn last frame get prev_model == model (no motion).
@@ -194,6 +205,9 @@ struct SceneLight {
 // Lights in the world (at most kMaxLights, entity order). Zero lights + env.implicit_sun yields one default sun.
 std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool want_shadows);
 
+// Appends the frame's particle lights (point lights without shadows) while there is room below sceneblock::kMaxLights.
+void append_particle_lights(std::vector<SceneLight>* lights, const ParticleFrame& frame);
+
 struct ShadowTile {
   Mat4 view_proj;
   uint32_t rect[3] = {0, 0, 0};  // atlas x, y, size in pixels
@@ -229,6 +243,7 @@ std::vector<DrawItem> cull_casters(const std::vector<DrawItem>& casters, const S
 struct SceneBlockInputs {
   const DrawList* list = nullptr;
   const SceneAssets* assets = nullptr;
+  const std::vector<MaterialData>* extra_materials = nullptr;  // appended after assets->materials (mesh particles)
   const std::vector<SceneLight>* lights = nullptr;
   const Environment* env = nullptr;
   const ShadowSetup* shadow = nullptr;  // may be null / empty

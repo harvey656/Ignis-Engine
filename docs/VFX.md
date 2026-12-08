@@ -35,16 +35,40 @@ Events (birth / death / collision, per emitter `events` mask) are recorded with 
 
 `vfx` (CPU core) checks curves, the file format and its error messages, emission counts at several frame rates, ballistic motion with and without drag against the closed form, shape statistics (sphere radius distribution, box bounds, cone angle, spread cone, mesh area weighting), moving emitters, plane and physics-world bounces against the analytic impact time and speed, sub-emitter chains and determinism. `vfx_scene` covers the component, its flags, the library, one-shot effects, events and collisions against real `PhysicsWorld` colliders.
 
-## Rendering (stage 2)
+## Rendering
 
-`VfxSystem::build()` (engine/vfx/vfx_render.h) turns the live particles into a render-agnostic `ParticleFrame` (instances plus one batch per emitter),
-which `SceneRenderOptions::particles` hands to either backend. Particles are drawn in the forward pass after the blended scene geometry, depth-tested
-against the opaque depth without writing it.
+`VfxSystem` runs the simulation; `build_particle_frame()` (engine/vfx/vfx_render.h) turns the live particles into a render-agnostic `ParticleFrame`
+(sprite instances + batches, mesh particles, particle lights), which `SceneRenderOptions::particles` hands to either backend. Sprites are drawn in the
+forward pass after the blended scene geometry, depth-tested against the opaque depth without writing it. `ParticleBuildOptions` supplies the asset lookups
+(`material` for sprite textures, `mesh` for glTF paths) and, for ribbons, a `TrailStore` plus the frame's `dt`; `VfxHost::build(view, assets, dt)` does all of
+it for `ignis_run`.
 
-- **Modes**: billboards, stretched billboards (along the velocity), flipbooks with frame blending, `alpha` / `additive` / `premultiplied` blending, optional
-  back-to-front sorting. The sprite texture is a SceneAssets material (`add_sprite_material`); no texture draws a soft round dot.
-- **Soft particles** (`soft_distance`) fade against the depth pre-pass, which is forced on whenever a batch asks for it.
-- **Tests**: `vulkan_particles` / `d3d12_particles` share `tests/particle_checks.h` (placement, rotation, flipbook, stretching, blend ordering, soft fade, depth
-  test); the `vfx` hwcheck golden and the `run_vfx_vulkan` demo cover the whole path.
-- **Limits so far**: mesh and ribbon modes, lit particles and particle lights are not drawn yet; particles are not in the TAA motion vectors. The D3D12 HLSL
-  path is validated only by the Windows (WARP) CI job — it cannot be compiled on Linux.
+| `render.mode` | drawn as |
+|---|---|
+| `billboard` | camera-facing quad, rotated by the particle's spin; flipbook with frame blending |
+| `stretched` | quad along the velocity: `length = size * length_scale + speed * speed_scale`, width = size, turned towards the camera |
+| `mesh` | a scene mesh per particle (`render.mesh`, first mesh of the glTF): scale = size, tumbles around a per-particle axis by the spin angle |
+| `ribbon` | a trail behind each particle: `trail.lifetime` seconds of history, `trail.width` x size at the head tapering to nothing, fading out; a point is recorded every `trail.min_distance` metres, at most `trail.max_points`. Trails of dead particles finish fading |
+| `none` | not drawn (the emitter can still carry lights, sub-emitters and sounds) |
+
+- **Blend**: `alpha`, `additive`, `premultiplied`; `sort` orders alpha-blended sprites back to front. **Soft particles** (`soft_distance`) fade against the
+  depth pre-pass, which is forced on whenever a batch asks for it.
+- **Lit sprites** (`render.lit`): the quad is shaded as a camera-facing sphere (wrapped diffuse) by the scene's lights and ambient/environment, the same light
+  data as meshes. No specular and no shadows are received.
+- **Mesh particles** go through the normal mesh path: lit PBR with the glTF's own materials, culled, depth-written. The particle's colour multiplies the
+  material's base colour (each distinct colour, quantised to 1/32, gets a copy of the material in the frame's scene block); an alpha below 1 turns an opaque
+  material into an alpha-blended one for that draw. They do not cast shadows and are not in TAA motion vectors.
+- **Particle lights** (`light`): up to `max_lights` of an emitter's particles (a `fraction` of them, picked by particle id) become point lights with
+  `intensity * intensity_over_life * particle alpha` (colour from the light or the particle). They join the scene's lights after the world's own, up to the
+  renderer's 16-light limit, and cast no shadows.
+- **Ribbon implementation note**: each trail segment is a velocity-stretched quad whose length is the segment, so ribbons reuse the sprite pipelines
+  (texture, blend, soft particles, lit all work). Corners are not mitred: a sharp turn between two segments leaves a small wedge, and alpha-blended
+  segments overlap slightly at joints (additive ribbons do not show it).
+
+**Tests**: `vfx_render` (builder: curves, gradient, tint, flipbook, sorting, trail geometry / taper / fade / expiry, lights, mesh transforms),
+`vulkan_particles` / `d3d12_particles` (placement, rotation, flipbook, stretching, blend ordering, soft fade, depth test, lit shading, particle lights on
+scene geometry, mesh particles with tint and alpha) sharing `tests/particle_checks.h`, the `vfx` hwcheck golden and the `run_vfx_vulkan` demo (campfire:
+lit smoke, flame light, sparks, streak ribbons, mesh chunks).
+
+**Limits**: particles are not in the TAA motion vectors; no shadow receiving on sprites; ribbons have no mitred joins; mesh particles use the first mesh of
+the glTF and a tumble axis chosen per particle (no velocity alignment). The D3D12 HLSL particle code is validated by the Windows (WARP) CI job only.

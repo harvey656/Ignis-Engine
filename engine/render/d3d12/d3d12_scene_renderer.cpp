@@ -58,7 +58,7 @@ float mf(uint i) { return asfloat(c[i >> 2][i & 3]); }
 float4 transform(uint first, float3 w) { return S(first) * w.x + S(first + 1) * w.y + S(first + 2) * w.z + S(first + 3); }
 
 struct PVIn { float4 ps : POSITION; float4 col : COLOR; float4 vr : TEXCOORD1; float4 fr : TEXCOORD2; uint vid : SV_VertexID; };
-struct PVOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; nointerpolation float frame : TEXCOORD1; };
+struct PVOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; nointerpolation float frame : TEXCOORD1; float3 world : TEXCOORD2; };
 static const float2 kCorner[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
 PVOut ParticleVS(PVIn i) {
   float2 q = kCorner[i.vid];
@@ -83,7 +83,8 @@ PVOut ParticleVS(PVIn i) {
     offs = right * r.x + up * r.y;
   }
   PVOut o;
-  o.pos = transform(0, center + offs);
+  o.world = center + offs;
+  o.pos = transform(0, o.world);
   o.uv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
   o.col = i.col;
   o.frame = i.fr.x;
@@ -97,7 +98,7 @@ float4 pSprite(float2 uv, float frame) {
   uint tex = c[2].x;
   if (tex == 0xFFFFFFFFu) {
     float2 p = uv * 2.0 - 1.0;
-    float d = dot(p, p);
+    float d = (c[3].w & 16u) != 0u ? p.x * p.x : dot(p, p);  // ribbons: fade across the width only
     float a = d >= 1.0 ? 0.0 : (1.0 - d) * (1.0 - d);
     return float4(1.0, 1.0, 1.0, a);
   }
@@ -112,8 +113,61 @@ float4 pSprite(float2 uv, float frame) {
   float4 cb = gTextures[NonUniformResourceIndex(tex)].Sample(sClamp, (uv + float2(b % cols, b / cols)) * cell);
   return lerp(ca, cb, t);
 }
+// ---- lit particles: shaded as a camera-facing sphere with the scene block's lights (mirrors shade() in shaders/particle.frag) ----
+static const float PI = 3.14159265359;
+static const uint kCounts = 9, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kEnvParams = 12, kEnvSH = 13, kLights = 84, kLightStride = 4;
+float3 shCoef(uint i) {
+  float3 r;
+  [unroll] for (uint c = 0; c < 3; ++c) { uint k = 3 * i + c; r[c] = S(kEnvSH + (k >> 2))[k & 3]; }
+  return r;
+}
+float3 shIrradiance(float3 n) {
+  return shCoef(0) * 0.282095 + shCoef(1) * (0.488603 * n.y) + shCoef(2) * (0.488603 * n.z) + shCoef(3) * (0.488603 * n.x) +
+         shCoef(4) * (1.092548 * n.x * n.y) + shCoef(5) * (1.092548 * n.y * n.z) + shCoef(6) * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
+         shCoef(7) * (1.092548 * n.x * n.z) + shCoef(8) * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+float3 ambientLight(float3 n) {
+  uint4 ep = asuint(S(kEnvParams));
+  if ((ep.w & 1u) != 0u) {
+    float rot = S(kEnvParams).z, cs = cos(rot), sn = sin(rot);
+    return max(shIrradiance(float3(cs * n.x - sn * n.z, n.y, sn * n.x + cs * n.z)), 0.0);
+  }
+  float t = clamp(n.y, -1.0, 1.0);
+  return t >= 0.0 ? lerp(S(kEnvHorizon).rgb, S(kEnvTop).rgb, sqrt(t)) : lerp(S(kEnvHorizon).rgb, S(kEnvGround).rgb, sqrt(-t));
+}
+float3 pShade(float3 albedo, float2 uv, float3 world) {
+  float2 p = uv * 2.0 - 1.0;
+  p.y = -p.y;
+  float r2 = min(dot(p, p), 1.0);
+  float3 right = float3(mf(0), mf(1), mf(2)), up = float3(mf(4), mf(5), mf(6));
+  float3 V = (c[3].w & 1u) != 0u ? -S(kCameraFwd).xyz : normalize(S(kCamera).xyz - world);
+  float3 N = normalize(right * p.x + up * p.y + V * sqrt(1.0 - r2));
+  float3 Lo = float3(0, 0, 0);
+  uint count = asuint(S(kCounts).x);
+  for (uint i = 0; i < count; ++i) {
+    uint lb = kLights + i * kLightStride;
+    float4 l0 = S(lb), l1 = S(lb + 1), l2 = S(lb + 2), l3 = S(lb + 3);
+    uint type = uint(l1.w + 0.5);
+    float3 L;
+    float att = 1.0;
+    if (type == 0u) {
+      L = -l1.xyz;
+    } else {
+      float3 d = l0.xyz - world;
+      float dist2 = max(dot(d, d), 1e-4);
+      L = d * rsqrt(dist2);
+      att = 1.0 / dist2;
+      if (l0.w > 0.0) { float r = dist2 / (l0.w * l0.w); float w = clamp(1.0 - r * r, 0.0, 1.0); att *= w * w; }
+      if (type == 2u) { float cd = dot(l1.xyz, -L); float s = clamp(cd * l3.x + l3.y, 0.0, 1.0); att *= s * s; }
+    }
+    float nl = clamp((dot(N, L) + 0.5) / 1.5, 0.0, 1.0);
+    Lo += l2.rgb * (att * nl);
+  }
+  return albedo * (Lo / PI + ambientLight(N));
+}
 float4 ParticlePS(PVOut i) : SV_Target {
   float4 col = pSprite(i.uv, i.frame) * i.col;
+  if ((c[3].w & 8u) != 0u) col.rgb = pShade(col.rgb, i.uv, i.world);
   float fade = 1.0;
   if (mf(12) > 0.0 && c[2].y != 0xFFFFFFFFu) {
     float scene = gTextures[NonUniformResourceIndex(c[2].y)].Load(int3(int2(i.pos.xy), 0)).r;
@@ -1122,6 +1176,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
     ParticleFrame particles;
+    std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
@@ -1141,6 +1196,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
+    if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -1151,6 +1207,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     if (opt.taa) motion_.apply(&st->dl, &st->palette);
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
+    append_particle_lights(&st->lights, st->particles);
     const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
@@ -1159,7 +1216,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
-  stats.particles = uint32_t(st->particles.instances.size());
+  stats.particles = uint32_t(st->particles.instances.size() + st->particles.meshes.size());
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -1231,6 +1288,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     SceneBlockInputs in;
     in.list = &st->dl;
     in.assets = assets_;
+    in.extra_materials = &st->extra_materials;
     in.lights = &st->lights;
     in.env = &st->env;
     in.shadow = &st->shadow;
@@ -1269,7 +1327,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  morph_pending_.clear();
                });
   }
-  auto draw_items = [this](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
+  auto draw_items = [this, st](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
                            bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block,
                            uint32_t aux = ~0u) {
     for (const DrawItem& it : items) {
@@ -1277,7 +1335,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       const GpuMesh& gm = meshes_[it.mesh];
       if (!gm.vertices) continue;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
-      const MaterialData& mat = assets_->materials[it.material];
+      const MaterialData& mat = material_at(*assets_, st->extra_materials, it.material);
       const bool skinned = it.skin_offset != ~0u && sm.skinned && gm.skin;
       uint32_t words[26] = {};
       uint32_t nwords = 24;
@@ -1492,7 +1550,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    pc.stretch_speed = pb.stretch_speed;
                    pc.stretch_length = pb.stretch_length;
                    pc.flags = (ortho ? kParticleOrtho : 0u) | (pb.blend == ParticleBlend::Premultiplied ? kParticlePremultiplied : 0u) |
-                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u);
+                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u) | (pb.lit ? kParticleLit : 0u) | (pb.ribbon ? kParticleRibbon : 0u);
                    static_assert(sizeof(pc) == 24 * sizeof(uint32_t));
                    cl->SetGraphicsRoot32BitConstants(2, 24, &pc, 0);
                    cl->SetPipelineState(particle_pso_[std::min<uint32_t>(uint32_t(pb.blend), 2u)].Get());

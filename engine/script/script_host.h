@@ -27,10 +27,13 @@ struct VfxHost {
   vfx::VfxSystem system;
   ParticleFrame frame;
   std::map<std::string, uint32_t> sprites;  // texture path -> material (kNoAsset: failed, not retried)
+  std::map<std::string, uint32_t> meshes;   // glTF path -> first mesh of the file in the assets (kNoAsset: failed, not retried)
+  vfx::TrailStore trails;                   // history of ribbon particles
   std::string error;                        // last sprite load failure
   VfxHost(World& w, PhysicsWorld* p) : system(w, library, p) {}
-  // Fills `frame` for a camera (its view matrix); sprite textures are loaded into `assets` on first use (sync the renderer when assets grew).
-  void build(const Mat4& view, SceneAssets* assets);
+  // Fills `frame` for a camera (its view matrix); `dt` is the time since the previous build (ribbon trails age by it). Sprite textures and particle
+  // meshes are loaded into `assets` on first use (sync the renderer when assets grew).
+  void build(const Mat4& view, SceneAssets* assets, float dt);
 };
 
 struct HostState {
