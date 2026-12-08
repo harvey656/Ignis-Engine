@@ -463,6 +463,42 @@ IgnisResult host_audio_set_bus(void* user, const char* bus, float volume_db, uin
   const bool ok = a->engine.set_bus_volume_db(bus, volume_db) & a->engine.set_bus_mute(bus, mute != 0);
   return ok ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- particle effects ----
+vfx::VfxSystem* host_vfx(void* user) { auto& hs = *static_cast<HostState*>(user); return hs.vfx ? &hs.vfx->system : nullptr; }
+Mat4 matrix_arg(const float* m) {
+  Mat4 r{};
+  if (m) std::memcpy(r.m, m, sizeof r.m);
+  return r;
+}
+uint32_t host_vfx_spawn(void* user, const char* effect, const float* world, uint32_t seed) {
+  vfx::VfxSystem* v = host_vfx(user);
+  if (!v || !effect) return 0;
+  const uint32_t h = v->spawn(effect, matrix_arg(world), seed);
+  if (!h) host_log(nullptr, ("vfx: " + v->last_error()).c_str());
+  return h;
+}
+IgnisResult host_vfx_move(void* user, uint32_t h, const float* world) {
+  vfx::VfxSystem* v = host_vfx(user);
+  if (!v || !world || !v->alive(h)) return IGNIS_ERR_INVALID_ARG;
+  v->move(h, matrix_arg(world));
+  return IGNIS_OK;
+}
+IgnisResult host_vfx_burst(void* user, uint32_t h, const char* emitter, uint32_t count) {
+  vfx::VfxSystem* v = host_vfx(user);
+  if (!v || !v->alive(h)) return IGNIS_ERR_INVALID_ARG;
+  v->burst(h, emitter ? emitter : "", count);
+  return IGNIS_OK;
+}
+IgnisResult host_vfx_stop(void* user, uint32_t h) {
+  vfx::VfxSystem* v = host_vfx(user);
+  if (!v || !v->alive(h)) return IGNIS_ERR_INVALID_ARG;
+  v->stop(h);
+  return IGNIS_OK;
+}
+uint32_t host_vfx_is_alive(void* user, uint32_t h) {
+  vfx::VfxSystem* v = host_vfx(user);
+  return v && v->alive(h) ? 1u : 0u;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -475,18 +511,40 @@ IgnisResult host_load_graph(HostState& hs, uint32_t model, const char* path) { r
 IgnisResult host_set_graph_float(HostState& hs, uint32_t model, const char* name, float v) { return host_graph_set_float(&hs, model, name, v); }
 #endif
 
+// Particle sound hooks play through the audio engine once both are enabled (in either order).
+static void bind_vfx_audio(HostState& hs) {
+  if (!hs.vfx || !hs.audio) return;
+  audio::AudioHost* a = hs.audio.get();
+  hs.vfx->sounds.play = [a](const std::string& sound, const float pos[3], float volume_db) {
+    audio::PlayOverrides ov;
+    ov.volume = std::pow(10.f, volume_db / 20.f);
+    ov.spatial = 1;
+    audio::PlayParams p;
+    std::string err;
+    if (!a->bank.prepare(sound, &p, ov, &err)) { host_log(nullptr, ("vfx sound: " + err).c_str()); return; }
+    std::memcpy(p.pos, pos, sizeof p.pos);
+    a->engine.play(p, &err);
+  };
+}
+
 audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cfg) {
   World& w = cpp_world(hs.cworld);
   audio::register_audio_components(w, cpp_schema(hs.cworld));
   hs.audio = std::make_unique<audio::AudioHost>(w, &hs.physics, cfg);
+  bind_vfx_audio(hs);
   return *hs.audio;
+}
+
+VfxHost& host_attach_vfx(HostState& hs, World& w) {
+  hs.vfx = std::make_unique<VfxHost>(w, &hs.physics);
+  bind_vfx_audio(hs);
+  return *hs.vfx;
 }
 
 VfxHost& host_enable_vfx(HostState& hs) {
   World& w = cpp_world(hs.cworld);
   vfx::register_vfx_components(w, cpp_schema(hs.cworld));
-  hs.vfx = std::make_unique<VfxHost>(w, &hs.physics);
-  return *hs.vfx;
+  return host_attach_vfx(hs, w);
 }
 
 void VfxHost::build(const Mat4& view, SceneAssets* assets, float dt) {
@@ -568,6 +626,11 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.physics_set_rolling_resistance = host_phys_set_rolling;
   host.set_morph_weights = host_set_morph_weights;
   host.audio_play = host_audio_play;
+  host.vfx_spawn = host_vfx_spawn;
+  host.vfx_move = host_vfx_move;
+  host.vfx_burst = host_vfx_burst;
+  host.vfx_stop = host_vfx_stop;
+  host.vfx_is_alive = host_vfx_is_alive;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

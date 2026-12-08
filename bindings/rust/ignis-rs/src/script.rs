@@ -88,7 +88,16 @@ struct RawHost {
     audio_is_playing: Option<unsafe extern "C" fn(*mut c_void, u32) -> u32>,
     audio_set_voice: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32, *const f32, f32, f32) -> i32>,
     audio_set_bus: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32, u32) -> i32>,
+    // particle effects: present only if `size` covers them
+    vfx_spawn: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const f32, u32) -> u32>,
+    vfx_move: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32) -> i32>,
+    vfx_burst: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, u32) -> i32>,
+    vfx_stop: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    vfx_is_alive: Option<unsafe extern "C" fn(*mut c_void, u32) -> u32>,
 }
+/// Handle of a spawned particle effect (see [`Context::spawn_effect`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effect(pub u32);
 /// Handle of a playing sound (see [`Context::play_sound`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Voice(pub u32);
@@ -299,7 +308,8 @@ impl Context<'_> {
     fn has_mesh_create(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_set_rolling_resistance) } }
     fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, set_morph_weights) } }
     fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, audio_play) } }
-    fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, vfx_spawn) } }
+    fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -462,6 +472,38 @@ impl Context<'_> {
         let h = self.host();
         let c = CString::new(bus).map_err(|_| Error::InvalidArg)?;
         match h.audio_set_bus { Some(f) if self.has_audio_api() => check(unsafe { f(h.user, c.as_ptr(), volume_db, mute as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Starts a fire-and-forget particle effect (`.vfx`) at a column-major world matrix (`None` = identity; `seed` 0 = derived). It removes itself once its
+    /// particles are gone. Returns `None` if the file cannot be loaded or the host has no particle support (the host logs why).
+    pub fn spawn_effect(&mut self, effect: &str, world: Option<[f32; 16]>, seed: u32) -> Option<Effect> {
+        let h = self.host();
+        let f = h.vfx_spawn.filter(|_| self.has_vfx_api())?;
+        let c = CString::new(effect).ok()?;
+        let m = world.as_ref().map(|m| m.as_ptr()).unwrap_or(std::ptr::null());
+        let v = unsafe { f(h.user, c.as_ptr(), m, seed) };
+        if v == 0 { None } else { Some(Effect(v)) }
+    }
+    /// Moves a spawned effect (applied at the next update; its emitters inherit the velocity).
+    pub fn move_effect(&mut self, e: Effect, world: [f32; 16]) -> Result<(), Error> {
+        let h = self.host();
+        match h.vfx_move { Some(f) if self.has_vfx_api() => check(unsafe { f(h.user, e.0, world.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Spawns `count` particles now from the named emitter (`None` = every emitter).
+    pub fn burst_effect(&mut self, e: Effect, emitter: Option<&str>, count: u32) -> Result<(), Error> {
+        let h = self.host();
+        let c = match emitter { Some(n) => Some(CString::new(n).map_err(|_| Error::InvalidArg)?), None => None };
+        let p = c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null());
+        match h.vfx_burst { Some(f) if self.has_vfx_api() => check(unsafe { f(h.user, e.0, p, count) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Stops the effect emitting; the particles already alive finish.
+    pub fn stop_effect(&mut self, e: Effect) -> Result<(), Error> {
+        let h = self.host();
+        match h.vfx_stop { Some(f) if self.has_vfx_api() => check(unsafe { f(h.user, e.0) }), _ => Err(Error::InvalidArg) }
+    }
+    /// True until the effect has finished and its particles are gone.
+    pub fn effect_alive(&self, e: Effect) -> bool {
+        let h = self.host();
+        match h.vfx_is_alive { Some(f) if self.has_vfx_api() => unsafe { f(h.user, e.0) != 0 }, _ => false }
     }
     pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
     pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }

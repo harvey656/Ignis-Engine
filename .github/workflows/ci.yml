@@ -41,6 +41,8 @@ jobs:
           build/ignis_run --api vulkan --script bindings/rust/examples/toss/target/release/libtoss.so --headless toss.png --frames 90 --validation
           cargo build --release --manifest-path bindings/rust/examples/rain/Cargo.toml
           build/ignis_run --api vulkan --gltf samples/assets/valley.gltf --collide --script bindings/rust/examples/rain/target/release/librain.so --headless rain.png --frames 150 --validation
+          cargo build --release --manifest-path bindings/rust/examples/sparks/Cargo.toml
+          build/ignis_run --api vulkan --script bindings/rust/examples/sparks/target/release/libsparks.so --headless sparks.png --frames 150 --validation
   windows-core:
     # Core only (no GPU backends, no SDL3): fastest signal that the engine core builds with MSVC.
     runs-on: windows-latest

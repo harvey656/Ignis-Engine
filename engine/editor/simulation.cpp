@@ -8,6 +8,7 @@ Simulation::Simulation(Document& doc, audio::Engine* audio, audio::SoundBank* ba
   doc_.begin_simulation();
   if (audio && bank) host_.audio = std::make_unique<audio::AudioHost>(doc_.world, &host_.physics, *audio, *bank);
   host_.assets = &doc_.assets;
+  host_attach_vfx(host_, doc_.world);
   meshes_at_start_ = doc_.assets.meshes.size();
   materials_at_start_ = doc_.assets.materials.size();
 }
@@ -39,15 +40,27 @@ bool Simulation::start_script(const std::string& path, std::string* error) {
 
 void Simulation::finish_tick() {
   doc_.update();
+  if (host_.vfx) host_.vfx->update(last_dt_);
   if (host_.audio) host_.audio->update(last_dt_);
-  // A script may have appended meshes and materials: keep the editor's name list parallel and tell the renderer to sync.
+  sync_assets();
+  doc_.drop_dead_entities();  // a script may have destroyed some of the document's entities
+}
+
+// A script (or a particle effect) may have appended meshes and materials: keep the editor's name list parallel and tell the renderer to sync.
+void Simulation::sync_assets() {
   while (doc_.mesh_names.size() < doc_.assets.meshes.size()) doc_.mesh_names.push_back("(script) mesh " + std::to_string(doc_.mesh_names.size()));
   if (doc_.assets.meshes.size() != meshes_at_start_ || doc_.assets.materials.size() != materials_at_start_) {
     meshes_at_start_ = doc_.assets.meshes.size();
     materials_at_start_ = doc_.assets.materials.size();
     doc_.assets_changed();
   }
-  doc_.drop_dead_entities();  // a script may have destroyed some of the document's entities
+}
+
+const ParticleFrame* Simulation::build_particles(const Mat4& view, float dt) {
+  if (!host_.vfx) return nullptr;
+  host_.vfx->build(view, &doc_.assets, dt);
+  sync_assets();
+  return &host_.vfx->frame;
 }
 
 void Simulation::tick(float dt, const IgnisInput& input) {

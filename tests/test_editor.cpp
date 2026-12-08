@@ -11,6 +11,7 @@
 #include "editor/picking.h"
 #include "editor/audio_preview.h"
 #include "editor/simulation.h"
+#include "editor/vfx_preview.h"
 #include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::editor;
@@ -712,6 +713,54 @@ int main() {
     CHECK(sd.save_project(proj, &perr));
     Document back;
     CHECK(back.load_project(proj, &perr) && back.script_path() == sd.script_path());
+  }
+
+  // ---- particle preview ----------------------------------------------------------------------------------------------------------------
+  {
+    Document vd;
+    const std::string fxpath = (tmp / "pv.vfx").string();
+    {
+      std::ofstream f(fxpath);
+      f << R"({ "format": "ignis-vfx", "version": 1, "duration": 2, "loop": true, "emitters": [
+        { "name": "a", "max_particles": 100, "rate": 50, "lifetime": [1, 1], "speed": [1, 1], "color": [1, 1, 1, 1] } ] })";
+    }
+    const uint64_t fire = vd.create_entity("Fire");
+    vd.add_component(fire, vd.vfx.emitter);
+    vfx::ParticleEmitter pe;
+    std::snprintf(pe.effect, sizeof pe.effect, "%s", fxpath.c_str());
+    vd.set_component(fire, vd.vfx.emitter, &pe);
+    vd.update();
+    const std::string before = vd.copy_text(vd.all_uids());
+    const bool was_dirty = vd.dirty();
+    VfxPreview vp(vd);
+    CHECK(vp.available() && !vp.active());
+    CHECK(vp.start() && vp.active() && vd.locked());
+    for (int i = 0; i < 60; ++i) vp.tick(1.f / 60.f);
+    CHECK(vp.effect_count() == 1 && vp.live_particles() > 20 && vp.live_particles() <= 100);
+    const ParticleFrame* pf = vp.build(Mat4{}, 1.f / 60.f);
+    CHECK(pf && !pf->empty());
+    vp.set_paused(true);
+    const uint32_t n = vp.live_particles();
+    for (int i = 0; i < 30; ++i) vp.tick(1.f / 60.f);
+    CHECK(vp.live_particles() == n);  // paused
+    vp.set_paused(false);
+    CHECK(vp.burst(fire, 40));
+    vp.tick(1.f / 60.f);
+    CHECK(vp.live_particles() >= n + 30);
+    CHECK(vp.restart(fire));
+    vp.tick(1.f / 60.f);
+    CHECK(vp.live_particles() < n);  // restarted: the particles of the previous run are gone
+    vp.stop();
+    CHECK(!vp.active() && !vd.locked());
+    CHECK(vd.copy_text(vd.all_uids()) == before && vd.dirty() == was_dirty);  // exactly as it was: no emitter state leaked into the scene
+    {  // Simulate plays the scene's emitters too (the editor stops the preview first)
+      Simulation sim(vd);
+      CHECK(vd.simulating() && sim.vfx());
+      for (int i = 0; i < 60; ++i) sim.tick(1.f / 60.f, IgnisInput{});
+      CHECK(sim.vfx()->system.particle_count() > 20);
+    }
+    CHECK(!vd.locked());
+    CHECK(vd.copy_text(vd.all_uids()) == before);
   }
 
   // ---- animation preview -----------------------------------------------------------------------------------------------------------------

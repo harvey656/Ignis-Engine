@@ -30,7 +30,12 @@ struct VfxHost {
   std::map<std::string, uint32_t> meshes;   // glTF path -> first mesh of the file in the assets (kNoAsset: failed, not retried)
   vfx::TrailStore trails;                   // history of ribbon particles
   std::string error;                        // last sprite load failure
-  VfxHost(World& w, PhysicsWorld* p) : system(w, library, p) {}
+  vfx::SoundHooks sounds;                   // plays the emitters' `sounds` hooks (bound to the audio engine by the host when both are enabled)
+  VfxHost(World& w, PhysicsWorld* p) : system(w, library, p) {
+    system.on_event = [this](const vfx::VfxSystem::Item& i, const vfx::Event& e) { sounds.handle(i, e); };
+  }
+  // Once per frame after physics + transform propagation (replaces calling system.update directly): ticks the sound hooks' clock, then simulates.
+  void update(float dt) { sounds.tick(dt); system.update(dt); }
   // Fills `frame` for a camera (its view matrix); `dt` is the time since the previous build (ribbon trails age by it). Sprite textures and particle
   // meshes are loaded into `assets` on first use (sync the renderer when assets grew).
   void build(const Mat4& view, SceneAssets* assets, float dt);
@@ -73,6 +78,8 @@ audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cf
 // Creates hs.vfx and registers the ParticleEmitter component in the world's scene schema (call it before loading scenes that use it). The caller runs
 // hs.vfx->system.update(dt) after physics + transform propagation, then hs.vfx->build(view, assets) and hands hs.vfx->frame to the renderer.
 VfxHost& host_enable_vfx(HostState& hs);
+// The same without registering the component (the editor's Document already did): hs.vfx simulates the emitters of `world` and is bound to hs.audio if there is one.
+VfxHost& host_attach_vfx(HostState& hs, World& world);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

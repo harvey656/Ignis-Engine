@@ -187,6 +187,15 @@ typedef struct IgnisHost {
   IgnisResult (*audio_set_voice)(void* user, uint32_t voice, const float* pos, const float* vel, float volume, float pitch);
   /* Sets the volume (dB) and mute of a mixer bus: "sfx", "music", "voice", "ambient" of the default mixer, or any gain node of the project mixer by name. */
   IgnisResult (*audio_set_bus)(void* user, const char* bus, float volume_db, uint32_t mute);
+  /* Particle effects (docs/VFX.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, vfx_is_alive) + sizeof(void*)).
+   * Emitters placed in a scene (ParticleEmitter components) need no calls: set their fields through the component API. These start fire-and-forget effects. */
+  /* Starts a .vfx effect at a world matrix (16 floats, column-major; NULL = identity). seed 0 = derived. The effect removes itself once its particles are gone.
+   * Returns a handle, or 0 if the file cannot be loaded or particle effects are not enabled (see the host log). */
+  uint32_t (*vfx_spawn)(void* user, const char* effect, const float* world_matrix, uint32_t seed);
+  IgnisResult (*vfx_move)(void* user, uint32_t effect, const float* world_matrix);   /* applies at the next update; its emitters inherit the velocity */
+  IgnisResult (*vfx_burst)(void* user, uint32_t effect, const char* emitter, uint32_t count); /* emitter NULL or "" = every emitter */
+  IgnisResult (*vfx_stop)(void* user, uint32_t effect);   /* stops emitting; live particles finish */
+  uint32_t (*vfx_is_alive)(void* user, uint32_t effect);  /* 1 until the effect has finished and its particles are gone */
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

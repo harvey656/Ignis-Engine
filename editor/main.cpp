@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -36,7 +36,8 @@ using namespace ignis::editor;
 namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
-  bool audio_demo = false, no_audio = false;
+  bool audio_demo = false, vfx_demo = false, no_audio = false;
+  float vfx_scroll = -1.f;
   bool copy_paste = false;
   bool prefab_demo = false, physics_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
@@ -63,6 +64,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
+    else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
+    else if (!std::strcmp(argv[i], "--vfx-scroll") && i + 1 < argc) o->vfx_scroll = float(std::atof(argv[++i]));
     else if (!std::strcmp(argv[i], "--no-audio")) o->no_audio = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
@@ -213,6 +216,7 @@ struct VulkanHost {
         ro.taa = rs.taa;
         ro.taa_blend = rs.taa_blend;
       }
+      ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
@@ -384,6 +388,7 @@ struct D3D12Host {
         ro.taa = rs.taa;
         ro.taa_blend = rs.taa_blend;
       }
+      ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
     }
     ImDrawData* dd = ImGui::GetDrawData();
@@ -598,6 +603,23 @@ int run(const Options& opt) {
     ui.show_audio_ranges(true);
     std::string aerr;
     if (!ui.audio().play_source(d, src, &aerr)) std::fprintf(stderr, "--audio-demo: %s\n", aerr.c_str());
+  }
+  if (opt.vfx_demo) {  // a campfire with a sound-less emitter selected, the preview running and the effect editor open on its file
+    Document& d = doc;
+    Transform ft; ft.position[0] = 0; ft.position[1] = 0.05f; ft.position[2] = 0;
+    const uint64_t fire = d.create_entity("Campfire", 0, &ft);
+    d.add_component(fire, d.vfx.emitter);
+    vfx::ParticleEmitter pe;
+    std::snprintf(pe.effect, sizeof pe.effect, "samples/assets/fx/campfire.vfx");
+    d.set_component(fire, d.vfx.emitter, &pe);
+    d.update();
+    d.select_only({fire});
+    if (!ui.start_vfx_preview()) std::fprintf(stderr, "--vfx-demo: the preview could not start\n");
+    ui.load_effect_file(pe.effect);
+    ui.scroll_effect_editor(opt.vfx_scroll);
+    ui.camera().position[0] = 2.5f; ui.camera().position[1] = 1.6f; ui.camera().position[2] = 3.5f;
+    const float look[3] = {0, 0.8f, 0};
+    ui.camera().look_at(look);
   }
   if (!opt.focus.empty()) ui.focus_panel(opt.focus);
   if (opt.view == "top") ui.view_preset(0);

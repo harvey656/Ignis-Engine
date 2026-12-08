@@ -202,4 +202,36 @@ uint32_t VfxSystem::particle_count() const {
   return n;
 }
 
+void SoundHooks::handle(const VfxSystem::Item& item, const Event& ev) {
+  if (!play || !item.instance) return;
+  const EffectDef& def = item.instance->def();
+  if (ev.emitter >= def.emitters.size()) return;
+  const auto& hooks = def.emitters[ev.emitter].sounds;
+  for (size_t h = 0; h < hooks.size(); ++h) {
+    const SoundHook& k = hooks[h];
+    if (k.on != ev.kind || k.sound.empty() || started_ >= max_per_tick) continue;
+    if (ev.kind == EventKind::Collision && ev.speed < k.min_speed) continue;
+    const uint64_t key = (uint64_t(reinterpret_cast<uintptr_t>(item.instance)) * 0x9E3779B97F4A7C15ull) ^ (uint64_t(ev.emitter) << 8) ^ uint64_t(h);
+    auto it = last_.find(key);
+    if (it != last_.end() && clock_ - it->second < double(k.min_interval)) continue;
+    if (k.probability < 1.f) {  // deterministic roll from the particle's identity and the clock
+      uint64_t x = key ^ (uint64_t(ev.id) * 0xD6E8FEB86659FD93ull) ^ uint64_t(clock_ * 1000.0);
+      x ^= x >> 32; x *= 0x9E3779B97F4A7C15ull; x ^= x >> 29;
+      if (float(double(x >> 40) / double(1u << 24)) >= k.probability) continue;
+    }
+    last_[key] = clock_;
+    ++started_;
+    ++total_;
+    play(k.sound, ev.pos, k.volume_db);
+  }
+}
+
+void SoundHooks::prune() {
+  for (auto it = last_.begin(); it != last_.end();) {
+    if (clock_ - it->second > 10.0) it = last_.erase(it);
+    else ++it;
+  }
+  prune_at_ = clock_ + 30.0;
+}
+
 }  // namespace ignis::vfx

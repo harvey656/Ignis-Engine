@@ -31,11 +31,15 @@ public:
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }
+  // Renderer data for the scene's particles, from the camera's view matrix (sprite textures load into the document's assets: the renderer is told to sync).
+  const ParticleFrame* build_particles(const Mat4& view, float dt);
+  VfxHost* vfx() { return host_.vfx.get(); }   // plays the scene's ParticleEmitter components while the simulation runs
   uint64_t ticks() const { return ticks_; }
   uint32_t script_reloads() const { return rt_ ? rt_->reload_count() : 0; }
 
 private:
   void finish_tick();
+  void sync_assets();
   Document& doc_;
   HostState host_;
   IgnisWorld* cworld_ = nullptr;

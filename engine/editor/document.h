@@ -21,6 +21,7 @@
 #include "scene/json.h"
 #include "render/scene_view.h"
 #include "audio/audio_scene.h"
+#include "vfx/vfx_scene.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
 
@@ -104,6 +105,7 @@ public:
   CoreComponents core{};
   ComponentId uid_comp = kInvalidComponent;
   audio::AudioComponents audio{};  // AudioSource / AudioListener / ReverbZone / ImpactSound
+  vfx::VfxComponents vfx{};        // ParticleEmitter
   ComponentId gltf_node_comp = kInvalidComponent;
   ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;
 

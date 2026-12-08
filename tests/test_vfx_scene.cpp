@@ -258,6 +258,43 @@ int main() {
     for (const auto& p : s.instance_of(src)->particles(0)) lowest = std::min(lowest, p.pos[1]);
     CHECK(lowest < -1.f);
   }
+  {  // sound hooks: death events -> play(), rate-limited per hook, per-tick cap, probability
+    auto run = [&](float interval, float probability, uint32_t cap, std::vector<std::string>* names) {
+      World w2;
+      SceneSchema sc2;
+      register_core_components(w2, sc2);
+      register_vfx_components(w2, sc2);
+      VfxLibrary l2;
+      EffectDef d = fountain();
+      SoundHook h;
+      h.on = EventKind::Death;
+      h.sound = "audio/pop.sound";
+      h.min_interval = interval;
+      h.probability = probability;
+      d.emitters[0].sounds.push_back(h);
+      l2.add("f", d);
+      VfxSystem s2(w2, l2);
+      SoundHooks hooks;
+      hooks.max_per_tick = cap;
+      hooks.play = [&](const std::string& name, const float pos[3], float) {
+        CHECK(std::isfinite(pos[0]) && std::isfinite(pos[1]));
+        if (names) names->push_back(name);
+      };
+      s2.on_event = [&](const VfxSystem::Item& i, const Event& e) { hooks.handle(i, e); };
+      Mat4 m{};
+      s2.spawn("f", m, 3);
+      for (int i = 0; i < 180; ++i) { hooks.tick(1.f / 60.f); s2.update(1.f / 60.f); }
+      return hooks.played();
+    };
+    std::vector<std::string> names;
+    const uint32_t limited = run(0.25f, 1.f, 8, &names);
+    CHECK(limited >= 6 && limited <= 14);  // ~2 s of deaths, one sound per 0.25 s
+    CHECK(!names.empty() && names[0] == "audio/pop.sound");
+    const uint32_t capped = run(0.f, 1.f, 2, nullptr);
+    CHECK(capped > limited && capped <= 2 * 180);  // no interval: bounded by the per-tick cap
+    const uint32_t half = run(0.f, 0.5f, 100, nullptr), all = run(0.f, 1.f, 100, nullptr);
+    CHECK(all > 150 && half > all * 35 / 100 && half < all * 65 / 100);
+  }
   std::puts("vfx_scene ok");
   return 0;
 }

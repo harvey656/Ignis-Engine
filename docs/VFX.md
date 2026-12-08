@@ -1,6 +1,6 @@
 # Particle VFX
 
-Status: **in progress.** This page documents what exists today; sections for the editor and the script ABI are added as those land.
+Status: **in progress.** This page documents what exists today; everything below is implemented.
 
 | Part | State |
 | --- | --- |
@@ -9,7 +9,7 @@ Status: **in progress.** This page documents what exists today; sections for the
 | `ParticleEmitter` component, `VfxLibrary`, `VfxSystem`, physics collisions (`engine/vfx/vfx_scene.h`) | done |
 | Rendering (Vulkan, D3D12), lights, ribbons, mesh particles | done |
 | GPU compute simulation (Vulkan GLSL, D3D12 HLSL) | done |
-| Editor preview / curve editing, script ABI (C / Rust), audio hooks | not yet |
+| Audio hooks (`sounds`), script ABI (C / Rust), editor preview + curve editing | done |
 
 ## Model
 
@@ -101,3 +101,39 @@ require the images to agree (mean difference < 1/255). On lavapipe the kernels a
 more drag in the shader) fails the test. `samples/assets/fx/swarm_gpu.vfx` is a 20,000-particle sample.
 
 The D3D12 kernels were written without a D3D12 device to hand: the Windows (WARP) CI job is what validates them.
+
+## Sound hooks
+
+An emitter's `sounds` (`on`: birth / death / collision, `sound`, `volume_db`, `min_interval`, `min_speed`, `probability`) play when the matching event is recorded
+(`vfx::SoundHooks`, engine/vfx/vfx_scene.h). A hook starts a sound when the event kind matches, a collision is at least `min_speed` fast, `min_interval` seconds
+have passed since it last played for that emitter of that instance, and a deterministic roll (from the particle's id and the clock) beats `probability`; at most
+8 sounds start per update, so a burst of collisions is not a wall of voices. The sound is a `.sound` asset or a clip, played positioned at the event, with
+`volume_db` on top of its own settings. `ignis_run`, scripts' host and the editor bind the hooks to the audio engine (`HostState::vfx->sounds.play`); with no audio
+enabled the events are still recorded and nothing plays. Sound hooks are CPU-simulation only (a GPU effect has no events).
+
+## Script ABI
+
+`IgnisHost` gained `vfx_spawn(effect, world_matrix | NULL, seed)` -> handle, `vfx_move`, `vfx_burst(handle, emitter | NULL, count)`, `vfx_stop` and `vfx_is_alive`
+(present when `host->size` covers `vfx_is_alive`; see include/ignis/script.h). They start fire-and-forget effects that remove themselves once the particles are
+gone; the matrix is 16 floats, column-major. Emitters placed in a scene (`ParticleEmitter`) need no calls: scripts set their fields (`play`, `stop`, `burst`,
+`tint`, ...) through the component API. Rust: `Context::spawn_effect`, `move_effect`, `burst_effect`, `stop_effect`, `effect_alive` (`bindings/rust/examples/sparks`
+drifts a campfire around, throws bursts of sparks and restarts it; CI runs it under `ignis_run` with validation on). Tested by `vfx_host` (ABI, bursts, the sound
+hook reaching the audio capture).
+
+## Editor
+
+* `ParticleEmitter` is a normal component (Add Component, inspector, undo, scene files).
+* **Particles panel** (bottom dock): *Start preview* plays every emitter of the scene in the viewport without physics or scripts; *Pause / Resume*, *Restart*,
+  *Restart selected*, *Burst 30*, *Stop emitting*, a speed slider, live counters. Like the animation preview it locks the document and *Stop preview* restores the
+  scene exactly (no emitter state leaks into the saved scene, nothing enters the undo history). Sound hooks play through the editor's audio engine. **Simulate**
+  also plays the emitters (and the preview ends when it starts).
+* **Effect editor** (same panel): selecting an entity with a `ParticleEmitter` opens its `.vfx`. Effect settings (duration, loop, prewarm, GPU simulation), the emitter
+  list, and per emitter: max particles, rate, lifetime / speed / size ranges, gravity, drag, turbulence, colours, local space, blend, mode, the three over-life
+  **curves** (drag keys; double-click adds one; right-click removes; smooth toggle) and the colour **gradient** (stops under the bar: drag, double-click to add, colour
+  + alpha editor). *Save* validates the effect (`finalize()`, so GPU-unsupported settings are refused with the same message as at load) before writing the file and
+  restarts the running preview; *Revert* reloads it. The editor writes the keys it edits and keeps the rest of the file's content as parsed (comments are not
+  preserved: the file is rewritten as JSON).
+* Headless: `ignis_editor --headless-ui out.png --vfx-demo --focus Particles` (the `editor_vfx_*` tests), `test_editor` covers the preview lifecycle.
+
+**Editor limits**: the effect editor does not expose shapes, bursts, attractors, collisions, sub-emitters, sound hooks, lights or trail settings (edit the JSON; the
+editor keeps them when saving); there are no timeline scrubbing or per-emitter solo / mute controls; the preview has no world collisions.

@@ -109,4 +109,22 @@ private:
   std::string error_;
 };
 
+// Plays the `sounds` hooks of the emitters from the events a VfxSystem records. Audio-agnostic: `play` is whatever starts a sound (the script host binds it to the
+// audio engine). Install with `system.on_event = [&](auto& i, auto& e) { hooks.handle(i, e); }` and call tick(dt) once per update before the system's.
+// A hook plays when its event kind matches, a collision is at least `min_speed` fast, `min_interval` seconds passed since it last played for this emitter of
+// this instance, and a deterministic dice roll beats `probability`; at most `max_per_tick` sounds start per tick (a burst of collisions is not a wall of voices).
+class SoundHooks {
+public:
+  std::function<void(const std::string& sound, const float pos[3], float volume_db)> play;
+  uint32_t max_per_tick = 8;
+  void tick(float dt) { clock_ += double(dt); started_ = 0; if (clock_ > prune_at_) prune(); }
+  void handle(const VfxSystem::Item& item, const Event& ev);
+  uint32_t played() const { return total_; }   // sounds started so far
+private:
+  void prune();
+  std::unordered_map<uint64_t, double> last_;  // (instance, emitter, hook) -> time it last played
+  double clock_ = 0.0, prune_at_ = 30.0;
+  uint32_t started_ = 0, total_ = 0;
+};
+
 }  // namespace ignis::vfx

@@ -66,6 +66,7 @@ Document::Document() {
   token_ = next_doc_token();
   core = register_core_components(world, schema);
   audio = audio::register_audio_components(world, schema);
+  vfx = vfx::register_vfx_components(world, schema);
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});
   prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",

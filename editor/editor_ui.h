@@ -17,6 +17,7 @@
 #include "editor/animation_preview.h"
 #include "editor/audio_preview.h"
 #include "editor/simulation.h"
+#include "editor/vfx_preview.h"
 #include "physics/physics.h"
 #include "editor/picking.h"
 #include "file_browser.h"
@@ -87,6 +88,14 @@ public:
   FlyCamera& camera() { return fly_; }
   // Audio (docs/AUDIO.md): the engine behind auditioning, previews and Simulate. The app opens the audio device on audio().engine().
   AudioPreview& audio() { return *audio_; }
+  // Particles (docs/VFX.md): preview of the scene's ParticleEmitter components, and the effect editor (curves, gradient, emitter settings of the .vfx file).
+  VfxPreview& vfx_preview() { return *vfxp_; }
+  bool start_vfx_preview() { anim_->stop(); return vfxp_->start(); }
+  void stop_vfx_preview() { vfxp_->stop(); }
+  // Particle data for the viewport this frame: from Simulate, or from the preview (nullptr: none). Call once per frame before rendering.
+  const ParticleFrame* particle_frame();
+  void scroll_effect_editor(float y) { fx_scroll_ = y; }   // scripted runs: scrolls the emitter settings (the curves are below the fold)
+  bool load_effect_file(const std::string& path);   // opens a .vfx in the effect editor
   void focus_panel(const std::string& name) { focus_panel_ = name; }  // brings a docked window to the front (scripted runs)
   void show_audio_ranges(bool on) { show_audio_ = on; }
 
@@ -107,6 +116,8 @@ private:
   void tick_simulation(float dt);
   void animation_panel();
   void audio_panel();
+  void vfx_panel();
+  void vfx_emitter_ui(vfx::EmitterDef& e);
   void audio_meter(const char* label, float peak_lin, float hold_db);
   IgnisInput script_input() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
@@ -159,6 +170,15 @@ private:
   std::unique_ptr<Simulation> sim_;
   std::unique_ptr<AnimationPreview> anim_;
   std::unique_ptr<AudioPreview> audio_;
+  std::unique_ptr<VfxPreview> vfxp_;
+  float fx_scroll_ = -1.f;
+  struct EffectEdit {
+    std::string path;
+    vfx::EffectDef def;
+    bool loaded = false, dirty = false;
+    int emitter = 0;
+    std::string error;
+  } fx_;
   audio::EngineStats audio_stats_;
   float meter_hold_db_[audio::kMaxChannels] = {};
   bool show_audio_ = false;
@@ -166,6 +186,7 @@ private:
   std::vector<char> mixer_buf_;
   std::string audition_info_;
   bool sim_paused_ = false;
+  float last_dt_ = 1.f / 60.f;   // the previous frame's time step (particle trails age by it)
   uint64_t sim_steps_ = 0;
   bool handle_hover_ = false, handle_drag_ = false;
   uint64_t handle_uid_ = 0;

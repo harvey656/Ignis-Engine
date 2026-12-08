@@ -83,6 +83,7 @@ struct EditorUi::Projector {
 EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
   anim_ = std::make_unique<AnimationPreview>(doc_);
   audio_ = std::make_unique<AudioPreview>();
+  vfxp_ = std::make_unique<VfxPreview>(doc_, &audio_->engine(), &audio_->bank());
   fly_.position[0] = 6;
   fly_.position[1] = 4.5f;
   fly_.position[2] = 8;
@@ -395,6 +396,7 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
 void EditorUi::play_simulation() {
   if (!doc_.simulating()) {
     anim_->stop();  // a preview holds the document lock
+    vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
@@ -459,7 +461,9 @@ void EditorUi::stop_simulation() {
 }
 
 void EditorUi::tick_simulation(float dt) {
+  last_dt_ = dt;
   anim_->tick(dt);
+  vfxp_->tick(dt);
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
   sim_->tick(dt, script_input());
   ++sim_steps_;
@@ -567,6 +571,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Console", bottom);
     ImGui::DockBuilderDockWindow("Animation", bottom);
     ImGui::DockBuilderDockWindow("Audio", bottom);
+    ImGui::DockBuilderDockWindow("Particles", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -578,6 +583,7 @@ void EditorUi::frame(const FrameInput& in) {
   console_panel();
   animation_panel();
   audio_panel();
+  vfx_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
