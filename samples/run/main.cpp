@@ -284,6 +284,7 @@ int run(const Options& opt) {
         *world.get<Transform>(cam) = fly.transform();
       }
     }
+    if (hs.ui) hs.ui->begin_frame();
     rt.update(dt, in);
 #ifdef IGNIS_WITH_ASSETS
     hs.anims.update(world, dt);

@@ -79,6 +79,7 @@ public:
   // ---- access ----
   Context* context(Entity e);
   const UiDocument* document(Entity e) const;
+  Entity first_canvas() const;                          // the loaded canvas with the lowest entity index (invalid Entity when none)
   Entity find_canvas(const std::string& asset) const;   // the first canvas entity showing this asset (Entity{kInvalid...} when none)
   void reload();                                        // re-read every asset now
   const std::string& last_error() const { return error_; }

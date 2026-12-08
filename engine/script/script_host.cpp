@@ -499,6 +499,104 @@ uint32_t host_vfx_is_alive(void* user, uint32_t h) {
   vfx::VfxSystem* v = host_vfx(user);
   return v && v->alive(h) ? 1u : 0u;
 }
+// ---- runtime UI ----
+UiHost* host_ui(void* user) { return static_cast<HostState*>(user)->ui.get(); }
+struct UiNode { ui::Context* ctx = nullptr; ui::NodeId id = ui::kNoNode; };
+UiNode ui_node(void* user, IgnisEntity canvas, const char* name) {
+  UiHost* u = host_ui(user);
+  if (!u || !name) return {};
+  Entity e{canvas.index, canvas.generation};
+  if (!e.valid()) e = u->system.first_canvas();
+  ui::Context* ctx = u->system.context(e);
+  const ui::UiDocument* doc = u->system.document(e);
+  if (!ctx || !doc) return {};
+  const ui::NodeId id = doc->find(name);
+  return id == ui::kNoNode ? UiNode{} : UiNode{ctx, id};
+}
+void copy_str(char* dst, size_t cap, const std::string& s) {
+  const size_t n = std::min(s.size(), cap - 1);
+  std::memcpy(dst, s.data(), n);
+  dst[n] = 0;
+}
+uint32_t host_ui_events(void* user, IgnisUiEvent* out, uint32_t max) {
+  UiHost* u = host_ui(user);
+  if (!u || !out) return 0;
+  uint32_t n = 0;
+  for (const ui::UiSystemEvent& e : u->latest) {
+    if (n >= max) break;
+    IgnisUiEvent& o = out[n++];
+    o = IgnisUiEvent{};
+    o.canvas = {e.entity.index, e.entity.generation};
+    o.type = uint32_t(e.event.type);
+    o.value = e.event.value;
+    o.index = e.event.index;
+    copy_str(o.node, sizeof o.node, e.name);
+    copy_str(o.text, sizeof o.text, e.event.text);
+  }
+  return n;
+}
+IgnisResult host_ui_set_text(void* user, IgnisEntity canvas, const char* node, const char* text) {
+  UiNode n = ui_node(user, canvas, node);
+  if (!n.ctx || !text) return IGNIS_ERR_INVALID_ARG;
+  const ui::Widget* w = n.ctx->widget(n.id);
+  if (!w) n.ctx->tree[n.id].text = text;
+  else if (w->kind == ui::WidgetKind::TextField) n.ctx->set_text(n.id, text);
+  else if (w->kind == ui::WidgetKind::Button || w->kind == ui::WidgetKind::Toggle || w->kind == ui::WidgetKind::ListItem) n.ctx->set_label(n.id, text);
+  else return IGNIS_ERR_INVALID_ARG;
+  return IGNIS_OK;
+}
+IgnisResult host_ui_get_text(void* user, IgnisEntity canvas, const char* node, char* out, uint32_t cap) {
+  UiNode n = ui_node(user, canvas, node);
+  if (!n.ctx || !out || cap == 0) return IGNIS_ERR_INVALID_ARG;
+  const ui::Widget* w = n.ctx->widget(n.id);
+  const ui::Tree& t = n.ctx->tree;
+  std::string s;
+  if (!w) s = t[n.id].text;
+  else if (w->kind == ui::WidgetKind::TextField) s = w->text;
+  else if (w->part[0] != ui::kNoNode && t.valid(w->part[0]) && (w->kind == ui::WidgetKind::Button || w->kind == ui::WidgetKind::ListItem)) s = t[w->part[0]].text;
+  else if (w->kind == ui::WidgetKind::Toggle && t.valid(w->part[2])) s = t[w->part[2]].text;
+  else return IGNIS_ERR_INVALID_ARG;
+  copy_str(out, cap, s);
+  return IGNIS_OK;
+}
+IgnisResult host_ui_set_value(void* user, IgnisEntity canvas, const char* node, float v) {
+  UiNode n = ui_node(user, canvas, node);
+  const ui::Widget* w = n.ctx ? n.ctx->widget(n.id) : nullptr;
+  if (!w) return IGNIS_ERR_INVALID_ARG;
+  switch (w->kind) {
+    case ui::WidgetKind::Slider: n.ctx->set_value(n.id, v); return IGNIS_OK;
+    case ui::WidgetKind::Toggle: n.ctx->set_checked(n.id, v != 0.f); return IGNIS_OK;
+    case ui::WidgetKind::List: n.ctx->select(n.id, int(v)); return IGNIS_OK;
+    default: return IGNIS_ERR_INVALID_ARG;
+  }
+}
+IgnisResult host_ui_get_value(void* user, IgnisEntity canvas, const char* node, float* out) {
+  UiNode n = ui_node(user, canvas, node);
+  const ui::Widget* w = n.ctx ? n.ctx->widget(n.id) : nullptr;
+  if (!w || !out) return IGNIS_ERR_INVALID_ARG;
+  switch (w->kind) {
+    case ui::WidgetKind::Slider: *out = w->value; return IGNIS_OK;
+    case ui::WidgetKind::Toggle: *out = w->checked ? 1.f : 0.f; return IGNIS_OK;
+    case ui::WidgetKind::List: *out = float(w->selected); return IGNIS_OK;
+    default: return IGNIS_ERR_INVALID_ARG;
+  }
+}
+IgnisResult host_ui_set_visible(void* user, IgnisEntity canvas, const char* node, uint32_t visible) {
+  UiNode n = ui_node(user, canvas, node);
+  if (!n.ctx) return IGNIS_ERR_INVALID_ARG;
+  n.ctx->tree[n.id].visible = visible != 0;
+  return IGNIS_OK;
+}
+IgnisResult host_ui_set_enabled(void* user, IgnisEntity canvas, const char* node, uint32_t enabled) {
+  UiNode n = ui_node(user, canvas, node);
+  if (!n.ctx || !n.ctx->widget(n.id)) return IGNIS_ERR_INVALID_ARG;
+  n.ctx->set_enabled(n.id, enabled != 0);
+  return IGNIS_OK;
+}
+uint32_t host_ui_pointer_over(void* user) {
+  UiHost* u = host_ui(user);
+  return u && u->system.pointer_over_ui() ? 1u : 0u;
+}
 void host_phys_collide_gltf(void* user, uint32_t enable) { static_cast<HostState*>(user)->collide_gltf = enable != 0; }
 void host_quit(void* user) { static_cast<HostState*>(user)->quit = true; }
 void host_log(void*, const char* msg) { std::printf("[script] %s\n", msg ? msg : ""); }
@@ -639,6 +737,14 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.vfx_burst = host_vfx_burst;
   host.vfx_stop = host_vfx_stop;
   host.vfx_is_alive = host_vfx_is_alive;
+  host.ui_events = host_ui_events;
+  host.ui_set_text = host_ui_set_text;
+  host.ui_get_text = host_ui_get_text;
+  host.ui_set_value = host_ui_set_value;
+  host.ui_get_value = host_ui_get_value;
+  host.ui_set_visible = host_ui_set_visible;
+  host.ui_set_enabled = host_ui_set_enabled;
+  host.ui_pointer_over = host_ui_pointer_over;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

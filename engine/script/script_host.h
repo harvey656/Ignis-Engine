@@ -46,7 +46,10 @@ struct VfxHost {
 struct UiHost {
   ui::GlyphAtlas atlas;
   ui::UiSystem system;
+  std::vector<ui::UiSystemEvent> latest;   // what ui_events hands to the script this frame
   explicit UiHost(World& w) : system(w) { system.atlas = &atlas; }
+  // Once per frame before the script runs: the events raised since the previous call (input, widgets) become what scripts see.
+  void begin_frame() { latest = system.take_events(); }
 };
 
 struct HostState {

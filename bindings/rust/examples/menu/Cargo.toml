@@ -1,0 +1,14 @@
+[package]
+name = "menu"
+version = "0.1.0"
+edition = "2021"
+description = "Example Ignis script plugin: driving a runtime UI (.ui asset) from Rust: events, text and values"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ignis-rs = { path = "../../ignis-rs", features = ["plugin"] }
+
+[workspace]

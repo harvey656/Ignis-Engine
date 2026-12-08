@@ -94,6 +94,34 @@ struct RawHost {
     vfx_burst: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, u32) -> i32>,
     vfx_stop: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
     vfx_is_alive: Option<unsafe extern "C" fn(*mut c_void, u32) -> u32>,
+    // runtime UI: present only if `size` covers them
+    ui_events: Option<unsafe extern "C" fn(*mut c_void, *mut UiEventRaw, u32) -> u32>,
+    ui_set_text: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *const c_char) -> i32>,
+    ui_get_text: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *mut c_char, u32) -> i32>,
+    ui_set_value: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, f32) -> i32>,
+    ui_get_value: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *mut f32) -> i32>,
+    ui_set_visible: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, u32) -> i32>,
+    ui_set_enabled: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, u32) -> i32>,
+    ui_pointer_over: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+}
+#[repr(C)] struct UiEventRaw { canvas: ffi::IgnisEntity, kind: u32, value: f32, index: i32, node: [c_char; 48], text: [c_char; 96] }
+/// What happened to a UI widget (mirrors the `IGNIS_UI_*` constants).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiEventKind { Click, Toggled, SliderChanged, TextChanged, TextSubmitted, ListSelected, ListActivated, FocusGained, FocusLost, Cancel, Hover, Unhover, AnimationDone }
+/// A UI event of the latest frame; see [`Context::ui_events`].
+#[derive(Clone, Debug)]
+pub struct UiEvent {
+    /// The canvas entity the widget belongs to.
+    pub canvas: Entity,
+    pub kind: UiEventKind,
+    /// The widget's `"name"` in the `.ui` asset ("" when it has none).
+    pub node: String,
+    /// Toggled: 0 / 1; SliderChanged: the value.
+    pub value: f32,
+    /// List events: the item index (else -1).
+    pub index: i32,
+    /// Text field events: the text.
+    pub text: String,
 }
 /// Handle of a spawned particle effect (see [`Context::spawn_effect`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,7 +337,8 @@ impl Context<'_> {
     fn has_rolling_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, set_morph_weights) } }
     fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, audio_play) } }
     fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, vfx_spawn) } }
-    fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ui_events) } }
+    fn has_ui_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -504,6 +533,67 @@ impl Context<'_> {
     pub fn effect_alive(&self, e: Effect) -> bool {
         let h = self.host();
         match h.vfx_is_alive { Some(f) if self.has_vfx_api() => unsafe { f(h.user, e.0) != 0 }, _ => false }
+    }
+    // ---- runtime UI (docs/UI.md): `canvas` is the entity with the `UiCanvas` component (`None` = the first canvas), `node` a node's "name" in its `.ui` asset ----
+    fn ui_target(canvas: Option<Entity>) -> ffi::IgnisEntity { canvas.unwrap_or(Entity::NONE).into() }
+    /// UI events raised since the previous update (clicks, toggles, slider / text / list changes, focus, hover), at most 256.
+    pub fn ui_events(&self) -> Vec<UiEvent> {
+        let h = self.host();
+        let f = match h.ui_events { Some(f) if self.has_ui_api() => f, _ => return Vec::new() };
+        let mut buf: Vec<UiEventRaw> = (0..256).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let n = unsafe { f(h.user, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        const KINDS: [UiEventKind; 13] = [UiEventKind::Click, UiEventKind::Toggled, UiEventKind::SliderChanged, UiEventKind::TextChanged, UiEventKind::TextSubmitted,
+            UiEventKind::ListSelected, UiEventKind::ListActivated, UiEventKind::FocusGained, UiEventKind::FocusLost, UiEventKind::Cancel, UiEventKind::Hover,
+            UiEventKind::Unhover, UiEventKind::AnimationDone];
+        let s = |a: &[c_char]| unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }.to_string_lossy().into_owned();
+        buf.iter().take(n).filter_map(|r| KINDS.get(r.kind as usize).map(|&kind| UiEvent { canvas: r.canvas.into(), kind, node: s(&r.node), value: r.value, index: r.index, text: s(&r.text) })).collect()
+    }
+    /// Sets the text of a label, button, toggle, list item or text field.
+    pub fn set_ui_text(&mut self, canvas: Option<Entity>, node: &str, text: &str) -> Result<(), Error> {
+        let h = self.host();
+        let (n, t) = (CString::new(node).map_err(|_| Error::InvalidArg)?, CString::new(text).map_err(|_| Error::InvalidArg)?);
+        match h.ui_set_text { Some(f) if self.has_ui_api() => check(unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), t.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    /// The text of a label, button, toggle, list item or text field.
+    pub fn ui_text(&self, canvas: Option<Entity>, node: &str) -> Option<String> {
+        let h = self.host();
+        let f = h.ui_get_text.filter(|_| self.has_ui_api())?;
+        let n = CString::new(node).ok()?;
+        let mut buf = vec![0 as c_char; 1024];
+        if unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } != 0 { return None; }
+        Some(unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+    }
+    /// Sets a slider value, a toggle (non-zero = checked) or a list's selected index. Raises no event.
+    pub fn set_ui_value(&mut self, canvas: Option<Entity>, node: &str, value: f32) -> Result<(), Error> {
+        let h = self.host();
+        let n = CString::new(node).map_err(|_| Error::InvalidArg)?;
+        match h.ui_set_value { Some(f) if self.has_ui_api() => check(unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), value) }), _ => Err(Error::InvalidArg) }
+    }
+    /// A slider's value, a toggle's state (0 / 1) or a list's selected index.
+    pub fn ui_value(&self, canvas: Option<Entity>, node: &str) -> Option<f32> {
+        let h = self.host();
+        let f = h.ui_get_value.filter(|_| self.has_ui_api())?;
+        let n = CString::new(node).ok()?;
+        let mut v = 0.0f32;
+        if unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), &mut v) } != 0 { return None; }
+        Some(v)
+    }
+    /// Shows or hides a node (and its subtree).
+    pub fn set_ui_visible(&mut self, canvas: Option<Entity>, node: &str, visible: bool) -> Result<(), Error> {
+        let h = self.host();
+        let n = CString::new(node).map_err(|_| Error::InvalidArg)?;
+        match h.ui_set_visible { Some(f) if self.has_ui_api() => check(unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), visible as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Enables or disables a widget.
+    pub fn set_ui_enabled(&mut self, canvas: Option<Entity>, node: &str, enabled: bool) -> Result<(), Error> {
+        let h = self.host();
+        let n = CString::new(node).map_err(|_| Error::InvalidArg)?;
+        match h.ui_set_enabled { Some(f) if self.has_ui_api() => check(unsafe { f(h.user, Self::ui_target(canvas), n.as_ptr(), enabled as u32) }), _ => Err(Error::InvalidArg) }
+    }
+    /// True while the pointer is over a UI widget (the game should ignore the click).
+    pub fn ui_pointer_over(&self) -> bool {
+        let h = self.host();
+        match h.ui_pointer_over { Some(f) if self.has_ui_api() => unsafe { f(h.user) != 0 }, _ => false }
     }
     pub fn quit(&self) { let h = self.host(); unsafe { (h.quit)(h.user) } }
     pub fn log(&self, msg: &str) { if let Ok(c) = CString::new(msg) { let h = self.host(); unsafe { (h.log)(h.user, c.as_ptr()) } } }

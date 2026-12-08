@@ -70,6 +70,12 @@ const UiDocument* UiSystem::document(Entity e) const {
   const Canvas* c = find(e);
   return c && c->loaded ? &c->doc : nullptr;
 }
+Entity UiSystem::first_canvas() const {
+  Entity best{};
+  for (const auto& [k, c] : canvases_)
+    if (c->loaded && (!best.valid() || c->entity.index < best.index)) best = c->entity;
+  return best;
+}
 Entity UiSystem::find_canvas(const std::string& asset) const {
   for (const auto& [k, c] : canvases_)
     if (c->path == asset) return c->entity;

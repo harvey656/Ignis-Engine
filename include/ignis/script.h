@@ -86,6 +86,17 @@ typedef struct IgnisTriggerEvent {
   IgnisEntity trigger, other;
   uint32_t enter;  /* 1: other started overlapping the trigger, 0: it stopped (or was destroyed) */
 } IgnisTriggerEvent;
+enum { IGNIS_UI_CLICK = 0, IGNIS_UI_TOGGLED = 1, IGNIS_UI_SLIDER_CHANGED = 2, IGNIS_UI_TEXT_CHANGED = 3, IGNIS_UI_TEXT_SUBMITTED = 4, IGNIS_UI_LIST_SELECTED = 5,
+       IGNIS_UI_LIST_ACTIVATED = 6, IGNIS_UI_FOCUS_GAINED = 7, IGNIS_UI_FOCUS_LOST = 8, IGNIS_UI_CANCEL = 9, IGNIS_UI_HOVER = 10, IGNIS_UI_UNHOVER = 11,
+       IGNIS_UI_ANIMATION_DONE = 12 };
+typedef struct IgnisUiEvent {
+  IgnisEntity canvas;   /* the canvas entity */
+  uint32_t type;        /* IGNIS_UI_* */
+  float value;          /* toggled: 0 / 1; slider: the value */
+  int32_t index;        /* list events: the item index (else -1) */
+  char node[48];        /* the node's "name" in the asset ("" when it has none), truncated */
+  char text[96];        /* text field events: the text, truncated */
+} IgnisUiEvent;
 typedef struct IgnisRayHit {
   IgnisEntity entity;
   float distance;
@@ -196,6 +207,22 @@ typedef struct IgnisHost {
   IgnisResult (*vfx_burst)(void* user, uint32_t effect, const char* emitter, uint32_t count); /* emitter NULL or "" = every emitter */
   IgnisResult (*vfx_stop)(void* user, uint32_t effect);   /* stops emitting; live particles finish */
   uint32_t (*vfx_is_alive)(void* user, uint32_t effect);  /* 1 until the effect has finished and its particles are gone */
+  /* Runtime UI (docs/UI.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, ui_pointer_over) + sizeof(void*)).
+   * Canvases are UiCanvas components of the scene; `canvas` is the entity that has one (an entity with index 0xFFFFFFFF = the first canvas) and `node` the
+   * "name" of a node in its .ui asset. All of them return IGNIS_ERR_INVALID_ARG when the UI is not enabled, the canvas is not loaded, or the node / its
+   * widget kind does not fit. */
+  /* Events of the latest frame (input handled since the previous update), at most `max`; returns how many were written. */
+  uint32_t (*ui_events)(void* user, IgnisUiEvent* out, uint32_t max);
+  /* Label / button / toggle / list item text, text field contents, (labels of other nodes: their own text). */
+  IgnisResult (*ui_set_text)(void* user, IgnisEntity canvas, const char* node, const char* text);
+  IgnisResult (*ui_get_text)(void* user, IgnisEntity canvas, const char* node, char* out, uint32_t capacity); /* NUL-terminated, truncated to fit */
+  /* Slider value, toggle checked (0 / 1), list selected index. Setting does not raise an event. */
+  IgnisResult (*ui_set_value)(void* user, IgnisEntity canvas, const char* node, float value);
+  IgnisResult (*ui_get_value)(void* user, IgnisEntity canvas, const char* node, float* out);
+  IgnisResult (*ui_set_visible)(void* user, IgnisEntity canvas, const char* node, uint32_t visible);
+  IgnisResult (*ui_set_enabled)(void* user, IgnisEntity canvas, const char* node, uint32_t enabled);  /* widgets only */
+  /* 1 when the pointer is over a UI widget (ignore the click in the game). */
+  uint32_t (*ui_pointer_over)(void* user);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {
