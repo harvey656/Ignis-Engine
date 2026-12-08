@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "render/particle_gpu.h"
 #include "render/scene_assets.h"
 
 namespace ignis {
@@ -55,16 +56,37 @@ struct ParticleLight {
   float radiance[3];             // colour * intensity
 };
 
+// One emitter's work for this frame.
+struct GpuEmitterRun {
+  uint32_t capacity = 0;             // slots (the emitter's max_particles)
+  ParticleBatch batch;               // how it is drawn (first / count are filled in by the renderer: the whole instance buffer)
+  // [gpu_particles::param::Words floats of parameters][for each step: kStepWords floats, then its spawns, kSpawnWords floats each]
+  std::vector<float> data;
+  struct Step { uint32_t offset; uint32_t spawns; float dt; };   // offset: floats from the start of `data`
+  std::vector<Step> steps;
+};
+
+// One effect instance (key identifies it across frames; the renderer keeps its state buffers while the key keeps appearing).
+struct GpuParticleSet {
+  uint64_t key = 0;
+  bool reset = false;                // clear every particle before the steps
+  std::vector<GpuEmitterRun> emitters;
+};
+
 struct ParticleFrame {
   std::vector<ParticleInstance> instances;
   std::vector<ParticleBatch> batches;
   std::vector<ParticleMesh> meshes;
   std::vector<ParticleLight> lights;
-  void clear() { instances.clear(); batches.clear(); meshes.clear(); lights.clear(); }
+  std::vector<GpuParticleSet> gpu;   // GPU-simulated effects (see render/particle_gpu.h)
+  void clear() { instances.clear(); batches.clear(); meshes.clear(); lights.clear(); gpu.clear(); }
   bool empty() const { return instances.empty() || batches.empty(); }  // no sprite quads (meshes and lights are separate)
   bool any_soft() const {
     for (const auto& b : batches)
       if (b.count && b.soft_distance > 0.f) return true;
+    for (const auto& set : gpu)
+      for (const auto& e : set.emitters)
+        if (e.batch.soft_distance > 0.f) return true;
     return false;
   }
 };

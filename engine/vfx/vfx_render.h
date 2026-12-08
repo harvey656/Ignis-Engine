@@ -54,7 +54,9 @@ struct ParticleBuildOptions {
 };
 
 // Appends the particles of one running effect. `view` is the camera's view matrix (world -> camera), used for sorting.
-void append_particles(const EffectInstance& effect, const Mat4& view, const ParticleBuildOptions& opt, ParticleFrame* out);
+// A GPU-simulated effect (def().simulation == Gpu) contributes a GpuParticleSet instead (taking the instance's recorded steps: a frame that is built but
+// never rendered loses them, and the particles just skip that time).
+void append_particles(EffectInstance& effect, const Mat4& view, const ParticleBuildOptions& opt, ParticleFrame* out);
 // Clears `out`, then appends every instance of the system (components first, then spawned effects).
 void build_particle_frame(const VfxSystem& system, const Mat4& view, const ParticleBuildOptions& opt, ParticleFrame* out);
 

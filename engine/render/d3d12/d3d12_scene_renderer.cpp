@@ -43,6 +43,295 @@ void MorphCS(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
+// GPU particle simulation: HLSL twin of shaders/particle_sim.comp (layouts: render/particle_gpu.h). Root constants: c0 = state, data, inst, capacity (bindless
+// buffer slots / slot count); c1 = mode, paramOff, stepOff, count (float offsets into the data buffer). Modes 0 advance, 1 spawn, 2 build instances, 3 clear state.
+const char* kParticleSimHlsl = R"(
+RWByteAddressBuffer gBuf[4096] : register(u0, space1);
+cbuffer PC : register(b0) { uint4 c0; uint4 c1; };
+static const uint P_Gravity = 0, P_Drag = 3, P_TurbStrength = 4, P_TurbFreq = 5, P_TurbScroll = 6, P_TurbOctaves = 9, P_AttCount = 10, P_Att = 11,
+  P_ColMode = 27, P_ColNormal = 28, P_ColOffset = 31, P_ColBounce = 32, P_ColFriction = 33, P_ColLifeLoss = 34, P_ColRadius = 35,
+  P_ColKill = 36, P_ColMaxHits = 37, P_SpeedCurve = 38, P_SpinCurve = 56, P_SizeCurve = 74, P_Gradient = 92, P_FlipCols = 133,
+  P_FlipRows = 134, P_FlipFps = 135, P_Local = 136, P_Tint = 137, P_World = 141;
+static const uint kStateWords = 18, kInstanceWords = 16, kSpawnWords = 21, kStepWords = 16;
+static const float kMaxSub = 1.0 / 60.0;
+
+float D(uint i) { return asfloat(gBuf[c0.y].Load((c1.y + i) * 4)); }
+uint DU(uint i) { return gBuf[c0.y].Load((c1.y + i) * 4); }
+float Dabs(uint i) { return asfloat(gBuf[c0.y].Load(i * 4)); }
+
+uint hash3(int x, int y, int z, uint s) {
+  uint v = uint(x) * 0x8da6b343u ^ uint(y) * 0xd8163841u ^ uint(z) * 0xcb1ab31fu ^ s * 0x9E3779B9u;
+  v ^= v >> 16;
+  v *= 0x7feb352du;
+  v ^= v >> 15;
+  v *= 0x846ca68bu;
+  v ^= v >> 16;
+  return v;
+}
+float lattice(int x, int y, int z, uint s) { return float(hash3(x, y, z, s) >> 8) * (2.0 / 16777216.0) - 1.0; }
+float vnoise(float x, float y, float z, uint s) {
+  float fx = floor(x), fy = floor(y), fz = floor(z);
+  int ix = int(fx), iy = int(fy), iz = int(fz);
+  float u = x - fx, v = y - fy, w = z - fz;
+  u = u * u * (3.0 - 2.0 * u);
+  v = v * v * (3.0 - 2.0 * v);
+  w = w * w * (3.0 - 2.0 * w);
+  float x00 = lattice(ix, iy, iz, s), x10 = lattice(ix, iy + 1, iz, s), x01 = lattice(ix, iy, iz + 1, s), x11 = lattice(ix, iy + 1, iz + 1, s);
+  x00 = x00 + (lattice(ix + 1, iy, iz, s) - x00) * u;
+  x10 = x10 + (lattice(ix + 1, iy + 1, iz, s) - x10) * u;
+  x01 = x01 + (lattice(ix + 1, iy, iz + 1, s) - x01) * u;
+  x11 = x11 + (lattice(ix + 1, iy + 1, iz + 1, s) - x11) * u;
+  float y0 = x00 + (x10 - x00) * v, y1 = x01 + (x11 - x01) * v;
+  return y0 + (y1 - y0) * w;
+}
+float3 turbulenceAccel(float3 p, float time) {
+  float strength = D(P_TurbStrength);
+  float3 sum = float3(0, 0, 0);
+  float amp = 1.0, freq = D(P_TurbFreq), total = 0.0;
+  float3 scroll = float3(D(P_TurbScroll), D(P_TurbScroll + 1), D(P_TurbScroll + 2));
+  uint oct = DU(P_TurbOctaves);
+  for (uint o = 0; o < oct; ++o) {
+    float x = (p.x + scroll.x * time) * freq, y = (p.y + scroll.y * time) * freq, z = (p.z + scroll.z * time) * freq;
+    sum.x += amp * vnoise(x, y, z, 11 + o);
+    sum.y += amp * vnoise(x + 31.4, y + 17.2, z + 5.9, 23 + o);
+    sum.z += amp * vnoise(x - 12.7, y + 44.1, z + 27.3, 37 + o);
+    total += amp;
+    amp *= 0.5;
+    freq *= 2.0;
+  }
+  return sum * (strength / total);
+}
+
+float curveEval(uint base, float t) {
+  uint n = DU(base);
+  if (n == 0) return 1.0;
+  bool smoothed = DU(base + 1) != 0;
+  float t0 = D(base + 2), v0 = D(base + 3);
+  if (t <= t0) return v0;
+  float tl = D(base + 2 + 2 * (n - 1)), vl = D(base + 3 + 2 * (n - 1));
+  if (t >= tl) return vl;
+  uint i = 1;
+  while (i + 1 < n && D(base + 2 + 2 * i) < t) ++i;
+  float ta = D(base + 2 + 2 * (i - 1)), va = D(base + 3 + 2 * (i - 1));
+  float tb = D(base + 2 + 2 * i), vb = D(base + 3 + 2 * i);
+  float span = tb - ta;
+  if (span <= 0.0) return vb;
+  float u = (t - ta) / span;
+  if (smoothed) u = u * u * (3.0 - 2.0 * u);
+  return va + (vb - va) * u;
+}
+float4 gradKey(uint i) { uint b = P_Gradient + 1 + 5 * i; return float4(D(b + 1), D(b + 2), D(b + 3), D(b + 4)); }
+float4 gradientEval(float t) {
+  uint n = DU(P_Gradient);
+  if (n == 0) return float4(1, 1, 1, 1);
+  if (t <= D(P_Gradient + 1) || n == 1) return gradKey(0);
+  if (t >= D(P_Gradient + 1 + 5 * (n - 1))) return gradKey(n - 1);
+  uint i = 1;
+  while (i + 1 < n && D(P_Gradient + 1 + 5 * i) < t) ++i;
+  float ta = D(P_Gradient + 1 + 5 * (i - 1)), tb = D(P_Gradient + 1 + 5 * i);
+  float span = tb - ta;
+  float u = span > 0.0 ? (t - ta) / span : 1.0;
+  return lerp(gradKey(i - 1), gradKey(i), u);
+}
+
+struct Particle {
+  float3 pos; float age; float3 vel; float life; float4 color; float size, rot, angvel; uint id, hits; float rnd;
+};
+float SF(uint b, uint o) { return asfloat(gBuf[b].Load(o * 4)); }
+Particle loadState(uint o) {
+  Particle p;
+  uint b = c0.x;
+  p.pos = float3(SF(b, o), SF(b, o + 1), SF(b, o + 2));
+  p.age = SF(b, o + 3);
+  p.vel = float3(SF(b, o + 4), SF(b, o + 5), SF(b, o + 6));
+  p.life = SF(b, o + 7);
+  p.color = float4(SF(b, o + 8), SF(b, o + 9), SF(b, o + 10), SF(b, o + 11));
+  p.size = SF(b, o + 12);
+  p.rot = SF(b, o + 13);
+  p.angvel = SF(b, o + 14);
+  p.id = gBuf[b].Load((o + 15) * 4);
+  p.hits = gBuf[b].Load((o + 16) * 4);
+  p.rnd = SF(b, o + 17);
+  return p;
+}
+void storeState(uint o, Particle p) {
+  uint b = c0.x;
+  gBuf[b].Store3(o * 4, asuint(p.pos));
+  gBuf[b].Store((o + 3) * 4, asuint(p.age));
+  gBuf[b].Store3((o + 4) * 4, asuint(p.vel));
+  gBuf[b].Store((o + 7) * 4, asuint(p.life));
+  gBuf[b].Store4((o + 8) * 4, asuint(p.color));
+  gBuf[b].Store((o + 12) * 4, asuint(p.size));
+  gBuf[b].Store((o + 13) * 4, asuint(p.rot));
+  gBuf[b].Store((o + 14) * 4, asuint(p.angvel));
+  gBuf[b].Store((o + 15) * 4, p.id);
+  gBuf[b].Store((o + 16) * 4, p.hits);
+  gBuf[b].Store((o + 17) * 4, asuint(p.rnd));
+}
+
+// EffectInstance::advance: true when the particle died. `sbase` = absolute float index of the step block (attractor positions).
+bool advanceParticle(inout Particle p, float hFull, float tNow, uint sbase) {
+  float room = p.life - p.age;
+  bool dies = hFull >= room;
+  float h = dies ? max(room, 0.0) : hFull;
+  float turb = D(P_TurbStrength);
+  uint attCount = DU(P_AttCount);
+  uint colMode = DU(P_ColMode);
+  bool needsSub = turb != 0.0 || attCount > 0 || colMode != 0;
+  int n = needsSub ? max(1, int(ceil(h / kMaxSub - 1e-4))) : 1;
+  float hs = h / float(n);
+  float drag = D(P_Drag);
+  float3 gravity = float3(D(P_Gravity), D(P_Gravity + 1), D(P_Gravity + 2));
+  bool dead = false;
+  for (int s = 0; s < n && !dead; ++s) {
+    float t0 = p.age / p.life, t1 = (p.age + hs) / p.life;
+    float3 a = gravity;
+    if (turb != 0.0) a += turbulenceAccel(p.pos, tNow + float(s) * hs);
+    if (attCount > 0) {
+      float3 aa = float3(0, 0, 0);
+      bool kill = false;
+      for (uint i = 0; i < attCount; ++i) {
+        uint ab = P_Att + 4 * i;
+        float strength = D(ab), radius = D(ab + 1), swirl = D(ab + 2), killR = D(ab + 3);
+        uint sb = sbase + 4 + 3 * i;
+        float3 dv = float3(Dabs(sb), Dabs(sb + 1), Dabs(sb + 2)) - p.pos;
+        float dist = length(dv);
+        if (killR > 0.0 && dist < killR) kill = true;
+        float w = radius > 0.0 ? max(0.0, 1.0 - dist / radius) : 1.0 / (1.0 + dist * dist);
+        if (w <= 0.0 || dist < 1e-6) continue;
+        float inv = 1.0 / dist;
+        aa += strength * w * dv * inv;
+        if (swirl != 0.0) aa += float3(swirl * w * (-dv.z * inv), 0.0, swirl * w * (dv.x * inv));
+      }
+      a += aa;
+      if (kill) { dead = true; break; }
+    }
+    float3 np, nv;
+    if (drag > 1e-6) {
+      float e = exp(-drag * hs);
+      float3 vt = a / drag;
+      np = p.pos + vt * hs + (p.vel - vt) * (1.0 - e) / drag;
+      nv = vt + (p.vel - vt) * e;
+    } else {
+      np = p.pos + p.vel * hs + 0.5 * a * hs * hs;
+      nv = p.vel + a * hs;
+    }
+    if (DU(P_SpeedCurve) != 0) {
+      float sc = 0.5 * (curveEval(P_SpeedCurve, t0) + curveEval(P_SpeedCurve, t1));
+      np = p.pos + (np - p.pos) * sc;
+    }
+    if (colMode == 1) {
+      float3 cn = float3(D(P_ColNormal), D(P_ColNormal + 1), D(P_ColNormal + 2));
+      float off = D(P_ColOffset), rad = D(P_ColRadius);
+      float d0 = dot(cn, p.pos) - off - rad, d1 = dot(cn, np) - off - rad;
+      if (d0 >= 0.0 && d1 < 0.0) {
+        float f = d0 / (d0 - d1);
+        float3 hit = p.pos + (np - p.pos) * f;
+        float vn = dot(nv, cn);
+        if (vn < 0.0) {
+          float bounce = D(P_ColBounce), friction = D(P_ColFriction);
+          float an = abs(dot(a, cn));
+          float rest = 2.0 * an * hs + 0.05;
+          float speedIn = -vn;
+          float3 vtan = nv - cn * vn;
+          if (speedIn * (1.0 + bounce) <= rest || speedIn <= rest) {
+            float damp = max(0.0, 1.0 - friction * hs * 10.0);
+            nv = vtan * damp;
+          } else {
+            float damp = 1.0 - clamp(friction, 0.0, 1.0);
+            nv = vtan * damp - cn * vn * bounce;
+            p.hits++;
+            p.age += D(P_ColLifeLoss) * p.life;
+            p.pos = hit;
+            uint maxHits = DU(P_ColMaxHits);
+            if (DU(P_ColKill) != 0 || (maxHits != 0 && p.hits >= maxHits)) dead = true;
+          }
+          float rem = hs * (1.0 - f);
+          np = hit + nv * rem;
+          float pen = dot(cn, np) - off - rad;
+          if (pen < 0.0) np -= cn * pen;
+        }
+      }
+    }
+    p.pos = np;
+    p.vel = nv;
+    float spin = DU(P_SpinCurve) == 0 ? 1.0 : curveEval(P_SpinCurve, 0.5 * (t0 + t1));
+    p.rot += p.angvel * spin * hs;
+    p.age += hs;
+  }
+  if (dies || dead) {
+    p.age = p.life;
+    return true;
+  }
+  return false;
+}
+
+[numthreads(64, 1, 1)]
+void ParticleSimCS(uint3 gid : SV_DispatchThreadID) {
+  const uint i = gid.x, mode = c1.x, stepOff = c1.z, capacity = c0.w;
+  if (mode == 0) {
+    if (i >= capacity) return;
+    Particle p = loadState(i * kStateWords);
+    if (p.age >= p.life) return;
+    advanceParticle(p, Dabs(stepOff), Dabs(stepOff + 1), stepOff);
+    storeState(i * kStateWords, p);
+  } else if (mode == 1) {
+    if (i >= c1.w) return;
+    uint so = stepOff + kStepWords + i * kSpawnWords;
+    uint slot = gBuf[c0.y].Load(so * 4);
+    float adv = Dabs(so + 1), tNow = Dabs(so + 2);
+    Particle p;
+    p.pos = float3(Dabs(so + 3), Dabs(so + 4), Dabs(so + 5));
+    p.age = Dabs(so + 6);
+    p.vel = float3(Dabs(so + 7), Dabs(so + 8), Dabs(so + 9));
+    p.life = Dabs(so + 10);
+    p.color = float4(Dabs(so + 11), Dabs(so + 12), Dabs(so + 13), Dabs(so + 14));
+    p.size = Dabs(so + 15); p.rot = Dabs(so + 16); p.angvel = Dabs(so + 17);
+    p.id = gBuf[c0.y].Load((so + 18) * 4); p.hits = gBuf[c0.y].Load((so + 19) * 4); p.rnd = Dabs(so + 20);
+    if (adv > 0.0) advanceParticle(p, adv, tNow, stepOff);
+    storeState(slot * kStateWords, p);
+  } else if (mode == 3) {
+    if (i >= capacity) return;
+    for (uint k = 0; k < kStateWords; ++k) gBuf[c0.x].Store((i * kStateWords + k) * 4, 0);
+  } else {
+    if (i >= capacity) return;
+    Particle p = loadState(i * kStateWords);
+    uint o = i * kInstanceWords, b = c0.z;
+    if (p.age >= p.life) {
+      gBuf[b].Store4(o * 4, uint4(0, 0, 0, 0));
+      gBuf[b].Store4((o + 4) * 4, uint4(0, 0, 0, 0));
+      gBuf[b].Store4((o + 8) * 4, uint4(0, 0, 0, 0));
+      gBuf[b].Store4((o + 12) * 4, uint4(0, 0, 0, 0));
+      return;
+    }
+    float t = clamp(p.age / p.life, 0.0, 1.0);
+    float size = p.size * curveEval(P_SizeCurve, t);
+    float4 tint = float4(D(P_Tint), D(P_Tint + 1), D(P_Tint + 2), D(P_Tint + 3));
+    float4 color = p.color * gradientEval(t) * tint;
+    float3 pos = p.pos, vel = p.vel;
+    if (DU(P_Local) != 0) {
+      float4 m0 = float4(D(P_World), D(P_World + 1), D(P_World + 2), D(P_World + 3));
+      float4 m1 = float4(D(P_World + 4), D(P_World + 5), D(P_World + 6), D(P_World + 7));
+      float4 m2 = float4(D(P_World + 8), D(P_World + 9), D(P_World + 10), D(P_World + 11));
+      float4 m3 = float4(D(P_World + 12), D(P_World + 13), D(P_World + 14), D(P_World + 15));
+      pos = (m0 * p.pos.x + m1 * p.pos.y + m2 * p.pos.z + m3).xyz;
+      vel = (m0 * p.vel.x + m1 * p.vel.y + m2 * p.vel.z).xyz;
+    }
+    uint cols = DU(P_FlipCols), rows = DU(P_FlipRows), frames = cols * rows;
+    float frame = 0.0;
+    if (frames > 1) {
+      float fps = D(P_FlipFps);
+      float x = p.age * fps, fr = float(frames);
+      frame = fps > 0.0 ? x - fr * floor(x / fr) : min(t * fr, fr - 0.001);
+    }
+    gBuf[b].Store4(o * 4, asuint(float4(pos, size)));
+    gBuf[b].Store4((o + 4) * 4, asuint(color));
+    gBuf[b].Store4((o + 8) * 4, asuint(float4(vel, p.rot)));
+    gBuf[b].Store4((o + 12) * 4, asuint(float4(frame, 0, 0, 0)));
+  }
+}
+)";
+
 // Particle quads (own source so that a problem here cannot take the mesh shaders down): mirrors shaders/particle.vert + particle.frag. Root constants =
 // ParticleConstants (render/particle_view.h), read as c[0..5]; the scene block is the root SRV at t0/space1 like in kMeshHlsl.
 const char* kParticleHlsl = R"(
@@ -878,6 +1167,15 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   } catch (const std::exception& e) {
     std::fprintf(stderr, "morph compute shader unavailable (%s); morph targets use the CPU path\n", e.what());
   }
+  try {  // GPU particle simulation; if this does not build, GPU effects are not simulated
+    auto cs = D3D12Backend::compile_hlsl(kParticleSimHlsl, "ParticleSimCS", "cs_5_1");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+    cd.pRootSignature = be.bindless_root_signature();
+    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    psim_pso_ = be.create_compute_pso(L"particle_sim", cd);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "particle simulation shader unavailable (%s); GPU particle effects are not simulated\n", e.what());
+  }
   {
     auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
@@ -940,6 +1238,10 @@ void D3D12SceneRenderer::release_env() {
 
 D3D12SceneRenderer::~D3D12SceneRenderer() {
   be_->wait_idle();
+  for (auto& kv : gpu_sets_) release_gpu_set(kv.second);
+  gpu_sets_.clear();
+  if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
+  if (gpu_data_.resource) be_->destroy_device_buffer(gpu_data_);
   release_content();
   release_env();
   release_history();
@@ -1125,6 +1427,36 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12SceneRenderer::upload_block(const std::vector<flo
   return b.resource->GetGPUVirtualAddress();
 }
 
+D3D12BufferRef D3D12SceneRenderer::make_uav_buffer(uint64_t bytes) {
+  D3D12BufferRef b = be_->create_device_buffer(bytes);
+  be_->submit_and_wait([&](ID3D12GraphicsCommandList* cl) {
+    D3D12_RESOURCE_BARRIER bar = transition(b.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    cl->ResourceBarrier(1, &bar);
+  });
+  return b;  // (bindless buffers are UAV views: this class keeps them in UNORDERED_ACCESS by hand, outside the graph's tracking)
+}
+
+void D3D12SceneRenderer::release_gpu_set(GpuSet& s) {
+  for (GpuEmitter& e : s.em) {
+    if (e.slot_state != ~0u) be_->bindless_remove_buffer(e.slot_state);
+    if (e.slot_inst != ~0u) be_->bindless_remove_buffer(e.slot_inst);
+    if (e.state.resource) be_->destroy_device_buffer(e.state);
+    if (e.inst.resource) be_->destroy_device_buffer(e.inst);
+    e = GpuEmitter{};
+  }
+  s.em.clear();
+}
+
+bool D3D12SceneRenderer::particle_state(uint64_t key, uint32_t emitter, std::vector<float>* words) {
+  auto it = gpu_sets_.find(key);
+  if (it == gpu_sets_.end() || emitter >= it->second.em.size() || !it->second.em[emitter].readback.ptr) return false;
+  be_->wait_idle();
+  const GpuEmitter& e = it->second.em[emitter];
+  words->resize(size_t(e.capacity) * gpu_particles::kStateWords);
+  std::memcpy(words->data(), e.readback.ptr, words->size() * sizeof(float));
+  return true;
+}
+
 D3D12_VERTEX_BUFFER_VIEW D3D12SceneRenderer::upload_particles(const std::vector<ParticleInstance>& inst) {
   ParticleBuf& b = particle_bufs_[particle_next_++ % 4];
   const size_t bytes = inst.size() * sizeof(ParticleInstance);
@@ -1177,11 +1509,86 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
     ParticleFrame particles;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
+    struct GpuJob {
+      GpuEmitter* em;
+      const GpuEmitterRun* run;
+      uint32_t base;   // float offset of the run's data in the frame's upload
+      bool clear;      // zero the state before the steps (new buffers, play())
+    };
+    std::vector<GpuJob> gpu_jobs;
+    ID3D12Resource* gpu_upload = nullptr;
+    size_t gpu_upload_bytes = 0;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
   if (scene && opt.particles) st->particles = *opt.particles;
+  if (scene && psim_pso_ && !st->particles.gpu.empty()) {  // GPU particles: make sure every emitter has its buffers and gather this frame's data into one upload
+    using namespace gpu_particles;
+    ++gpu_frame_;
+    size_t total = 0;
+    for (const GpuParticleSet& set : st->particles.gpu)
+      for (const GpuEmitterRun& run : set.emitters) total += run.data.size();
+    ParticleBuf& up = gpu_upload_[gpu_upload_next_++ % 4];
+    const size_t bytes = std::max<size_t>(total * sizeof(float), 4);
+    if (up.capacity < bytes) {
+      be_->wait_idle();
+      size_t cap = std::max<size_t>(up.capacity * 2, 256 * 1024);
+      while (cap < bytes) cap *= 2;
+      up.resource = make_upload(be_->device(), cap, &up.ptr);
+      up.capacity = cap;
+    }
+    if (gpu_data_.size < bytes) {  // the device-side copy of the upload
+      be_->wait_idle();
+      if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
+      if (gpu_data_.resource) be_->destroy_device_buffer(gpu_data_);
+      size_t cap = std::max<size_t>(gpu_data_.size * 2, 256 * 1024);
+      while (cap < bytes) cap *= 2;
+      gpu_data_ = make_uav_buffer(cap);
+      gpu_data_slot_ = be_->bindless_add_buffer(gpu_data_.resource, gpu_data_.size);
+    }
+    uint32_t base = 0;
+    for (const GpuParticleSet& set : st->particles.gpu) {
+      GpuSet& gs = gpu_sets_[set.key];
+      gs.last_frame = gpu_frame_;
+      if (gs.em.size() != set.emitters.size()) {
+        release_gpu_set(gs);
+        gs.em.resize(set.emitters.size());
+      }
+      for (size_t i = 0; i < set.emitters.size(); ++i) {
+        const GpuEmitterRun& run = set.emitters[i];
+        GpuEmitter& e = gs.em[i];
+        bool fresh = false;
+        if (e.capacity != run.capacity) {
+          if (e.slot_state != ~0u) be_->bindless_remove_buffer(e.slot_state);
+          if (e.slot_inst != ~0u) be_->bindless_remove_buffer(e.slot_inst);
+          if (e.state.resource) be_->destroy_device_buffer(e.state);
+          if (e.inst.resource) be_->destroy_device_buffer(e.inst);
+          e.state = make_uav_buffer(uint64_t(run.capacity) * kStateWords * 4);
+          e.inst = make_uav_buffer(uint64_t(run.capacity) * kInstanceWords * 4);
+          e.slot_state = be_->bindless_add_buffer(e.state.resource, e.state.size);
+          e.slot_inst = be_->bindless_add_buffer(e.inst.resource, e.inst.size);
+          e.capacity = run.capacity;
+          e.inst_vb = false;
+          e.readback = {};
+          fresh = true;
+        }
+        if (gpu_readback_ && !e.readback.ptr) e.readback = be_->create_host_buffer(uint64_t(run.capacity) * kStateWords * 4);
+        std::memcpy(static_cast<float*>(up.ptr) + base, run.data.data(), run.data.size() * sizeof(float));
+        st->gpu_jobs.push_back({&e, &run, base, set.reset || fresh});
+        base += uint32_t(run.data.size());
+      }
+    }
+    st->gpu_upload = up.resource.Get();
+    st->gpu_upload_bytes = size_t(base) * sizeof(float);
+    for (auto it = gpu_sets_.begin(); it != gpu_sets_.end();) {  // effects that stopped appearing
+      if (it->second.last_frame + 4 < gpu_frame_) {
+        be_->wait_idle();
+        release_gpu_set(it->second);
+        it = gpu_sets_.erase(it);
+      } else ++it;
+    }
+  }
   Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
@@ -1217,6 +1624,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
   stats.particles = uint32_t(st->particles.instances.size() + st->particles.meshes.size());
+  for (const auto& j : st->gpu_jobs) stats.particles += j.em->capacity;
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -1231,7 +1639,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
-  const bool want_soft = scene && !st->particles.empty() && st->particles.any_soft();  // soft particles read the pre-pass depth
+  const bool want_soft = scene && (!st->particles.empty() || !st->particles.gpu.empty()) && st->particles.any_soft();  // soft particles read the pre-pass depth
   const bool want_prepass = want_ssao || want_taa || want_soft;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
@@ -1325,6 +1733,60 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  for (D3D12_RESOURCE_BARRIER& b : bars) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
                  cl->ResourceBarrier(UINT(bars.size()), bars.data());
                  morph_pending_.clear();
+               });
+  }
+  if (!st->gpu_jobs.empty()) {  // GPU particles: replay the recorded steps, then build the instance buffers the draw reads
+    g.add_pass("particle_sim", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this, st, readback = gpu_readback_](PassContext& c) {
+                 using namespace gpu_particles;
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVb = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+                 auto uav_barrier = [&] {
+                   D3D12_RESOURCE_BARRIER b{};
+                   b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                   cl->ResourceBarrier(1, &b);
+                 };
+                 {  // the frame's data into the device buffer; instance buffers back to UAV
+                   std::vector<D3D12_RESOURCE_BARRIER> bars;
+                   bars.push_back(transition(gpu_data_.resource, kUav, D3D12_RESOURCE_STATE_COPY_DEST));
+                   for (const auto& j : st->gpu_jobs)
+                     if (j.em->inst_vb) { bars.push_back(transition(j.em->inst.resource, kVb, kUav)); j.em->inst_vb = false; }
+                   cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                   if (st->gpu_upload_bytes) cl->CopyBufferRegion(gpu_data_.resource, 0, st->gpu_upload, 0, st->gpu_upload_bytes);
+                   D3D12_RESOURCE_BARRIER back = transition(gpu_data_.resource, D3D12_RESOURCE_STATE_COPY_DEST, kUav);
+                   cl->ResourceBarrier(1, &back);
+                 }
+                 cl->SetPipelineState(psim_pso_.Get());
+                 auto dispatch = [&](const FrameState::GpuJob& j, uint32_t mode, uint32_t step_off, uint32_t count) {
+                   const uint32_t k[8] = {j.em->slot_state, gpu_data_slot_, j.em->slot_inst, j.em->capacity, mode, j.base, step_off, count};
+                   d.bind_bindless_compute(k, 8);
+                   const uint32_t items = mode == 1 ? count : j.em->capacity;
+                   cl->Dispatch((items + 63) / 64, 1, 1);
+                   uav_barrier();
+                 };
+                 for (const auto& j : st->gpu_jobs) {
+                   if (j.clear) dispatch(j, 3, 0, 0);
+                   for (const GpuEmitterRun::Step& step : j.run->steps) {
+                     if (step.dt > 0.f) dispatch(j, 0, j.base + step.offset, 0);
+                     if (step.spawns) dispatch(j, 1, j.base + step.offset, step.spawns);
+                   }
+                   dispatch(j, 2, j.base, 0);
+                 }
+                 std::vector<D3D12_RESOURCE_BARRIER> bars;
+                 if (readback)
+                   for (const auto& j : st->gpu_jobs)
+                     if (j.em->readback.resource) bars.push_back(transition(j.em->state.resource, kUav, D3D12_RESOURCE_STATE_COPY_SOURCE));
+                 if (!bars.empty()) {
+                   cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                   for (const auto& j : st->gpu_jobs)
+                     if (j.em->readback.resource) cl->CopyBufferRegion(j.em->readback.resource, 0, j.em->state.resource, 0, uint64_t(j.em->capacity) * kStateWords * 4);
+                   for (D3D12_RESOURCE_BARRIER& b : bars) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+                   cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                 }
+                 bars.clear();  // instance buffers become vertex buffers for the draw
+                 for (const auto& j : st->gpu_jobs) { bars.push_back(transition(j.em->inst.resource, kUav, kVb)); j.em->inst_vb = true; }
+                 cl->ResourceBarrier(UINT(bars.size()), bars.data());
                });
   }
   auto draw_items = [this, st](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
@@ -1520,7 +1982,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  cl->DrawInstanced(3, 1, 0, 0);
                }
                draw_items(d, cl, st->dl.blend, 1, 0, 0, &bound, &bound_mesh, &bound_pso, st->block);
-               if (!st->particles.empty() && particle_pso_[0]) {
+               if ((!st->particles.empty() || !st->gpu_jobs.empty()) && particle_pso_[0]) {
                  if (!bound) {
                    const uint32_t zero[24] = {};
                    d.bind_bindless_graphics(zero, 24);
@@ -1528,8 +1990,6 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    bound = true;
                  }
                  const uint32_t depth_slot = want_soft ? sampled(d, ao_depth) : kNone;
-                 const D3D12_VERTEX_BUFFER_VIEW pvb = upload_particles(st->particles.instances);
-                 cl->IASetVertexBuffers(0, 1, &pvb);
                  ParticleConstants pc{};
                  bool ortho = false;
                  float pn = 0.1f, pf = 100.f;
@@ -1539,8 +1999,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  pc.up[0] = v.m[1]; pc.up[1] = v.m[5]; pc.up[2] = v.m[9];
                  pc.near_plane = pn;
                  pc.far_plane = pf;
-                 for (const ParticleBatch& pb : st->particles.batches) {
-                   if (pb.count == 0 || pb.first + pb.count > st->particles.instances.size()) continue;
+                 auto draw_batch = [&](const ParticleBatch& pb) {
                    const MaterialData* pm = pb.material < assets_->materials.size() ? &assets_->materials[pb.material] : nullptr;
                    pc.texture = pm && pm->texture >= 0 ? texture_slot(pm->texture) : kNone;
                    pc.depth = depth_slot;
@@ -1555,6 +2014,20 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    cl->SetGraphicsRoot32BitConstants(2, 24, &pc, 0);
                    cl->SetPipelineState(particle_pso_[std::min<uint32_t>(uint32_t(pb.blend), 2u)].Get());
                    cl->DrawInstanced(6, pb.count, 0, pb.first);
+                 };
+                 if (!st->particles.empty()) {
+                   const D3D12_VERTEX_BUFFER_VIEW pvb = upload_particles(st->particles.instances);
+                   cl->IASetVertexBuffers(0, 1, &pvb);
+                   for (const ParticleBatch& pb : st->particles.batches)
+                     if (pb.count && pb.first + pb.count <= st->particles.instances.size()) draw_batch(pb);
+                 }
+                 for (const auto& j : st->gpu_jobs) {  // GPU-simulated emitters: the instance buffer was written by the sim pass
+                   ParticleBatch pb = j.run->batch;
+                   pb.first = 0;
+                   pb.count = j.em->capacity;
+                   const D3D12_VERTEX_BUFFER_VIEW gvb = {j.em->inst.resource->GetGPUVirtualAddress(), UINT(j.em->inst.size), UINT(sizeof(ParticleInstance))};
+                   cl->IASetVertexBuffers(0, 1, &gvb);
+                   draw_batch(pb);
                  }
                }
              });

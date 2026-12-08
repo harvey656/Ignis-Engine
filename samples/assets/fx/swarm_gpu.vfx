@@ -1,0 +1,15 @@
+{
+  "format": "ignis-vfx", "version": 1, "simulation": "gpu", "duration": 6, "loop": true, "prewarm": true, "seed": 21,
+  "emitters": [
+    { "name": "motes", "max_particles": 20000, "rate": 4000,
+      "shape": { "type": "sphere", "radius": 0.6 },
+      "lifetime": [3.0, 5.0], "speed": [0.2, 0.6], "size": [0.012, 0.025], "rotation": [0, 360],
+      "color": [0.4, 0.8, 1, 0.9], "color_b": [1, 0.5, 0.9, 0.9], "drag": 0.5,
+      "turbulence": { "strength": 2.5, "frequency": 0.9, "scroll": [0, 0.4, 0], "octaves": 3 },
+      "attractors": [ { "position": [0, 1.2, 0], "strength": 3.0, "radius": 4.0, "swirl": 2.5 } ],
+      "collision": { "mode": "plane", "normal": [0, 1, 0], "offset": 0, "bounce": 0.3, "friction": 0.4, "radius": 0.01 },
+      "size_over_life": [[0, 0.2], [0.15, 1], [1, 0.1]],
+      "color_over_life": [[0, 1, 1, 1, 0], [0.1, 1, 1, 1, 1], [0.8, 1, 1, 1, 0.8], [1, 1, 1, 1, 0]],
+      "render": { "mode": "billboard", "blend": "additive" } }
+  ]
+}

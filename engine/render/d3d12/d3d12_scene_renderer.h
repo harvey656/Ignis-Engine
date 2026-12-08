@@ -42,6 +42,13 @@ public:
   // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
   SceneRenderStats render(D3D12Backend& be, World& world, Entity camera, const SceneRenderOptions& opt);
 
+  // GPU particle simulation (render/particle_gpu.h): test hook. While on, every frame copies the state of each GPU emitter into host memory; after the frame
+  // has been submitted, particle_state() (which waits for the device to go idle) returns the 18-word records of the emitter's slots (dead slots have age >= life).
+  void set_particle_readback(bool on) { gpu_readback_ = on; }
+  bool particle_state(uint64_t key, uint32_t emitter, std::vector<float>* words);
+  size_t gpu_particle_sets() const { return gpu_sets_.size(); }
+  bool gpu_particles_supported() const { return psim_pso_ != nullptr; }
+
 private:
   struct GpuMesh {
     ComPtr<ID3D12Resource> vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
@@ -108,6 +115,28 @@ private:
   ParticleBuf particle_bufs_[4];
   uint32_t particle_next_ = 0;
   D3D12_VERTEX_BUFFER_VIEW upload_particles(const std::vector<ParticleInstance>& instances);
+  // GPU particle simulation: per effect (key) and emitter a state buffer and the instance buffer the draw reads (both UAV buffers in the bindless table); steps
+  // and parameters travel through one device buffer that is filled from a ring of upload buffers every frame.
+  struct GpuEmitter {
+    D3D12BufferRef state, inst;
+    uint32_t slot_state = ~0u, slot_inst = ~0u, capacity = 0;
+    bool inst_vb = false;  // the instance buffer is in the vertex-buffer state (drawn last frame), not UAV
+    D3D12HostBuffer readback{};
+  };
+  struct GpuSet {
+    std::vector<GpuEmitter> em;
+    uint64_t last_frame = 0;
+  };
+  std::unordered_map<uint64_t, GpuSet> gpu_sets_;
+  uint64_t gpu_frame_ = 0;
+  ParticleBuf gpu_upload_[4];
+  uint32_t gpu_upload_next_ = 0;
+  D3D12BufferRef gpu_data_;
+  uint32_t gpu_data_slot_ = ~0u;
+  ComPtr<ID3D12PipelineState> psim_pso_;  // null: the HLSL did not compile, GPU effects are not simulated
+  bool gpu_readback_ = false;
+  void release_gpu_set(GpuSet& s);
+  D3D12BufferRef make_uav_buffer(uint64_t bytes);  // device buffer left in the UNORDERED_ACCESS state
   ComPtr<ID3DBlob> tone_vs_, tone_ps_;
   std::unordered_map<int, ComPtr<ID3D12PipelineState>> tone_pso_;  // by DXGI_FORMAT
 };

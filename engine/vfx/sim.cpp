@@ -147,9 +147,21 @@ void EffectInstance::play() {
     e.rate_acc = e.dist_acc = 0.0;
     e.next_id = e.dropped = 0;
     e.fired.assign(def_->emitters[i].bursts.size(), 0);
+    if (gpu()) {
+      const uint32_t cap = def_->emitters[i].max_particles;
+      e.slot_age.assign(cap, 0.f);
+      e.slot_life.assign(cap, 0.f);
+      e.free_slots.resize(cap);
+      for (uint32_t k = 0; k < cap; ++k) e.free_slots[k] = cap - 1 - k;  // pop_back hands out slot 0 first
+      e.cooling.clear();
+      e.live.clear();
+      e.gpu_alive = 0;
+      e.steps.clear();
+    }
     uint64_t s = seed_ + 0x1234567ull * (i + 1);
     e.rng = splitmix(s) | 1ull;
   }
+  gpu_reset_ = gpu();
   prev_world_ = world_;
   emitter_vel_[0] = emitter_vel_[1] = emitter_vel_[2] = 0.f;
   if (def_->loop && def_->prewarm) {
@@ -166,8 +178,70 @@ void EffectInstance::teleport(const Mat4& w) {
 
 uint32_t EffectInstance::alive() const {
   uint32_t n = 0;
-  for (const auto& e : em_) n += uint32_t(e.p.size());
+  for (size_t i = 0; i < em_.size(); ++i) n += alive(i);
   return n;
+}
+
+GpuStream EffectInstance::take_gpu_stream() {
+  GpuStream out;
+  out.reset = gpu_reset_;
+  gpu_reset_ = false;
+  out.emitters.resize(em_.size());
+  for (size_t i = 0; i < em_.size(); ++i) out.emitters[i].swap(em_[i].steps);
+  return out;
+}
+
+void EffectInstance::gpu_step_begin(size_t ei, const Step& s) {
+  Em& em = em_[ei];
+  if (em.steps.size() >= 1024) {  // nobody is consuming the stream: drop everything rather than grow without bound
+    em.steps.clear();
+    gpu_reset_ = true;
+    for (size_t k = 0; k < em_.size(); ++k) {
+      Em& o = em_[k];
+      o.free_slots.resize(o.slot_age.size());
+      for (size_t j = 0; j < o.free_slots.size(); ++j) o.free_slots[j] = uint32_t(o.free_slots.size() - 1 - j);
+      o.cooling.clear();
+      o.live.clear();
+      o.gpu_alive = 0;
+      if (k != ei) o.steps.clear();
+    }
+  }
+  GpuStepRec rec;
+  rec.t0 = s.t0;
+  rec.dt = s.dt;
+  const auto& ap = att_pos_[ei];
+  for (size_t i = 0; i < ap.size() && i < 3 * kGpuMaxAttractors; ++i) rec.att[i] = ap[i];
+  if (s.dt > 0.f) {
+    em.free_slots.insert(em.free_slots.end(), em.cooling.begin(), em.cooling.end());  // died a step ago: safe to reuse
+    em.cooling.clear();
+    size_t keep = 0;
+    for (uint32_t slot : em.live) {
+      if (s.dt >= em.slot_life[slot] - em.slot_age[slot]) {
+        em.cooling.push_back(slot);
+        --em.gpu_alive;
+      } else {
+        em.slot_age[slot] += s.dt;
+        em.live[keep++] = slot;
+      }
+    }
+    em.live.resize(keep);
+  }
+  em.steps.push_back(std::move(rec));
+}
+
+void EffectInstance::gpu_spawn(size_t ei, const Particle& p, float adv, float t_now) {
+  Em& em = em_[ei];
+  const uint32_t slot = em.free_slots.back();
+  em.free_slots.pop_back();
+  if (adv >= p.life) {  // dies before the step ends: never reaches the GPU
+    em.free_slots.push_back(slot);
+    return;
+  }
+  em.slot_age[slot] = adv;
+  em.slot_life[slot] = p.life;
+  em.live.push_back(slot);
+  ++em.gpu_alive;
+  em.steps.back().spawns.push_back(GpuSpawn{slot, adv, t_now, p});
 }
 
 bool EffectInstance::finished() const {
@@ -434,7 +508,7 @@ EffectInstance::Fate EffectInstance::advance(size_t ei, Particle& p, float h_ful
 void EffectInstance::spawn(size_t ei, const Mat4& m_in, const float* at_world, const float* extra_vel, float adv, float t_now, const CollisionQuery* q) {
   Em& em = em_[ei];
   const EmitterDef& d = def_->emitters[ei];
-  if (em.p.size() >= d.max_particles) {
+  if (gpu() ? em.free_slots.empty() : em.p.size() >= d.max_particles) {
     ++em.dropped;
     return;
   }
@@ -473,6 +547,10 @@ void EffectInstance::spawn(size_t ei, const Mat4& m_in, const float* at_world, c
     const float fb[3] = {0, 1, 0};
     norm3(dw, fb);
     for (int i = 0; i < 3; ++i) p.vel[i] = dw[i] * speed + emitter_vel_[i] * d.inherit_velocity + ev[i];
+  }
+  if (gpu()) {
+    gpu_spawn(ei, p, adv, t_now);
+    return;
   }
   record(EventKind::Birth, ei, p, 0.f);
   if (adv > 0.f && advance(ei, p, adv, t_now, q) == Fate::Died) return;
@@ -554,6 +632,10 @@ void EffectInstance::step(const Step& s, const CollisionQuery* q) {
       if (d.local_space) for (int k = 0; k < 3; ++k) ap[3 * i + size_t(k)] = d.attractors[i].position[k];
       else xform_point(world_, d.attractors[i].position, &ap[3 * i]);
     }
+    if (gpu()) {
+      gpu_step_begin(ei, s);
+      continue;
+    }
     auto& v = em_[ei].p;
     for (size_t i = 0; i < v.size();) {
       if (advance(ei, v[i], s.dt, s.t0, q) == Fate::Died) {
@@ -595,6 +677,16 @@ void EffectInstance::update(float dt, const Mat4& world, const CollisionQuery* q
 void EffectInstance::burst(size_t emitter, uint32_t count) {
   if (emitter >= em_.size()) return;
   sub_budget_ = 4096;
+  if (gpu()) {  // a zero-length step carries the spawns
+    auto& ap = att_pos_[emitter];
+    const EmitterDef& d = def_->emitters[emitter];
+    ap.resize(d.attractors.size() * 3);
+    for (size_t i = 0; i < d.attractors.size(); ++i) {
+      if (d.local_space) for (int k = 0; k < 3; ++k) ap[3 * i + size_t(k)] = d.attractors[i].position[k];
+      else xform_point(world_, d.attractors[i].position, &ap[3 * i]);
+    }
+    gpu_step_begin(emitter, Step{time_, 0.f, 1.f, 1.f});
+  }
   for (uint32_t i = 0; i < count; ++i) spawn(emitter, world_, nullptr, nullptr, 0.f, time_, nullptr);
   flush_sub_spawns(nullptr);
 }

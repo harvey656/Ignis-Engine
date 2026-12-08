@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 
 namespace ignis::vfx {
@@ -59,7 +60,115 @@ void TrailStore::begin_frame(float dt) {
   }
 }
 
-void append_particles(const EffectInstance& fx, const Mat4& view, const ParticleBuildOptions& opt, ParticleFrame* out) {
+namespace {
+void put_u(float* d, uint32_t v) { std::memcpy(d, &v, 4); }
+void pack_curve(float* d, const Curve& c) {
+  put_u(d, uint32_t(c.keys.size()));
+  put_u(d + 1, c.smooth ? 1u : 0u);
+  for (size_t i = 0; i < c.keys.size() && i < gpu_particles::kMaxKeys; ++i) {
+    d[2 + 2 * i] = c.keys[i].t;
+    d[3 + 2 * i] = c.keys[i].v;
+  }
+}
+
+// What the compute kernels need of an effect this frame: parameters, the recorded steps, how each emitter is drawn.
+void append_gpu_set(EffectInstance& fx, const ParticleBuildOptions& opt, ParticleFrame* out) {
+  using namespace gpu_particles;
+  const EffectDef& def = fx.def();
+  GpuStream stream = fx.take_gpu_stream();
+  GpuParticleSet set;
+  set.key = uint64_t(reinterpret_cast<uintptr_t>(&fx));
+  set.reset = stream.reset;
+  for (size_t ei = 0; ei < def.emitters.size(); ++ei) {
+    const EmitterDef& d = def.emitters[ei];
+    const RenderDef& r = d.render;
+    if (r.mode != RenderMode::Billboard && r.mode != RenderMode::Stretched) continue;
+    GpuEmitterRun run;
+    run.capacity = d.max_particles;
+    ParticleBatch& b = run.batch;
+    b.mode = r.mode == RenderMode::Stretched ? ParticleMode::Stretched : ParticleMode::Billboard;
+    b.blend = ParticleBlend(uint32_t(r.blend));
+    b.columns = r.flipbook_columns;
+    b.rows = r.flipbook_rows;
+    b.soft_distance = r.soft_distance;
+    b.stretch_speed = r.stretch_speed;
+    b.stretch_length = r.stretch_length;
+    b.lit = r.lit;
+    if (!r.texture.empty() && opt.material) b.material = opt.material(resolve_path(def, r.texture));
+    run.data.assign(param::Words, 0.f);
+    float* P = run.data.data();
+    for (int i = 0; i < 3; ++i) P[param::Gravity + i] = d.gravity[i];
+    P[param::Drag] = d.drag;
+    P[param::TurbStrength] = d.turbulence.strength;
+    P[param::TurbFreq] = d.turbulence.frequency;
+    for (int i = 0; i < 3; ++i) P[param::TurbScroll + i] = d.turbulence.scroll[i];
+    put_u(P + param::TurbOctaves, d.turbulence.octaves);
+    put_u(P + param::AttCount, uint32_t(std::min<size_t>(d.attractors.size(), kMaxAttractors)));
+    for (size_t i = 0; i < d.attractors.size() && i < kMaxAttractors; ++i) {
+      const Attractor& a = d.attractors[i];
+      P[param::Att + 4 * i] = a.strength;
+      P[param::Att + 4 * i + 1] = a.radius;
+      P[param::Att + 4 * i + 2] = a.swirl;
+      P[param::Att + 4 * i + 3] = a.kill_radius;
+    }
+    const Collision& c = d.collision;
+    put_u(P + param::ColMode, c.mode == CollisionMode::Plane ? 1u : 0u);
+    for (int i = 0; i < 3; ++i) P[param::ColNormal + i] = c.normal[i];
+    P[param::ColOffset] = c.offset;
+    P[param::ColBounce] = c.bounce;
+    P[param::ColFriction] = c.friction;
+    P[param::ColLifeLoss] = c.lifetime_loss;
+    P[param::ColRadius] = c.radius;
+    put_u(P + param::ColKill, c.kill ? 1u : 0u);
+    put_u(P + param::ColMaxHits, c.max_hits);
+    pack_curve(P + param::SpeedCurve, d.speed_over_life);
+    pack_curve(P + param::SpinCurve, d.spin_over_life);
+    pack_curve(P + param::SizeCurve, d.size_over_life);
+    put_u(P + param::Gradient, uint32_t(std::min<size_t>(d.color_over_life.keys.size(), kMaxKeys)));
+    for (size_t i = 0; i < d.color_over_life.keys.size() && i < kMaxKeys; ++i) {
+      const GradientKey& k = d.color_over_life.keys[i];
+      float* g = P + param::Gradient + 1 + 5 * i;
+      g[0] = k.t;
+      for (int j = 0; j < 4; ++j) g[1 + j] = k.c[j];
+    }
+    put_u(P + param::FlipCols, r.flipbook_columns);
+    put_u(P + param::FlipRows, r.flipbook_rows);
+    P[param::FlipFps] = r.flipbook_fps;
+    put_u(P + param::Local, d.local_space ? 1u : 0u);
+    for (int i = 0; i < 4; ++i) P[param::Tint + i] = fx.tint[i];
+    std::memcpy(P + param::World, fx.world().m, 16 * sizeof(float));
+    if (ei < stream.emitters.size()) {
+      for (const GpuStepRec& s : stream.emitters[ei]) {
+        GpuEmitterRun::Step info{uint32_t(run.data.size()), uint32_t(s.spawns.size()), s.dt};
+        const size_t at = run.data.size();
+        run.data.resize(at + kStepWords + s.spawns.size() * kSpawnWords, 0.f);
+        float* w = run.data.data() + at;
+        w[0] = s.dt;
+        w[1] = s.t0;
+        std::memcpy(w + 4, s.att, sizeof s.att);
+        w += kStepWords;
+        for (const GpuSpawn& sp : s.spawns) {
+          put_u(w, sp.slot);
+          w[1] = sp.adv;
+          w[2] = sp.t_now;
+          static_assert(sizeof(Particle) == kStateWords * sizeof(float));
+          std::memcpy(w + 3, &sp.p, sizeof sp.p);
+          w += kSpawnWords;
+        }
+        run.steps.push_back(info);
+      }
+    }
+    set.emitters.push_back(std::move(run));
+  }
+  if (!set.emitters.empty()) out->gpu.push_back(std::move(set));
+}
+}  // namespace
+
+void append_particles(EffectInstance& fx, const Mat4& view, const ParticleBuildOptions& opt, ParticleFrame* out) {
+  if (fx.gpu()) {
+    append_gpu_set(fx, opt, out);
+    return;
+  }
   const EffectDef& def = fx.def();
   for (size_t ei = 0; ei < def.emitters.size(); ++ei) {
     const EmitterDef& d = def.emitters[ei];

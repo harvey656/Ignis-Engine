@@ -6,7 +6,7 @@
 // lights / sounds they carry. Curves multiply a particle's size, speed and spin over its normalised lifetime; a gradient colours it.
 //
 // `.vfx` file (every key is optional; unknown keys are an error so typos do not pass silently; angles in degrees, [lo, hi] = rolled per particle):
-//   { "format": "ignis-vfx", "version": 1, "duration": 2, "loop": true, "prewarm": false, "seed": 1,
+//   { "format": "ignis-vfx", "version": 1, "simulation": "cpu" | "gpu", "duration": 2, "loop": true, "prewarm": false, "seed": 1,
 //     "emitters": [ { "name": "sparks", "max_particles": 500, "rate": 100, "rate_over_distance": 0,
 //                     "bursts": [ { "time": 0, "count": [10, 20], "cycles": 1, "interval": 0.5, "probability": 1 } ],
 //                     "start_delay": 0, "local_space": false, "inherit_velocity": 0,
@@ -190,7 +190,14 @@ struct EmitterDef {
   LightDef light;
 };
 
+// Where the particles of an effect are integrated. `Gpu` keeps the spawning on the CPU (so emission is the same as on the CPU path, bit for bit) and runs
+// the per-particle motion on the GPU in compute shaders; it supports gravity, drag, turbulence, attractors (at most kGpuMaxAttractors), plane collisions,
+// the over-life curves (at most kGpuMaxKeys keys each) and sprite rendering (billboards / stretched). finalize() rejects an effect that asks for more.
+enum class Simulation : uint32_t { Cpu = 0, Gpu = 1 };
+constexpr uint32_t kGpuMaxAttractors = 4, kGpuMaxKeys = 8;
+
 struct EffectDef {
+  Simulation simulation = Simulation::Cpu;
   float duration = 5.f;
   bool loop = true;
   bool prewarm = false;          // a looping effect starts as if it had already run for one duration

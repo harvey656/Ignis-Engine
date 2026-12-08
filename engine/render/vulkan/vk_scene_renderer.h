@@ -8,6 +8,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "render/particle_view.h"
@@ -47,6 +48,12 @@ public:
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
   // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const SceneRenderOptions& opt);
+
+  // GPU particle simulation (render/particle_gpu.h): test hook. While on, every frame copies the state of each GPU emitter into host memory; after the frame
+  // has been submitted, particle_state() (which waits for the device to go idle) returns the 18-word records of the emitter's slots (dead slots have age >= life).
+  void set_particle_readback(bool on) { gpu_readback_ = on; }
+  bool particle_state(uint64_t key, uint32_t emitter, std::vector<float>* words);
+  size_t gpu_particle_sets() const { return gpu_sets_.size(); }
 
 private:
   struct GpuMesh {
@@ -110,6 +117,33 @@ private:
   ParticleBuf particle_bufs_[4];
   uint32_t particle_next_ = 0;
   VkBuffer upload_particles(const std::vector<ParticleInstance>& instances);
+  // GPU particle simulation: per effect (key) and emitter a state buffer and the instance buffer the draw reads; steps and parameters travel through one
+  // device buffer that is filled from a ring of host-visible buffers every frame.
+  struct GpuEmitter {
+    BufferRef state, inst;
+    uint32_t slot_state = ~0u, slot_inst = ~0u, capacity = 0;
+    HostBuffer readback{};
+  };
+  struct GpuSet {
+    std::vector<GpuEmitter> em;
+    uint64_t last_frame = 0;
+  };
+  struct GpuUpload {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    void* ptr = nullptr;
+    size_t capacity = 0;
+  };
+  std::unordered_map<uint64_t, GpuSet> gpu_sets_;
+  uint64_t gpu_frame_ = 0;
+  GpuUpload gpu_upload_[4];
+  uint32_t gpu_upload_next_ = 0;
+  BufferRef gpu_data_;
+  uint32_t gpu_data_slot_ = ~0u;
+  VkPipeline psim_pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout psim_layout_ = VK_NULL_HANDLE;
+  bool gpu_readback_ = false;
+  void release_gpu_set(GpuSet& s);
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;
   GpuTexture env_tex_{};

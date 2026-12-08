@@ -57,6 +57,32 @@ void turbulence_accel(const Turbulence& turb, const float p[3], float t, float o
 // Acceleration from the emitter's attractors at `p` (attractor positions given in the same space); `kill` is set when p is inside a kill radius.
 void attractor_accel(const std::vector<Attractor>& list, const float* attractor_pos /* 3 floats per attractor */, const float p[3], float out[3], bool* kill);
 
+// ---- GPU simulation: what the CPU hands to the compute kernels ------------------------------------------------------------------------------
+// An effect with `simulation: "gpu"` is spawned on the CPU (same random stream, same emission as the CPU path) but its particles are not integrated
+// there: every step is recorded instead, as `GpuStepRec`s per emitter. A step advances every live particle of the emitter by `dt` and then creates the
+// recorded spawns (each already placed at its slot, advanced by `adv` seconds of the step: they were born part-way through). The GPU kernels replay the
+// steps in order. Slots are chosen by the CPU from a conservative model of when particles die, so the GPU never overwrites a live particle.
+struct GpuSpawn {
+  uint32_t slot;
+  float adv, t_now;   // seconds of the step the particle is advanced after birth, and the effect time it is born at
+  Particle p;         // initial state (position / velocity in the emitter's simulation space)
+};
+struct GpuStepRec {
+  float t0 = 0.f, dt = 0.f;                 // effect time at the start / length of the step (dt = 0: only spawns, e.g. a burst)
+  float att[3 * kGpuMaxAttractors] = {};    // attractor positions in the simulation space this step
+  std::vector<GpuSpawn> spawns;
+};
+struct GpuStream {
+  bool reset = false;                       // clear every particle before replaying the steps (play(), overflow)
+  std::vector<std::vector<GpuStepRec>> emitters;
+  bool empty() const {
+    if (reset) return false;
+    for (const auto& e : emitters)
+      if (!e.empty()) return false;
+    return true;
+  }
+};
+
 class EffectInstance {
 public:
   EffectInstance(std::shared_ptr<const EffectDef> def, uint64_t seed, const Mat4& world = Mat4{});
@@ -76,8 +102,11 @@ public:
   const EffectDef& def() const { return *def_; }
   const std::shared_ptr<const EffectDef>& def_ptr() const { return def_; }
   size_t emitter_count() const { return em_.size(); }
+  // GPU simulation (def().simulation == Gpu): particles(ei) stays empty, alive() is a conservative count, and the steps accumulate in the stream until taken.
+  bool gpu() const { return def_->simulation == Simulation::Gpu; }
+  GpuStream take_gpu_stream();
   const std::vector<Particle>& particles(size_t emitter) const { return em_[emitter].p; }
-  uint32_t alive(size_t emitter) const { return uint32_t(em_[emitter].p.size()); }
+  uint32_t alive(size_t emitter) const { return gpu() ? em_[emitter].gpu_alive : uint32_t(em_[emitter].p.size()); }
   uint32_t alive() const;
   uint32_t spawned(size_t emitter) const { return em_[emitter].next_id; }
   uint32_t dropped(size_t emitter) const { return em_[emitter].dropped; }  // spawns refused because the emitter was full
@@ -98,6 +127,11 @@ private:
     uint32_t next_id = 0, dropped = 0;
     std::vector<uint32_t> fired;      // burst cycles fired so far
     std::vector<float> area_cdf;      // mesh shape
+    // GPU simulation: slot bookkeeping (nominal ages: collisions may kill earlier on the GPU, never later) and the recorded steps
+    std::vector<float> slot_age, slot_life;
+    std::vector<uint32_t> free_slots, cooling, live;
+    uint32_t gpu_alive = 0;
+    std::vector<GpuStepRec> steps;
   };
   struct SubSpawn { int target; uint32_t count; float pos[3], vel[3]; };
   struct Step { float t0, dt, f0, f1; };  // effect time at the start, length, emitter-motion fraction at start / end
@@ -125,6 +159,9 @@ private:
   uint32_t sub_budget_ = 0;
   std::vector<SubSpawn> pending_;
   std::vector<std::vector<float>> att_pos_;  // per emitter: attractor positions in the simulation space for the current step
+  bool gpu_reset_ = false;
+  void gpu_step_begin(size_t ei, const Step& s);
+  void gpu_spawn(size_t ei, const Particle& p, float adv, float t_now);
 };
 
 }  // namespace ignis::vfx

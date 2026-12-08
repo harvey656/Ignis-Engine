@@ -1,14 +1,14 @@
 # Particle VFX
 
-Status: **in progress.** This page documents what exists today; sections for rendering, the GPU simulation, the editor and the script ABI are added as those land.
+Status: **in progress.** This page documents what exists today; sections for the editor and the script ABI are added as those land.
 
 | Part | State |
 | --- | --- |
 | `.vfx` data model + JSON (`engine/vfx/vfx.h`) | done |
 | CPU reference simulation (`engine/vfx/sim.h`) | done |
 | `ParticleEmitter` component, `VfxLibrary`, `VfxSystem`, physics collisions (`engine/vfx/vfx_scene.h`) | done |
-| Rendering (Vulkan, D3D12), lights, ribbons, mesh particles | not yet |
-| GPU compute simulation | not yet |
+| Rendering (Vulkan, D3D12), lights, ribbons, mesh particles | done |
+| GPU compute simulation (Vulkan GLSL, D3D12 HLSL) | done |
 | Editor preview / curve editing, script ABI (C / Rust), audio hooks | not yet |
 
 ## Model
@@ -72,3 +72,32 @@ lit smoke, flame light, sparks, streak ribbons, mesh chunks).
 
 **Limits**: particles are not in the TAA motion vectors; no shadow receiving on sprites; ribbons have no mitred joins; mesh particles use the first mesh of
 the glTF and a tumble axis chosen per particle (no velocity alignment). The D3D12 HLSL particle code is validated by the Windows (WARP) CI job only.
+
+## GPU simulation
+
+`"simulation": "gpu"` (effect level) integrates the particles in compute shaders on both backends (`shaders/particle_sim.comp`, and its HLSL twin `kParticleSimHlsl`
+in the D3D12 scene renderer). The design keeps the CPU reference authoritative for everything random:
+
+* The CPU still runs emission: the same RNG, rates, bursts, shapes and sub-frame spawn offsets as the CPU simulation. For every `update(dt)` it records a **step**
+  (`dt`, clock, attractor positions) and the **spawns** of that step (slot, advance time, the complete initial particle). Nothing is read back.
+* The GPU **replays** each step: kernel 0 advances every live slot by `dt` (closed-form gravity + drag, turbulence, attractors, plane collision, speed / spin
+  curves, in sub-steps of at most 1/60 s, a line-by-line port of `EffectInstance::advance`), kernel 1 creates the spawns (advanced by their `adv`), and a final
+  kernel writes the `ParticleInstance` records (size curve, colour gradient, tint, flipbook, local-space transform) into a buffer that the draw reads directly as
+  its per-instance vertex buffer.
+* The CPU chooses the slots (a free slot is one whose age has reached its lifetime; it tracks nominal ages and leaves a one-step cooling period), so the
+  kernels never allocate. Per-frame data goes through a ring of upload buffers into one device buffer; all buffers live in the bindless buffer tables.
+
+**Limits** (a `.vfx` that asks for more is rejected when it is loaded, with a message that names the key): no sub-emitters, events or sounds; no collisions with
+the physics world (plane collision only); no ribbons, mesh particles or particle lights; no sorting (use additive or premultiplied blending); at most 4
+attractors and 8 keys per curve or gradient. A frame that was built but never rendered loses its recorded steps (the emitter is reset when more than 1024
+steps pile up); an effect is keyed by its instance, and its GPU buffers are freed after 4 frames without being drawn. The count of live particles is not known on
+the CPU, so the draw issues one instance per slot (dead slots are zero-size quads).
+
+**Tests**: `test_gpu_stream` (CPU-only: the recorded stream reproduces the CPU simulation's spawns exactly) in `vfx_render`; `vulkan_gpu_particles` and
+`d3d12_gpu_particles` (shared `tests/gpu_particle_checks.h`) run four effects (gravity + drag, turbulence + attractors, plane collision with bounce, local-space
+with curves / gradient / flipbook) as CPU and GPU simulations from the same seed, read the GPU's particle state back and compare particle by particle (by id:
+>= 97 % within 2 mm / 2 ms, at most 2 % + 2 particles present on only one side, which is the frame a particle dies), then render both with additive blending and
+require the images to agree (mean difference < 1/255). On lavapipe the kernels agree with the CPU to float rounding (worst error about 0). A mutation check (1 %
+more drag in the shader) fails the test. `samples/assets/fx/swarm_gpu.vfx` is a 20,000-particle sample.
+
+The D3D12 kernels were written without a D3D12 device to hand: the Windows (WARP) CI job is what validates them.

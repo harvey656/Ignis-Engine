@@ -8,6 +8,7 @@
 #include "mesh.frag.spv.h"
 #include "morph.comp.spv.h"
 #include "particle.frag.spv.h"
+#include "particle_sim.comp.spv.h"
 #include "particle.vert.spv.h"
 #include "mesh.vert.spv.h"
 #include "mesh_skin.vert.spv.h"
@@ -231,6 +232,9 @@ VkSceneRenderer::~VkSceneRenderer() {
   if (nearest_) vkDestroySampler(ctx.device, nearest_, nullptr);
   for (BlockBuf& b : blocks_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
   for (ParticleBuf& b : particle_bufs_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+  for (GpuUpload& u : gpu_upload_) if (u.buffer) vmaDestroyBuffer(ctx.vma, u.buffer, u.alloc);
+  for (auto& kv : gpu_sets_) release_gpu_set(kv.second);
+  if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
   if (block_pool_) vkDestroyDescriptorPool(ctx.device, block_pool_, nullptr);
 }
 
@@ -492,6 +496,27 @@ VkDescriptorSet VkSceneRenderer::upload_block(const std::vector<float>& data) {
   return b.set;
 }
 
+void VkSceneRenderer::release_gpu_set(GpuSet& s) {
+  for (GpuEmitter& e : s.em) {
+    if (e.slot_state != ~0u) be_->bindless_remove_buffer(e.slot_state);
+    if (e.slot_inst != ~0u) be_->bindless_remove_buffer(e.slot_inst);
+    if (e.state.buffer) be_->destroy_device_buffer(e.state);
+    if (e.inst.buffer) be_->destroy_device_buffer(e.inst);
+    e = GpuEmitter{};
+  }
+  s.em.clear();
+}
+
+bool VkSceneRenderer::particle_state(uint64_t key, uint32_t emitter, std::vector<float>* words) {
+  auto it = gpu_sets_.find(key);
+  if (it == gpu_sets_.end() || emitter >= it->second.em.size() || !it->second.em[emitter].readback.ptr) return false;
+  be_->wait_idle();
+  const GpuEmitter& e = it->second.em[emitter];
+  words->resize(size_t(e.capacity) * gpu_particles::kStateWords);
+  std::memcpy(words->data(), e.readback.ptr, words->size() * sizeof(float));
+  return true;
+}
+
 VkBuffer VkSceneRenderer::upload_particles(const std::vector<ParticleInstance>& inst) {
   vk::Context& ctx = be_->context();
   ParticleBuf& b = particle_bufs_[particle_next_++ % 4];
@@ -571,6 +596,21 @@ void VkSceneRenderer::make_pipelines() {
     ci.layout = morph_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &morph_pipeline_));
     be.defer_destroy([p = morph_pipeline_, l = morph_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+  }
+  {  // GPU particle simulation (shaders/particle_sim.comp): one compute pipeline, three modes picked by a push constant
+    VkPushConstantRange ppc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * 4};
+    VkPipelineLayoutCreateInfo plc2{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    plc2.setLayoutCount = 1;
+    plc2.pSetLayouts = &bl;
+    plc2.pushConstantRangeCount = 1;
+    plc2.pPushConstantRanges = &ppc;
+    IGNIS_VK(vkCreatePipelineLayout(dev, &plc2, nullptr, &psim_layout_));
+    VkShaderModule cs = be.create_shader_module(spv_particle_sim_comp, sizeof(spv_particle_sim_comp));
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
+    ci.layout = psim_layout_;
+    IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &psim_pipeline_));
+    be.defer_destroy([p = psim_pipeline_, l = psim_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
   }
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl)
@@ -672,11 +712,95 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     VkDescriptorSet block = VK_NULL_HANDLE;
     ParticleFrame particles;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
+    struct GpuJob {
+      GpuEmitter* em;
+      const GpuEmitterRun* run;
+      uint32_t base;   // float offset of the run's data in the frame's upload
+      bool clear;      // zero the state before the steps (new buffers, play())
+    };
+    std::vector<GpuJob> gpu_jobs;
+    VkBuffer gpu_upload = VK_NULL_HANDLE;
+    size_t gpu_upload_bytes = 0;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
   if (scene && opt.particles) st->particles = *opt.particles;
+  if (scene && !st->particles.gpu.empty()) {  // GPU particles: make sure every emitter has its buffers and gather this frame's data into one upload
+    using namespace gpu_particles;
+    ++gpu_frame_;
+    size_t total = 0;
+    for (const GpuParticleSet& set : st->particles.gpu)
+      for (const GpuEmitterRun& run : set.emitters) total += run.data.size();
+    GpuUpload& up = gpu_upload_[gpu_upload_next_++ % 4];
+    const size_t bytes = std::max<size_t>(total * sizeof(float), 4);
+    if (up.capacity < bytes) {
+      be_->wait_idle();
+      vk::Context& ctx = be_->context();
+      if (up.buffer) vmaDestroyBuffer(ctx.vma, up.buffer, up.alloc);
+      size_t cap = std::max<size_t>(up.capacity * 2, 256 * 1024);
+      while (cap < bytes) cap *= 2;
+      VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+      bi.size = cap;
+      bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+      VmaAllocationCreateInfo ac{};
+      ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+      ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+      VmaAllocationInfo info{};
+      IGNIS_VK(vmaCreateBuffer(ctx.vma, &bi, &ac, &up.buffer, &up.alloc, &info));
+      up.ptr = info.pMappedData;
+      up.capacity = cap;
+    }
+    if (gpu_data_.size < bytes) {  // the device-side copy of the upload
+      be_->wait_idle();
+      if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
+      if (gpu_data_.buffer) be_->destroy_device_buffer(gpu_data_);
+      size_t cap = std::max<size_t>(gpu_data_.size * 2, 256 * 1024);
+      while (cap < bytes) cap *= 2;
+      gpu_data_ = be_->create_device_buffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      gpu_data_slot_ = be_->bindless_add_buffer(gpu_data_.buffer);
+    }
+    uint32_t base = 0;
+    for (const GpuParticleSet& set : st->particles.gpu) {
+      GpuSet& gs = gpu_sets_[set.key];
+      gs.last_frame = gpu_frame_;
+      if (gs.em.size() != set.emitters.size()) {
+        release_gpu_set(gs);
+        gs.em.resize(set.emitters.size());
+      }
+      for (size_t i = 0; i < set.emitters.size(); ++i) {
+        const GpuEmitterRun& run = set.emitters[i];
+        GpuEmitter& e = gs.em[i];
+        bool fresh = false;
+        if (e.capacity != run.capacity) {
+          if (e.slot_state != ~0u) be_->bindless_remove_buffer(e.slot_state);
+          if (e.slot_inst != ~0u) be_->bindless_remove_buffer(e.slot_inst);
+          if (e.state.buffer) be_->destroy_device_buffer(e.state);
+          if (e.inst.buffer) be_->destroy_device_buffer(e.inst);
+          e.state = be_->create_device_buffer(VkDeviceSize(run.capacity) * kStateWords * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+          e.inst = be_->create_device_buffer(VkDeviceSize(run.capacity) * kInstanceWords * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+          e.slot_state = be_->bindless_add_buffer(e.state.buffer);
+          e.slot_inst = be_->bindless_add_buffer(e.inst.buffer);
+          e.capacity = run.capacity;
+          fresh = true;
+        }
+        if (gpu_readback_ && !e.readback.ptr) e.readback = be_->create_host_buffer(VkDeviceSize(run.capacity) * kStateWords * 4);
+        std::memcpy(static_cast<float*>(up.ptr) + base, run.data.data(), run.data.size() * sizeof(float));
+        st->gpu_jobs.push_back({&e, &run, base, set.reset || fresh});
+        base += uint32_t(run.data.size());
+      }
+    }
+    vmaFlushAllocation(be_->context().vma, up.alloc, 0, VK_WHOLE_SIZE);
+    st->gpu_upload = up.buffer;
+    st->gpu_upload_bytes = size_t(base) * sizeof(float);
+    for (auto it = gpu_sets_.begin(); it != gpu_sets_.end();) {  // effects that stopped appearing
+      if (it->second.last_frame + 4 < gpu_frame_) {
+        be_->wait_idle();
+        release_gpu_set(it->second);
+        it = gpu_sets_.erase(it);
+      } else ++it;
+    }
+  }
   Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
@@ -712,6 +836,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
   stats.particles = uint32_t(st->particles.instances.size() + st->particles.meshes.size());
+  for (const auto& j : st->gpu_jobs) stats.particles += j.em->capacity;
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -726,7 +851,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
-  const bool want_soft = scene && !st->particles.empty() && st->particles.any_soft();  // soft particles read the pre-pass depth
+  const bool want_soft = scene && (!st->particles.empty() || !st->particles.gpu.empty()) && st->particles.any_soft();  // soft particles read the pre-pass depth
   const bool want_prepass = want_ssao || want_taa || want_soft;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
@@ -833,6 +958,59 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                          VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
                  morph_pending_.clear();
+               });
+  }
+  if (!st->gpu_jobs.empty()) {  // GPU particles: replay the recorded steps, then build the instance buffers the draw reads
+    g.add_pass("particle_sim", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this, st, readback = gpu_readback_](PassContext& c) {
+                 using namespace gpu_particles;
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 VkCommandBuffer cb = vkb.cmd();
+                 auto barrier = [&](VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+                   VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                   mb.srcStageMask = src; mb.srcAccessMask = sa; mb.dstStageMask = dst; mb.dstAccessMask = da;
+                   VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                   di.memoryBarrierCount = 1;
+                   di.pMemoryBarriers = &mb;
+                   vkCmdPipelineBarrier2(cb, &di);
+                 };
+                 // earlier frames may still be reading the buffers: order everything before against the writes below
+                 barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                 VkBufferCopy region{0, 0, st->gpu_upload_bytes};
+                 if (region.size) vkCmdCopyBuffer(cb, st->gpu_upload, gpu_data_.buffer, 1, &region);
+                 for (const auto& j : st->gpu_jobs)
+                   if (j.clear) vkCmdFillBuffer(cb, j.em->state.buffer, 0, VK_WHOLE_SIZE, 0);
+                 barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                 VkDescriptorSet set = vkb.bindless_set();
+                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, psim_pipeline_);
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, psim_layout_, 0, 1, &set, 0, nullptr);
+                 auto dispatch = [&](const FrameState::GpuJob& j, uint32_t mode, uint32_t step_off, uint32_t count) {
+                   const uint32_t pc[8] = {j.em->slot_state, gpu_data_slot_, j.em->slot_inst, j.em->capacity, mode, j.base, step_off, count};
+                   vkCmdPushConstants(cb, psim_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+                   const uint32_t items = mode == 1 ? count : j.em->capacity;
+                   vkCmdDispatch(cb, (items + 63) / 64, 1, 1);
+                   barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                 };
+                 for (const auto& j : st->gpu_jobs) {
+                   for (const GpuEmitterRun::Step& step : j.run->steps) {
+                     if (step.dt > 0.f) dispatch(j, 0, j.base + step.offset, 0);
+                     if (step.spawns) dispatch(j, 1, j.base + step.offset, step.spawns);
+                   }
+                   dispatch(j, 2, j.base, 0);
+                 }
+                 if (readback) {
+                   barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                   for (const auto& j : st->gpu_jobs)
+                     if (j.em->readback.buffer) {
+                       VkBufferCopy rc{0, 0, VkDeviceSize(j.em->capacity) * kStateWords * 4};
+                       vkCmdCopyBuffer(cb, j.em->state.buffer, j.em->readback.buffer, 1, &rc);
+                     }
+                 }
+                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
                });
   }
   auto set_viewport = [](VkCommandBuffer cb, int32_t x, int32_t y, uint32_t w, uint32_t h) {
@@ -1061,11 +1239,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  bound = sky_pipeline_;
                }
                draw_items(cb, st->dl.blend, 1, 0, 0, &bound);
-               if (!st->particles.empty()) {
+               if (!st->particles.empty() || !st->gpu_jobs.empty()) {
                  const uint32_t depth_slot = want_soft ? sampled(vkb, ao_depth, nearest_) : kNone;
-                 VkBuffer inst = upload_particles(st->particles.instances);
-                 VkDeviceSize zero = 0;
-                 vkCmdBindVertexBuffers(cb, 0, 1, &inst, &zero);
                  ParticleConstants pc{};
                  bool ortho = false;
                  float pn = 0.1f, pf = 100.f;
@@ -1076,8 +1251,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  pc.near_plane = pn;
                  pc.far_plane = pf;
                  VkPipeline last = VK_NULL_HANDLE;
-                 for (const ParticleBatch& pb : st->particles.batches) {
-                   if (pb.count == 0 || pb.first + pb.count > st->particles.instances.size()) continue;
+                 auto draw_batch = [&](const ParticleBatch& pb) {
                    VkPipeline pipe = particle_pipelines_[std::min<uint32_t>(uint32_t(pb.blend), 2u)];
                    if (pipe != last) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); last = pipe; }
                    const MaterialData* pm = pb.material < assets_->materials.size() ? &assets_->materials[pb.material] : nullptr;
@@ -1092,6 +1266,21 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                               (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u) | (pb.lit ? kParticleLit : 0u) | (pb.ribbon ? kParticleRibbon : 0u);
                    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
                    vkCmdDraw(cb, 6, pb.count, 0, pb.first);
+                 };
+                 if (!st->particles.empty()) {
+                   VkBuffer inst = upload_particles(st->particles.instances);
+                   VkDeviceSize zero = 0;
+                   vkCmdBindVertexBuffers(cb, 0, 1, &inst, &zero);
+                   for (const ParticleBatch& pb : st->particles.batches)
+                     if (pb.count && pb.first + pb.count <= st->particles.instances.size()) draw_batch(pb);
+                 }
+                 for (const auto& j : st->gpu_jobs) {  // GPU-simulated emitters: the instance buffer was written by the sim pass
+                   ParticleBatch pb = j.run->batch;
+                   pb.first = 0;
+                   pb.count = j.em->capacity;
+                   VkDeviceSize zero = 0;
+                   vkCmdBindVertexBuffers(cb, 0, 1, &j.em->inst.buffer, &zero);
+                   draw_batch(pb);
                  }
                  bound = VK_NULL_HANDLE;
                }

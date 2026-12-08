@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "check.h"
 #include "vfx/vfx_render.h"
@@ -190,7 +191,96 @@ static void test_lights_and_meshes() {
   }
 }
 
+static void test_gpu_stream() {
+  EmitterDef e;
+  e.name = "g";
+  e.max_particles = 40;
+  e.rate = 300.f;
+  e.lifetime = {0.2f, 0.4f};
+  e.shape.type = ShapeType::Cone;
+  e.speed = {1.f, 2.f};
+  e.gravity[1] = -9.8f;
+  e.size_over_life.keys = {{0.f, 1.f}, {1.f, 0.f}};
+  e.color_over_life.keys = {{0.f, {1.f, 0.f, 0.f, 1.f}}, {1.f, {0.f, 0.f, 1.f, 0.f}}};
+  EffectDef d = one(e);
+  d.simulation = Simulation::Gpu;
+  d.loop = true;
+  d.duration = 10.f;
+  EffectInstance in(make(d), 11);
+  CHECK(in.gpu());
+  std::vector<float> life, age;  // nominal replay of the stream: a slot must be free when a spawn lands on it
+  life.assign(40, 0.f);
+  age.assign(40, 0.f);
+  std::vector<char> live(40, 0);
+  size_t spawns = 0, steps = 0;
+  uint32_t max_alive = 0;
+  for (int frame = 0; frame < 120; ++frame) {
+    in.update(1.f / 60.f);
+    max_alive = std::max(max_alive, in.alive());
+    GpuStream gs = in.take_gpu_stream();
+    CHECK(gs.reset == (frame == 0));
+    CHECK(gs.emitters.size() == 1);
+    for (const GpuStepRec& st : gs.emitters[0]) {
+      ++steps;
+      for (size_t k = 0; k < 40; ++k)
+        if (live[k]) {
+          if (st.dt >= life[k] - age[k]) live[k] = 0;
+          else age[k] += st.dt;
+        }
+      for (const GpuSpawn& sp : st.spawns) {
+        CHECK(sp.slot < 40 && !live[sp.slot]);   // never lands on a (nominally) live particle
+        live[sp.slot] = 1;
+        life[sp.slot] = sp.p.life;
+        age[sp.slot] = sp.adv;
+        CHECK(sp.p.life >= 0.2f && sp.p.life <= 0.4f && sp.adv >= 0.f && sp.adv < sp.p.life);
+        ++spawns;
+      }
+    }
+  }
+  CHECK(steps == 120 && spawns > 150 && max_alive <= 40);
+  CHECK(in.particles(0).empty());   // nothing is simulated on the CPU
+
+  ParticleFrame f;
+  EffectInstance in2(make(d), 11);
+  in2.update(1.f / 60.f);
+  ParticleBuildOptions opt;
+  append_particles(in2, Mat4{}, opt, &f);
+  CHECK(f.instances.empty() && f.batches.empty() && f.gpu.size() == 1 && f.gpu[0].reset && f.gpu[0].emitters.size() == 1);
+  const GpuEmitterRun& run = f.gpu[0].emitters[0];
+  CHECK(run.capacity == 40 && run.steps.size() == 1);
+  const float* P = run.data.data();
+  CHECK(P[gpu_particles::param::Gravity + 1] == -9.8f);
+  uint32_t n;
+  std::memcpy(&n, P + gpu_particles::param::SizeCurve, 4);
+  CHECK(n == 2 && P[gpu_particles::param::SizeCurve + 2 + 3] == 0.f);
+  std::memcpy(&n, P + gpu_particles::param::Gradient, 4);
+  CHECK(n == 2 && P[gpu_particles::param::Gradient + 1 + 5 + 3] == 1.f);  // second key's blue
+  const float* step = P + run.steps[0].offset;
+  CHECK(near(step[0], 1.f / 60.f, 1e-7f));
+  // unsupported features are rejected when the effect is finalized
+  EmitterDef bad = e;
+  bad.render.mode = RenderMode::Ribbon;
+  EffectDef bd = one(bad);
+  bd.simulation = Simulation::Gpu;
+  bool threw = false;
+  try { bd.finalize(); } catch (const std::exception& ex) { threw = std::string(ex.what()).find("ribbons") != std::string::npos; }
+  CHECK(threw);
+}
+
+#ifdef IGNIS_SAMPLE_ASSETS
+// The shipped GPU sample must load and be accepted by the GPU simulation's validation.
+static void test_gpu_sample() {
+  using namespace vfx;
+  const EffectDef d = load_effect(std::string(IGNIS_SAMPLE_ASSETS) + "/fx/swarm_gpu.vfx");
+  CHECK(d.simulation == Simulation::Gpu && d.emitters.size() == 1 && d.emitters[0].max_particles == 20000);
+}
+#endif
+
 int main() {
+#ifdef IGNIS_SAMPLE_ASSETS
+  test_gpu_sample();
+#endif
+  test_gpu_stream();
   test_sprites();
   test_sort();
   test_ribbons();

@@ -68,6 +68,7 @@ const char* const kShapeNames[] = {"point", "sphere", "box", "cone", "disc", "me
 const char* const kDirNames[] = {"shape", "up", "outward", "random"};
 const char* const kCollNames[] = {"none", "plane", "world"};
 const char* const kEventNames[] = {"birth", "death", "collision"};
+const char* const kSimNames[] = {"cpu", "gpu"};
 const char* const kRenderNames[] = {"billboard", "stretched", "mesh", "ribbon", "none"};
 const char* const kBlendNames[] = {"alpha", "additive", "premultiplied"};
 
@@ -564,6 +565,24 @@ void EffectDef::finalize() {
       e.event_mask |= 1u << uint32_t(h.on);
     }
   }
+  if (simulation == Simulation::Gpu) {
+    for (size_t i = 0; i < emitters.size(); ++i) {
+      const EmitterDef& e = emitters[i];
+      const std::string ctx = "emitters[" + std::to_string(i) + "]" + (e.name.empty() ? "" : " ('" + e.name + "')");
+      auto no = [&](const std::string& what) { bad(ctx, what + " is not supported by the GPU simulation (set \"simulation\": \"cpu\")"); };
+      if (!e.sub_emitters.empty()) no("sub_emitters");
+      if (!e.sounds.empty()) no("sounds");
+      if (e.event_mask) no("events");
+      if (e.collision.mode == CollisionMode::World) no("world collisions (collision.mode \"world\"; \"plane\" works)");
+      if (e.render.mode == RenderMode::Mesh) no("mesh particles");
+      if (e.render.mode == RenderMode::Ribbon) no("ribbons");
+      if (e.light.intensity > 0.f) no("particle lights");
+      if (e.attractors.size() > kGpuMaxAttractors) no("more than " + std::to_string(kGpuMaxAttractors) + " attractors");
+      for (const Curve* c : {&e.size_over_life, &e.speed_over_life, &e.spin_over_life})
+        if (c->keys.size() > kGpuMaxKeys) no("more than " + std::to_string(kGpuMaxKeys) + " curve keys");
+      if (e.color_over_life.keys.size() > kGpuMaxKeys) no("more than " + std::to_string(kGpuMaxKeys) + " gradient keys");
+    }
+  }
   // sub-emitter cycles would spawn forever
   for (size_t i = 0; i < emitters.size(); ++i) {
     std::vector<int> stack{int(i)};
@@ -583,10 +602,11 @@ void EffectDef::finalize() {
 }
 
 EffectDef effect_from_json(const json::Value& v) {
-  keys_ok(v, "", {"format", "version", "duration", "loop", "prewarm", "seed", "emitters"});
+  keys_ok(v, "", {"format", "version", "simulation", "duration", "loop", "prewarm", "seed", "emitters"});
   if (const auto* f = v.find("format"); f && (!f->is_string() || f->as_string() != "ignis-vfx")) bad("format", "must be \"ignis-vfx\"");
   if (const auto* f = v.find("version"); f && (!f->is_number() || f->as_number() != 1)) bad("version", "unsupported (this build reads version 1)");
   EffectDef d;
+  if (const auto* x = v.find("simulation")) d.simulation = Simulation(choice(*x, "simulation", kSimNames));
   if (const auto* x = v.find("duration")) d.duration = num(*x, "duration");
   if (const auto* x = v.find("loop")) d.loop = boolean(*x, "loop");
   if (const auto* x = v.find("prewarm")) d.prewarm = boolean(*x, "prewarm");
@@ -603,6 +623,7 @@ json::Value effect_to_json(const EffectDef& d) {
   json::Value o = json::Value::object();
   o.set("format", "ignis-vfx");
   o.set("version", 1);
+  if (d.simulation != Simulation::Cpu) o.set("simulation", kSimNames[uint32_t(d.simulation)]);
   o.set("duration", double(d.duration));
   o.set("loop", d.loop);
   o.set("prewarm", d.prewarm);
