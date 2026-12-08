@@ -1,0 +1,7 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "entities": [
+    {"components": {"Transform": {"position": [0.6, 0.02, 0.5]}, "ParticleEmitter": {"effect": "samples/assets/fx/campfire.vfx"}}}
+  ],
+  "render": { "bloom": true }
+}

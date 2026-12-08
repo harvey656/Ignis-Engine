@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "d3d12_backend.h"
+#include "render/particle_view.h"
 #include "render/scene_assets.h"
 #include "render/scene_view.h"
 
@@ -97,6 +98,16 @@ private:
   static constexpr int kBlockRing = 4;
   BlockBuf blocks_[kBlockRing];
   uint32_t block_next_ = 0;
+  // particles: one PSO per blend mode; instance data goes through a ring of upload buffers used as vertex buffers
+  ComPtr<ID3D12PipelineState> particle_pso_[3];
+  struct ParticleBuf {
+    ComPtr<ID3D12Resource> resource;
+    void* ptr = nullptr;
+    size_t capacity = 0;
+  };
+  ParticleBuf particle_bufs_[4];
+  uint32_t particle_next_ = 0;
+  D3D12_VERTEX_BUFFER_VIEW upload_particles(const std::vector<ParticleInstance>& instances);
   ComPtr<ID3DBlob> tone_vs_, tone_ps_;
   std::unordered_map<int, ComPtr<ID3D12PipelineState>> tone_pso_;  // by DXGI_FORMAT
 };

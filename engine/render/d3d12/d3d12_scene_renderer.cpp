@@ -43,6 +43,87 @@ void MorphCS(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
+// Particle quads (own source so that a problem here cannot take the mesh shaders down): mirrors shaders/particle.vert + particle.frag. Root constants =
+// ParticleConstants (render/particle_view.h), read as c[0..5]; the scene block is the root SRV at t0/space1 like in kMeshHlsl.
+const char* kParticleHlsl = R"(
+Texture2D<float4> gTextures[4096] : register(t0, space0);
+ByteAddressBuffer gScene : register(t0, space1);
+SamplerState sClamp  : register(s0);
+SamplerState sRepeat : register(s1);
+SamplerState sMirror : register(s2);
+cbuffer PC : register(b0) { uint4 c[7]; };
+static const uint kCamera = 4, kCameraFwd = 5;
+float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
+float mf(uint i) { return asfloat(c[i >> 2][i & 3]); }
+float4 transform(uint first, float3 w) { return S(first) * w.x + S(first + 1) * w.y + S(first + 2) * w.z + S(first + 3); }
+
+struct PVIn { float4 ps : POSITION; float4 col : COLOR; float4 vr : TEXCOORD1; float4 fr : TEXCOORD2; uint vid : SV_VertexID; };
+struct PVOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; nointerpolation float frame : TEXCOORD1; };
+static const float2 kCorner[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
+PVOut ParticleVS(PVIn i) {
+  float2 q = kCorner[i.vid];
+  float3 right = float3(mf(0), mf(1), mf(2)), up = float3(mf(4), mf(5), mf(6));
+  uint flags = c[3].w;
+  float3 center = i.ps.xyz;
+  float size = i.ps.w;
+  float3 offs;
+  if ((flags & 4u) != 0u) {
+    float3 v = i.vr.xyz;
+    float sp = length(v);
+    float3 axis = sp > 1e-4 ? v / sp : up;
+    float3 toCam = (flags & 1u) != 0u ? S(kCameraFwd).xyz : center - S(kCamera).xyz;
+    float3 side = cross(axis, toCam);
+    float sl = length(side);
+    side = sl > 1e-6 ? side / sl : right;
+    float len = size * mf(14) + sp * mf(13);
+    offs = axis * (q.y * 0.5 * len) + side * (q.x * 0.5 * size);
+  } else {
+    float cs = cos(i.vr.w), sn = sin(i.vr.w);
+    float2 r = float2(cs * q.x - sn * q.y, sn * q.x + cs * q.y) * (0.5 * size);
+    offs = right * r.x + up * r.y;
+  }
+  PVOut o;
+  o.pos = transform(0, center + offs);
+  o.uv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+  o.col = i.col;
+  o.frame = i.fr.x;
+  return o;
+}
+float pLinearDepth(float z) {
+  float n = mf(3), f = mf(7);
+  return (c[3].w & 1u) != 0u ? n + z * (f - n) : n * f / (f - z * (f - n));
+}
+float4 pSprite(float2 uv, float frame) {
+  uint tex = c[2].x;
+  if (tex == 0xFFFFFFFFu) {
+    float2 p = uv * 2.0 - 1.0;
+    float d = dot(p, p);
+    float a = d >= 1.0 ? 0.0 : (1.0 - d) * (1.0 - d);
+    return float4(1.0, 1.0, 1.0, a);
+  }
+  uint cols = max(c[2].z, 1u), rows = max(c[2].w, 1u), n = cols * rows;
+  if (n <= 1u) return gTextures[NonUniformResourceIndex(tex)].Sample(sClamp, uv);
+  float f0 = floor(frame);
+  float t = frame - f0;
+  uint a = uint(max(f0, 0.0)) % n, b = (a + 1u) % n;
+  float2 cell = 1.0 / float2(cols, rows);
+  float4 ca = gTextures[NonUniformResourceIndex(tex)].Sample(sClamp, (uv + float2(a % cols, a / cols)) * cell);
+  if (t <= 0.0) return ca;
+  float4 cb = gTextures[NonUniformResourceIndex(tex)].Sample(sClamp, (uv + float2(b % cols, b / cols)) * cell);
+  return lerp(ca, cb, t);
+}
+float4 ParticlePS(PVOut i) : SV_Target {
+  float4 col = pSprite(i.uv, i.frame) * i.col;
+  float fade = 1.0;
+  if (mf(12) > 0.0 && c[2].y != 0xFFFFFFFFu) {
+    float scene = gTextures[NonUniformResourceIndex(c[2].y)].Load(int3(int2(i.pos.xy), 0)).r;
+    fade = clamp((pLinearDepth(scene) - pLinearDepth(i.pos.z)) / mf(12), 0.0, 1.0);
+  }
+  return (c[3].w & 2u) != 0u ? col * fade : float4(col.rgb, col.a * fade);
+}
+
+)";
+
 // Root constants = DrawConstants (24 dwords, render/scene_view.h) read as uint4 c[6] (the depth pre-pass uses PrepassConstants: 26 dwords, c[7]); the scene block (layout:
 // render/scene_view.h, namespace sceneblock) is the root SRV at t0/space1. The wrap mode picks one of the three static
 // samplers per material. Mirrors shaders/mesh.vert + mesh.frag + shadow.* (GLSL).
@@ -608,6 +689,41 @@ ComPtr<ID3D12PipelineState> make_mesh_pso(D3D12Backend& be, const wchar_t* name,
   return be.create_graphics_pso(name, d);
 }
 
+// Particle quads: per-instance vertex input (ParticleInstance), blended, depth-tested (LESS_EQUAL) without writing; kind 0 alpha, 1 additive, 2 premultiplied.
+ComPtr<ID3D12PipelineState> make_particle_pso(D3D12Backend& be, const wchar_t* name, ID3DBlob* vs, ID3DBlob* ps, int kind) {
+  const D3D12_INPUT_ELEMENT_DESC layout[4] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, UINT(offsetof(ParticleInstance, pos)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+      {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, UINT(offsetof(ParticleInstance, color)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, UINT(offsetof(ParticleInstance, vel)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, UINT(offsetof(ParticleInstance, frame)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}};
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+  d.pRootSignature = be.bindless_root_signature();
+  d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+  d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+  d.InputLayout = {layout, 4u};
+  d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, TRUE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
+  D3D12_RENDER_TARGET_BLEND_DESC bd{};
+  bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+  bd.LogicOp = D3D12_LOGIC_OP_NOOP;
+  bd.BlendEnable = TRUE;
+  bd.BlendOp = bd.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+  bd.SrcBlend = kind == 2 ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_ALPHA;
+  bd.DestBlend = kind == 1 ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
+  bd.SrcBlendAlpha = kind == 1 ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
+  bd.DestBlendAlpha = kind == 1 ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
+  d.BlendState.RenderTarget[0] = bd;
+  d.DepthStencilState.DepthEnable = TRUE;
+  d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+  d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+  d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+  d.SampleMask = UINT_MAX;
+  d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  d.NumRenderTargets = 1;
+  d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  d.SampleDesc = {1, 0};
+  return be.create_graphics_pso(name, d);
+}
+
 // Background triangle: no vertex input, depth tested LESS_EQUAL at z = 1 without writing depth.
 ComPtr<ID3D12PipelineState> make_sky_pso(D3D12Backend& be, ID3DBlob* vs, ID3DBlob* ps) {
   D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
@@ -686,6 +802,16 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto kvs = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyVS", "vs_5_1");
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyPS", "ps_5_1");
     sky_pso_ = make_sky_pso(be, kvs.Get(), kps.Get());
+  }
+  {
+    try {  // particles are optional: if this does not build, scenes render without them
+      auto pvs = D3D12Backend::compile_hlsl(kParticleHlsl, "ParticleVS", "vs_5_1");
+      auto pps = D3D12Backend::compile_hlsl(kParticleHlsl, "ParticlePS", "ps_5_1");
+      static const wchar_t* pnames[3] = {L"particle_alpha", L"particle_additive", L"particle_premultiplied"};
+      for (int k = 0; k < 3; ++k) particle_pso_[k] = make_particle_pso(be, pnames[k], pvs.Get(), pps.Get(), k);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "particle shaders unavailable (%s); particles are not drawn\n", e.what());
+    }
   }
   tone_vs_ = D3D12Backend::compile_hlsl(kMeshHlsl, "FullVS", "vs_5_1");
   tone_ps_ = D3D12Backend::compile_hlsl(kMeshHlsl, "PostTonePS", "ps_5_1");
@@ -945,6 +1071,20 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12SceneRenderer::upload_block(const std::vector<flo
   return b.resource->GetGPUVirtualAddress();
 }
 
+D3D12_VERTEX_BUFFER_VIEW D3D12SceneRenderer::upload_particles(const std::vector<ParticleInstance>& inst) {
+  ParticleBuf& b = particle_bufs_[particle_next_++ % 4];
+  const size_t bytes = inst.size() * sizeof(ParticleInstance);
+  if (b.capacity < bytes) {
+    be_->wait_idle();
+    size_t cap = std::max<size_t>(b.capacity * 2, 256 * 1024);
+    while (cap < bytes) cap *= 2;
+    b.resource = make_upload(be_->device(), cap, &b.ptr);
+    b.capacity = cap;
+  }
+  std::memcpy(b.ptr, inst.data(), bytes);
+  return {b.resource->GetGPUVirtualAddress(), UINT(bytes), UINT(sizeof(ParticleInstance))};
+}
+
 SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Entity camera, const float clear[3]) {
   SceneRenderOptions opt;
   if (clear)
@@ -981,10 +1121,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
+    ParticleFrame particles;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
+  if (scene && opt.particles) st->particles = *opt.particles;
   Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
@@ -1017,6 +1159,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
+  stats.particles = uint32_t(st->particles.instances.size());
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -1031,12 +1174,13 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
-  const bool want_prepass = want_ssao || want_taa;
+  const bool want_soft = scene && !st->particles.empty() && st->particles.any_soft();  // soft particles read the pre-pass depth
+  const bool want_prepass = want_ssao || want_taa || want_soft;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
   stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
-  if (want_taa && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if ((want_taa || want_soft) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
@@ -1287,6 +1431,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
                if (want_ssao) b.read(ao_img, Usage::ShaderRead);
+               if (want_soft) b.read(ao_depth, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& d = static_cast<D3D12Backend&>(c.backend);
@@ -1317,6 +1462,43 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  cl->DrawInstanced(3, 1, 0, 0);
                }
                draw_items(d, cl, st->dl.blend, 1, 0, 0, &bound, &bound_mesh, &bound_pso, st->block);
+               if (!st->particles.empty() && particle_pso_[0]) {
+                 if (!bound) {
+                   const uint32_t zero[24] = {};
+                   d.bind_bindless_graphics(zero, 24);
+                   cl->SetGraphicsRootShaderResourceView(3, st->block);
+                   bound = true;
+                 }
+                 const uint32_t depth_slot = want_soft ? sampled(d, ao_depth) : kNone;
+                 const D3D12_VERTEX_BUFFER_VIEW pvb = upload_particles(st->particles.instances);
+                 cl->IASetVertexBuffers(0, 1, &pvb);
+                 ParticleConstants pc{};
+                 bool ortho = false;
+                 float pn = 0.1f, pf = 100.f;
+                 if (!particle_near_far(st->dl.proj.m, &pn, &pf, &ortho)) { pn = 0.1f; pf = 100.f; }
+                 const Mat4& v = st->dl.view;  // rows of the view matrix are the camera's axes
+                 pc.right[0] = v.m[0]; pc.right[1] = v.m[4]; pc.right[2] = v.m[8];
+                 pc.up[0] = v.m[1]; pc.up[1] = v.m[5]; pc.up[2] = v.m[9];
+                 pc.near_plane = pn;
+                 pc.far_plane = pf;
+                 for (const ParticleBatch& pb : st->particles.batches) {
+                   if (pb.count == 0 || pb.first + pb.count > st->particles.instances.size()) continue;
+                   const MaterialData* pm = pb.material < assets_->materials.size() ? &assets_->materials[pb.material] : nullptr;
+                   pc.texture = pm && pm->texture >= 0 ? texture_slot(pm->texture) : kNone;
+                   pc.depth = depth_slot;
+                   pc.columns = std::max(pb.columns, 1u);
+                   pc.rows = std::max(pb.rows, 1u);
+                   pc.soft_distance = pb.soft_distance;
+                   pc.stretch_speed = pb.stretch_speed;
+                   pc.stretch_length = pb.stretch_length;
+                   pc.flags = (ortho ? kParticleOrtho : 0u) | (pb.blend == ParticleBlend::Premultiplied ? kParticlePremultiplied : 0u) |
+                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u);
+                   static_assert(sizeof(pc) == 24 * sizeof(uint32_t));
+                   cl->SetGraphicsRoot32BitConstants(2, 24, &pc, 0);
+                   cl->SetPipelineState(particle_pso_[std::min<uint32_t>(uint32_t(pb.blend), 2u)].Get());
+                   cl->DrawInstanced(6, pb.count, 0, pb.first);
+                 }
+               }
              });
 
   // ---- temporal AA: resolve against the history, then copy the result back into it ----

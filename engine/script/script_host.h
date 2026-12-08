@@ -4,7 +4,11 @@
 #include <vector>
 
 #include "abi/abi_internal.h"
+#include <map>
+
 #include "audio/audio_host.h"
+#include "vfx/vfx_render.h"
+#include "vfx/vfx_scene.h"
 #include "ignis/script.h"
 #include "physics/physics.h"
 #include "render/scene_assets.h"
@@ -17,6 +21,18 @@
 namespace ignis {
 
 // What the script's IgnisHost callbacks act on (hs.assets and hs.cworld are not owned).
+// Particle effects of a host: library, system and the per-frame render data.
+struct VfxHost {
+  vfx::VfxLibrary library;
+  vfx::VfxSystem system;
+  ParticleFrame frame;
+  std::map<std::string, uint32_t> sprites;  // texture path -> material (kNoAsset: failed, not retried)
+  std::string error;                        // last sprite load failure
+  VfxHost(World& w, PhysicsWorld* p) : system(w, library, p) {}
+  // Fills `frame` for a camera (its view matrix); sprite textures are loaded into `assets` on first use (sync the renderer when assets grew).
+  void build(const Mat4& view, SceneAssets* assets);
+};
+
 struct HostState {
   SceneAssets* assets = nullptr;
 #ifdef IGNIS_WITH_ASSETS
@@ -36,6 +52,7 @@ struct HostState {
   uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};
   bool collide_gltf = false;
   std::unique_ptr<audio::AudioHost> audio;  // null until host_enable_audio
+  std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
 };
 
 
@@ -49,6 +66,10 @@ IgnisResult host_set_graph_float(HostState& hs, uint32_t model, const char* name
 // Creates hs.audio (engine, sound bank, AudioSystem) and registers the audio components in the world's scene schema (so call it before loading scenes
 // that use them). The caller drives hs.audio->update(dt) each frame and either opens an audio device or starts the offline capture.
 audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cfg = {});
+
+// Creates hs.vfx and registers the ParticleEmitter component in the world's scene schema (call it before loading scenes that use it). The caller runs
+// hs.vfx->system.update(dt) after physics + transform propagation, then hs.vfx->build(view, assets) and hands hs.vfx->frame to the renderer.
+VfxHost& host_enable_vfx(HostState& hs);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

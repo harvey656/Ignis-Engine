@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -26,10 +27,12 @@
 #include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
+#include "asset/sprite.h"
 #include "demo_scene.h"
 #include "platform/window.h"
 #include "png_write.h"
 #include "scene_app.h"
+#include "vfx/vfx_render.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include "demo_renderer.h"
 #endif
@@ -136,6 +139,27 @@ struct Scene {
   SceneRenderOptions opt;
   bool morph = false;
   int frames = 6;
+  // particles ("vfx" scene): the effect runs in lock step with the frames (1/60 s each)
+  SceneSchema schema;
+  vfx::VfxLibrary library;
+  std::unique_ptr<vfx::VfxSystem> vfx;
+  ParticleFrame pframe;
+  std::map<std::string, uint32_t> sprites;
+  void step_particles() {
+    if (!vfx) return;
+    vfx->update(1.f / 60.f);
+    vfx::ParticleBuildOptions bo;
+    bo.material = [&](const std::string& path) {
+      auto it = sprites.find(path);
+      if (it != sprites.end()) return it->second;
+      std::string e;
+      const uint32_t m = add_sprite_material(assets, path, &e);
+      sprites[path] = m;
+      return m;
+    };
+    vfx::build_particle_frame(*vfx, view_matrix(*world.get<WorldMatrix>(camera)), bo, &pframe);
+    opt.particles = &pframe;
+  }
 };
 
 std::unique_ptr<Scene> make_scene(const std::string& name) {
@@ -158,6 +182,25 @@ std::unique_ptr<Scene> make_scene(const std::string& name) {
     std::vector<Entity> nodes = instantiate(s->world, a);
     if (nodes.size() < 3 || !nodes[2].valid()) throw std::runtime_error("checker_cubes.gltf has no camera node");
     s->camera = nodes[2];
+  } else if (name == "vfx") {  // the checker cubes with a campfire (flame, smoke flipbook, stretched sparks) beside them
+    gltf::Asset a = gltf::load_file(std::string(IGNIS_SAMPLE_ASSETS) + "/checker_cubes.gltf");
+    append_gltf(s->assets, a);
+    std::vector<Entity> nodes = instantiate(s->world, a);
+    if (nodes.size() < 3 || !nodes[2].valid()) throw std::runtime_error("checker_cubes.gltf has no camera node");
+    s->camera = nodes[2];
+    vfx::register_vfx_components(s->world, s->schema);
+    Transform t;
+    t.position[0] = 0.6f;
+    t.position[1] = 0.02f;
+    t.position[2] = 0.5f;
+    vfx::ParticleEmitter pe;
+    std::snprintf(pe.effect, sizeof pe.effect, "%s/fx/campfire.vfx", IGNIS_SAMPLE_ASSETS);
+    s->world.create(t, pe);
+    s->vfx = std::make_unique<vfx::VfxSystem>(s->world, s->library);
+    s->frames = 150;
+    propagate_transforms(s->world);
+    s->step_particles();  // loads the sprite texture into the assets before the renderer is created
+    return s;
   } else if (name == "morph") {
     gltf::Asset a = gltf::load_file(std::string(IGNIS_SAMPLE_ASSETS) + "/morph_sheet.gltf");
     GltfAppend ap = append_gltf(s->assets, a, nullptr);
@@ -192,6 +235,10 @@ bool render_scene(Scene& s, uint32_t w, uint32_t h, bool validation, bool cpu_mo
     app.sync();
   }
   for (int i = 0; i < s.frames; ++i) {
+    if (s.vfx && i > 0) {
+      propagate_transforms(s.world);
+      s.step_particles();
+    }
     if (!app.acquire()) { *err = "acquire failed"; return false; }
     if (i == s.frames - 1) app.request_readback();
     app.render(s.world, s.camera, s.opt);
@@ -205,7 +252,7 @@ bool render_scene(Scene& s, uint32_t w, uint32_t h, bool validation, bool cpu_mo
 template <class App>
 void check_render(Report& rep, const Options& opt, const std::string& api) {
   const uint32_t W = 960, H = 540;
-  for (const char* name : {"demo", "demo-fx", "gltf"}) {
+  for (const char* name : {"demo", "demo-fx", "gltf", "vfx"}) {
     const std::string label = api + " render " + name;
     try {
       auto sc = make_scene(name);

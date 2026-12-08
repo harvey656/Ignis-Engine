@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <sstream>
@@ -617,7 +618,9 @@ EffectDef load_effect(const std::string& path) {
   if (!f) throw std::runtime_error("vfx: cannot open '" + path + "'");
   std::stringstream ss;
   ss << f.rdbuf();
-  return effect_from_json(json::Value::parse(ss.str()));
+  EffectDef d = effect_from_json(json::Value::parse(ss.str()));
+  d.dir = std::filesystem::path(path).parent_path().generic_string();
+  return d;
 }
 
 void save_effect(const EffectDef& d, const std::string& path) {

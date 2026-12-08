@@ -83,6 +83,8 @@ struct Environment {
   bool draw_background = false;         // paint the sky / map instead of the clear colour
 };
 
+struct ParticleFrame;  // render/particle_view.h
+
 struct SceneRenderOptions {
   float clear_color[3] = {0.05f, 0.07f, 0.12f};
   bool draw_scene = true;  // false: only clear (no usable camera)
@@ -102,6 +104,8 @@ struct SceneRenderOptions {
   // Not tracked: skinned/animated vertices, and objects that change mesh or were not drawn on the previous frame (no history).
   bool taa = false;
   float taa_blend = 0.1f;  // weight of the current frame (lower = smoother, more ghosting)
+  // Particles drawn in the forward pass after the meshes (see render/particle_view.h). Copied by add_passes(); may be null.
+  const ParticleFrame* particles = nullptr;
 };
 
 struct SceneRenderStats {
@@ -117,6 +121,7 @@ struct SceneRenderStats {
   bool bloom = false;          // bloom downsample passes ran
   bool taa = false;            // the temporal resolve ran
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
+  uint32_t particles = 0;      // particle instances drawn
 };
 
 // ---- GPU data shared by both backends ------------------------------------------------------------------------------------

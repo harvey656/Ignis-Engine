@@ -149,6 +149,7 @@ int run(const Options& opt) {
       }
     }
   }
+  host_enable_vfx(hs);  // ParticleEmitter components for scenes (and the particle renderer's data)
   ScriptRuntime rt(cworld, host);
   rt.set_hot_reload(opt.hot_reload);
 
@@ -235,6 +236,8 @@ int run(const Options& opt) {
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     ignis_propagate_transforms(cworld);
     hs.audio->update(dt);
+    hs.vfx->system.update(dt);
+    if (const auto* cw = world.get<WorldMatrix>(cam)) hs.vfx->build(view_matrix(*cw), &assets);
     const uint32_t morphed = update_morphs(world, assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : app.gpu_morph_targets());
     if (morphed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
@@ -246,6 +249,7 @@ int run(const Options& opt) {
     SceneRenderOptions ro = to_options(rt.context().render);
     ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
     if (envmap) ro.env.map = envmap.get();
+    ro.particles = &hs.vfx->frame;
     stats = app.render(world, cam, ro);
     ++frame;
   }

@@ -7,6 +7,8 @@
 #include "fullscreen.vert.spv.h"
 #include "mesh.frag.spv.h"
 #include "morph.comp.spv.h"
+#include "particle.frag.spv.h"
+#include "particle.vert.spv.h"
 #include "mesh.vert.spv.h"
 #include "mesh_skin.vert.spv.h"
 #include "prepass_skin.vert.spv.h"
@@ -98,7 +100,7 @@ void upload_buffer(VulkanBackend& be, BufferRef dst, const void* data, size_t si
 
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
                          VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull, VkCompareOp depth_op = VK_COMPARE_OP_LESS,
-                         bool depth_write = true, bool skinned = false) {
+                         bool depth_write = true, bool skinned = false, const VkPipelineVertexInputStateCreateInfo* vin_override = nullptr, int blend_kind = 0) {
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
   stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -115,6 +117,7 @@ VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs
     vin.vertexAttributeDescriptionCount = skinned ? 5 : 3;
     vin.pVertexAttributeDescriptions = attrs;
   }
+  if (vin_override) vin = *vin_override;
   VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
   ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
   VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -142,6 +145,13 @@ VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs
     cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    if (blend_kind == 1) {  // additive (particles): src * alpha + dst
+      cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+      cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else if (blend_kind == 2) {  // premultiplied alpha
+      cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
   }
   VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
   cb.attachmentCount = 1;
@@ -220,6 +230,7 @@ VkSceneRenderer::~VkSceneRenderer() {
   for (VkSampler s : samplers_) if (s) vkDestroySampler(ctx.device, s, nullptr);
   if (nearest_) vkDestroySampler(ctx.device, nearest_, nullptr);
   for (BlockBuf& b : blocks_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+  for (ParticleBuf& b : particle_bufs_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
   if (block_pool_) vkDestroyDescriptorPool(ctx.device, block_pool_, nullptr);
 }
 
@@ -481,6 +492,31 @@ VkDescriptorSet VkSceneRenderer::upload_block(const std::vector<float>& data) {
   return b.set;
 }
 
+VkBuffer VkSceneRenderer::upload_particles(const std::vector<ParticleInstance>& inst) {
+  vk::Context& ctx = be_->context();
+  ParticleBuf& b = particle_bufs_[particle_next_++ % 4];
+  const size_t bytes = inst.size() * sizeof(ParticleInstance);
+  if (b.capacity < bytes) {
+    be_->wait_idle();
+    if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+    size_t cap = std::max<size_t>(b.capacity * 2, 256 * 1024);
+    while (cap < bytes) cap *= 2;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = cap;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    VmaAllocationCreateInfo ac{};
+    ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info{};
+    IGNIS_VK(vmaCreateBuffer(ctx.vma, &bi, &ac, &b.buffer, &b.alloc, &info));
+    b.ptr = info.pMappedData;
+    b.capacity = cap;
+  }
+  std::memcpy(b.ptr, inst.data(), bytes);
+  vmaFlushAllocation(ctx.vma, b.alloc, 0, VK_WHOLE_SIZE);
+  return b.buffer;
+}
+
 void VkSceneRenderer::make_pipelines() {
   VulkanBackend& be = *be_;
   VkDevice dev = be.device();
@@ -553,6 +589,24 @@ void VkSceneRenderer::make_pipelines() {
       skin_pipelines_[blend][dbl] = make_pipeline(be, skin_vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
                                                   dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT, VK_COMPARE_OP_LESS, true, true);
 
+  {  // particles: per-instance vertex input (ParticleInstance), blended, depth-tested without writing
+    VkShaderModule pvs = be.create_shader_module(spv_particle_vert, sizeof(spv_particle_vert));
+    VkShaderModule pfs = be.create_shader_module(spv_particle_frag, sizeof(spv_particle_frag));
+    VkVertexInputBindingDescription pb{0, sizeof(ParticleInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+    VkVertexInputAttributeDescription pa[4] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, pos)},
+                                               {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, color)},
+                                               {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, vel)},
+                                               {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, frame)}};
+    VkPipelineVertexInputStateCreateInfo pv{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    pv.vertexBindingDescriptionCount = 1;
+    pv.pVertexBindingDescriptions = &pb;
+    pv.vertexAttributeDescriptionCount = 4;
+    pv.pVertexAttributeDescriptions = pa;
+    for (int k = 0; k < 3; ++k)
+      particle_pipelines_[k] = make_pipeline(be, pvs, pfs, layout_, hdr_format_, depth_format_, false, true, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS_OR_EQUAL,
+                                             false, false, &pv, k);
+  }
+
   tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
   tone_fs_ = be.create_shader_module(spv_post_tonemap_frag, sizeof(spv_post_tonemap_frag));
   prepass_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_vert, sizeof(spv_prepass_vert)),
@@ -616,10 +670,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
+    ParticleFrame particles;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
+  if (scene && opt.particles) st->particles = *opt.particles;
   Mat4 unjit_vp{};
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
@@ -652,6 +708,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
+  stats.particles = uint32_t(st->particles.instances.size());
   stats.lights = uint32_t(st->lights.size());
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
@@ -666,12 +723,13 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const bool want_ssao = scene && opt.ssao && !st->dl.opaque.empty();
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
-  const bool want_prepass = want_ssao || want_taa;
+  const bool want_soft = scene && !st->particles.empty() && st->particles.any_soft();  // soft particles read the pre-pass depth
+  const bool want_prepass = want_ssao || want_taa || want_soft;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
   stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
-  if (want_taa && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if ((want_taa || want_soft) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
@@ -962,6 +1020,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
                if (want_ssao) b.read(ao_img, Usage::ShaderRead);
+               if (want_soft) b.read(ao_depth, Usage::ShaderRead);
              },
              [=, this](PassContext& c) {
                auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -998,6 +1057,40 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  bound = sky_pipeline_;
                }
                draw_items(cb, st->dl.blend, 1, 0, 0, &bound);
+               if (!st->particles.empty()) {
+                 const uint32_t depth_slot = want_soft ? sampled(vkb, ao_depth, nearest_) : kNone;
+                 VkBuffer inst = upload_particles(st->particles.instances);
+                 VkDeviceSize zero = 0;
+                 vkCmdBindVertexBuffers(cb, 0, 1, &inst, &zero);
+                 ParticleConstants pc{};
+                 bool ortho = false;
+                 float pn = 0.1f, pf = 100.f;
+                 if (!particle_near_far(st->dl.proj.m, &pn, &pf, &ortho)) { pn = 0.1f; pf = 100.f; }
+                 const Mat4& v = st->dl.view;  // rows of the view matrix are the camera's axes
+                 pc.right[0] = v.m[0]; pc.right[1] = v.m[4]; pc.right[2] = v.m[8];
+                 pc.up[0] = v.m[1]; pc.up[1] = v.m[5]; pc.up[2] = v.m[9];
+                 pc.near_plane = pn;
+                 pc.far_plane = pf;
+                 VkPipeline last = VK_NULL_HANDLE;
+                 for (const ParticleBatch& pb : st->particles.batches) {
+                   if (pb.count == 0 || pb.first + pb.count > st->particles.instances.size()) continue;
+                   VkPipeline pipe = particle_pipelines_[std::min<uint32_t>(uint32_t(pb.blend), 2u)];
+                   if (pipe != last) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); last = pipe; }
+                   const MaterialData* pm = pb.material < assets_->materials.size() ? &assets_->materials[pb.material] : nullptr;
+                   pc.texture = pm && pm->texture >= 0 ? texture_slot(*pm, pm->texture) : kNone;
+                   pc.depth = depth_slot;
+                   pc.columns = std::max(pb.columns, 1u);
+                   pc.rows = std::max(pb.rows, 1u);
+                   pc.soft_distance = pb.soft_distance;
+                   pc.stretch_speed = pb.stretch_speed;
+                   pc.stretch_length = pb.stretch_length;
+                   pc.flags = (ortho ? kParticleOrtho : 0u) | (pb.blend == ParticleBlend::Premultiplied ? kParticlePremultiplied : 0u) |
+                              (pb.mode == ParticleMode::Stretched ? kParticleStretched : 0u);
+                   vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+                   vkCmdDraw(cb, 6, pb.count, 0, pb.first);
+                 }
+                 bound = VK_NULL_HANDLE;
+               }
                vkCmdEndRendering(cb);
              });
 

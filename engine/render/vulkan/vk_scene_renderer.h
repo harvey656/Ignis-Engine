@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "render/particle_view.h"
 #include "render/scene_assets.h"
 #include "render/scene_view.h"
 #include "vk_backend.h"
@@ -98,6 +99,17 @@ private:
   BlockBuf blocks_[kBlockRing];
   uint32_t block_next_ = 0;
   VkSampler nearest_ = VK_NULL_HANDLE;
+  // particles: one pipeline per blend mode; instance data goes through a ring of host-visible vertex buffers
+  VkPipeline particle_pipelines_[3] = {};
+  struct ParticleBuf {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    void* ptr = nullptr;
+    size_t capacity = 0;
+  };
+  ParticleBuf particle_bufs_[4];
+  uint32_t particle_next_ = 0;
+  VkBuffer upload_particles(const std::vector<ParticleInstance>& instances);
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;
   GpuTexture env_tex_{};

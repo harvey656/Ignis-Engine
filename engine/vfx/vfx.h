@@ -196,6 +196,7 @@ struct EffectDef {
   bool prewarm = false;          // a looping effect starts as if it had already run for one duration
   uint64_t seed = 1;
   std::vector<EmitterDef> emitters;
+  std::string dir;               // directory of the file it was loaded from (not stored in the file): relative texture / mesh / sound paths resolve against it
   // Resolves sub-emitter names, fills the event masks and validates; throws std::runtime_error naming the problem.
   void finalize();
   int find(const std::string& emitter_name) const;

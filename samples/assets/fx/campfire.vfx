@@ -1,0 +1,29 @@
+{
+  "format": "ignis-vfx", "version": 1, "duration": 4, "loop": true, "prewarm": true, "seed": 7,
+  "emitters": [
+    { "name": "smoke", "max_particles": 120, "rate": 14,
+      "shape": { "type": "cone", "radius": 0.12, "angle": 12 },
+      "lifetime": [2.6, 3.4], "speed": [0.5, 0.9], "size": [0.5, 0.7], "rotation": [0, 360], "angular_velocity": [-20, 20],
+      "color": [0.55, 0.55, 0.58, 0.5], "drag": 0.4, "gravity": [0, 0.15, 0],
+      "turbulence": { "strength": 0.9, "frequency": 0.8, "scroll": [0, 0.3, 0], "octaves": 2 },
+      "size_over_life": [[0, 0.5], [1, 1.8]],
+      "color_over_life": [[0, 1, 1, 1, 0], [0.15, 1, 1, 1, 1], [1, 0.7, 0.7, 0.7, 0]],
+      "render": { "mode": "billboard", "blend": "alpha", "texture": "smoke_sheet.png", "flipbook": { "columns": 4, "rows": 4 },
+                  "soft_distance": 0.5, "sort": true } },
+    { "name": "flame", "max_particles": 200, "rate": 45,
+      "shape": { "type": "cone", "radius": 0.14, "angle": 7 },
+      "lifetime": [0.5, 0.9], "speed": [1.0, 1.6], "size": [0.35, 0.55], "rotation": [0, 360], "angular_velocity": [-60, 60],
+      "color": [1, 0.75, 0.3, 0.6], "gravity": [0, 0.6, 0],
+      "turbulence": { "strength": 1.4, "frequency": 1.6, "scroll": [0, 1.5, 0] },
+      "size_over_life": [[0, 0.7], [0.2, 1], [1, 0.1]],
+      "color_over_life": [[0, 1, 1, 0.8, 0], [0.12, 1, 0.9, 0.5, 1], [0.55, 1, 0.35, 0.08, 0.7], [1, 0.3, 0.04, 0, 0]],
+      "render": { "mode": "billboard", "blend": "additive", "soft_distance": 0.15 } },
+    { "name": "sparks", "max_particles": 150, "rate": 22,
+      "shape": { "type": "cone", "radius": 0.1, "angle": 38 },
+      "lifetime": [0.9, 1.6], "speed": [2.2, 4.2], "size": [0.035, 0.06],
+      "color": [1, 0.65, 0.2, 1], "gravity": [0, -6, 0], "drag": 0.2,
+      "collision": { "mode": "plane", "normal": [0, 1, 0], "offset": 0, "bounce": 0.4, "friction": 0.3, "radius": 0.02 },
+      "color_over_life": [[0, 1, 1, 1, 1], [0.7, 1, 0.5, 0.2, 1], [1, 0.6, 0.1, 0, 0]],
+      "render": { "mode": "stretched", "blend": "additive", "stretch": { "speed_scale": 0.06, "length_scale": 1 } } }
+  ]
+}

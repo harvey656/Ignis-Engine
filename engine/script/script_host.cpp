@@ -1,4 +1,7 @@
 #include "script/script_host.h"
+#ifdef IGNIS_WITH_ASSETS
+#include "asset/sprite.h"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -477,6 +480,32 @@ audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cf
   audio::register_audio_components(w, cpp_schema(hs.cworld));
   hs.audio = std::make_unique<audio::AudioHost>(w, &hs.physics, cfg);
   return *hs.audio;
+}
+
+VfxHost& host_enable_vfx(HostState& hs) {
+  World& w = cpp_world(hs.cworld);
+  vfx::register_vfx_components(w, cpp_schema(hs.cworld));
+  hs.vfx = std::make_unique<VfxHost>(w, &hs.physics);
+  return *hs.vfx;
+}
+
+void VfxHost::build(const Mat4& view, SceneAssets* assets) {
+  vfx::ParticleBuildOptions bo;
+#ifdef IGNIS_WITH_ASSETS
+  if (assets)
+    bo.material = [&](const std::string& path) {
+      auto it = sprites.find(path);
+      if (it != sprites.end()) return it->second;
+      std::string err;
+      const uint32_t m = add_sprite_material(*assets, path, &err);
+      if (m == kNoAsset) error = err;
+      sprites[path] = m;
+      return m;
+    };
+#else
+  (void)assets;
+#endif
+  vfx::build_particle_frame(system, view, bo, &frame);
 }
 
 void fill_host(IgnisHost& host, HostState& hs) {

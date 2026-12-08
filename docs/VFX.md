@@ -34,3 +34,17 @@ Events (birth / death / collision, per emitter `events` mask) are recorded with 
 ## Tests
 
 `vfx` (CPU core) checks curves, the file format and its error messages, emission counts at several frame rates, ballistic motion with and without drag against the closed form, shape statistics (sphere radius distribution, box bounds, cone angle, spread cone, mesh area weighting), moving emitters, plane and physics-world bounces against the analytic impact time and speed, sub-emitter chains and determinism. `vfx_scene` covers the component, its flags, the library, one-shot effects, events and collisions against real `PhysicsWorld` colliders.
+
+## Rendering (stage 2)
+
+`VfxSystem::build()` (engine/vfx/vfx_render.h) turns the live particles into a render-agnostic `ParticleFrame` (instances plus one batch per emitter),
+which `SceneRenderOptions::particles` hands to either backend. Particles are drawn in the forward pass after the blended scene geometry, depth-tested
+against the opaque depth without writing it.
+
+- **Modes**: billboards, stretched billboards (along the velocity), flipbooks with frame blending, `alpha` / `additive` / `premultiplied` blending, optional
+  back-to-front sorting. The sprite texture is a SceneAssets material (`add_sprite_material`); no texture draws a soft round dot.
+- **Soft particles** (`soft_distance`) fade against the depth pre-pass, which is forced on whenever a batch asks for it.
+- **Tests**: `vulkan_particles` / `d3d12_particles` share `tests/particle_checks.h` (placement, rotation, flipbook, stretching, blend ordering, soft fade, depth
+  test); the `vfx` hwcheck golden and the `run_vfx_vulkan` demo cover the whole path.
+- **Limits so far**: mesh and ribbon modes, lit particles and particle lights are not drawn yet; particles are not in the TAA motion vectors. The D3D12 HLSL
+  path is validated only by the Windows (WARP) CI job — it cannot be compiled on Linux.
