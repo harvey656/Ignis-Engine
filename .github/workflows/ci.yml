@@ -14,6 +14,11 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Hardware check report (software Vulkan, with a window under Xvfb)
+        run: |
+          sudo apt-get install -y xvfb
+          xvfb-run -a build/ignis_hwcheck --api vulkan --quick --report hwcheck_linux.txt
+          cat hwcheck_linux.txt
       - name: Package (zip)
         run: |
           cpack --config build/CPackConfig.cmake -G ZIP -B dist
@@ -72,6 +77,11 @@ jobs:
           cold=$(sha256sum < out/cold.ppm); warm=$(sha256sum < out/warm.ppm)
           echo "cold: $cold"; echo "warm: $warm"
           [ "$cold" = "$warm" ]
+      - name: "Hardware check report (WARP; image differences are report-only)"
+        shell: bash
+        run: |
+          ./build/Release/ignis_hwcheck.exe --api d3d12 --quick --report-only --report out/hwcheck_d3d12.txt
+          cat out/hwcheck_d3d12.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

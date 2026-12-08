@@ -41,6 +41,8 @@ public:
   bool key_down(Key k) const;
   void consume_mouse_delta(float& dx, float& dy);  // motion accumulated since the last call (only while looking)
   bool looking() const;                            // right button held
+  void minimize();  // asks the window system to iconify / restore; a window manager may ignore it (pixel_size() reports what happened)
+  void restore();
   void resize(uint32_t w, uint32_t h);              // request a new client size
   void pixel_size(uint32_t& w, uint32_t& h) const;  // drawable size in pixels (HiDPI aware)
 

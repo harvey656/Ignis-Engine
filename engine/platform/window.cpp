@@ -124,6 +124,9 @@ void* Window::sdl_window() const { return impl_->win; }
 
 bool Window::looking() const { return impl_->looking; }
 
+void Window::minimize() { SDL_MinimizeWindow(impl_->win); }
+void Window::restore() { SDL_RestoreWindow(impl_->win); }
+
 void Window::resize(uint32_t w, uint32_t h) { SDL_SetWindowSize(impl_->win, int(w), int(h)); }
 
 void Window::pixel_size(uint32_t& w, uint32_t& h) const {

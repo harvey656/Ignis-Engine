@@ -1,0 +1,16 @@
+# Ignis hardware check
+
+[INFO] vulkan adapter: llvmpipe (LLVM 20.1.2, 256 bits)  (SOFTWARE RASTERISER: this run validates the tool, not a GPU)
+[INFO] vulkan render demo: golden written: /home/user/Ignis-Engine/tests/golden/demo.png
+[INFO] vulkan render demo-fx: golden written: /home/user/Ignis-Engine/tests/golden/demo-fx.png
+[INFO] vulkan render gltf: golden written: /home/user/Ignis-Engine/tests/golden/gltf.png
+[PASS] vulkan morph gpu vs cpu: mean abs diff 0.000, 0.00% pixels differ by more than 32, 0 validation messages
+[PASS] vulkan async compute: async vs graphics-only image: mean diff 0.000, 0.000% pixels differ; 4.072 ms/frame async, 3.689 ms/frame graphics-only (0.91x); 40 cross-queue waits, 0 validation messages
+[INFO] vulkan perf demo-fx 960x540: 98.35 ms/frame (10 fps) over 20 frames; per-frame submit p50 97.70 ms, p95 100.48 ms, max 100.48 ms
+[INFO] vulkan perf gltf 960x540: 6.77 ms/frame (148 fps) over 20 frames; per-frame submit p50 6.38 ms, p95 8.52 ms, max 8.52 ms
+[SKIP] vulkan window resize/minimise stress: --no-window
+[SKIP] vulkan device lost: Vulkan has no portable way to inject a lost device; see docs/HARDWARE.md for the manual procedure (the engine reports the failure and stops, it does not recover)
+note: compute mode: shared single queue (compute is ordered by semaphores on one queue)
+note: shared mode: no overlap is possible on this device, so the timings only show scheduling overhead
+
+2 pass, 0 warn, 0 fail, 2 skip

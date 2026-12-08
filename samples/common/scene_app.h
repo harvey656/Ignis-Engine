@@ -22,11 +22,13 @@ struct VulkanApp {
   static constexpr WindowApi kWindowApi = WindowApi::Vulkan;
   std::unique_ptr<VulkanBackend> be;
   std::unique_ptr<VkSceneRenderer> renderer;
+  uint32_t width = 960, height = 540;  // headless target size (set before init)
+  const char* adapter() const { return be->device_name(); }
   bool init(Window* w, bool validation, const SceneAssets& assets, std::string* err) {
     VulkanBackendDesc d;
     d.validation = validation;
-    d.width = 960;
-    d.height = 540;
+    d.width = width;
+    d.height = height;
     if (w) {
       d.instance_extensions = w->vulkan_instance_extensions();
       d.create_surface = [w](VkInstance i) { return reinterpret_cast<VkSurfaceKHR>(w->create_vulkan_surface(i)); };
@@ -53,12 +55,14 @@ struct D3D12App {
   static constexpr WindowApi kWindowApi = WindowApi::None;
   std::unique_ptr<D3D12Backend> be;
   std::unique_ptr<D3D12SceneRenderer> renderer;
+  uint32_t width = 960, height = 540;  // headless target size (set before init)
+  const char* adapter() const { return be->adapter_name(); }
   ~D3D12App() { renderer.reset(); }  // before the backend
   bool init(Window* w, bool validation, const SceneAssets& assets, std::string* err) {
     D3D12BackendDesc d;
     d.validation = validation;
-    d.width = 960;
-    d.height = 540;
+    d.width = width;
+    d.height = height;
     if (w) {
       d.hwnd = w->native_handle();
       if (!d.hwnd) { *err = "window has no Win32 handle"; return false; }

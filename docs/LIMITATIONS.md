@@ -5,6 +5,7 @@ Kept honest on purpose; update it when something changes.
 ## Verification
 
 * **No real GPU has run any of this.** Vulkan is verified on Mesa lavapipe with validation and synchronization validation; D3D12 only on WARP in CI. Performance numbers and driver quirks are unknown.
+* `ignis_hwcheck` ([docs/HARDWARE.md](HARDWARE.md)) is the one-command hardware validation; until it has been run on a real GPU, everything below stays unverified. A lost device (`VK_ERROR_DEVICE_LOST`, `DXGI_ERROR_DEVICE_REMOVED`) ends the program with an error: there is no recovery path.
 * Async compute: only the *shared* single-queue mode has been exercised. The separate-queue and dedicated-family paths (and `CONCURRENT` sharing) are untested on hardware.
 * The SDL3 window layer is verified on X11 only.
 * Windows and Linux are built in CI (linux, windows-core, windows-d3d12); there is no macOS or Android target.

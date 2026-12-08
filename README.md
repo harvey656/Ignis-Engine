@@ -43,6 +43,7 @@ ctest --test-dir build --output-on-failure
 ./build/fly_camera --headless out.png          # offscreen frame as PNG; add --api d3d12 on Windows
 ./build/ignis_editor                              # the editor (Vulkan): hierarchy, inspector, viewport with gizmos, assets
 ./build/ignis_editor --headless-ui ui.png --import samples/assets/checker_cubes.gltf   # render the editor UI offscreen
+./build/ignis_hwcheck --report hwcheck.txt        # hardware validation report (see docs/HARDWARE.md)
 ```
 
 The Vulkan tests (`vulkan_headless`, `vulkan_async`) run on any Vulkan 1.3 device, including software ones (Mesa lavapipe), with validation layers **and synchronization validation** on, and report SKIP if no device exists. `IGNIS_COMPUTE_MODE=shared|separate|dedicated` forces how async compute maps to queues (for testing). Set `IGNIS_VALIDATION=1` to enable validation in any program.
