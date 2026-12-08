@@ -232,7 +232,7 @@ int main() {
     CHECK(sys.reload_count() == before + 1);   // unchanged file: no reload
     write(path, R"({ "root": { "children": [ { "type": "label", "name": "t", "text": "two" }, { "type": "slider", "name": "s", "value": 0.2 },
                                               { "type": "toggle", "name": "k", "text": "k" }, { "type": "text_field", "name": "f" }, { "type": "label", "name": "extra", "text": "new" } ] } })");
-    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(5));   // coarse clocks: make the change visible
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(20));   // coarse clocks: make the change visible
     sys.update(0.2f);
     CHECK(sys.reload_count() == before + 2);
     cx = sys.context(re);
@@ -241,12 +241,12 @@ int main() {
     CHECK(near(cx->widget(d->find("s"))->value, 0.9f) && cx->widget(d->find("k"))->checked && cx->widget(d->find("f"))->text == "typed");
     // a broken edit keeps the last good UI and reports the error
     write(path, "{ broken");
-    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(5));
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(40));
     sys.update(0.2f);
     CHECK(!sys.last_error().empty() && sys.document(re) && sys.document(re)->find("extra") != kNoNode);
     // ... and the fix loads again
     write(path, R"({ "root": { "children": [ { "type": "label", "name": "t", "text": "three" } ] } })");
-    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(10));
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(60));
     sys.update(0.2f);
     CHECK(sys.last_error().empty() && sys.context(re)->tree[sys.document(re)->find("t")].text == "three");
     // changing the component's asset switches canvases; destroying the entity drops it
