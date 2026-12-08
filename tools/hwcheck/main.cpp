@@ -214,10 +214,10 @@ void check_render(Report& rep, const Options& opt, const std::string& api) {
       std::string err;
       if (!render_scene<App>(*sc, W, H, true, false, px, w, h, &vm, nullptr, &err)) { rep.add("FAIL", label, err); continue; }
       uint32_t dw, dh;
-      std::vector<uint8_t> small = downscale4(px, w, h, dw, dh);
+      std::vector<uint8_t> thumb = downscale4(px, w, h, dw, dh);
       const std::string gp = opt.golden + "/" + name + ".png";
       if (opt.update_golden) {
-        write_png_rgba(gp, small.data(), dw, dh);
+        write_png_rgba(gp, thumb.data(), dw, dh);
         rep.add("INFO", label, "golden written: " + gp);
         continue;
       }
@@ -229,7 +229,7 @@ void check_render(Report& rep, const Options& opt, const std::string& api) {
       std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
       DecodedImage g = decode_image(bytes.data(), bytes.size());
       if (g.width != dw || g.height != dh) { rep.add("FAIL", label, "golden has another size"); continue; }
-      const Diff d = compare(small, g.rgba);
+      const Diff d = compare(thumb, g.rgba);
       detail = fmt("mean abs diff %.2f/255, %.2f%% of pixels differ by more than 32 (max %d)", d.mean, d.bad_pct, d.max);
       if (d.mean > 6.0 || d.bad_pct > 5.0) status = "FAIL";
       else if (d.mean > 2.0 || d.bad_pct > 1.0) status = "WARN";
