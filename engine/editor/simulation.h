@@ -13,7 +13,8 @@ namespace ignis::editor {
 
 class Simulation {
 public:
-  explicit Simulation(Document& doc);
+  // `audio`: the editor's shared engine (and sound bank): sources in the scene sound while the simulation runs and the script's audio calls work. nullptr: silent.
+  explicit Simulation(Document& doc, audio::Engine* audio = nullptr, audio::SoundBank* bank = nullptr);
   ~Simulation();
   Simulation(const Simulation&) = delete;
   Simulation& operator=(const Simulation&) = delete;
@@ -29,6 +30,7 @@ public:
   PhysicsWorld& physics() { return host_.physics; }
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
+  audio::AudioHost* audio() { return host_.audio.get(); }
   uint64_t ticks() const { return ticks_; }
   uint32_t script_reloads() const { return rt_ ? rt_->reload_count() : 0; }
 
@@ -40,6 +42,7 @@ private:
   std::unique_ptr<ScriptRuntime> rt_;
   size_t meshes_at_start_ = 0, materials_at_start_ = 0;
   uint64_t ticks_ = 0;
+  float last_dt_ = 1.f / 60.f;
 };
 
 }  // namespace ignis::editor

@@ -9,6 +9,7 @@
 #include "editor/document.h"
 #include "editor/physics_gizmos.h"
 #include "editor/picking.h"
+#include "editor/audio_preview.h"
 #include "editor/simulation.h"
 #include "physics/physics.h"
 using namespace ignis;
@@ -580,6 +581,91 @@ int main() {
     CHECK(sd.create_entity("after") != 0);                               // editing works again, uids continue
   }
 
+
+  // ---- audio: components, audition, gizmos, sound while simulating ---------------------------------------------------------------------------
+  {
+    Document ad;
+    const std::string clip = std::string(IGNIS_SAMPLE_ASSETS) + "/audio/mono22k.wav";
+    Transform at; at.position[0] = 5;
+    const uint64_t src = ad.create_entity("Source", 0, &at);
+    CHECK(ad.add_component(src, ad.audio.source) && ad.world.has<audio::AudioSource>(ad.find(src)));
+    CHECK(ad.add_component(src, ad.audio.zone) && ad.world.get<audio::ReverbZone>(ad.find(src))->damping == 0.4f);  // C++ defaults, not zeros
+    ad.undo();
+    CHECK(!ad.world.has<audio::ReverbZone>(ad.find(src)));
+    audio::AudioSource as = *ad.world.get<audio::AudioSource>(ad.find(src));
+    std::snprintf(as.sound, sizeof as.sound, "%s", clip.c_str());
+    as.loop = 1;
+    as.play_on_start = 1;
+    as.min_distance = 2; as.max_distance = 20;
+    CHECK(ad.set_component(src, ad.audio.source, &as));
+    ad.update();
+    // saved projects keep the component
+    const auto ap = (tmp / "audio.ignis").string();
+    std::string aerr;
+    CHECK(ad.save_project(ap, &aerr));
+    Document ad2;
+    CHECK(ad2.load_project(ap, &aerr));
+    const audio::AudioSource* back = ad2.world.get<audio::AudioSource>(ad2.find(src));
+    CHECK(back && std::string(back->sound) == clip && back->loop == 1 && back->max_distance == 20.f);
+
+    AudioPreview pre;
+    CHECK(AudioPreview::is_audio_file("a/b.OGG") && AudioPreview::is_audio_file("x.sound") && !AudioPreview::is_audio_file("x.png"));
+    const ClipInfo ci = AudioPreview::describe(clip);
+    CHECK(ci.ok && ci.channels == 1 && ci.sample_rate == 22050 && std::fabs(ci.seconds - 0.4) < 0.01 && !ci.is_sound);
+    CHECK(!AudioPreview::describe("/no/such.wav").ok);
+    std::string perr;
+    CHECK(pre.audition(clip, &perr) != 0 && pre.auditioning());
+    auto out = pre.engine().render_offline(4800);
+    float pk = 0;
+    for (float v : out) pk = std::max(pk, std::fabs(v));
+    CHECK(pk > 0.02f);                                      // heard
+    CHECK(pre.audition("/no/such.wav", &perr) == 0 && !perr.empty() && !pre.auditioning());
+    // previewing the source from the scene: the viewport camera listens, the source sits to the right of it
+    Mat4 cam;                                               // identity: at the origin, looking -Z
+    pre.set_listener_from_camera(cam, 1.f / 60.f);
+    CHECK(pre.play_source(ad, src, &perr) != 0);
+    out = pre.engine().render_offline(9600);
+    double l = 0, r = 0;
+    for (size_t i = 4800; i < 9600; ++i) { l += double(out[i * 2]) * out[i * 2]; r += double(out[i * 2 + 1]) * out[i * 2 + 1]; }
+    CHECK(r > 20 * l && r > 1e-4);
+    pre.stop_all(0.f);
+    // the project mixer: edit, save, reset
+    CHECK(pre.apply_mixer_json(R"({"nodes":[{"name":"sfx","type":"input"},{"name":"master","type":"gain"}],"edges":[{"from":"sfx","to":"master"}]})", &perr));
+    CHECK(pre.engine().graph().find("duck") < 0);
+    CHECK(!pre.apply_mixer_json("{not json", &perr) && !perr.empty() && pre.engine().graph().find("sfx") >= 0);
+    CHECK(pre.save_mixer((tmp / "mixer.json").string(), &perr) && pre.mixer_path() == (tmp / "mixer.json").string());
+    pre.reset_mixer();
+    CHECK(pre.engine().graph().find("duck") >= 0 && pre.mixer_path().empty());
+    CHECK(pre.load_mixer((tmp / "mixer.json").string(), &perr) && pre.engine().graph().find("duck") < 0);
+
+    // range gizmos
+    struct Lines : LineSink {
+      int n = 0; float max_extent = 0;
+      void line(const float a[3], const float b[3], const float*, float) override { ++n; max_extent = std::max({max_extent, std::fabs(a[0] - 5.f), std::fabs(b[0] - 5.f)}); }
+    } lines;
+    draw_audio(ad, src, lines, true);
+    CHECK(lines.n > 100 && near(lines.max_extent, 20.f, 0.01f));           // two spheres; the outer one is the max distance
+    ad.add_component(src, ad.audio.zone);
+    audio::ReverbZone zone = *ad.world.get<audio::ReverbZone>(ad.find(src));
+    zone.shape = uint32_t(audio::ZoneShape::Box); zone.size[0] = 4; zone.size[1] = 2; zone.size[2] = 3; zone.blend_distance = 0;
+    ad.set_component(src, ad.audio.zone, &zone);
+    ad.update();
+    Lines box;
+    draw_audio(ad, src, box, false);
+    CHECK(box.n >= 12 + 2 * 120);                                          // the zone box adds 12 edges to the source's spheres
+
+    // simulating with the shared engine: the scene's source sounds, and stopping silences it
+    {
+      Simulation sim(ad, &pre.engine(), &pre.bank());
+      sim.audio()->system.cfg.use_camera = false;
+      pre.set_listener_from_camera(cam, 1.f / 60.f);
+      for (int i = 0; i < 20; ++i) { sim.tick(1.f / 60.f, IgnisInput{}); pre.engine().render_offline(800); }
+      CHECK(sim.audio()->system.voice_of(ad.find(src)) != 0);
+      CHECK(pre.engine().stats().active_voices >= 1);
+    }
+    pre.engine().render_offline(4800);
+    CHECK(pre.engine().stats().active_voices == 0);                        // ending the simulation faded its voices out
+  }
 
   // ---- simulate with a script plugin -------------------------------------------------------------------------------------------------------
   {

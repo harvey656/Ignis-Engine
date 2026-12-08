@@ -80,6 +80,8 @@ struct EngineStats {
   uint64_t underruns = 0;          // stream rings that ran dry
   uint64_t dropped_commands = 0;   // control messages lost because the ring was full
   float cpu_load = 0.f;            // fraction of real time spent in the last render() call (smoothed)
+  float peak[kMaxChannels] = {};   // largest output sample per channel since the previous stats() call (linear)
+  float rms = 0.f;                 // RMS of the last mixed block over all channels (linear)
 };
 
 class Engine {

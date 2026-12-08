@@ -144,7 +144,7 @@ void AudioSystem::update(float dt) {
     l.fwd[0] = -m[8]; l.fwd[1] = -m[9]; l.fwd[2] = -m[10];
     l.up[0] = m[4]; l.up[1] = m[5]; l.up[2] = m[6];
   });
-  if (!found) {
+  if (!found && cfg.use_camera) {
     world_.each<Camera, WorldMatrix>([&](Entity, Camera&, WorldMatrix& wm) {
       if (found) return;
       found = true;

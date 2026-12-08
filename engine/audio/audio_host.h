@@ -13,10 +13,18 @@ namespace ignis::audio {
 
 class AudioHost {
 public:
+  // Owns its engine.
   AudioHost(World& world, PhysicsWorld* physics, const EngineConfig& cfg = {})
-      : engine(cfg), bank(engine), system(engine, bank, world, physics) {}
-  Engine engine;
-  SoundBank bank;
+      : owned_(std::make_unique<Engine>(cfg)), owned_bank_(std::make_unique<SoundBank>(*owned_)), engine(*owned_), bank(*owned_bank_), system(engine, bank, world, physics) {}
+  // Uses an engine somebody else owns (the editor shares one engine, and one audio device, between auditioning and simulating); `shared_bank` likewise.
+  AudioHost(World& world, PhysicsWorld* physics, Engine& shared, SoundBank& shared_bank)
+      : engine(shared), bank(shared_bank), system(shared, shared_bank, world, physics) {}
+private:
+  std::unique_ptr<Engine> owned_;
+  std::unique_ptr<SoundBank> owned_bank_;
+public:
+  Engine& engine;
+  SoundBank& bank;
   AudioSystem system;
 
   // Once per frame, after physics and transform propagation.

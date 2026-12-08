@@ -82,6 +82,7 @@ struct EditorUi::Projector {
 
 EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
   anim_ = std::make_unique<AnimationPreview>(doc_);
+  audio_ = std::make_unique<AudioPreview>();
   fly_.position[0] = 6;
   fly_.position[1] = 4.5f;
   fly_.position[2] = 8;
@@ -394,7 +395,9 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
 void EditorUi::play_simulation() {
   if (!doc_.simulating()) {
     anim_->stop();  // a preview holds the document lock
-    sim_ = std::make_unique<Simulation>(doc_);
+    sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
+    if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
+    audio_->stop_audition();
     sim_steps_ = 0;
     log("simulation started");
     size_t dynamic = 0, colliders = 0, statics = 0;
@@ -415,10 +418,11 @@ void EditorUi::play_simulation() {
     }
   }
   sim_paused_ = false;
+  audio_->engine().set_paused(false);
 }
 
 void EditorUi::pause_simulation() {
-  if (doc_.simulating()) sim_paused_ = true;
+  if (doc_.simulating()) { sim_paused_ = true; audio_->engine().set_paused(true); }
 }
 
 // Keys for the script while the viewport has focus and the camera is not being flown (WASD would move both).
@@ -450,6 +454,7 @@ void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
   sim_.reset();  // shuts the script down and restores the scene
   sim_paused_ = false;
+  audio_->engine().set_paused(false);
   log("simulation stopped: scene restored");
 }
 
@@ -536,6 +541,14 @@ void EditorUi::frame(const FrameInput& in) {
     fly_.apply(in.dt, fi);
   }
 
+  // audio: the viewport camera is the listener (a Simulation uses the scene's AudioListener / camera when it has one), and the engine's per-frame housekeeping
+  audio_->set_listener_from_camera(compose(fly_.transform()), in.dt);
+  audio_->update();
+  audio_stats_ = audio_->engine().stats();
+  for (uint32_t c = 0; c < audio::kMaxChannels; ++c) {
+    const float db = audio::gain_to_db(audio_stats_.peak[c]);
+    meter_hold_db_[c] = std::max(db, meter_hold_db_[c] - 24.f * in.dt);  // falls 24 dB per second
+  }
   main_menu();
   ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
   if (reset_layout_ || !ImGui::DockBuilderGetNode(dock) || ImGui::DockBuilderGetNode(dock)->IsEmpty()) {
@@ -553,6 +566,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Meshes", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
     ImGui::DockBuilderDockWindow("Animation", bottom);
+    ImGui::DockBuilderDockWindow("Audio", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -563,6 +577,8 @@ void EditorUi::frame(const FrameInput& in) {
   meshes_panel();
   console_panel();
   animation_panel();
+  audio_panel();
+  if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
   dialog_.draw();
@@ -681,6 +697,7 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
     ImGui::MenuItem("All colliders", nullptr, &show_colliders_);
     ImGui::MenuItem("All joints", nullptr, &show_joints_);
+    ImGui::MenuItem("All audio ranges", nullptr, &show_audio_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     if (ImGui::BeginMenu("Snap steps")) {
       ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
@@ -1136,6 +1153,15 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
     }
   }
 
+  if (comp == doc_.audio.source) {  // audition the source from where it sits in the scene
+    ImGui::PushID("audio_src");
+    if (ImGui::Button("Play")) { std::string e; if (!audio_->play_source(doc_, uid, &e)) error("audio: " + e); }
+    ImGui::SameLine();
+    if (ImGui::Button("Stop")) audio_->stop_all(0.05f);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(plays from the entity; the viewport camera listens)");
+    ImGui::PopID();
+  }
   if (tr.begin) doc_.begin_edit("Edit " + cname);
   if (tr.changed) {
     doc_.set_component(uid, comp, buf.data());
@@ -1288,6 +1314,8 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
       } sink(pj, dl);
       if (doc_.world.has<Collider>(e) && (sel || show_colliders_)) draw_collider(doc_, uid, sink, sel);
       if (doc_.world.has<Joint>(e) && (sel || show_joints_)) draw_joint(doc_, uid, sink, sel);
+      if ((sel || show_audio_) && (doc_.world.has<audio::AudioSource>(e) || doc_.world.has<audio::ReverbZone>(e) || doc_.world.has<audio::AudioListener>(e)))
+        draw_audio(doc_, uid, sink, sel, &audio_->bank());
     }
     const ImU32 col = sel ? (uid == prim ? C(1.f, 0.62f, 0.12f) : C(0.95f, 0.5f, 0.1f, 0.8f)) : C(0.75f, 0.75f, 0.8f, 0.55f);
     auto* mr = doc_.world.get<MeshRenderer>(e);
@@ -1600,16 +1628,34 @@ void EditorUi::viewport_panel() {
 void EditorUi::assets_panel() {
   if (ImGui::Begin("Assets")) {
     std::string activated;
-    ImGui::TextDisabled("Double-click a .gltf/.glb to import it, a .ignis file to open it. Drag a model into the viewport.");
-    files_.draw("files", {".gltf", ".glb", ".ignis"}, &activated, &files_selected_, -1);
+    ImGui::TextDisabled("Double-click a .gltf/.glb to import it, a .ignis file to open it, a sound (.wav .ogg .flac .mp3 .sound) to hear it.");
+    if (!files_selected_.empty() && AudioPreview::is_audio_file(files_selected_)) {  // audition bar for the selected sound
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(fs::path(files_selected_).filename().string().c_str());
+      ImGui::SameLine();
+      if (ImGui::Button(audio_->auditioning() && audio_->audition_path() == files_selected_ ? "Restart" : "Play")) {
+        std::string e;
+        if (!audio_->audition(files_selected_, &e)) error("audio: " + e);
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Stop")) audio_->stop_audition();
+      ImGui::SameLine();
+      if (audition_info_.empty() || audition_info_.rfind(files_selected_, 0) != 0) {
+        const ClipInfo ci = AudioPreview::describe(files_selected_);
+        char b[256];
+        if (ci.ok) std::snprintf(b, sizeof b, "%s|%.2f s, %s, %u Hz%s", files_selected_.c_str(), ci.seconds, ci.channels == 1 ? "mono" : ci.channels == 2 ? "stereo" : "multichannel", ci.sample_rate,
+                                 ci.is_sound ? (", " + std::to_string(ci.variations) + " variation(s)").c_str() : "");
+        else std::snprintf(b, sizeof b, "%s|%s", files_selected_.c_str(), ci.error.c_str());
+        audition_info_ = b;
+      }
+      ImGui::TextDisabled("%s", audition_info_.substr(audition_info_.find('|') + 1).c_str());
+    }
+    files_.draw("files", {".gltf", ".glb", ".ignis", ".wav", ".ogg", ".flac", ".mp3", ".sound"}, &activated, &files_selected_, -1);
     if (!activated.empty()) {
       const std::string ext = lower(fs::path(activated).extension().string());
       if (ext == kProjectExt) guard_unsaved([this, activated] { open_project(activated); });
+      else if (AudioPreview::is_audio_file(activated)) { std::string e; if (!audio_->audition(activated, &e)) error("audio: " + e); }
       else import_gltf(activated);
-    }
-    if (!files_selected_.empty()) {
-      const std::string ext = lower(fs::path(files_selected_).extension().string());
-      (void)ext;
     }
   }
   ImGui::End();
@@ -1698,6 +1744,115 @@ void EditorUi::animation_panel() {
       log("animation preview stopped: scene restored");
     }
     if (a.active()) ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "PREVIEWING: the scene is locked until Stop");
+  }
+  ImGui::End();
+}
+
+void EditorUi::audio_meter(const char* label, float peak_lin, float hold_db) {
+  const float db = audio::gain_to_db(peak_lin);
+  const float w = std::max(ImGui::GetContentRegionAvail().x - 120.f, 60.f), h = ImGui::GetFrameHeight() * 0.7f;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  auto x_of = [&](float d) { return p.x + w * std::clamp((d + 60.f) / 60.f, 0.f, 1.f); };
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), C(0.12f, 0.12f, 0.14f));
+  const ImU32 col = db > -1.f ? C(0.95f, 0.25f, 0.2f) : db > -9.f ? C(0.95f, 0.8f, 0.2f) : C(0.3f, 0.85f, 0.45f);
+  dl->AddRectFilled(p, ImVec2(x_of(db), p.y + h), col);
+  if (hold_db > -60.f) dl->AddLine(ImVec2(x_of(hold_db), p.y), ImVec2(x_of(hold_db), p.y + h), C(1.f, 1.f, 1.f, 0.9f), 2.f);
+  ImGui::Dummy(ImVec2(w, h));
+  ImGui::SameLine();
+  ImGui::Text("%s %s", label, db > -60.f ? (std::to_string(int(std::round(db))) + " dB").c_str() : "-inf");
+}
+
+void EditorUi::audio_panel() {
+  if (!ImGui::Begin("Audio")) { ImGui::End(); return; }
+  audio::Engine& eng = audio_->engine();
+  audio::Graph& g = eng.graph();
+  // ---- meters and status ----
+  static const char* const kNames[] = {"L ", "R ", "C ", "LFE", "Ls", "Rs", "Lb", "Rb"};
+  const uint32_t ch = std::min(eng.channels(), 8u);
+  for (uint32_t c = 0; c < ch; ++c) audio_meter(eng.channels() == 2 || c >= 2 ? kNames[c] : kNames[c], audio_stats_.peak[c], meter_hold_db_[c]);
+  ImGui::Text("voices %u (audible %u)   CPU %.1f%%   stream underruns %llu   dropped commands %llu", audio_stats_.active_voices, audio_stats_.audible_voices,
+              double(audio_stats_.cpu_load * 100.f), (unsigned long long)audio_stats_.underruns, (unsigned long long)audio_stats_.dropped_commands);
+  if (ImGui::Button("Stop all sounds")) audio_->stop_all(0.05f);
+  ImGui::SameLine();
+  int mode = int(eng.spatial_mode());
+  ImGui::BeginDisabled(eng.channels() != 2);
+  ImGui::SetNextItemWidth(130.f);
+  if (ImGui::Combo("Spatial", &mode, "Speakers\0Binaural (headphones)\0")) eng.set_spatial_mode(audio::SpatialMode(mode));
+  ImGui::EndDisabled();
+  ImGui::Separator();
+
+  // ---- buses ----
+  ImGui::TextUnformatted("Buses");
+  for (int id : g.ids()) {
+    const std::string name = g.name_of(id);
+    audio::Node* n = g.node(id);
+    const bool bus = n->type() == "gain" && (name == "master" || (name.size() > 4 && name.compare(name.size() - 4, 4, "_bus") == 0));
+    if (!bus) continue;
+    ImGui::PushID(id);
+    float db = n->param("gain_db");
+    bool mute = n->param("mute") > 0.5f;
+    ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(name.c_str()).x - 150.f, 80.f));
+    if (ImGui::SliderFloat(name.c_str(), &db, -60.f, 12.f, "%.1f dB")) n->set_param("gain_db", db);
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &mute)) n->set_param("mute", mute ? 1.f : 0.f);
+    ImGui::PopID();
+  }
+  ImGui::Separator();
+
+  // ---- the project mixer file ----
+  ImGui::Text("Mixer: %s", audio_->mixer_path().empty() ? "(default)" : audio_->mixer_path().c_str());
+  if (ImGui::Button("Load...")) dialog_.open(FileDialog::Mode::Open, "Load mixer", files_.dir(), {".json"}, "", [this](const std::string& p) {
+        std::string e;
+        if (!audio_->load_mixer(p, &e)) error("mixer: " + e); else { log("mixer " + p); mixer_edit_.clear(); }
+      });
+  ImGui::SameLine();
+  if (ImGui::Button("Save as...")) dialog_.open(FileDialog::Mode::Save, "Save mixer", files_.dir(), {".json"}, "mixer.json", [this](const std::string& p) {
+        std::string e;
+        if (!audio_->save_mixer(p, &e)) error("mixer: " + e); else log("saved mixer " + p);
+      });
+  ImGui::SameLine();
+  if (ImGui::Button("Reset to default")) { audio_->reset_mixer(); mixer_edit_.clear(); }
+  if (!audio_error_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.35f, 1), "%s", audio_error_.c_str());
+
+  // ---- every node and connection of the DSP graph ----
+  if (ImGui::CollapsingHeader("Nodes")) {
+    for (int id : g.ids()) {
+      audio::Node* n = g.node(id);
+      ImGui::PushID(id);
+      if (ImGui::TreeNode((g.name_of(id) + "  (" + n->type() + ")").c_str())) {
+        if (n->param_defs().empty()) ImGui::TextDisabled("no parameters");
+        for (const audio::ParamDef& d : n->param_defs()) {
+          float v = n->param(d.name);
+          if (ImGui::SliderFloat(d.name, &v, d.min, d.max, "%.3f")) n->set_param(d.name, v);
+        }
+        ImGui::TreePop();
+      }
+      ImGui::PopID();
+    }
+  }
+  if (ImGui::CollapsingHeader("Connections")) {
+    int k = 0;
+    for (const auto& e : g.edges()) {
+      ImGui::PushID(k++);
+      float gain = e.gain;
+      ImGui::SetNextItemWidth(120.f);
+      if (ImGui::SliderFloat("##g", &gain, 0.f, 2.f, "%.2f")) g.set_edge_gain(e.from, e.to, gain, e.side);
+      ImGui::SameLine();
+      ImGui::Text("%s -> %s%s", g.name_of(e.from).c_str(), g.name_of(e.to).c_str(), e.side ? "  (side-chain)" : "");
+      ImGui::PopID();
+    }
+  }
+  if (ImGui::CollapsingHeader("Mixer JSON (edit the whole graph)")) {
+    if (mixer_buf_.empty()) mixer_buf_.assign(1 << 16, 0);
+    if (ImGui::Button("Load current")) { mixer_edit_ = audio_->mixer_json(); std::snprintf(mixer_buf_.data(), mixer_buf_.size(), "%s", mixer_edit_.c_str()); }
+    ImGui::SameLine();
+    if (ImGui::Button("Apply")) {
+      std::string e;
+      if (audio_->apply_mixer_json(mixer_buf_.data(), &e)) { audio_error_.clear(); log("mixer applied"); }
+      else audio_error_ = e;
+    }
+    ImGui::InputTextMultiline("##mixerjson", mixer_buf_.data(), mixer_buf_.size(), ImVec2(-1, ImGui::GetTextLineHeight() * 14));
   }
   ImGui::End();
 }

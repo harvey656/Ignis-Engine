@@ -73,6 +73,7 @@ struct AudioSystemConfig {
   float default_wet = 0.f;           // reverb return level outside every zone (the tail of a zone fades out via the reverb's own decay)
   uint32_t max_impacts_per_frame = 8;
   uint32_t occlusion_mask = ~0u;
+  bool use_camera = true;            // without an AudioListener entity, listen from the first Camera (the editor turns this off: its own viewport camera listens)
 };
 
 class AudioSystem {

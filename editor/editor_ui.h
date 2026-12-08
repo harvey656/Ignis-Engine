@@ -15,6 +15,7 @@
 #include "editor/document.h"
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
+#include "editor/audio_preview.h"
 #include "editor/simulation.h"
 #include "physics/physics.h"
 #include "editor/picking.h"
@@ -84,6 +85,10 @@ public:
   bool sim_paused() const { return sim_paused_; }
   uint64_t sim_steps() const { return sim_steps_; }
   FlyCamera& camera() { return fly_; }
+  // Audio (docs/AUDIO.md): the engine behind auditioning, previews and Simulate. The app opens the audio device on audio().engine().
+  AudioPreview& audio() { return *audio_; }
+  void focus_panel(const std::string& name) { focus_panel_ = name; }  // brings a docked window to the front (scripted runs)
+  void show_audio_ranges(bool on) { show_audio_ = on; }
 
 private:
   struct Projector;
@@ -101,6 +106,8 @@ private:
   void physics_presets_menu();
   void tick_simulation(float dt);
   void animation_panel();
+  void audio_panel();
+  void audio_meter(const char* label, float peak_lin, float hold_db);
   IgnisInput script_input() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
@@ -151,6 +158,13 @@ private:
   bool show_colliders_ = false, show_joints_ = false;  // draw every collider / joint (selected ones are always drawn)
   std::unique_ptr<Simulation> sim_;
   std::unique_ptr<AnimationPreview> anim_;
+  std::unique_ptr<AudioPreview> audio_;
+  audio::EngineStats audio_stats_;
+  float meter_hold_db_[audio::kMaxChannels] = {};
+  bool show_audio_ = false;
+  std::string focus_panel_, audio_error_, mixer_edit_;
+  std::vector<char> mixer_buf_;
+  std::string audition_info_;
   bool sim_paused_ = false;
   uint64_t sim_steps_ = 0;
   bool handle_hover_ = false, handle_drag_ = false;

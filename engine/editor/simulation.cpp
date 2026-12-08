@@ -4,14 +4,16 @@
 
 namespace ignis::editor {
 
-Simulation::Simulation(Document& doc) : doc_(doc) {
+Simulation::Simulation(Document& doc, audio::Engine* audio, audio::SoundBank* bank) : doc_(doc) {
   doc_.begin_simulation();
+  if (audio && bank) host_.audio = std::make_unique<audio::AudioHost>(doc_.world, &host_.physics, *audio, *bank);
   host_.assets = &doc_.assets;
   meshes_at_start_ = doc_.assets.meshes.size();
   materials_at_start_ = doc_.assets.materials.size();
 }
 
 Simulation::~Simulation() {
+  if (host_.audio) host_.audio->system.stop_all();
   if (rt_) rt_->shutdown();
   rt_.reset();
   if (cworld_) ignis_world_destroy(cworld_);  // a view: the world belongs to the document
@@ -37,6 +39,7 @@ bool Simulation::start_script(const std::string& path, std::string* error) {
 
 void Simulation::finish_tick() {
   doc_.update();
+  if (host_.audio) host_.audio->update(last_dt_);
   // A script may have appended meshes and materials: keep the editor's name list parallel and tell the renderer to sync.
   while (doc_.mesh_names.size() < doc_.assets.meshes.size()) doc_.mesh_names.push_back("(script) mesh " + std::to_string(doc_.mesh_names.size()));
   if (doc_.assets.meshes.size() != meshes_at_start_ || doc_.assets.materials.size() != materials_at_start_) {
@@ -49,6 +52,7 @@ void Simulation::finish_tick() {
 
 void Simulation::tick(float dt, const IgnisInput& input) {
   dt = std::min(dt, 1.f / 20.f);
+  last_dt_ = dt;
   if (rt_) rt_->update(dt, input);
 #ifdef IGNIS_WITH_ASSETS
   host_.anims.update(doc_.world, dt);

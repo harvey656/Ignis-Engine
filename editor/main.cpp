@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -26,6 +26,7 @@
 
 #include "editor_ui.h"
 #include "physics/physics.h"
+#include "platform/audio_device.h"
 #include "platform/window.h"
 #include "png_write.h"
 
@@ -34,7 +35,8 @@ using namespace ignis::editor;
 
 namespace {
 struct Options {
-  std::string api, project, headless_png, import_gltf, select_name, filter, view;
+  std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
+  bool audio_demo = false, no_audio = false;
   bool copy_paste = false;
   bool prefab_demo = false, physics_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
@@ -59,6 +61,9 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--filter")) { const char* v = next(); if (!v) return false; o->filter = v; }
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
+    else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
+    else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
+    else if (!std::strcmp(argv[i], "--no-audio")) o->no_audio = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
@@ -466,6 +471,17 @@ int run(const Options& opt) {
   EditorUi ui(doc);
   ui.setup_style(host.srgb_backbuffer(), dpi);
   ui.set_backend_name(std::string(host.name()) + ": " + host.device_name());
+  std::unique_ptr<AudioDevice> audio_device;  // pulls from the editor's audio engine on its own thread (declared after `ui`'s engine's owner: closed first)
+  if (!headless && !opt.no_audio) {
+    std::string aerr;
+    audio_device = AudioDevice::open(ui.audio().engine(), &aerr);
+    if (audio_device) {
+      const auto& di = audio_device->info();
+      ui.log("audio: " + di.driver + " / " + di.device + ", " + std::to_string(di.device_rate) + " Hz x " + std::to_string(di.device_channels) + ", buffer " + std::to_string(di.buffer_frames) + " frames");
+    } else {
+      ui.log("audio: no output device (" + aerr + "); sounds will not be heard");
+    }
+  }
   if (!opt.project.empty()) {
     if (!ui.open_project(opt.project)) std::fprintf(stderr, "cannot open %s\n", opt.project.c_str());
   } else {
@@ -562,6 +578,28 @@ int run(const Options& opt) {
   if (!opt.script.empty()) ui.choose_script(opt.script);
   if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
   if (!opt.filter.empty()) ui.set_filter(opt.filter);
+  if (opt.audio_demo) {  // a looping source with a reverb zone around it; the source is selected and its ranges are drawn
+    Document& d = doc;
+    Transform st; st.position[0] = 2; st.position[1] = 1; st.position[2] = -2;
+    const uint64_t src = d.create_entity("Drone", 0, &st);
+    d.add_component(src, d.audio.source);
+    audio::AudioSource as = *d.world.get<audio::AudioSource>(d.find(src));
+    std::snprintf(as.sound, sizeof as.sound, "samples/assets/audio/drone.sound");
+    as.min_distance = 3; as.max_distance = 12;
+    d.set_component(src, d.audio.source, &as);
+    Transform zt; zt.position[1] = 1.5f;
+    const uint64_t zone = d.create_entity("Cave", 0, &zt);
+    d.add_component(zone, d.audio.zone);
+    audio::ReverbZone z = *d.world.get<audio::ReverbZone>(d.find(zone));
+    z.shape = uint32_t(audio::ZoneShape::Box); z.size[0] = 6; z.size[1] = 3; z.size[2] = 5; z.decay_s = 3.f;
+    d.set_component(zone, d.audio.zone, &z);
+    d.update();
+    d.select_only({src});
+    ui.show_audio_ranges(true);
+    std::string aerr;
+    if (!ui.audio().play_source(d, src, &aerr)) std::fprintf(stderr, "--audio-demo: %s\n", aerr.c_str());
+  }
+  if (!opt.focus.empty()) ui.focus_panel(opt.focus);
   if (opt.view == "top") ui.view_preset(0);
   else if (opt.view == "front") ui.view_preset(1);
   else if (opt.view == "right") ui.view_preset(2);
@@ -594,6 +632,7 @@ int run(const Options& opt) {
       synced_revision = doc.assets_revision();
     }
 
+    if (headless) ui.audio().engine().render_offline(800);  // no device: advance the audio with the frames so meters move
     FrameInput in;
     in.dt = dt;
     if (window) {

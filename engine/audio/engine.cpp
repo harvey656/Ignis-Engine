@@ -145,6 +145,8 @@ struct Engine::Impl {
   std::atomic<uint64_t> dropped{0}, underruns{0}, blocks{0};
   std::atomic<uint32_t> active{0}, audible{0};
   std::atomic<float> cpu{0.f};
+  mutable std::atomic<float> peak[kMaxChannels] = {};  // largest sample per output channel since stats() last read it
+  std::atomic<float> rms{0.f};
   // streaming thread
   std::mutex streams_mutex;
   std::vector<std::shared_ptr<StreamSource>> streams;
@@ -392,6 +394,8 @@ EngineStats Engine::stats() const {
   s.underruns = impl_->underruns.load();
   s.dropped_commands = impl_->dropped.load();
   s.cpu_load = impl_->cpu.load();
+  for (uint32_t c = 0; c < kMaxChannels; ++c) s.peak[c] = impl_->peak[c].exchange(0.f, std::memory_order_relaxed);
+  s.rms = impl_->rms.load();
   return s;
 }
 
@@ -673,6 +677,16 @@ void Engine::render(float* out, uint32_t frames) {
       im.staged.channels = C;
       im.staged.clear();
       mix_add(im.staged, master, 1.f);
+      {
+        double sq = 0;
+        for (uint32_t c = 0; c < C; ++c) {
+          float pk = 0.f;
+          for (uint32_t i = 0; i < kBlock; ++i) { const float a = std::fabs(im.staged.ch[c][i]); pk = a > pk ? a : pk; sq += double(a) * a; }
+          float old = im.peak[c].load(std::memory_order_relaxed);
+          while (pk > old && !im.peak[c].compare_exchange_weak(old, pk, std::memory_order_relaxed)) {}
+        }
+        im.rms.store(float(std::sqrt(sq / double(kBlock * C))), std::memory_order_relaxed);
+      }
       im.staged_pos = 0;
       im.active.store(active);
       im.audible.store(audible);
