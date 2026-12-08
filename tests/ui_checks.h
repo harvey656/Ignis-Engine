@@ -202,12 +202,15 @@ inline void check_ui_render(UiRenderFn& r, std::shared_ptr<ui::Font> font, uint3
     CHECK(near_rgb(im.at(41, 41), 0, 0, 0));            // rounded corner, doubled
     CHECK(near_rgb(im.at(130, 60), 0, 0, 0));      // right of the box (device x 40..120)
     const std::vector<uint8_t> cov = glyph_coverage(frame, atlas, W, H);
-    int lit = 0, worst = 0;
+    int lit = 0, worst = 0, wx = -1, wy = -1;
     for (uint32_t y = 120; y < 180; ++y)
       for (uint32_t x = 40; x < 340; ++x) {
-        worst = std::max(worst, std::abs(int(im.at(int(x), int(y))[0]) - srgb8(float(cov[size_t(y) * W + x]) / 255.f)));
+        const int dev = std::abs(int(im.at(int(x), int(y))[0]) - srgb8(float(cov[size_t(y) * W + x]) / 255.f));
+        if (dev > worst) { worst = dev; wx = int(x); wy = int(y); }
         lit += cov[size_t(y) * W + x] > 128;
       }
+    std::printf("ui text at scale 2: %d lit texels, worst deviation %d at (%d, %d): got %d, atlas coverage %d\n", lit, worst, wx, wy, wx >= 0 ? im.at(wx, wy)[0] : 0,
+                wx >= 0 ? cov[size_t(wy) * W + size_t(wx)] : 0);
     CHECK(lit > 100 && worst <= 4);
   }
 
