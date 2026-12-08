@@ -1,5 +1,6 @@
 // Shared by the samples: a window-or-headless Vulkan / D3D12 backend plus its scene renderer behind one small interface.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -48,6 +49,21 @@ struct VulkanApp {
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
+  // The scene, then the runtime UI (a UiFrame sized to the backbuffer) as the last pass, after tone mapping. A null / empty frame renders just the scene.
+  SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o, const ui::UiFrame* ui_frame, ui::GlyphAtlas* atlas) {
+    if (!ui_frame || ui_frame->indices.empty() || !atlas) return renderer->render(*be, w, cam, o);
+    ViewSpec view;
+    RenderGraph g;
+    auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
+    SceneRenderOptions opt = o;
+    opt.draw_scene = view_from_camera(w, cam, float(be->width()) / float(std::max(be->height(), 1u)), &view);
+    SceneRenderStats stats = renderer->add_passes(g, w, view, bb, be->width(), be->height(), opt);
+    ui_renderer().add_pass(g, bb, *ui_frame, *atlas);
+    be->bind_backbuffer(bb);
+    CompiledGraph plan = g.compile();
+    g.execute(plan, *be);
+    return stats;
+  }
   void request_readback() { be->request_readback(); }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
   uint32_t validation_messages() { return be->validation_messages(); }
@@ -84,6 +100,21 @@ struct D3D12App {
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
+  // The scene, then the runtime UI (a UiFrame sized to the backbuffer) as the last pass, after tone mapping. A null / empty frame renders just the scene.
+  SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o, const ui::UiFrame* ui_frame, ui::GlyphAtlas* atlas) {
+    if (!ui_frame || ui_frame->indices.empty() || !atlas) return renderer->render(*be, w, cam, o);
+    ViewSpec view;
+    RenderGraph g;
+    auto bb = g.import_resource("backbuffer", Usage::Undefined, Usage::Present);
+    SceneRenderOptions opt = o;
+    opt.draw_scene = view_from_camera(w, cam, float(be->width()) / float(std::max(be->height(), 1u)), &view);
+    SceneRenderStats stats = renderer->add_passes(g, w, view, bb, be->width(), be->height(), opt);
+    ui_renderer().add_pass(g, bb, *ui_frame, *atlas);
+    be->bind_backbuffer(bb);
+    CompiledGraph plan = g.compile();
+    g.execute(plan, *be);
+    return stats;
+  }
   void request_readback() { be->request_readback(); }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
   uint32_t validation_messages() { return be->validation_messages(); }

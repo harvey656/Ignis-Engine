@@ -8,6 +8,7 @@
 
 #include "audio/audio_host.h"
 #include "vfx/vfx_render.h"
+#include "ui/ui_scene.h"
 #include "vfx/vfx_scene.h"
 #include "ignis/script.h"
 #include "physics/physics.h"
@@ -41,6 +42,13 @@ struct VfxHost {
   void build(const Mat4& view, SceneAssets* assets, float dt);
 };
 
+// Runtime UI of a host: the UiSystem (UiCanvas components -> .ui assets -> widgets) and the glyph atlas it draws with.
+struct UiHost {
+  ui::GlyphAtlas atlas;
+  ui::UiSystem system;
+  explicit UiHost(World& w) : system(w) { system.atlas = &atlas; }
+};
+
 struct HostState {
   SceneAssets* assets = nullptr;
 #ifdef IGNIS_WITH_ASSETS
@@ -61,6 +69,7 @@ struct HostState {
   bool collide_gltf = false;
   std::unique_ptr<audio::AudioHost> audio;  // null until host_enable_audio
   std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
+  std::unique_ptr<UiHost> ui;               // null until host_enable_ui
 };
 
 
@@ -80,6 +89,10 @@ audio::AudioHost& host_enable_audio(HostState& hs, const audio::EngineConfig& cf
 VfxHost& host_enable_vfx(HostState& hs);
 // The same without registering the component (the editor's Document already did): hs.vfx simulates the emitters of `world` and is bound to hs.audio if there is one.
 VfxHost& host_attach_vfx(HostState& hs, World& world);
+
+// Creates hs.ui (the UI system with `regular` / `bold` as its theme fonts) and registers the UiCanvas component (call it before loading scenes that use it).
+// The caller runs hs.ui->system.update(dt) after the script, then system.build(...) and hands system.frame + atlas to the renderer (docs/UI.md).
+UiHost& host_enable_ui(HostState& hs, std::shared_ptr<ui::Font> regular, std::shared_ptr<ui::Font> bold);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

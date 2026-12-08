@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "theme": { "preset": "dark", "accent": "#f08a24" },
+  "root": {
+    "type": "panel", "name": "hud", "layout": "column", "spacing": 8, "padding": 16,
+    "color": [0.06, 0.07, 0.1, 0.94], "radius": 14, "border": 2, "border_color": "#f08a24",
+    "children": [
+      { "type": "label", "text": "Reactor", "bold": true, "text_size": 36 },
+      { "type": "label", "name": "status", "text": "Core temperature nominal", "text_color": "#9aa6c4" },
+      { "type": "slider", "name": "power", "value": 0.35 },
+      { "type": "toggle", "name": "shield", "text": "Shields", "checked": true },
+      { "type": "button", "name": "vent", "text": "Vent" }
+    ]
+  }
+}

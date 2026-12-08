@@ -26,7 +26,7 @@ struct Builder {
     const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
     const float us[4] = {u0, u1, u1, u0}, vs[4] = {v0, v0, v1, v1};
     for (int i = 0; i < 4; ++i)
-      f.vertices.push_back({xs[i], ys[i], us[i], vs[i], c.r, c.g, c.b, c.a, box[0], box[1], box[2], box[3], radius, border, float(mode), 0.f});
+      f.vertices.push_back({xs[i], ys[i], us[i], vs[i], c.r, c.g, c.b, c.a, box[0], box[1], box[2], box[3], radius, border, float(mode), 0.f, 0.f, 0.f, 0.f, 0.f});
     for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) f.indices.push_back(base + k);
     b->index_count += 6;
   }

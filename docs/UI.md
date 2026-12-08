@@ -35,7 +35,7 @@ Each axis is `Fill`, `Fixed`, `Percent` or `Auto` (fit text / image / children, 
 
 ## Draw list (`ui/draw.h`)
 
-`build_draw(tree, atlas, scale, &frame)` emits quads in paint order (background, image, border, text, then children): 64-byte `UiVertex`es, `uint32` indices
+`build_draw(tree, atlas, scale, &frame)` emits quads in paint order (background, image, border, text, then children): 80-byte `UiVertex`es (the last 16 bytes carry the projected position of world-space panels, see below), `uint32` indices
 and `UiBatch`es split by texture and scissor. Modes: `Solid` and `Ring` (rounded box / border drawn with a signed-distance field, anti-aliased, 1 px margin),
 `Image` (stretch, fit, cover, 9-slice), `Glyph` (atlas coverage × colour). Colours are straight alpha; node `opacity` multiplies down the tree. If the atlas
 grows mid-build the frame is rebuilt so UVs are consistent.
@@ -96,11 +96,78 @@ property replaces the running tween; `AnimationDone` follows the last frame.
 single-line (no multi-line editing, IME composition, password masking or undo). Scroll views scroll vertically only and have no touch / drag-to-scroll or
 inertia; no double-click word selection; no tab index, only tree order.
 
+## `.ui` assets (`ui/ui_asset.h`)
+
+A `.ui` file is JSON that builds a widget tree into a `Context`: `{ "theme": {...}, "root": {...} }` (see `samples/assets/ui/menu.ui`). Every node has an optional
+`"type"` (`panel` (default), `label`, `button`, `toggle`, `slider`, `text_field`, `scroll_view`, `list`, `image`), a `"name"` (looked up with
+`UiDocument::find`, reported in events) and `"children"` (those of a `scroll_view` go into its content column). Omitted keys keep the C++ builder's defaults.
+
+| keys | meaning |
+|---|---|
+| `width`, `height` | pixels, `"fill"`, `"fit"` or `"50%"` |
+| `anchor_min`, `anchor_max`, `pivot`, `offset`, `margin`, `padding`, `min_size`, `max_size`, `grow`, `align_self` | placement (`margin` / `padding` / `slice`: a number, `[x, y]` or `[l, t, r, b]`) |
+| `layout` (`free`/`row`/`column`/`grid`), `spacing`, `justify`, `align`, `wrap`, `reverse`, `columns`, `cell_height` | how children are arranged |
+| `color`, `border_color`, `border`, `radius`, `opacity`, `clip`, `pointer` (`auto`/`block`/`pass`), `visible` | look; colours are `"#rgb[a]"`, `"#rrggbb[aa]"` or `[r, g, b, a]` (0..1, sRGB) |
+| `image`, `tint`, `image_mode` (`stretch`/`slice`/`fit`/`cover`), `slice`, `uv_rect` | images (the host loads the file; see `UiAssetEnv::load_image`) |
+| `text`, `text_size`, `text_color`, `text_align`, `text_valign`, `bold`, `font`, `line_spacing`, `letter_spacing`, `text_wrap`, `max_lines` | text (on a button / toggle / list item they style its label) |
+| `checked`, `value`, `min`, `max`, `step`, `placeholder`, `max_chars`, `items`, `selected`, `enabled`, `focusable` | widget state |
+
+The `"theme"` block picks a `preset` (`dark` / `light`), palette colours (`window`, `panel`, `control`, `border`, `accent`, `accent_text`, `text`, `text_dim`,
+`focus`), `font_size`, `control_height`, `spacing`, `radius` and `fonts` (`regular` / `bold` paths, resolved by the host). Unknown keys do not fail the load:
+they come back as `UiDocument::warnings` ("root/3/play: unknown key ..."). Malformed values (bad colour, unknown type or enum, wrong JSON type) fail it with a
+message naming the node and nothing is left in the tree. `build_ui` / `load_ui_text` / `load_ui_file` build under any parent of any `Context`.
+
+## UI in the ECS (`ui/ui_scene.h`)
+
+`UiCanvas` is a component (`register_ui_components`; scene files load omitted fields as the defaults): `asset` (`.ui` path), `enabled`, `order`,
+`interactive`, and either a **screen canvas** (`scale`, `ref_height`: the effective scale is `scale * target_height / ref_height` when `ref_height > 0`, so
+layouts are resolution independent) or a **world canvas** (`world_space: 1`, `width` x `height` logical pixels, `pixels_per_meter`, `quality`: text density).
+A world canvas is a rectangle centred on its entity in the local XY plane, facing +Z (x right, y up).
+
+`UiSystem` owns one `Context` per canvas entity:
+
+```cpp
+ui::UiSystem sys(world);  sys.theme = ui::Theme::dark(font, bold);  sys.atlas = &atlas;
+sys.update(dt);                                   // loads / hot-reloads assets, advances widgets (after the script, before build)
+sys.build(target_w, target_h, &view, &proj);      // fills sys.frame: world panels first, then screen canvases by `order`
+ui_renderer.add_pass(graph, backbuffer, sys.frame, atlas);   // after tone mapping (App::render(..., &sys.frame, &atlas) does it)
+```
+
+* **Hot reload.** `update` polls the file times (`reload_interval`, default 0.25 s). A changed file is rebuilt and swapped in; values of named sliders, toggles,
+  text fields, lists and scroll positions survive. A file that fails to load keeps the last good UI and sets `last_error()`; fixing it loads it.
+* **Events.** `take_events()` / `on_event` deliver `UiSystemEvent { entity, UiEvent, node name }`. (Callbacks set directly on a `Context` do not survive a reload:
+  use these.)
+* **Input.** `pointer_move/button`, `scroll`, `key`, `text`, `nav` take device pixels. Screen canvases (topmost first) get the pointer first; where none has a
+  node under it, the ray through the pixel is intersected with the world panels (nearest first) and the hit is converted to panel coordinates. A held button
+  keeps its canvas (drags work even when the pointer leaves it). Keys / text / nav go to the canvas with a focused widget, else the topmost screen canvas.
+  `pointer_over_ui()` says whether the game should ignore the click.
+* **World panels.** The draw list is perspective-projected on the CPU: each `UiVertex` keeps its panel-space position (so the rounded-box SDF and the glyph
+  atlas lookups stay exact) and gets a projected position and clip-space `w`; the vertex shader emits `(xy * w, 0, w)` so the rasteriser interpolates every
+  varying perspective-correctly (the same trick in the GLSL and HLSL). World glyphs use `DrawMode::GlyphFiltered` (bilinear) instead of the texel fetch.
+  *Limits:* panels are drawn after tone mapping without a depth test, so geometry never hides them; a panel with any corner behind the camera is skipped (no
+  near-plane clipping); scroll-view clip rectangles become the bounding box of their projection (exact only for panels facing the camera); text is not
+  tone-mapped or lit; no panel-to-panel sorting beyond canvas order.
+
+`ignis_run` wires all of it: `host_enable_ui` registers the component and creates `hs.ui` (needs a font: `--ui-font`, `--ui-font-bold`, default DejaVu Sans from
+the sample assets), `platform/ui_input.h` maps SDL events (mouse, wheel, keys with modifiers, text input, gamepad d-pad / A / B / shoulders) to the system,
+text input starts and stops with the focused widget, Escape goes to the UI first and quits only when unused, and game key input is suppressed while a text field
+is focused. Images referenced by assets are decoded and uploaded on first use. Try it:
+
+```bash
+ignis_run --gltf samples/assets/checker_cubes.gltf --scene samples/assets/ui_scene.json   # edit samples/assets/ui/*.ui while it runs
+```
+
 ## Tests
 
 `tests/test_ui_widgets.cpp` drives every widget with scripted input (hover blends, click semantics, drag, keyboard / gamepad focus, UTF-8 editing, clipboard,
 scrolling, list selection, tweens, theme swap, removal) and also runs clean under ASan / UBSan. `ignis_hwcheck` renders a widget showcase
 (`samples/common/ui_widgets_demo.h`) against `tests/golden/ui-widgets.png` on both backends.
+
+`tests/test_ui_scene.cpp` covers the `.ui` format (every node type, value syntax, defaults, warnings, errors that leave nothing behind), the `UiCanvas` component
+in scenes, screen canvases (scale from `ref_height`, input, events), world canvases (projected extents against a pinhole camera, ray-cast hover and click,
+behind-camera culling, filtered glyphs, draw order) and hot reload (state survives, bad edits keep the last good UI). `tests/test_ui_input.cpp` feeds synthesised
+SDL events (pixel density, wheel, modifiers, text, gamepad) to the system. `ignis_hwcheck` renders a screen canvas plus a yawed world panel against
+`tests/golden/ui-world.png` on both backends, and `run_ui_vulkan` runs the whole thing in `ignis_run` headless with validation on.
 
 Earlier stages:
 

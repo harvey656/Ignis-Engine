@@ -1,0 +1,8 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "entities": [
+    {"components": {"UiCanvas": {"asset": "samples/assets/ui/menu.ui", "ref_height": 540}}},
+    {"components": {"Transform": {"position": [1.5, 0.9, 3.0]},
+                    "UiCanvas": {"asset": "samples/assets/ui/hud.ui", "world_space": 1, "width": 360, "height": 300, "pixels_per_meter": 240, "quality": 2}}}
+  ]
+}

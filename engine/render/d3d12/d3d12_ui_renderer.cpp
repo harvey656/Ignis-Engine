@@ -13,7 +13,7 @@ const char* kUiHlsl = R"(
 Texture2D<float4> gTextures[4096] : register(t0, space0);
 SamplerState sClamp : register(s0);
 cbuffer PC : register(b0) { uint4 c; };
-struct VIn { float4 pu : POSITION; float4 col : COLOR; float4 box : TEXCOORD0; float4 prm : TEXCOORD1; };
+struct VIn { float4 pu : POSITION; float4 col : COLOR; float4 box : TEXCOORD0; float4 prm : TEXCOORD1; float4 proj : TEXCOORD2; };
 struct VOut {
   float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; float2 p : TEXCOORD1;
   nointerpolation float4 box : TEXCOORD2; nointerpolation float4 prm : TEXCOORD3;
@@ -22,7 +22,10 @@ VOut UiVS(VIn i) {
   float2 screen = float2(asfloat(c.x), asfloat(c.y));
   VOut o;
   o.uv = i.pu.zw; o.col = i.col; o.p = i.pu.xy; o.box = i.box; o.prm = i.prm;
-  o.pos = float4(i.pu.x / screen.x * 2.0 - 1.0, 1.0 - i.pu.y / screen.y * 2.0, 0.0, 1.0);
+  if (i.proj.z > 0.0)
+    o.pos = float4((i.proj.x / screen.x * 2.0 - 1.0) * i.proj.z, (1.0 - i.proj.y / screen.y * 2.0) * i.proj.z, 0.0, i.proj.z);
+  else
+    o.pos = float4(i.pu.x / screen.x * 2.0 - 1.0, 1.0 - i.pu.y / screen.y * 2.0, 0.0, 1.0);
   return o;
 }
 float sdBox(float2 p, float2 h, float r) {
@@ -49,6 +52,8 @@ float4 UiPS(VOut i) : SV_Target {
     uint tw, th;
     gTextures[NonUniformResourceIndex(c.z)].GetDimensions(tw, th);
     cov = gTextures[NonUniformResourceIndex(c.z)].Load(int3(int2(floor(i.uv * float2(tw, th))), 0)).r;
+  } else if (mode == 4u) {
+    cov = gTextures[NonUniformResourceIndex(c.z)].Sample(sClamp, i.uv).r;
   } else {
     float b = i.prm.y;
     float outer = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));
@@ -177,16 +182,17 @@ void D3D12UiRenderer::sync_atlas(ui::GlyphAtlas& atlas) {
 ID3D12PipelineState* D3D12UiRenderer::pso(DXGI_FORMAT fmt) {
   for (auto& p : psos_)
     if (p.first == fmt) return p.second.Get();
-  const D3D12_INPUT_ELEMENT_DESC layout[4] = {
+  const D3D12_INPUT_ELEMENT_DESC layout[5] = {
       {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
       {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-      {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+      {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 64, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
   D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
   d.pRootSignature = be_->bindless_root_signature();
   d.VS = {vs_->GetBufferPointer(), vs_->GetBufferSize()};
   d.PS = {ps_->GetBufferPointer(), ps_->GetBufferSize()};
-  d.InputLayout = {layout, 4u};
+  d.InputLayout = {layout, 5u};
   d.RasterizerState = {D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE, FALSE, 0, 0, 0, TRUE, FALSE, FALSE, 0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF};
   D3D12_RENDER_TARGET_BLEND_DESC bd{};
   bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;

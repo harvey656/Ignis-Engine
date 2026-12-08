@@ -34,6 +34,7 @@
 #include "scene_app.h"
 #include "ui_demo.h"
 #include "ui_widgets_demo.h"
+#include "ui/ui_scene.h"
 #include "ui/widgets.h"
 #include "vfx/vfx_render.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
@@ -354,6 +355,67 @@ void check_ui(Report& rep, const Options& opt, const std::string& api, bool widg
   }
 }
 
+// A screen canvas (the menu) and a world canvas (the reactor panel, yawed 28 degrees and 2 m in front of the camera) through UiSystem on a cleared target:
+// the projected (perspective-correct) path, filtered world-space glyphs and the screen path on both backends, compared with tests/golden/ui-world.png.
+template <class App>
+void check_ui_world(Report& rep, const Options& opt, const std::string& api) {
+  const std::string label = api + " render ui-world";
+  try {
+    std::string err;
+    auto regular = ui::Font::from_file(std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans.ttf", &err);
+    auto bold = ui::Font::from_file(std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans-Bold.ttf", &err);
+    if (!regular || !bold) { rep.add("FAIL", label, "fonts: " + err); return; }
+    SceneAssets assets;
+    App app;
+    app.width = 960;
+    app.height = 540;
+    if (!app.init(nullptr, true, assets, &err)) { rep.add("FAIL", label, err); return; }
+    World world;
+    SceneSchema schema;
+    register_core_components(world, schema);
+    ui::register_ui_components(world, schema);
+    ui::GlyphAtlas atlas;
+    ui::UiSystem sys(world);
+    sys.theme = ui::Theme::dark(regular, bold);
+    sys.atlas = &atlas;
+    ui::UiCanvas screen;
+    std::snprintf(screen.asset, sizeof screen.asset, "%s/ui/menu.ui", IGNIS_SAMPLE_ASSETS);
+    screen.ref_height = 540.f;
+    world.create(screen);
+    Transform t;
+    t.position[0] = 0.55f;
+    t.position[2] = -2.f;
+    const float yaw = 28.f * 3.14159265f / 180.f;
+    t.rotation[1] = std::sin(yaw * 0.5f);
+    t.rotation[3] = std::cos(yaw * 0.5f);
+    ui::UiCanvas panel;
+    std::snprintf(panel.asset, sizeof panel.asset, "%s/ui/hud.ui", IGNIS_SAMPLE_ASSETS);
+    panel.world_space = 1;
+    panel.width = 360.f;
+    panel.height = 300.f;
+    panel.pixels_per_meter = 240.f;
+    panel.quality = 2.f;
+    world.create(t, panel);
+    propagate_transforms(world);
+    sys.update(0.016f);
+    if (!sys.last_error().empty()) { rep.add("FAIL", label, sys.last_error()); return; }
+    const Mat4 view{}, proj = perspective(1.0471976f, 960.f / 540.f, 0.1f, 100.f);
+    sys.build(960, 540, &view, &proj);
+    const float clear[4] = {0.05f, 0.06f, 0.09f, 1.f};
+    for (int i = 0; i < 3; ++i) {
+      if (!app.acquire()) { rep.add("FAIL", label, "acquire failed"); return; }
+      if (i == 2) app.request_readback();
+      app.ui_renderer().render(*app.be, sys.frame, atlas, clear);
+    }
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    if (!app.read_back(px, w, h)) { rep.add("FAIL", label, "readback failed"); return; }
+    golden_check(rep, opt, label, "ui-world", px, w, h, app.validation_messages());
+  } catch (const std::exception& e) {
+    rep.add("FAIL", label, std::string("exception: ") + e.what());
+  }
+}
+
 template <class App>
 void check_perf(Report& rep, const Options& opt, const std::string& api) {
   struct Res { uint32_t w, h; };
@@ -604,6 +666,7 @@ bool run_api(Report& rep, const Options& opt) {
   check_render<typename Api::App>(rep, opt, api);
   check_ui<typename Api::App>(rep, opt, api, false);
   check_ui<typename Api::App>(rep, opt, api, true);
+  check_ui_world<typename Api::App>(rep, opt, api);
   Api::async_compute(rep, opt);
   check_perf<typename Api::App>(rep, opt, api);
   if (opt.window) check_resize<typename Api::App>(rep, opt, api);

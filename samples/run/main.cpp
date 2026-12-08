@@ -17,9 +17,14 @@
 //   --binaural                              headphone spatialisation (parametric head model) instead of speaker panning
 //   --audio-channels N                      output layout: 1, 2 (default), 4, 6 (5.1) or 8 (7.1)
 //   --no-audio                              no audio device (sources still load, nothing plays)
+//   --ui-font FILE [--ui-font-bold FILE]    fonts of the runtime UI (default: DejaVu Sans from the sample assets); UiCanvas components in the scene show their
+//                                           .ui assets over / in the world (docs/UI.md); .ui files are hot reloaded
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
+#include <array>
+#include <map>
+#include <iterator>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -33,6 +38,8 @@
 
 #include "abi/abi_internal.h"
 #include "platform/audio_device.h"
+#include "platform/ui_input.h"
+#include "ui/font.h"
 #include "png_write.h"
 #include "scene/fly_camera.h"
 #include "physics/hull.h"
@@ -55,7 +62,7 @@ using namespace ignis;
 namespace {
 
 struct Options {
-  std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer;
+  std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer, ui_font, ui_font_bold;
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
@@ -150,6 +157,21 @@ int run(const Options& opt) {
     }
   }
   host_enable_vfx(hs);  // ParticleEmitter components for scenes (and the particle renderer's data)
+  {
+    // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
+    std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
+#ifdef IGNIS_SAMPLE_ASSETS
+    if (ui_font.empty()) ui_font = std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans.ttf";
+    if (ui_bold.empty() && opt.ui_font.empty()) ui_bold = std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans-Bold.ttf";
+#endif
+    std::shared_ptr<ui::Font> regular = ui_font.empty() ? nullptr : ui::Font::from_file(ui_font, &err);
+    std::shared_ptr<ui::Font> bold = ui_bold.empty() ? nullptr : ui::Font::from_file(ui_bold, &err);
+    if (regular) host_enable_ui(hs, regular, bold ? bold : regular);
+    else {
+      ui::register_ui_components(world, cpp_schema(cworld));   // scenes still load; nothing is drawn
+      std::fprintf(stderr, "ui: no font (%s); UiCanvas components are ignored\n", ui_font.empty() ? "pass --ui-font" : err.c_str());
+    }
+  }
   ScriptRuntime rt(cworld, host);
   rt.set_hot_reload(opt.hot_reload);
 
@@ -197,6 +219,39 @@ int run(const Options& opt) {
 
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
+#ifdef IGNIS_WITH_ASSETS
+  if (hs.ui) {
+    // UI images: decoded and uploaded on first use, shared by path
+    auto cache = std::make_shared<std::map<std::string, std::array<float, 3>>>();
+    hs.ui->system.env.load_image = [&app, cache](const std::string& path, uint32_t* tex, float* w, float* h) {
+      auto it = cache->find(path);
+      if (it == cache->end()) {
+        std::array<float, 3> v{-1.f, 0.f, 0.f};
+        std::ifstream f(path, std::ios::binary);
+        if (f) {
+          std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+          try {
+            DecodedImage img = decode_image(bytes.data(), bytes.size());
+            v = {float(app.ui_renderer().add_texture(img.rgba.data(), img.width, img.height)), float(img.width), float(img.height)};
+          } catch (const std::exception& e) { std::fprintf(stderr, "ui image %s: %s\n", path.c_str(), e.what()); }
+        }
+        it = cache->emplace(path, v).first;
+      }
+      if (it->second[0] < 0.f) return false;
+      *tex = uint32_t(it->second[0]);
+      *w = it->second[1];
+      *h = it->second[2];
+      return true;
+    };
+  }
+#endif
+  if (window && hs.ui) {
+    window->set_quit_on_escape(false);   // Escape belongs to the UI first (cancel / close menus); unused, it still quits
+    window->set_event_hook([&](const void* ev) {
+      const bool used = ui_handle_sdl_event(hs.ui->system, ev, ui_pixel_scale(*window));
+      if (!used && ui_is_escape_press(ev)) hs.quit = true;
+    });
+  }
   size_t synced_meshes = assets.meshes.size(), synced_materials = assets.materials.size();
 
   auto last = std::chrono::steady_clock::now();
@@ -214,7 +269,9 @@ int run(const Options& opt) {
       float dx = 0, dy = 0;
       window->consume_mouse_delta(dx, dy);
       in = read_input(*window, prev, dx, dy);
+      if (hs.ui && hs.ui->system.wants_text_input()) in = IgnisInput{};   // typing into a text field is not game input
       prev = in;
+      if (hs.ui) ui_sync_text_input(hs.ui->system, *window);
       if (use_fly) {
         FlyCameraInput fi;
         fi.forward = float(in.key_down[IGNIS_KEY_W]) - float(in.key_down[IGNIS_KEY_S]);
@@ -245,12 +302,24 @@ int run(const Options& opt) {
       synced_materials = assets.materials.size();
     }
     if (!app.acquire()) continue;
+    if (hs.ui) {
+      hs.ui->system.update(dt);
+      Mat4 view, proj;
+      bool have_cam = false;
+      if (const auto* cw = world.get<WorldMatrix>(cam))
+        if (const auto* cc = world.get<Camera>(cam)) {
+          view = view_matrix(*cw);
+          proj = projection_matrix(*cc, float(app.be->width()) / float(std::max(app.be->height(), 1u)));
+          have_cam = true;
+        }
+      hs.ui->system.build(app.be->width(), app.be->height(), have_cam ? &view : nullptr, have_cam ? &proj : nullptr);
+    }
     if (headless && frame == total - 1) app.request_readback();
     SceneRenderOptions ro = to_options(rt.context().render);
     ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
-    stats = app.render(world, cam, ro);
+    stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
   rt.shutdown();
@@ -304,6 +373,8 @@ int main(int argc, char** argv) {
       if (eq == std::string::npos || eq == 0) { std::fprintf(stderr, "--param needs name=value\n"); return 1; }
       opt.params.emplace_back(kv.substr(0, eq), std::strtof(kv.c_str() + eq + 1, nullptr));
     }
+    else if (!std::strcmp(argv[i], "--ui-font") && i + 1 < argc) opt.ui_font = argv[++i];
+    else if (!std::strcmp(argv[i], "--ui-font-bold") && i + 1 < argc) opt.ui_font_bold = argv[++i];
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }

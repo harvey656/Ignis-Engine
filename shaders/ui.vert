@@ -4,6 +4,7 @@ layout(location = 0) in vec4 aPosUV;    // x, y (device px), u, v
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec4 aBox;      // centre x, y, half extents
 layout(location = 3) in vec4 aParams;   // radius, border, mode, pad
+layout(location = 4) in vec4 aProj;     // projected screen x, y (device px), clip w; w == 0: not projected (world-space panels)
 layout(push_constant) uniform PC {
   vec2 screen;
   uint tex;       // bindless slot of the batch's texture (glyph batches: the atlas)
@@ -20,5 +21,8 @@ void main() {
   vPos = aPosUV.xy;
   vBox = aBox;
   vParams = aParams;
-  gl_Position = vec4(aPosUV.xy / pc.screen * 2.0 - 1.0, 0.0, 1.0);
+  if (aProj.z > 0.0)
+    gl_Position = vec4((aProj.xy / pc.screen * 2.0 - 1.0) * aProj.z, 0.0, aProj.z);   // perspective-correct varyings follow from w
+  else
+    gl_Position = vec4(aPosUV.xy / pc.screen * 2.0 - 1.0, 0.0, 1.0);
 }

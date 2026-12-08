@@ -547,6 +547,14 @@ VfxHost& host_enable_vfx(HostState& hs) {
   return host_attach_vfx(hs, w);
 }
 
+UiHost& host_enable_ui(HostState& hs, std::shared_ptr<ui::Font> regular, std::shared_ptr<ui::Font> bold) {
+  World& w = cpp_world(hs.cworld);
+  ui::register_ui_components(w, cpp_schema(hs.cworld));
+  hs.ui = std::make_unique<UiHost>(w);
+  hs.ui->system.theme = ui::Theme::dark(std::move(regular), std::move(bold));
+  return *hs.ui;
+}
+
 void VfxHost::build(const Mat4& view, SceneAssets* assets, float dt) {
   vfx::ParticleBuildOptions bo;
   bo.trails = &trails;

@@ -11,9 +11,12 @@ namespace ignis::ui {
 constexpr uint32_t kAtlasTexture = kNoTexture - 1;   // Batch::texture of glyph batches: the GlyphAtlas
 constexpr uint32_t kSolidTexture = kNoTexture;       // no texture
 
-enum class DrawMode : uint32_t { Solid = 0, Image = 1, Glyph = 2, Ring = 3 };
+// GlyphFiltered: a glyph sampled with bilinear filtering (world-space panels, where glyphs are not 1:1 with the atlas).
+enum class DrawMode : uint32_t { Solid = 0, Image = 1, Glyph = 2, Ring = 3, GlyphFiltered = 4 };
 
-// 64 bytes. Solid / Ring / Image use the rounded-box SDF (centre, half extents, radius, border); Glyph samples the R8 atlas as coverage.
+// 80 bytes. Solid / Ring / Image use the rounded-box SDF (centre, half extents, radius, border); Glyph samples the R8 atlas as coverage.
+// (x, y) is the position in the panel's own pixels (what the SDF and the glyph quads use); a screen-space vertex is drawn there. A projected (world-space)
+// vertex has sw != 0: it is drawn at the screen position (sx, sy) in device pixels with clip-space w = sw, so the rasteriser interpolates perspective-correctly.
 struct UiVertex {
   float x, y;            // device pixels
   float u, v;
@@ -23,8 +26,10 @@ struct UiVertex {
   float border;          // Ring: ring width (device pixels)
   float mode;            // DrawMode
   float pad;
+  float sx, sy, sw;      // projected position (device pixels) and clip w; sw == 0: not projected
+  float spare;
 };
-static_assert(sizeof(UiVertex) == 64);
+static_assert(sizeof(UiVertex) == 80);
 
 struct UiBatch {
   uint32_t texture = kSolidTexture;
