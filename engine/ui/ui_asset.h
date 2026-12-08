@@ -37,6 +37,9 @@ struct UiDocument {
   NodeId root = kNoNode;                              // the node the asset's "root" built (a child of the load parent)
   std::unordered_map<std::string, NodeId> names;      // "name" -> node (the first of each name)
   std::vector<std::string> warnings;                  // unknown keys, unresolved images, ...
+  // Where each node came from in the JSON: the child indices from "root" ({} = root itself, {2, 0} = children[2].children[0]). Only nodes the asset
+  // describes appear (not the parts a widget creates for itself, e.g. a button's label): the editor's designer maps picks and selections with it.
+  std::unordered_map<NodeId, std::vector<uint32_t>> source;
   NodeId find(const std::string& name) const { auto it = names.find(name); return it == names.end() ? kNoNode : it->second; }
 };
 

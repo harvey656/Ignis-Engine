@@ -16,6 +16,7 @@
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
 #include "editor/audio_preview.h"
+#include "editor/ui_designer.h"
 #include "editor/simulation.h"
 #include "editor/vfx_preview.h"
 #include "physics/physics.h"
@@ -100,6 +101,14 @@ public:
   bool load_effect_file(const std::string& path);   // opens a .vfx in the effect editor
   void focus_panel(const std::string& name) { focus_panel_ = name; }  // brings a docked window to the front (scripted runs)
   void show_audio_ranges(bool on) { show_audio_ = on; }
+  // UI designer (docs/UI.md): edits a .ui file (outline, properties, undo) and previews it in the viewport with the real UI renderer.
+  UiDesigner& ui_designer() { return *uid_; }
+  bool open_ui_file(const std::string& path);          // loads it into the designer and shows it in the viewport
+  void select_ui_node(const std::string& name);        // by the node's "name" (scripted runs)
+  void set_designer_zoom(float z) { designer_zoom_ = z; }
+  // What the viewport shows instead of the scene while the designer previews (null otherwise); device pixels of the viewport, drawn with designer_atlas().
+  const ui::UiFrame* designer_frame() const { return designer_on_ && vp_visible_ ? &dframe_ : nullptr; }
+  ui::GlyphAtlas* designer_atlas() { return &uid_->atlas; }
 
 private:
   struct Projector;
@@ -122,6 +131,12 @@ private:
   void vfx_emitter_ui(vfx::EmitterDef& e);
   void set_effect_path(int emitter, int kind, const std::string& path);
   void audio_meter(const char* label, float peak_lin, float hold_db);
+  void ui_designer_panel();
+  void designer_outline(const UiPath& p);
+  void designer_properties();
+  void designer_prop_row(const UiPath& p, const UiKeyDef& k);
+  void designer_viewport(const ImVec2& origin, const ImVec2& size);
+  void designer_ensure_fonts();
   IgnisInput script_input() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
@@ -185,6 +200,11 @@ private:
     int emitter = 0;
     std::string error, warning;               // error: load / save failure; warning: what finalize() says about the current edit
   } fx_;
+  std::unique_ptr<UiDesigner> uid_;
+  bool designer_on_ = false, designer_fonts_tried_ = false;
+  ui::UiFrame dframe_;
+  float designer_zoom_ = 1.f;
+  std::string designer_msg_;
   audio::EngineStats audio_stats_;
   float meter_hold_db_[audio::kMaxChannels] = {};
   bool show_audio_ = false;
@@ -217,5 +237,8 @@ private:
   float fps_ = 0;
   std::string backend_;
 };
+
+// A colour for ImGui overlays that looks the same on sRGB and linear framebuffers (what the editor uses for its own drawing).
+ImU32 overlay_color(float r, float g, float b, float a = 1.f);
 
 }  // namespace ignis::editor

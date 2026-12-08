@@ -157,6 +157,27 @@ is focused. Images referenced by assets are decoded and uploaded on first use. T
 ignis_run --gltf samples/assets/checker_cubes.gltf --scene samples/assets/ui_scene.json   # edit samples/assets/ui/*.ui while it runs
 ```
 
+## From scripts (C ABI)
+
+`IgnisHost` has `ui_events`, `ui_set_text`, `ui_get_text`, `ui_set_value`, `ui_get_value`, `ui_set_visible`, `ui_set_enabled` and `ui_pointer_over` (append-only; they exist when
+`host->size` covers `ui_pointer_over`). A canvas is named by the entity that has the `UiCanvas` component (an entity with index `0xFFFFFFFF` = the first canvas), a node by its
+`"name"` in the asset. `ui_events` fills `IgnisUiEvent { canvas, type (IGNIS_UI_*), value, index, node, text }` for the events raised since the previous script update (pointer, keys, widget
+changes; hover and focus included): the host calls `UiHost::begin_frame()` before the script runs. Setters per widget kind: `ui_set_text` = label / button / toggle / list item text or text
+field contents; `ui_set_value` = slider value, toggle checked (0 / 1), list selection (none of them raises an event); `ui_set_visible` hides a node and its subtree; `ui_set_enabled` is for
+widgets. Every call returns `IGNIS_ERR_INVALID_ARG` when the UI is not enabled, the canvas or node does not exist, or the widget kind does not fit. Texts set by a script are not part of the
+state a hot reload carries over (values are). Rust: `ctx.ui_events() -> Vec<UiEvent>` (`UiEventKind`, `node`, `value`, `index`, `text`, `canvas`), `set_ui_text(canvas: Option<Entity>, node, text)`,
+`ui_text`, `set_ui_value`, `ui_value`, `set_ui_visible`, `set_ui_enabled`, `ui_pointer_over` (`None` = the first canvas); see `bindings/rust/examples/menu`.
+
+## Designer (editor)
+
+`ignis_editor --ui samples/assets/ui/menu.ui` (or **UI Designer > Open...**) opens a `.ui` file in the **UI Designer** panel and shows it in the viewport, drawn by the real UI renderer
+(Vulkan or D3D12). Click a node in the viewport or the outline to select it (hovering outlines it); the outline's context menu adds children (every node type), duplicates, wraps in a panel,
+moves and deletes, and nodes can be dragged onto another node to reparent them. The property inspector edits every key of the selected node, grouped (Node, Layout, Children, Look, Text,
+Image, Widget), with the right editor per key (size mode + value, colour picker, enum combo, insets, ...); keys that are not in the file are greyed with the engine default, and `x` removes
+a key. A "Document theme" section edits the theme block. Undo / redo (Ctrl+Z / Ctrl+Y in the outline) cover every edit; dragging a value is one step. The file is JSON all the way, so Save
+is lossless; a game running with that asset hot reloads it. A bad value (a colour that does not parse) shows the error and keeps the last good preview. The model is
+`engine/editor/ui_designer.*` (testable without a window); the preview does not load images (image nodes draw as their `color` / `tint` boxes) and does not run widget input.
+
 ## Tests
 
 `tests/test_ui_widgets.cpp` drives every widget with scripted input (hover blends, click semantics, drag, keyboard / gamepad focus, UTF-8 editing, clipboard,
@@ -168,6 +189,10 @@ in scenes, screen canvases (scale from `ref_height`, input, events), world canva
 behind-camera culling, filtered glyphs, draw order) and hot reload (state survives, bad edits keep the last good UI). `tests/test_ui_input.cpp` feeds synthesised
 SDL events (pixel density, wheel, modifiers, text, gamepad) to the system. `ignis_hwcheck` renders a screen canvas plus a yawed world panel against
 `tests/golden/ui-world.png` on both backends, and `run_ui_vulkan` runs the whole thing in `ignis_run` headless with validation on.
+
+`tests/test_ui_host.cpp` drives every `ui_*` ABI call per widget kind (truncation, errors, event timing). `tests/test_ui_designer.cpp` covers the designer model: structure edits, reparenting
+index shifts, coalesced undo / redo, bad values keeping the preview, picking, save / load round trips. `editor_uidesigner_*` renders the editor with the designer open on `menu.ui` (validation on)
+on both backends; the Rust `menu` example runs in CI against `samples/assets/ui_scene.json`.
 
 Earlier stages:
 

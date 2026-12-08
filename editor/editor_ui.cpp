@@ -27,6 +27,10 @@ ImVec4 lin(ImVec4 c) {
 }
 ImU32 C(float r, float g, float b, float a = 1.f) { return ImGui::ColorConvertFloat4ToU32(lin(ImVec4(r, g, b, a))); }
 
+}  // namespace
+ImU32 overlay_color(float r, float g, float b, float a) { return C(r, g, b, a); }
+namespace {
+
 Mat4 gl_projection(const Mat4& p) {  // clip depth [0,1] -> [-1,1] (what ImGuizmo expects)
   Mat4 o = p;
   for (int c = 0; c < 4; ++c) o.at(2, c) = 2.f * p.at(2, c) - p.at(3, c);
@@ -84,6 +88,7 @@ EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
   anim_ = std::make_unique<AnimationPreview>(doc_);
   audio_ = std::make_unique<AudioPreview>();
   vfxp_ = std::make_unique<VfxPreview>(doc_, &audio_->engine(), &audio_->bank());
+  uid_ = std::make_unique<UiDesigner>();
   fly_.position[0] = 6;
   fly_.position[1] = 4.5f;
   fly_.position[2] = 8;
@@ -572,6 +577,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Animation", bottom);
     ImGui::DockBuilderDockWindow("Audio", bottom);
     ImGui::DockBuilderDockWindow("Particles", bottom);
+    ImGui::DockBuilderDockWindow("UI Designer", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -584,6 +590,7 @@ void EditorUi::frame(const FrameInput& in) {
   animation_panel();
   audio_panel();
   vfx_panel();
+  ui_designer_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -1572,12 +1579,22 @@ void EditorUi::viewport_panel() {
       pj.origin = origin;
       pj.size = avail;
       dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
-      draw_overlays(pj, dl);
-      if (!doc_.locked()) {
-        joint_handles_ui(pj, dl, v);
-        draw_gizmo(origin, avail);
+      if (designer_on_) {
+        designer_viewport(origin, avail);   // the UI preview replaces the scene (the host draws dframe_ into the viewport)
+      } else {
+        draw_overlays(pj, dl);
+        if (!doc_.locked()) {
+          joint_handles_ui(pj, dl, v);
+          draw_gizmo(origin, avail);
+        }
       }
       dl->PopClipRect();
+      if (designer_on_) {
+        // skip the scene interactions below: no camera look, no picking
+        looking_ = false;
+        ImGui::End();
+        return;
+      }
 
       // camera look: right mouse held on the viewport
       if (!looking_ && vp_hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGuizmo::IsUsing()) looking_ = true;

@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cstdio>
@@ -18,10 +18,12 @@
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include <imgui_impl_vulkan.h>
 #include "render/vulkan/vk_scene_renderer.h"
+#include "render/vulkan/vk_ui_renderer.h"
 #endif
 #ifdef IGNIS_WITH_D3D12_BACKEND
 #include <imgui_impl_dx12.h>
 #include "render/d3d12/d3d12_scene_renderer.h"
+#include "render/d3d12/d3d12_ui_renderer.h"
 #endif
 
 #include "editor_ui.h"
@@ -37,6 +39,8 @@ namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
   bool audio_demo = false, vfx_demo = false, no_audio = false;
+  std::string ui_file, ui_select;
+  float ui_zoom = 1.f;
   float vfx_scroll = -1.f;
   int vfx_emitter = 0;
   bool vfx_open_all = false;
@@ -67,6 +71,9 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
+    else if (!std::strcmp(argv[i], "--ui")) { const char* v = next(); if (!v) return false; o->ui_file = v; }
+    else if (!std::strcmp(argv[i], "--ui-select")) { const char* v = next(); if (!v) return false; o->ui_select = v; }
+    else if (!std::strcmp(argv[i], "--ui-zoom")) { const char* v = next(); if (!v) return false; o->ui_zoom = float(std::atof(v)); }
     else if (!std::strcmp(argv[i], "--vfx-open-all")) o->vfx_open_all = true;
     else if (!std::strcmp(argv[i], "--vfx-emitter") && i + 1 < argc) o->vfx_emitter = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--vfx-scroll") && i + 1 < argc) o->vfx_scroll = float(std::atof(argv[++i]));
@@ -114,6 +121,7 @@ struct VulkanHost {
   static constexpr WindowApi kApi = WindowApi::Vulkan;
   std::unique_ptr<VulkanBackend> be;
   std::unique_ptr<VkSceneRenderer> renderer;
+  std::unique_ptr<VkUiRenderer> uir;   // UI designer preview (made on first use)
   VkDescriptorSetLayout vp_layout = VK_NULL_HANDLE;
   VkDescriptorSet vp_set = VK_NULL_HANDLE;
   bool imgui_ready = false;
@@ -204,6 +212,11 @@ struct VulkanHost {
     if (draw_vp) {
       const uint32_t vw = ui.viewport_width(), vh = ui.viewport_height();
       vp = g.create_image("viewport", {vw, vh, Format::RGBA8_SRGB});
+      if (const ui::UiFrame* uf = ui.designer_frame()) {   // UI designer: the preview replaces the scene
+        if (!uir) uir = std::make_unique<VkUiRenderer>(*be);
+        const float clear[4] = {0.07f, 0.08f, 0.11f, 1.f};
+        uir->add_pass(g, vp, *uf, *ui.designer_atlas(), clear);
+      } else {
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
@@ -222,6 +235,7 @@ struct VulkanHost {
       }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
+      }
     }
     ImDrawData* dd = ImGui::GetDrawData();
     VkDescriptorSet set = vp_set;
@@ -268,6 +282,7 @@ struct VulkanHost {
   uint32_t validation_messages() { return be->validation_messages(); }
   void shutdown(Window* window) {
     be->wait_idle();
+    uir.reset();
     renderer.reset();
     if (imgui_ready) ImGui_ImplVulkan_Shutdown();
     if (window) ImGui_ImplSDL3_Shutdown();
@@ -281,12 +296,13 @@ struct D3D12Host {
   static constexpr uint32_t kHeapSize = 64, kViewportSlots = 4;  // slots [0, 4) rotate for the viewport texture, the rest are ImGui's
   std::unique_ptr<D3D12Backend> be;
   std::unique_ptr<D3D12SceneRenderer> renderer;
+  std::unique_ptr<D3D12UiRenderer> uir;   // UI designer preview (made on first use)
   ComPtr<ID3D12DescriptorHeap> heap;
   uint32_t inc = 0, frame_counter = 0, cur_slot = 0;
   std::vector<uint32_t> free_slots;
   bool imgui_ready = false;
 
-  ~D3D12Host() { renderer.reset(); }  // before the backend
+  ~D3D12Host() { uir.reset(); renderer.reset(); }  // before the backend
   bool init(Window* window, const Options& opt, std::string* err) {
     D3D12BackendDesc bd;
     bd.app_name = "Ignis Editor";
@@ -376,6 +392,11 @@ struct D3D12Host {
     if (draw_vp) {
       const uint32_t vw = ui.viewport_width(), vh = ui.viewport_height();
       vp = g.create_image("viewport", {vw, vh, Format::RGBA8_SRGB});
+      if (const ui::UiFrame* uf = ui.designer_frame()) {   // UI designer: the preview replaces the scene
+        if (!uir) uir = std::make_unique<D3D12UiRenderer>(*be);
+        const float clear[4] = {0.07f, 0.08f, 0.11f, 1.f};
+        uir->add_pass(g, vp, *uf, *ui.designer_atlas(), clear);
+      } else {
       SceneRenderOptions ro;
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
@@ -394,6 +415,7 @@ struct D3D12Host {
       }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
+      }
     }
     ImDrawData* dd = ImGui::GetDrawData();
     const D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = cpu_at(cur_slot);
@@ -435,6 +457,7 @@ struct D3D12Host {
   uint32_t validation_messages() { return be->validation_messages(); }
   void shutdown(Window* window) {
     be->wait_idle();
+    uir.reset();
     renderer.reset();
     if (imgui_ready) ImGui_ImplDX12_Shutdown();
     if (window) ImGui_ImplSDL3_Shutdown();
@@ -626,6 +649,11 @@ int run(const Options& opt) {
     ui.camera().position[0] = 2.5f; ui.camera().position[1] = 1.6f; ui.camera().position[2] = 3.5f;
     const float look[3] = {0, 0.8f, 0};
     ui.camera().look_at(look);
+  }
+  if (!opt.ui_file.empty()) {  // the UI designer on a .ui file (the viewport previews it)
+    if (!ui.open_ui_file(opt.ui_file)) return 1;
+    ui.set_designer_zoom(opt.ui_zoom);
+    if (!opt.ui_select.empty()) ui.select_ui_node(opt.ui_select);
   }
   if (!opt.focus.empty()) ui.focus_panel(opt.focus);
   if (opt.view == "top") ui.view_preset(0);

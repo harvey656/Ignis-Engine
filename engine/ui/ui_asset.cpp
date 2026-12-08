@@ -107,6 +107,7 @@ struct Builder {
   const UiAssetEnv& env;
   UiDocument& doc;
   std::string path;
+  std::vector<uint32_t> idx;   // child indices of the node being built (see UiDocument::source)
 
   void warn(const std::string& m) { doc.warnings.push_back(path + ": " + m); }
 
@@ -159,6 +160,7 @@ struct Builder {
       fail(where + ": unknown node type \"" + type + "\"");
     }
     if (doc.root == kNoNode) doc.root = id;   // so a failure further down can remove the partial tree
+    doc.source[id] = idx;
     Node& n = ctx.tree[id];
     if (const auto* v = get("name")) {
       if (!v->is_string()) fail(where + ": name must be a string");
@@ -272,7 +274,9 @@ struct Builder {
         std::string nm;
         if (c.is_object())
           if (const auto* cn = c.find("name"); cn && cn->is_string()) nm = cn->as_string();
+        idx.push_back(uint32_t(i));
         build(into, c, where + "/" + (nm.empty() ? std::to_string(i) : nm));
+        idx.pop_back();
         ++i;
       }
     }

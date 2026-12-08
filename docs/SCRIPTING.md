@@ -85,6 +85,13 @@ Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `a
 optionally placed at a world position, and control buses; see [AUDIO.md](AUDIO.md#from-scripts-c-abi-includeignisscripth). Rust: `ctx.play_sound(path, Some(pos), volume, pitch)`,
 `stop_sound`, `sound_playing`, `set_voice`, `set_bus`. `AudioSource` components in the scene need no calls.
 
+## UI
+
+Members `ui_events`, `ui_set_text`, `ui_get_text`, `ui_set_value`, `ui_get_value`, `ui_set_visible`, `ui_set_enabled` and `ui_pointer_over` (present when `host->size` covers
+`ui_pointer_over`) read the events of the runtime UI (clicks, toggles, slider / text / list changes, focus, hover: the frame before the script's update) and set texts, values and
+visibility of nodes by the `"name"` they have in their `.ui` asset; see [UI.md](UI.md#from-scripts-c-abi). Rust: `ctx.ui_events()`, `set_ui_text`, `ui_text`, `set_ui_value`,
+`ui_value`, `set_ui_visible`, `set_ui_enabled`, `ui_pointer_over` (example: `bindings/rust/examples/menu`). `UiCanvas` components in the scene need no calls.
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the
