@@ -1,0 +1,108 @@
+// Terrain content: the Terrain component's parameters, the data built from them (heightfield + splat weights), chunk meshes at several levels of
+// detail, and the baked albedo texture. Render-agnostic: everything ends up as ordinary SceneAssets meshes / textures / materials, so both GPU
+// backends draw terrain without any terrain-specific shader (see terrain_scene.h for the ECS system that drives it).
+//
+// Chunks: the grid is cut into square chunks of `chunk_cells` cells. Chunk meshes exist at LOD 0 (every sample) .. max_lod (every 2^lod-th
+// sample); they use the same triangulation as Heightfield, so a coarse chunk is exactly the coarse version of the fine surface. Vertical skirts
+// around every chunk hide the cracks between neighbours drawn at different LODs. A chunk's LOD is chosen from its projected geometric error.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "render/scene_assets.h"
+#include "terrain/heightfield.h"
+
+namespace ignis::terrain {
+
+// The Terrain component. Plain data, so it has a scene schema (terrain_scene.cpp). Layers: 0 = ground (grass), 1 = rock (steep slopes),
+// 2 = sand (low ground), 3 = snow (high ground).
+struct Terrain {
+  char heightmap[128] = {};          // path of a raw 16-bit little-endian height file (samples_x * samples_z); empty = procedural noise
+  uint32_t samples_x = 257, samples_z = 257;
+  float cell = 2.f;                  // metres between samples
+  float height_scale = 120.f;        // heightmap file: 0..65535 maps to [height_base, height_base + height_scale]
+  float height_base = 0.f;
+  // procedural heights (no heightmap file): see NoiseParams
+  uint32_t seed = 1;
+  float frequency = 0.004f;
+  uint32_t octaves = 6;
+  float lacunarity = 2.f;
+  float gain = 0.5f;
+  float amplitude = 40.f;
+  float offset = 20.f;
+  uint32_t ridged = 0;
+  // chunking / level of detail
+  uint32_t chunk_cells = 32;         // cells per chunk side (power of two, 4..256)
+  uint32_t max_lod = 4;              // coarsest level (each level halves the resolution); limited by what the chunk size allows
+  float lod_error_px = 2.5f;         // a chunk is drawn at the coarsest level whose geometric error stays below this many pixels
+  // materials
+  uint32_t texture_size = 1024;      // baked albedo resolution over the whole terrain (power of two, 64..4096)
+  float layer_color[12] = {0.27f, 0.40f, 0.17f,   // ground
+                           0.43f, 0.40f, 0.37f,   // rock
+                           0.70f, 0.64f, 0.46f,   // sand
+                           0.92f, 0.94f, 0.97f};  // snow  (sRGB display colours)
+  float layer_detail[4] = {0.30f, 0.35f, 0.20f, 0.08f};  // colour variation per layer (0..1)
+  float layer_scale[4] = {3.f, 4.f, 2.5f, 6.f};          // size in metres of the variation's features
+  float roughness = 0.92f;
+  float rock_start = 28.f, rock_full = 44.f;   // slope in degrees where rock starts to show / fully covers
+  float sand_height = 8.f, sand_blend = 5.f;   // metres: sand below sand_height, fading out over sand_blend
+  float snow_height = 70.f, snow_blend = 12.f; // metres: snow above snow_height, fading in over snow_blend
+  uint32_t rebuild = 0;              // set to 1 to rebuild from the parameters / file; cleared by the system
+  // state, written by the system
+  uint32_t chunks = 0;
+  uint32_t ready = 0;
+};
+
+constexpr uint32_t kTerrainLayers = 4;
+
+// Everything a built terrain holds besides GPU assets.
+struct TerrainData {
+  Heightfield hf;
+  // RGBA8 layer weights (r = layer 0 .. a = layer 3, summing to 255), one texel per height sample.
+  std::vector<uint8_t> splat;
+  uint32_t splat_revision = 0;
+  uint32_t splat_width() const { return hf.width(); }
+  uint32_t splat_height() const { return hf.height(); }
+  // Bilinear weights at local (x, z), normalised to sum to 1.
+  void splat_at(float x, float z, float w[kTerrainLayers]) const;
+};
+
+// Loads the heightmap file / generates the noise heights and the rule-based splat map. Empty heightfield (and `*err`) on failure.
+bool build_terrain_data(const Terrain& t, TerrainData* out, std::string* err);
+// Fills `data.splat` from slope / height rules of `t`.
+void generate_splat(const Terrain& t, TerrainData* data);
+
+// Resolved chunk layout of a heightfield.
+struct ChunkGrid {
+  uint32_t chunks_x = 0, chunks_z = 0, chunk_cells = 0;
+  uint32_t count() const { return chunks_x * chunks_z; }
+};
+ChunkGrid make_chunk_grid(const Heightfield& hf, uint32_t chunk_cells);
+// Cells of chunk (cx, cz) along x / z (chunks at the far edge may be smaller).
+void chunk_cells_of(const Heightfield& hf, const ChunkGrid& g, uint32_t cx, uint32_t cz, uint32_t* nx, uint32_t* nz);
+// The finest `max_lod`-capped level count a chunk of nx x nz cells supports (each level needs both counts divisible by 2^level): levels 0..result.
+uint32_t chunk_max_lod(uint32_t nx, uint32_t nz, uint32_t max_lod);
+
+struct ChunkInfo {
+  float bmin[3] = {}, bmax[3] = {};  // local-space bounds of the full-resolution surface
+  float error[16] = {};              // max vertical deviation (metres) of each LOD's surface from LOD 0; non-decreasing
+  uint32_t lods = 1;                 // number of usable levels
+};
+// Bounds and per-level geometric error of one chunk (no mesh is built).
+ChunkInfo analyze_chunk(const Heightfield& hf, const ChunkGrid& g, uint32_t cx, uint32_t cz, uint32_t max_lod);
+
+// Mesh of one chunk at `lod`. Vertices are relative to the chunk's origin (sample cx * chunk_cells, cz * chunk_cells); UVs span the whole terrain
+// (0..1). `skirt` = how far the edge skirts hang down in metres. One submesh using `material`.
+MeshData make_chunk_mesh(const Heightfield& hf, const ChunkGrid& g, uint32_t cx, uint32_t cz, uint32_t lod, float skirt, uint32_t material);
+
+// Picks the level to draw. `distance` = metres from the camera to the chunk's bounds, `px_per_metre_at_1m` = viewport_height / (2 tan(fov/2)),
+// `tau` = pixel tolerance. Hysteresis: it only gets finer when the current level's error exceeds 1.1 * tau, and only coarser when the coarser
+// level is under 0.8 * tau. `current` >= lods means none yet.
+uint32_t select_lod(const ChunkInfo& info, float distance, float px_per_metre_at_1m, float tau, uint32_t current);
+
+// Bakes the albedo of the whole terrain (size x size, sRGB RGBA8 with mips) from the splat map and the layer colours, with per-layer
+// procedural variation. u = x / extent_x, v = z / extent_z (row 0 = z 0).
+TextureData bake_albedo(const Terrain& t, const TerrainData& data, uint32_t size);
+
+}  // namespace ignis::terrain

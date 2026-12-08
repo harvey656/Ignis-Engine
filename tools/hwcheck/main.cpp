@@ -34,6 +34,8 @@
 #include "scene_app.h"
 #include "ui_demo.h"
 #include "ui_widgets_demo.h"
+#include "scene/fly_camera.h"
+#include "terrain/terrain_scene.h"
 #include "ui/ui_scene.h"
 #include "ui/widgets.h"
 #include "vfx/vfx_render.h"
@@ -416,6 +418,75 @@ void check_ui_world(Report& rep, const Options& opt, const std::string& api) {
   }
 }
 
+// Procedural terrain (chunk meshes at several LODs, skirts, the baked splat albedo, cascaded shadows) from a high vantage point, compared with
+// tests/golden/terrain.png; also asserts that the camera got a mix of detail levels and that the sky and the ground are both in the frame.
+template <class App>
+void check_terrain(Report& rep, const Options& opt, const std::string& api) {
+  const std::string label = api + " render terrain";
+  try {
+    World world;
+    SceneSchema schema;
+    register_core_components(world, schema);
+    terrain::register_terrain_components(world, schema);
+    SceneAssets assets;
+    assets.materials.push_back(MaterialData{});
+    terrain::Terrain tp;
+    tp.samples_x = tp.samples_z = 257;
+    tp.cell = 1.5f;
+    tp.seed = 11; tp.frequency = 0.006f; tp.octaves = 6; tp.amplitude = 75.f; tp.offset = 32.f;
+    tp.texture_size = 1024; tp.snow_height = 78.f; tp.sand_height = 8.f;
+    world.create(Transform{}, tp);
+    Transform sun;
+    sun.rotation[0] = -0.25508f; sun.rotation[1] = -0.33001f; sun.rotation[2] = -0.09311f; sun.rotation[3] = 0.90408f;
+    Light light;
+    light.color[2] = 0.85f; light.color[1] = 0.95f; light.intensity = 3.2f;
+    world.create(sun, light);
+    FlyCamera fly;
+    fly.position[0] = 190.f; fly.position[1] = 100.f; fly.position[2] = 430.f;
+    const float target[3] = {190.f, 35.f, 150.f};
+    fly.look_at(target);
+    Camera cam;
+    cam.far_plane = 3000.f;
+    const Entity camera = world.create(fly.transform(), cam);
+    propagate_transforms(world);
+    terrain::TerrainSystem sys;
+    terrain::TerrainView tv;
+    std::memcpy(tv.position, fly.position, sizeof tv.position);
+    tv.viewport_height = 540.f;
+    sys.update(world, assets, tv);
+    propagate_transforms(world);
+    const terrain::TerrainStats ts = sys.stats();
+    uint32_t levels = 0;
+    for (uint32_t c : ts.lod_counts) levels += c > 0;
+    if (ts.chunks != 64 || levels < 2) { rep.add("FAIL", label, fmt("%u chunks at %u distinct levels (expected 64 chunks, at least 2 levels)", ts.chunks, levels)); return; }
+    App app;
+    app.width = 960;
+    app.height = 540;
+    std::string err;
+    if (!app.init(nullptr, true, assets, &err)) { rep.add("FAIL", label, err); return; }
+    SceneRenderOptions ro;
+    ro.env.draw_background = true;
+    ro.shadows = true;
+    SceneRenderStats stats{};
+    for (int i = 0; i < 3; ++i) {
+      if (!app.acquire()) { rep.add("FAIL", label, "acquire failed"); return; }
+      if (i == 2) app.request_readback();
+      stats = app.render(world, camera, ro);
+    }
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    if (!app.read_back(px, w, h)) { rep.add("FAIL", label, "readback failed"); return; }
+    if (stats.draws == 0 || !stats.shadow) { rep.add("FAIL", label, fmt("%u draws, shadow %d", stats.draws, int(stats.shadow))); return; }
+    // the top rows are sky (bright, bluish-grey), the bottom rows ground (greener than the sky is)
+    auto row_mean = [&](uint32_t y, int c) { double sum = 0; for (uint32_t x = 0; x < w; ++x) sum += px[(size_t(y) * w + x) * 4 + size_t(c)]; return sum / w; };
+    const double sky_r = row_mean(10, 0), gnd_r = row_mean(h - 10, 0), gnd_g = row_mean(h - 10, 1), gnd_b = row_mean(h - 10, 2);
+    if (!(sky_r > 140.0 && gnd_r < 190.0 && gnd_g > gnd_b)) { rep.add("FAIL", label, fmt("unexpected sky / ground colours: sky r %.0f, ground rgb %.0f %.0f %.0f", sky_r, gnd_r, gnd_g, gnd_b)); return; }
+    golden_check(rep, opt, label, "terrain", px, w, h, app.validation_messages());
+  } catch (const std::exception& e) {
+    rep.add("FAIL", label, std::string("exception: ") + e.what());
+  }
+}
+
 template <class App>
 void check_perf(Report& rep, const Options& opt, const std::string& api) {
   struct Res { uint32_t w, h; };
@@ -667,6 +738,7 @@ bool run_api(Report& rep, const Options& opt) {
   check_ui<typename Api::App>(rep, opt, api, false);
   check_ui<typename Api::App>(rep, opt, api, true);
   check_ui_world<typename Api::App>(rep, opt, api);
+  check_terrain<typename Api::App>(rep, opt, api);
   Api::async_compute(rep, opt);
   check_perf<typename Api::App>(rep, opt, api);
   if (opt.window) check_resize<typename Api::App>(rep, opt, api);

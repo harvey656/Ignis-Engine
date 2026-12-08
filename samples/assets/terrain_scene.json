@@ -1,0 +1,11 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "render": {"shadows": 1, "draw_background": 1},
+  "entities": [
+    {"components": {"Name": {"text": "sun"}, "Transform": {"rotation": [-0.25508, -0.33001, -0.09311, 0.90408]},
+                    "Light": {"type": 0, "color": [1.0, 0.95, 0.85], "intensity": 3.2, "cast_shadows": 1}}},
+    {"components": {"Name": {"text": "terrain"}, "Transform": {"position": [0, 0, 0]},
+                    "Terrain": {"samples_x": 257, "samples_z": 257, "cell": 1.5, "seed": 11, "frequency": 0.006, "octaves": 6, "amplitude": 75, "offset": 32,
+                                "chunk_cells": 32, "max_lod": 4, "texture_size": 2048, "snow_height": 78, "sand_height": 8}}}
+  ]
+}

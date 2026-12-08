@@ -19,6 +19,7 @@
 //   --no-audio                              no audio device (sources still load, nothing plays)
 //   --ui-font FILE [--ui-font-bold FILE]    fonts of the runtime UI (default: DejaVu Sans from the sample assets); UiCanvas components in the scene show their
 //                                           .ui assets over / in the world (docs/UI.md); .ui files are hot reloaded
+//   --cam X,Y,Z [--look X,Y,Z]              place the camera (and aim it at --look, default the origin) before the script runs; also in headless mode
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
@@ -42,6 +43,7 @@
 #include "ui/font.h"
 #include "png_write.h"
 #include "scene/fly_camera.h"
+#include "terrain/terrain_scene.h"
 #include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
@@ -69,7 +71,13 @@ struct Options {
   std::string graph;
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
+  bool has_cam = false, has_look = false;
+  float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
+
+bool parse_vec3(const char* s, float out[3]) {
+  return std::sscanf(s, "%f,%f,%f", &out[0], &out[1], &out[2]) == 3;
+}
 
 
 IgnisInput read_input(const Window& w, const IgnisInput& prev, float dx, float dy) {
@@ -157,6 +165,8 @@ int run(const Options& opt) {
     }
   }
   host_enable_vfx(hs);  // ParticleEmitter components for scenes (and the particle renderer's data)
+  terrain::register_terrain_components(world, cpp_schema(cworld));  // Terrain components for scenes; the system below builds them
+  terrain::TerrainSystem terrain_sys;
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
     std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
@@ -201,8 +211,10 @@ int run(const Options& opt) {
   {
     const auto* t = world.get<Transform>(Entity{rt.context().camera.index, rt.context().camera.generation});
     std::memcpy(fly.position, t->position, sizeof fly.position);
-    const float target[3] = {0, 0.5f, 0};
-    fly.look_at(target);
+    if (opt.has_cam) std::memcpy(fly.position, opt.cam, sizeof fly.position);
+    const float def_target[3] = {0, 0.5f, 0};
+    fly.look_at(opt.has_look ? opt.look : def_target);
+    if (opt.has_cam) *world.get<Transform>(Entity{rt.context().camera.index, rt.context().camera.generation}) = fly.transform();
   }
   if (!opt.script.empty() && !rt.load(opt.script, &err)) { std::fprintf(stderr, "script: %s\n", err.c_str()); return 1; }
 
@@ -292,6 +304,13 @@ int run(const Options& opt) {
 #endif
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
+    {
+      terrain::TerrainView tv;
+      if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
+      if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
+      tv.viewport_height = float(app.be->height());
+      terrain_sys.update(world, assets, tv);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
+    }
     ignis_propagate_transforms(cworld);
     hs.audio->update(dt);
     hs.vfx->update(dt);
@@ -376,6 +395,14 @@ int main(int argc, char** argv) {
     }
     else if (!std::strcmp(argv[i], "--ui-font") && i + 1 < argc) opt.ui_font = argv[++i];
     else if (!std::strcmp(argv[i], "--ui-font-bold") && i + 1 < argc) opt.ui_font_bold = argv[++i];
+    else if (!std::strcmp(argv[i], "--cam") && i + 1 < argc) {
+      if (!parse_vec3(argv[++i], opt.cam)) { std::fprintf(stderr, "--cam needs X,Y,Z\n"); return 1; }
+      opt.has_cam = true;
+    }
+    else if (!std::strcmp(argv[i], "--look") && i + 1 < argc) {
+      if (!parse_vec3(argv[++i], opt.look)) { std::fprintf(stderr, "--look needs X,Y,Z\n"); return 1; }
+      opt.has_look = true;
+    }
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }
