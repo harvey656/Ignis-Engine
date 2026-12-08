@@ -94,6 +94,8 @@ public:
   void stop_vfx_preview() { vfxp_->stop(); }
   // Particle data for the viewport this frame: from Simulate, or from the preview (nullptr: none). Call once per frame before rendering.
   const ParticleFrame* particle_frame();
+  void open_all_effect_sections(bool on) { fx_open_all_ = on; }   // scripted runs: draws every section (exercises the whole editor)
+  void select_effect_emitter(int i) { fx_.emitter = i; }
   void scroll_effect_editor(float y) { fx_scroll_ = y; }   // scripted runs: scrolls the emitter settings (the curves are below the fold)
   bool load_effect_file(const std::string& path);   // opens a .vfx in the effect editor
   void focus_panel(const std::string& name) { focus_panel_ = name; }  // brings a docked window to the front (scripted runs)
@@ -118,6 +120,7 @@ private:
   void audio_panel();
   void vfx_panel();
   void vfx_emitter_ui(vfx::EmitterDef& e);
+  void set_effect_path(int emitter, int kind, const std::string& path);
   void audio_meter(const char* label, float peak_lin, float hold_db);
   IgnisInput script_input() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
@@ -172,12 +175,15 @@ private:
   std::unique_ptr<AudioPreview> audio_;
   std::unique_ptr<VfxPreview> vfxp_;
   float fx_scroll_ = -1.f;
+  bool fx_open_all_ = false;
   struct EffectEdit {
     std::string path;
     vfx::EffectDef def;
-    bool loaded = false, dirty = false;
+    vfx::EffectDef last;                      // the definition as of the previous frame (the state an undo step returns to)
+    std::vector<vfx::EffectDef> undo, redo;   // one entry per edit session (a drag is one)
+    bool loaded = false, dirty = false, changed = false, in_edit = false, check_pending = false;
     int emitter = 0;
-    std::string error;
+    std::string error, warning;               // error: load / save failure; warning: what finalize() says about the current edit
   } fx_;
   audio::EngineStats audio_stats_;
   float meter_hold_db_[audio::kMaxChannels] = {};

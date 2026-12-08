@@ -477,6 +477,11 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_vfx_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_vfx_${api}.png
                  --vfx-demo --focus Particles --frames 60 --validation)
         set_tests_properties(editor_vfx_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        foreach(em 1 2 3 4)  # every emitter of the campfire with every section open: the whole effect editor draws without ImGui assertions
+          add_test(NAME editor_vfx_all${em}_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_vfx_all${em}_${api}.png
+                   --vfx-demo --vfx-open-all --vfx-emitter ${em} --focus Particles --frames 10 --size 1600x2600 --validation)
+          set_tests_properties(editor_vfx_all${em}_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        endforeach()
         add_test(NAME editor_anim_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_anim_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --animate 1,0.5 --validation)
         set_tests_properties(editor_anim_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

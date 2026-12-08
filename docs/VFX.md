@@ -127,13 +127,20 @@ hook reaching the audio capture).
   *Restart selected*, *Burst 30*, *Stop emitting*, a speed slider, live counters. Like the animation preview it locks the document and *Stop preview* restores the
   scene exactly (no emitter state leaks into the saved scene, nothing enters the undo history). Sound hooks play through the editor's audio engine. **Simulate**
   also plays the emitters (and the preview ends when it starts).
-* **Effect editor** (same panel): selecting an entity with a `ParticleEmitter` opens its `.vfx`. Effect settings (duration, loop, prewarm, GPU simulation), the emitter
-  list, and per emitter: max particles, rate, lifetime / speed / size ranges, gravity, drag, turbulence, colours, local space, blend, mode, the three over-life
-  **curves** (drag keys; double-click adds one; right-click removes; smooth toggle) and the colour **gradient** (stops under the bar: drag, double-click to add, colour
-  + alpha editor). *Save* validates the effect (`finalize()`, so GPU-unsupported settings are refused with the same message as at load) before writing the file and
-  restarts the running preview; *Revert* reloads it. The editor writes the keys it edits and keeps the rest of the file's content as parsed (comments are not
-  preserved: the file is rewritten as JSON).
+* **Effect editor** (same panel): selecting an entity with a `ParticleEmitter` opens its `.vfx` (or *Open effect...* / *New effect...* with nothing selected). Effect
+  settings (duration, loop, prewarm, seed, GPU simulation); the emitter list with add, duplicate, delete, reorder and rename (sub-emitter references follow a
+  rename and go with a deleted emitter); and per emitter, in collapsible sections: **Emission** (max particles, rate, rate per metre, start delay, local space,
+  inherited velocity, bursts), **Shape** (point / sphere / box / cone / disc, radius, size, angle, surface, direction, spread; mesh shapes are shown, not edited),
+  **Particle** (lifetime / speed / size / rotation / spin ranges, colours), **Forces** (gravity, drag, turbulence, attractors), **Collision**, **Events**
+  (sub-emitters, sound hooks with file pickers), **Render** (mode, blend, texture / mesh pickers, flipbook, soft distance, lit, sort, stretch, trail), **Light**
+  (with its intensity curve) and **Over lifetime** (size / speed / spin **curves**: drag keys, double-click adds, right-click removes, smooth toggle; the colour
+  **gradient**: drag stops, double-click to add, colour + alpha editor). Paths chosen with the pickers are stored relative to the effect's directory.
+  *Undo / Redo* step through edit sessions of the effect (a drag is one step; 64 deep). The panel shows what `finalize()` thinks of the current edit as you type
+  ("Save would be refused: ..."), e.g. a GPU-unsupported setting; *Save* validates before touching the file and restarts the running preview; *Revert* reloads.
+  The whole definition round-trips (tested on the samples), but the file is rewritten as JSON, so comments are not preserved.
 * Headless: `ignis_editor --headless-ui out.png --vfx-demo --focus Particles` (the `editor_vfx_*` tests), `test_editor` covers the preview lifecycle.
 
-**Editor limits**: the effect editor does not expose shapes, bursts, attractors, collisions, sub-emitters, sound hooks, lights or trail settings (edit the JSON; the
-editor keeps them when saving); there are no timeline scrubbing or per-emitter solo / mute controls; the preview has no world collisions.
+**Editor limits**: mesh emitter shapes are not editable (the editor keeps them); no timeline scrubbing or per-emitter solo / mute in the preview (restart and burst
+are there); the preview has no world collisions (they need the physics colliders: use Simulate); effect undo is separate from the scene's undo and is cleared when
+another file is opened. The effect editor's widgets are checked by drawing every section of every emitter of the campfire (`editor_vfx_all*`), not by scripted
+clicks.

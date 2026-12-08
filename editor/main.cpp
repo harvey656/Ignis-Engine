@@ -38,6 +38,8 @@ struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
   bool audio_demo = false, vfx_demo = false, no_audio = false;
   float vfx_scroll = -1.f;
+  int vfx_emitter = 0;
+  bool vfx_open_all = false;
   bool copy_paste = false;
   bool prefab_demo = false, physics_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
@@ -65,6 +67,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
+    else if (!std::strcmp(argv[i], "--vfx-open-all")) o->vfx_open_all = true;
+    else if (!std::strcmp(argv[i], "--vfx-emitter") && i + 1 < argc) o->vfx_emitter = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--vfx-scroll") && i + 1 < argc) o->vfx_scroll = float(std::atof(argv[++i]));
     else if (!std::strcmp(argv[i], "--no-audio")) o->no_audio = true;
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
@@ -617,6 +621,8 @@ int run(const Options& opt) {
     if (!ui.start_vfx_preview()) std::fprintf(stderr, "--vfx-demo: the preview could not start\n");
     ui.load_effect_file(pe.effect);
     ui.scroll_effect_editor(opt.vfx_scroll);
+    ui.select_effect_emitter(opt.vfx_emitter);
+    ui.open_all_effect_sections(opt.vfx_open_all);
     ui.camera().position[0] = 2.5f; ui.camera().position[1] = 1.6f; ui.camera().position[2] = 3.5f;
     const float look[3] = {0, 0.8f, 0};
     ui.camera().look_at(look);
