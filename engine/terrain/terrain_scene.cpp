@@ -1,9 +1,11 @@
 #include "terrain/terrain_scene.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
 
 namespace ignis::terrain {
 
