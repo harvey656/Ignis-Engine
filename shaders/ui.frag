@@ -34,7 +34,9 @@ void main() {
     col *= t;
     if (vParams.x > 0.0) cov = clamp(0.5 - sdBox(vPos - vBox.xy, vBox.zw, vParams.x), 0.0, 1.0);
   } else if (mode == 2u) {
-    cov = texture(textures[nonuniformEXT(pc.tex)], vUV).r;
+    // glyph quads are pixel-aligned and 1:1 with the atlas: fetch the texel (exact on every rasteriser; no filtering bleed from neighbours)
+    ivec2 sz = textureSize(textures[nonuniformEXT(pc.tex)], 0);
+    cov = texelFetch(textures[nonuniformEXT(pc.tex)], ivec2(floor(vUV * vec2(sz))), 0).r;
   } else {
     float b = vParams.y;
     float outer = clamp(0.5 - sdBox(vPos - vBox.xy, vBox.zw, vParams.x), 0.0, 1.0);

@@ -45,7 +45,10 @@ float4 UiPS(VOut i) : SV_Target {
     col *= t;
     if (i.prm.x > 0.0) cov = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));
   } else if (mode == 2u) {
-    cov = gTextures[NonUniformResourceIndex(c.z)].Sample(sClamp, i.uv).r;
+    // glyph quads are pixel-aligned and 1:1 with the atlas: load the texel (exact on every rasteriser; no filtering bleed from neighbours)
+    uint tw, th;
+    gTextures[NonUniformResourceIndex(c.z)].GetDimensions(tw, th);
+    cov = gTextures[NonUniformResourceIndex(c.z)].Load(int3(int2(floor(i.uv * float2(tw, th))), 0)).r;
   } else {
     float b = i.prm.y;
     float outer = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));

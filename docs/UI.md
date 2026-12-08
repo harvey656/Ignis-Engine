@@ -52,6 +52,8 @@ last pass of a frame, after tone mapping, into any colour target of the render g
   Shaders: `shaders/ui.vert` + `ui.frag` (GLSL) and `kUiHlsl` in the D3D12 file (HLSL twin, same maths).
 * Colours are authored in sRGB. When the target is an sRGB format (the backbuffer, headless readback) the shader converts colours and image texels to linear
   and the hardware encodes on write, so blending happens in linear light; on a UNORM target colours are written as authored.
+* Glyphs are fetched texel-for-texel (quads are pixel-aligned and 1:1 with the atlas), so no rasteriser can bleed a neighbouring texel in; WARP did by ~1/256 of a
+  full-coverage texel with bilinear sampling. World-space text will need a filtered path.
 * The atlas is re-uploaded whole when its revision changes. This waits for the GPU (it happens when new glyphs first appear, then the atlas settles); a
   partial / double-buffered upload is future work. UI images are RGBA8 without mips.
 
