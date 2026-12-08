@@ -702,6 +702,7 @@ void D3D12Backend::bind_bindless_graphics(const uint32_t* constants, uint32_t co
 // ---- frame driver -------------------------------------------------------------------------------------------------------------
 
 bool D3D12Backend::acquire() {
+  hr_check(device_->GetDeviceRemovedReason(), "D3D12 device removed (GPU reset or driver crash)");  // fail loudly instead of rendering into a dead device
   wait_fence(fence_[0].Get(), frame_done_[frame_]);  // previous use of this frame slot has finished
 
   if (swapchain_) {
@@ -1078,6 +1079,7 @@ void D3D12Backend::end_frame() {
   IGNIS_DX(queue_[0]->Signal(fence_[0].Get(), ++fence_value_[0]));
   frame_done_[frame_] = fence_value_[0];
   have_submitted_ = true;
+  hr_check(device_->GetDeviceRemovedReason(), "D3D12 device removed (GPU reset or driver crash)");
 
   if (swapchain_) {
     HRESULT hr = swapchain_->Present(1, 0);
