@@ -48,6 +48,7 @@ struct Terrain {
   float rock_start = 28.f, rock_full = 44.f;   // slope in degrees where rock starts to show / fully covers
   float sand_height = 8.f, sand_blend = 5.f;   // metres: sand below sand_height, fading out over sand_blend
   float snow_height = 70.f, snow_blend = 12.f; // metres: snow above snow_height, fading in over snow_blend
+  uint32_t collide = 1;              // 1: the system gives the entity a heightfield Collider (when it is given a PhysicsWorld), so bodies and ray casts hit the ground
   uint32_t rebuild = 0;              // set to 1 to rebuild from the parameters / file; cleared by the system
   // state, written by the system
   uint32_t chunks = 0;

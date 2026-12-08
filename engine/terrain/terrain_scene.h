@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/ecs.h"
+#include "physics/physics.h"
 #include "render/scene_assets.h"
 #include "scene/scene.h"
 #include "terrain/terrain.h"
@@ -42,9 +43,24 @@ struct TerrainStats {
   uint32_t lod_counts[16] = {};   // chunks currently shown at each level
 };
 
+struct TerrainHit {
+  Entity terrain;
+  float t = 0;            // distance along the (normalised) ray, world units
+  float point[3] = {};    // world space
+  float normal[3] = {0, 1, 0};  // world space, facing up
+};
+
 class TerrainSystem {
  public:
-  bool update(World& world, SceneAssets& assets, const TerrainView& view);
+  // With a PhysicsWorld, terrains with `collide` set get a heightfield Collider on their entity (kept in step with edits and rebuilds; a Collider you
+  // added yourself keeps its layer / mask / trigger settings). Pass the same PhysicsWorld every frame.
+  bool update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics = nullptr);
+
+  // Ground queries in world space, using each terrain's Transform (translation, rotation, scale). height_at: the surface height above world (x, z) of
+  // the first terrain whose footprint contains it (needs WorldMatrix: run propagate_transforms first); `normal` (optional) gets the surface normal.
+  bool height_at(World& world, float x, float z, float* y, float* normal = nullptr) const;
+  // Nearest terrain surface hit by the ray (direction need not be unit length), up to max_distance.
+  bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, TerrainHit* hit) const;
 
   // Built data of a terrain entity (null if it has none yet / is not a terrain).
   const TerrainData* data(Entity terrain) const;
@@ -67,12 +83,16 @@ class TerrainSystem {
     uint32_t material = kNoAsset, texture = kNoAsset;
     uint32_t built_hf_revision = 0, built_splat_revision = 0;
     bool failed = false;
+    uint32_t physics_id = ~0u;     // heightfield id in `physics_for`
+    PhysicsWorld* physics_for = nullptr;
+    bool physics_dirty = true;     // heights changed since the PhysicsWorld last got them
   };
 
  private:
   void build(World&, SceneAssets&, Instance&, const Terrain&);
   void destroy_chunks(World&, Instance&);
   void rebake(SceneAssets&, Instance&, bool* appended);
+  void sync_physics(World&, Instance&, PhysicsWorld*, bool want);
   Instance* find(Entity e);
   const Instance* find(Entity e) const;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;

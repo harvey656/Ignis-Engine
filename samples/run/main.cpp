@@ -309,7 +309,7 @@ int run(const Options& opt) {
       if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
       if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
       tv.viewport_height = float(app.be->height());
-      terrain_sys.update(world, assets, tv);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
+      terrain_sys.update(world, assets, tv, &hs.physics);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
     }
     ignis_propagate_transforms(cworld);
     hs.audio->update(dt);

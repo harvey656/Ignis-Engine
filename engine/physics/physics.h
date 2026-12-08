@@ -122,7 +122,8 @@ struct RayHit {
   float normal[3] = {0, 0, 0};
 };
 
-struct PhysicsMeshData;  // vertices + BVH (physics.cpp)
+namespace terrain { class Heightfield; }
+struct PhysicsMeshData;  // vertices + BVH, or a heightfield (physics.cpp)
 struct HullGeom;         // convex polyhedron (hull.h)
 struct CompoundData;     // several hulls forming one rigid shape (physics.cpp)
 struct DecomposeSettings;
@@ -140,6 +141,13 @@ public:
   // Registers a triangle mesh (xyz vertices, 3 indices per triangle; counter-clockwise or not, both faces collide) and returns its id for
   // Collider::mesh. Builds a bounding-volume hierarchy; meshes live as long as the PhysicsWorld.
   uint32_t add_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count);
+  // Registers (a copy of) a heightfield (terrain/heightfield.h) as a static collider surface and returns its id for Collider::mesh with shape Mesh. It
+  // behaves like a triangle mesh (two-sided sheets, immovable, scaled and placed by the entity's Transform, origin at the grid's minimum corner) but
+  // needs no BVH: contacts and ray casts walk the grid cells. UINT32_MAX for an invalid grid. Ids share the mesh namespace.
+  uint32_t add_heightfield(const terrain::Heightfield& hf);
+  // Replaces the heights of a heightfield registered with add_heightfield (sculpting); false for an unknown id or a mesh id. Sleeping bodies wake up
+  // at the next step, so they do not hover over ground that was lowered; bodies the ground rose into are pushed out like any sheet penetration.
+  bool update_heightfield(uint32_t id, const terrain::Heightfield& hf);
   size_t mesh_count() const { return meshes_.size(); }
 
   // Registers a convex hull of a point cloud (xyz) and returns its id for Collider::mesh (shape Hull); UINT32_MAX if the points are flat or
@@ -221,6 +229,7 @@ private:
   std::shared_ptr<void> bp_;  // broadphase tree of the passive bodies (physics.cpp)
   std::unordered_map<uint64_t, std::pair<Entity, Entity>> trig_prev_;  // overlapping (trigger, other) pairs after the last step
   float accumulator_ = 0;
+  bool wake_all_ = false;  // update_heightfield() ran: wake every sleeping body at the next step
   void run(World& world, float dt, int steps);  // gathers the bodies once, runs `steps` fixed steps, writes back
 };
 

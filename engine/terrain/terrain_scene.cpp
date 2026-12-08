@@ -20,7 +20,7 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
                                    F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32),
                                    F(texture_size, U32), FN(layer_color, F32, 12), FN(layer_detail, F32, 4), FN(layer_scale, F32, 4), F(roughness, F32),
                                    F(rock_start, F32), F(rock_full, F32), F(sand_height, F32), F(sand_blend, F32), F(snow_height, F32), F(snow_blend, F32),
-                                   F(rebuild, U32)});
+                                   F(collide, U32), F(rebuild, U32)});
 #undef F
 #undef FN
   c.chunk = world.component<TerrainChunk>();
@@ -109,6 +109,7 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
     }
   in.built_hf_revision = in.data.hf.revision;
   in.built_splat_revision = in.data.splat_revision;
+  in.physics_dirty = true;
   if (Terrain* live = world.get<Terrain>(in.entity)) { live->chunks = in.grid.count(); live->ready = 1; live->rebuild = 0; }
 }
 
@@ -120,11 +121,123 @@ void TerrainSystem::rebake(SceneAssets& assets, Instance& in, bool* appended) {
   *appended = true;
 }
 
+void TerrainSystem::sync_physics(World& world, Instance& in, PhysicsWorld* physics, bool want) {
+  if (!physics) return;
+  if (!want) {
+    if (in.physics_id != ~0u) { if (world.has<Collider>(in.entity)) world.remove<Collider>(in.entity); in.physics_id = ~0u; }
+    return;
+  }
+  if (in.physics_id == ~0u || in.physics_for != physics) {
+    in.physics_id = physics->add_heightfield(in.data.hf);
+    in.physics_for = physics;
+    in.physics_dirty = false;
+  } else if (in.physics_dirty) {
+    physics->update_heightfield(in.physics_id, in.data.hf);
+    in.physics_dirty = false;
+  }
+  if (in.physics_id == ~0u) return;
+  if (Collider* c = world.get<Collider>(in.entity)) { c->shape = uint32_t(ColliderShape::Mesh); c->mesh = in.physics_id; }
+  else { Collider nc; nc.shape = uint32_t(ColliderShape::Mesh); nc.mesh = in.physics_id; world.add(in.entity, nc); }
+}
+
+namespace {
+void xform_point(const Mat4& m, const float p[3], float out[3]) {
+  for (int r = 0; r < 3; ++r) out[r] = m.m[r] * p[0] + m.m[4 + r] * p[1] + m.m[8 + r] * p[2] + m.m[12 + r];
+}
+void xform_dir(const Mat4& m, const float p[3], float out[3]) {
+  for (int r = 0; r < 3; ++r) out[r] = m.m[r] * p[0] + m.m[4 + r] * p[1] + m.m[8 + r] * p[2];
+}
+Mat4 world_matrix_of(World& world, Entity e) {
+  if (const WorldMatrix* w = world.get<WorldMatrix>(e)) return w->m;
+  if (const Transform* t = world.get<Transform>(e)) return compose(*t);
+  return Mat4{};
+}
+}  // namespace
+
+bool TerrainSystem::height_at(World& world, float x, float z, float* y, float* normal) const {
+  for (const auto& [key, up] : inst_) {
+    const Instance& in = *up;
+    if (in.failed || !world.alive(in.entity) || !in.data.hf.valid()) continue;
+    const Mat4 wm = world_matrix_of(world, in.entity);
+    Mat4 inv;
+    if (!invert(wm, &inv)) continue;
+    // the vertical line through (x, z), in terrain space: cast down onto the grid from just above the terrain's highest point (a huge start height
+    // would cost float precision)
+    float lo_b, hi_b;
+    in.data.hf.range(0, 0, in.data.hf.width() - 1, in.data.hf.height() - 1, &lo_b, &hi_b);
+    float ymin = 1e30f, ymax = -1e30f;
+    for (int c = 0; c < 8; ++c) {
+      const float corner[3] = {(c & 1) ? in.data.hf.extent_x() : 0.f, (c & 2) ? hi_b : lo_b, (c & 4) ? in.data.hf.extent_z() : 0.f};
+      float wc[3];
+      xform_point(wm, corner, wc);
+      ymin = std::min(ymin, wc[1]);
+      ymax = std::max(ymax, wc[1]);
+    }
+    const float top[3] = {x, ymax + 1.f, z}, down[3] = {0, -1, 0};
+    float lo[3], ld[3];
+    xform_point(inv, top, lo);
+    xform_dir(inv, down, ld);
+    terrain::HeightHit hh;
+    const float l = std::sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]);
+    if (l < 1e-12f || !in.data.hf.raycast(lo, ld, (ymax - ymin + 2.f) * l, &hh)) continue;
+    float wp[3];
+    xform_point(wm, hh.point, wp);
+    if (y) *y = wp[1];
+    if (normal) {
+      // normals transform with the inverse transpose
+      float n[3];
+      for (int r = 0; r < 3; ++r) n[r] = inv.m[r * 4] * hh.normal[0] + inv.m[r * 4 + 1] * hh.normal[1] + inv.m[r * 4 + 2] * hh.normal[2];
+      const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      for (int r = 0; r < 3; ++r) normal[r] = nl > 1e-12f ? n[r] / nl : (r == 1 ? 1.f : 0.f);
+      if (normal[1] < 0) for (int r = 0; r < 3; ++r) normal[r] = -normal[r];
+    }
+    return true;
+  }
+  return false;
+}
+
+bool TerrainSystem::raycast(World& world, const float origin[3], const float dir[3], float max_distance, TerrainHit* hit) const {
+  const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (dl < 1e-12f) return false;
+  bool any = false;
+  float best = max_distance;
+  for (const auto& [key, up] : inst_) {
+    const Instance& in = *up;
+    if (in.failed || !world.alive(in.entity) || !in.data.hf.valid()) continue;
+    const Mat4 wm = world_matrix_of(world, in.entity);
+    Mat4 inv;
+    if (!invert(wm, &inv)) continue;
+    float lo[3], ld[3];
+    xform_point(inv, origin, lo);
+    xform_dir(inv, dir, ld);
+    const float ll = std::sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]);
+    if (ll < 1e-12f) continue;
+    terrain::HeightHit hh;
+    // t of the local ray is local length; with `dir` of length dl the world distance is t_world = t_local / (ll / dl)
+    if (!in.data.hf.raycast(lo, ld, best * ll / dl, &hh)) continue;
+    const float tw = hh.t * dl / ll;
+    if (tw > best) continue;
+    best = tw;
+    any = true;
+    if (hit) {
+      hit->terrain = in.entity;
+      hit->t = tw;
+      xform_point(wm, hh.point, hit->point);
+      float n[3];
+      for (int r = 0; r < 3; ++r) n[r] = inv.m[r * 4] * hh.normal[0] + inv.m[r * 4 + 1] * hh.normal[1] + inv.m[r * 4 + 2] * hh.normal[2];
+      const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      for (int r = 0; r < 3; ++r) hit->normal[r] = nl > 1e-12f ? n[r] / nl : (r == 1 ? 1.f : 0.f);
+      if (hit->normal[1] < 0) for (int r = 0; r < 3; ++r) hit->normal[r] = -hit->normal[r];
+    }
+  }
+  return any;
+}
+
 void TerrainSystem::mark_modified(Entity terrain) {
   if (Instance* in = find(terrain)) { in->data.hf.touch(); ++in->data.splat_revision; }
 }
 
-bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view) {
+bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics) {
   bool appended = false;
   std::vector<Entity> live;
   world.each<Terrain>([&](Entity e, Terrain&) { live.push_back(e); });
@@ -167,11 +280,13 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
           }
         }
       if (in.data.splat_revision != in.built_splat_revision) rebake(assets, in, &appended);
+      if (in.data.hf.revision != in.built_hf_revision) in.physics_dirty = true;
       in.built_hf_revision = in.data.hf.revision;
       in.built_splat_revision = in.data.splat_revision;
       appended = true;
     }
     if (in.failed) continue;
+    sync_physics(world, in, physics, tp->collide != 0);
     ++stats_.terrains;
 
     // camera in terrain-local space

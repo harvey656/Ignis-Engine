@@ -1,4 +1,5 @@
 #include "physics/physics.h"
+#include "terrain/heightfield.h"
 
 #include "physics/hull.h"
 
@@ -15,6 +16,7 @@ struct PhysicsMeshData {
   std::vector<uint32_t> idx;    // 3 per triangle, ordered so every leaf covers a contiguous range of triangles
   std::vector<Node> nodes;
   float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+  std::shared_ptr<const terrain::Heightfield> hf;  // a heightfield instead of vertices / BVH: triangle t is cell t / 2, half t % 2 (see mesh_query)
 };
 
 struct CompoundData {
@@ -870,8 +872,40 @@ bool collide(const Body& A, const Body& B, Manifold& m) {
 // ---- triangle meshes ---------------------------------------------------------------------------------------------------
 inline V3 mesh_vertex(const PhysicsMeshData& md, uint32_t i) { return {md.v[i * 3], md.v[i * 3 + 1], md.v[i * 3 + 2]}; }
 
+// The (local-space) corners of triangle `tri`. A heightfield's triangles are the two halves of each cell, split along the diagonal (i,j)-(i+1,j+1):
+// half 0 = (i,j) (i,j+1) (i+1,j+1), half 1 = (i,j) (i+1,j+1) (i+1,j); both counter-clockwise seen from +Y.
+inline void mesh_tri(const PhysicsMeshData& md, uint32_t tri, V3& a, V3& b, V3& c) {
+  if (md.hf) {
+    const terrain::Heightfield& hf = *md.hf;
+    const uint32_t cell = tri >> 1, cw = hf.width() - 1, i = cell % cw, j = cell / cw;
+    const float x0 = float(i) * hf.cell(), x1 = x0 + hf.cell(), z0 = float(j) * hf.cell(), z1 = z0 + hf.cell();
+    const V3 p00{x0, hf.at(i, j), z0}, p10{x1, hf.at(i + 1, j), z0}, p01{x0, hf.at(i, j + 1), z1}, p11{x1, hf.at(i + 1, j + 1), z1};
+    if (tri & 1) { a = p00; b = p11; c = p10; } else { a = p00; b = p01; c = p11; }
+    return;
+  }
+  a = mesh_vertex(md, md.idx[tri * 3]);
+  b = mesh_vertex(md, md.idx[tri * 3 + 1]);
+  c = mesh_vertex(md, md.idx[tri * 3 + 2]);
+}
+
 template <class F>
 void mesh_query(const PhysicsMeshData& md, V3 lo, V3 hi, F&& fn) {
+  if (md.hf) {  // the cells under the box whose height range overlaps it
+    const terrain::Heightfield& hf = *md.hf;
+    if (!hf.valid() || hi.x < 0.f || hi.z < 0.f || lo.x > hf.extent_x() || lo.z > hf.extent_z()) return;
+    const float inv = 1.f / hf.cell();
+    const uint32_t i0 = uint32_t(std::clamp(std::floor(lo.x * inv), 0.f, float(hf.width() - 2))), i1 = uint32_t(std::clamp(std::floor(hi.x * inv), 0.f, float(hf.width() - 2)));
+    const uint32_t j0 = uint32_t(std::clamp(std::floor(lo.z * inv), 0.f, float(hf.height() - 2))), j1 = uint32_t(std::clamp(std::floor(hi.z * inv), 0.f, float(hf.height() - 2)));
+    for (uint32_t j = j0; j <= j1; ++j)
+      for (uint32_t i = i0; i <= i1; ++i) {
+        const float h00 = hf.at(i, j), h10 = hf.at(i + 1, j), h01 = hf.at(i, j + 1), h11 = hf.at(i + 1, j + 1);
+        if (std::max({h00, h10, h01, h11}) < lo.y || std::min({h00, h10, h01, h11}) > hi.y) continue;
+        const uint32_t cell = j * (hf.width() - 1) + i;
+        fn(cell * 2);
+        fn(cell * 2 + 1);
+      }
+    return;
+  }
   if (md.nodes.empty()) return;
   int stack[96];
   int sp = 0;
@@ -1100,12 +1134,11 @@ void collide_mesh(const Body& M, const Body& X, std::vector<std::pair<uint32_t, 
   const float slack = g_mg * 2;
   lo = lo - V3{slack, slack, slack};
   hi = hi + V3{slack, slack, slack};
-  auto world = [&](uint32_t vi) {
-    const V3 v = mesh_vertex(md, vi);
-    return M.pos + mul(M.R, V3{v.x * M.scale.x, v.y * M.scale.y, v.z * M.scale.z});
-  };
+  auto world = [&](V3 v) { return M.pos + mul(M.R, V3{v.x * M.scale.x, v.y * M.scale.y, v.z * M.scale.z}); };
   mesh_query(md, lo, hi, [&](uint32_t tri) {
-    const V3 a = world(md.idx[tri * 3]), b = world(md.idx[tri * 3 + 1]), c = world(md.idx[tri * 3 + 2]);
+    V3 la, lb, lc;
+    mesh_tri(md, tri, la, lb, lc);
+    const V3 a = world(la), b = world(lb), c = world(lc);
     const V3 N = cross(b - a, c - a);
     if (dot(N, N) < 1e-16f) return;
     const V3 Nn = norm(N);
@@ -1352,6 +1385,11 @@ struct JointRT {
 }  // namespace
 
 void PhysicsWorld::run(World& world, float dt, int steps) {
+  if (wake_all_) {  // the ground moved (update_heightfield): every sleeping body may be resting on something that is no longer there
+    wake_all_ = false;
+    world.each<RigidBody>([](Entity, RigidBody& rb) { rb.sleeping = 0; rb.sleep_time = 0; });
+    sleepers_.clear();
+  }
   // ---- gather (collect entities first: component access is not allowed while iterating) ----
   std::vector<Entity> ents;
   world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { ents.push_back(e); });
@@ -2298,6 +2336,16 @@ uint32_t PhysicsWorld::add_hull(const float* xyz, size_t vertex_count) {
   return uint32_t(hulls_.size() - 1);
 }
 
+static std::shared_ptr<const PhysicsMeshData> make_heightfield_data(const terrain::Heightfield& hf) {
+  auto md = std::make_shared<PhysicsMeshData>();
+  md->hf = std::make_shared<const terrain::Heightfield>(hf);
+  float lo, hi;
+  hf.range(0, 0, hf.width() - 1, hf.height() - 1, &lo, &hi);
+  md->lo[0] = 0.f; md->lo[1] = lo; md->lo[2] = 0.f;
+  md->hi[0] = hf.extent_x(); md->hi[1] = hi; md->hi[2] = hf.extent_z();
+  return md;
+}
+
 uint32_t PhysicsWorld::add_mesh(const float* xyz, size_t vertex_count, const uint32_t* indices, size_t triangle_count) {
   auto md = std::make_shared<PhysicsMeshData>();
   md->v.assign(xyz, xyz + vertex_count * 3);
@@ -2351,6 +2399,19 @@ uint32_t PhysicsWorld::add_mesh(const float* xyz, size_t vertex_count, const uin
   for (const Tri& t : tris) for (int k = 0; k < 3; ++k) md->idx.push_back(t.i[k]);
   meshes_.push_back(std::move(md));
   return uint32_t(meshes_.size() - 1);
+}
+
+uint32_t PhysicsWorld::add_heightfield(const terrain::Heightfield& hf) {
+  if (!hf.valid()) return UINT32_MAX;
+  meshes_.push_back(make_heightfield_data(hf));
+  return uint32_t(meshes_.size() - 1);
+}
+
+bool PhysicsWorld::update_heightfield(uint32_t id, const terrain::Heightfield& hf) {
+  if (id >= meshes_.size() || !meshes_[id]->hf || !hf.valid()) return false;
+  meshes_[id] = make_heightfield_data(hf);  // bodies read meshes_ afresh every step
+  wake_all_ = true;
+  return true;
 }
 
 void PhysicsWorld::wake(World& world, Entity e) {
@@ -2486,7 +2547,19 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
       float tb = best;
       V3 nb;
       bool hit_any = false;
-      if (!md.nodes.empty()) {
+      if (md.hf) {  // heightfield: walk the grid cells the ray crosses
+        const float ll = std::sqrt(dot(ld, ld));
+        if (ll > 1e-12f) {
+          const float lo_a[3] = {lo.x, lo.y, lo.z}, ld_a[3] = {ld.x, ld.y, ld.z};
+          terrain::HeightHit hh;
+          if (md.hf->raycast(lo_a, ld_a, tb * ll, &hh)) {
+            tb = hh.t / ll;
+            hit_any = true;
+            nb = norm(mul(b.R, V3{hh.normal[0] * inv_s.x, hh.normal[1] * inv_s.y, hh.normal[2] * inv_s.z}));  // inverse-transpose of the scale, then the rotation
+            if (dot(nb, d) > 0) nb = -nb;  // facing the ray origin
+          }
+        }
+      } else if (!md.nodes.empty()) {
         int stack[96];
         int sp = 0;
         stack[sp++] = 0;
@@ -2506,7 +2579,8 @@ bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[
           if (miss) continue;
           if (nd.left >= 0) { if (sp < 94) { stack[sp++] = nd.right; stack[sp++] = nd.left; } continue; }
           for (uint32_t tri = nd.first; tri < nd.first + nd.count; ++tri) {
-            const V3 a = mesh_vertex(md, md.idx[tri * 3]), bb = mesh_vertex(md, md.idx[tri * 3 + 1]), c = mesh_vertex(md, md.idx[tri * 3 + 2]);
+            V3 a, bb, c;
+            mesh_tri(md, tri, a, bb, c);
             // Moller-Trumbore (two-sided)
             const V3 e1 = bb - a, e2 = c - a, pv = cross(ld, e2);
             const float det = dot(e1, pv);

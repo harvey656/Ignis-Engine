@@ -1,7 +1,7 @@
 # Terrain
 
-Heightfield terrain: a regular grid of heights drawn as chunked meshes with distance-based level of detail, a baked splat-blended albedo, and
-(coming in the next stages) collision, editor sculpting / painting and script access.
+Heightfield terrain: a regular grid of heights drawn as chunked meshes with distance-based level of detail, a baked splat-blended albedo, and a
+heightfield collider with ground queries. (Editor sculpting / painting and script access follow.)
 
 Terrain is ordinary scene content. The `TerrainSystem` turns a `Terrain` component into **chunk entities** (a `Transform`, a `MeshRenderer` and a `Parent`
 each) whose meshes and material live in `SceneAssets`, so the Vulkan and D3D12 renderers, the draw list, frustum culling, cascaded shadows and TAA draw
@@ -28,6 +28,7 @@ it with no terrain-specific shader.
 | `layer_color[12]`, `layer_detail[4]`, `layer_scale[4]`, `roughness` | the four layers' sRGB colours, colour variation strength and feature size, and the material roughness |
 | `rock_start`, `rock_full` | slope in degrees where rock starts / fully covers the ground |
 | `sand_height`, `sand_blend`, `snow_height`, `snow_blend` | sand below / snow above these heights (metres), blended over the `*_blend` range |
+| `collide` | 1 (default): give the entity a heightfield `Collider` when the system has a `PhysicsWorld` |
 | `rebuild` | set to 1 to rebuild; cleared by the system |
 
 Layers are 0 ground, 1 rock (steep slopes), 2 sand (low), 3 snow (high). Changing any field rebuilds the terrain (chunks are replaced, old chunk
@@ -60,6 +61,18 @@ interpolates on exactly those triangles, so it equals the rendered surface. Gene
 `generate_splat`, editable by tools) and adds per-layer procedural variation, into one `texture_size` image mapped over the whole terrain (mipmapped,
 sRGB). One bake texture keeps the renderers unchanged; the cost is that ground detail is limited by `texture_size / terrain size` (2048 over 384 m is
 about 5 texels per metre).
+
+## Collision and queries
+
+* `PhysicsWorld::add_heightfield(hf)` registers a copy of a heightfield and returns an id for `Collider::mesh` with `shape = Mesh`; `update_heightfield(id, hf)`
+  swaps in new heights (sculpting) and wakes sleeping bodies. It behaves like a triangle-mesh collider (immovable, two-sided sheets, placed / rotated /
+  scaled by the entity's `Transform`, rays and spheres / capsules / boxes / hulls collide) but needs no BVH: contacts and rays walk the grid cells, so
+  it costs memory for the heights only and updates instantly. Because the triangles are the very ones that are rendered, a ball rests exactly on the
+  visible surface. Like every mesh collider it is a thin sheet, not a solid: ground raised more than half a body's size above it counts as a tunnel (docs/PHYSICS.md).
+* `TerrainSystem::update(world, assets, view, &physics)` does the registration: a terrain with `collide = 1` gets a `Collider` (an existing one keeps
+  its layer / mask / trigger) and the id is kept current through parameter rebuilds and edits (`mark_modified`).
+* `TerrainSystem::height_at(world, x, z, &y, normal)` and `raycast(world, origin, dir, max, &hit)` answer ground queries in world space without a
+  `PhysicsWorld` (they honour the entity's `Transform`, including rotation and scale; run `propagate_transforms` first).
 
 ## Running it
 
