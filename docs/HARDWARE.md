@@ -44,6 +44,14 @@ Exit code: 0 = every check PASS / WARN / SKIP, 1 = a FAIL, 77 = no usable device
 * The async check prints the compute mode of the device. `shared single queue` (some integrated GPUs, lavapipe) cannot overlap work; the
   `separate-queue` and `dedicated` paths are exactly the ones that never ran on hardware before.
 
+## Audio output
+
+`ignis_audiocheck` opens the default playback device and plays a 440 Hz tone on the left, then the right, then the centre (listen that the sides are the right way round; `--silent`
+plays at zero volume), and checks that the device calls back, pulls audio at real-time pace and that no callback took longer than two buffers. Exit 77 = no device. CI runs it with
+`SDL_AUDIODRIVER=dummy`, which proves the pacing logic but not any hardware. Also worth doing by hand on a real machine:
+`ignis_run --scene samples/assets/audio_scene.json --fly` (a windowed run opens the device: balls bouncing on a floor, a looping source and a reverb zone), then
+`--binaural` with headphones.
+
 ## Reference images
 
 `tests/golden/*.png` (240x135) come from Mesa lavapipe at 960x540 and are regenerated with

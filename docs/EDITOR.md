@@ -51,6 +51,13 @@ mechanism as Simulate: the document is locked meanwhile, so edits, undo and savi
 target 0 at weight 1 (`--animate CLIP,TIME[,TARGET:WEIGHT]`); CTests `editor_anim_*` / `editor_morph_*` do that, and `test_editor` covers the logic
 (poses change, looping, scrub clamping, exact restore, no undo entries, lock behaviour, project round trip).
 
+## Audio
+
+Details in [AUDIO.md](AUDIO.md#in-the-editor). Select a sound file (`.wav .ogg .flac .mp3 .sound`) in **Assets** to see its length and format and press **Play**; an **AudioSource** has **Play** /
+**Stop** buttons in the inspector (the viewport camera is the listener); *View > All audio ranges* draws every source's min / max distance spheres and reverb zone volumes (selected ones always).
+The **Audio** panel (bottom tabs) has meters, a fader and mute per bus, every node's parameters, a JSON editor for the whole mixer and Load / Save / Reset of `mixer.json`.
+*Simulate* plays the scene's sources through the same engine. Headless: `ignis_editor --headless-ui out.png --audio-demo --focus Audio` (the `editor_audio_*` CTest).
+
 ## Prefabs
 
 A prefab is a subtree stored in its own file (`*.prefab`, JSON). An *instance* in a scene stays linked to the file.

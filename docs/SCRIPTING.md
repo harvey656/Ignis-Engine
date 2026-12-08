@@ -79,6 +79,12 @@ does the same without a script. Format:
 `less_equal`, `equal`, `not_equal` (a number), `is` (bool) or `trigger: true`; `exit_time` (fraction of the clip) delays a transition until
 the source clip has played that far. A bad file is rejected with an error message. `samples/assets/wave_column.graph.json` is an example.
 
+## Audio
+
+Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,
+optionally placed at a world position, and control buses; see [AUDIO.md](AUDIO.md#from-scripts-c-abi-includeignisscripth). Rust: `ctx.play_sound(path, Some(pos), volume, pitch)`,
+`stop_sound`, `sound_playing`, `set_voice`, `set_bus`. `AudioSource` components in the scene need no calls.
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the

@@ -359,6 +359,10 @@ endif()
 
 # ---- Hardware check (docs/HARDWARE.md) -----------------------------------------------------------
 if(IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR IGNIS_D3D12))
+  add_executable(ignis_audiocheck tools/hwcheck/audio_check.cpp)
+  target_link_libraries(ignis_audiocheck PRIVATE ignis_platform)
+  add_test(NAME audiocheck COMMAND ${CMAKE_COMMAND} -E env SDL_AUDIODRIVER=dummy $<TARGET_FILE:ignis_audiocheck> --silent --seconds 1.5 --report ${CMAKE_BINARY_DIR}/audiocheck.txt)
+  set_tests_properties(audiocheck PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   add_executable(ignis_hwcheck tools/hwcheck/main.cpp)
   target_include_directories(ignis_hwcheck PRIVATE samples/common engine ${CMAKE_BINARY_DIR}/shaders)
   target_link_libraries(ignis_hwcheck PRIVATE ignis_platform ignis_asset)

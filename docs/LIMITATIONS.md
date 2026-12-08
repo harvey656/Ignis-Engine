@@ -26,6 +26,14 @@ Kept honest on purpose; update it when something changes.
 * Gear: needs the two bodies to be hinged separately; the angle error is measured and fed back, but a gear train under heavy load can still lag.
 * No joint-only entities without colliders, no dynamic triangle meshes (use compounds), no triggers that are triangle meshes, no per-pair collision callbacks.
 
+## Audio
+
+Details in [docs/AUDIO.md](AUDIO.md#limits). In short:
+
+* **Nothing audible has been verified**: the tests render offline and assert on samples; the SDL device ran only with the `dummy` driver. How it sounds has not been judged by a person (`ignis_audiocheck`, `ignis_run --audio-out`).
+* Binaural mode is a parametric head model, not an HRTF. No device-loss recovery. Streams cannot seek during playback. Occlusion is one all-or-nothing ray per source; reverb zones are placed by hand.
+* Scene files now start components from their C++ defaults (typed registrations); components registered from the C ABI or Rust by size alone still load omitted fields as zero.
+
 ## Engine core and tooling
 
 * Jobs are work-stealing threads, not stackful fibers. ECS components must be trivially copyable.

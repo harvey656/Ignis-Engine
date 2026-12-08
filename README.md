@@ -2,7 +2,7 @@
 
 Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**, Vulkan 1.3 and DirectX 12 targets (Windows + Linux).
 
-> **Status: early but broad.** Jobs, ECS, render graph, Vulkan 1.3 and D3D12 backends, a PBR forward renderer, glTF with skinning and morph targets, rigid-body physics with joints, JSON scenes, scripting (Rust/C/C++ with hot reload) and an editor all work. Everything is verified on software rasterisers only (Mesa lavapipe, WARP); nothing has run on a real GPU yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+> **Status: early but broad.** Jobs, ECS, render graph, Vulkan 1.3 and D3D12 backends, a PBR forward renderer, glTF with skinning and morph targets, rigid-body physics with joints, JSON scenes, scripting (Rust/C/C++ with hot reload), audio and an editor all work. Everything is verified on software rasterisers only (Mesa lavapipe, WARP); nothing has run on a real GPU yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## What works today
 
@@ -23,8 +23,9 @@ Lightweight, data-oriented, polyglot game engine: **C++23 core + Rust modules**,
 | glTF 2.0 loader (`engine/asset/`) | working: `.gltf`/`.glb`, embedded/external buffers and images, sparse accessors, PBR material parameters |
 | Transform / Parent / Camera / MeshRenderer + parallel transform propagation | working (`engine/scene/transform.h`) |
 | Forward scene renderer (Vulkan and D3D12) | working: indexed meshes, mip-mapped bindless textures, depth, alpha mask/blend, frustum culling, PBR (metal/rough, normal, occlusion, emissive maps), directional/point/spot lights, cascaded sun shadows, spot and point-light shadows, HDR image-based lighting (or procedural sky), soft shadows (PCSS), SSAO, bloom, temporal AA |
-| Editor (`ignis_editor`) | working (Vulkan, D3D12 on Windows): hierarchy, inspector, viewport with gizmos and picking, undo/redo, duplicate, copy/paste (also across scenes), multi-select editing, hierarchy filter, live-linked prefabs with per-field overrides, collider / joint gizmos with draggable handles, physics presets, simulate-in-editor, animation clip / morph preview, snap steps, view presets, glTF import, scene save/load, lights and environment |
-| Lumina GI, meshlets, audio, netcode | **not started** |
+| Editor (`ignis_editor`) | working (Vulkan, D3D12 on Windows): hierarchy, inspector, viewport with gizmos and picking, undo/redo, duplicate, copy/paste (also across scenes), multi-select editing, hierarchy filter, live-linked prefabs with per-field overrides, collider / joint gizmos with draggable handles, physics presets, simulate-in-editor, animation clip / morph preview, audio mixer / audition / source preview, snap steps, view presets, glTF import, scene save/load, lights and environment |
+| Audio (`engine/audio/`) | working, **verified by offline rendering only (nothing has been listened to)**: voices with 3D spatialisation (distance models, Doppler, stereo / 5.1 / 7.1 panning, parametric binaural mode, air absorption, raycast occlusion), a DSP node-graph mixer (buses, filters, delay, FDN reverb, side-chain compressor, limiter) with a project `mixer.json`, WAV / OGG / FLAC / MP3 with streaming, `.sound` assets (variations, randomised pitch and volume), `AudioSource` / `AudioListener` / `ReverbZone` / `ImpactSound` components, SDL3 output, scriptable (also from Rust), editor mixer panel and previews, `ignis_run --audio-out` to bounce a scene to a WAV; see [docs/AUDIO.md](docs/AUDIO.md) |
+| Lumina GI, meshlets, netcode | **not started** |
 
 ## Build & test
 
