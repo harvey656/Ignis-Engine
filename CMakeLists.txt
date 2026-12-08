@@ -52,6 +52,15 @@ add_library(ignis_render STATIC engine/render/render_graph.cpp engine/render/nul
   engine/render/scene_assets.cpp engine/render/scene_view.cpp engine/render/env_map.cpp)
 target_link_libraries(ignis_render PUBLIC ignis_core)
 
+# Audio: DSP graph, mixer, voices, spatialisation (docs/AUDIO.md). The device layer (SDL3) lives in the platform library.
+add_library(ignis_audio STATIC engine/audio/audio.cpp engine/audio/nodes.cpp engine/audio/graph.cpp)
+target_link_libraries(ignis_audio PUBLIC ignis_core)
+if(MSVC)
+  target_compile_options(ignis_audio PRIVATE /W4)
+else()
+  target_compile_options(ignis_audio PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # Stable C ABI (consumed by Rust, C#, Luau, ...)
 if(IGNIS_SHARED)
   add_library(ignis SHARED engine/abi/abi.cpp)
@@ -150,6 +159,9 @@ if(IGNIS_BUILD_TESTS)
     target_link_libraries(test_${name} PRIVATE ignis)
     add_test(NAME ${name} COMMAND test_${name})
   endforeach()
+  add_executable(test_audio tests/test_audio.cpp)
+  target_link_libraries(test_audio PRIVATE ignis_audio)
+  add_test(NAME audio COMMAND test_audio)
   add_executable(bench_physics tests/bench_physics.cpp)  # not a test: milliseconds per step for heavy scenes
   target_link_libraries(bench_physics PRIVATE ignis)
   # script runtime: three builds of one C++ plugin (variants 1, 2 = good, 3 = start fails) for the lifecycle / hot-reload test
