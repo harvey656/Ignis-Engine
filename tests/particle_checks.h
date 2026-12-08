@@ -125,14 +125,16 @@ inline void check_particle_render(ParticleTestScene& s, const ParticleRenderFn& 
     const float want[4][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}};
     for (int fr = 0; fr < 4; ++fr) {
       ParticleFrame f = frame_of(ParticleBlend::Alpha, ParticleMode::Billboard, {particle(0, 0, 0, 1.f, 1, 1, 1, 1, 0.f, float(fr))}, 2, 2, 1);
-      const uint8_t* c = pixel(render(&f, &st), 0.1f, 0.1f, 0);
+      const auto img = render(&f, &st);  // keep the image alive while its pixels are read
+      const uint8_t* c = pixel(img, 0.1f, 0.1f, 0);
       for (int k = 0; k < 3; ++k) {
         if (want[fr][k] > 0.5f) CHECK(c[k] > 150);
         else CHECK(c[k] < 60);
       }
     }
     ParticleFrame f = frame_of(ParticleBlend::Alpha, ParticleMode::Billboard, {particle(0, 0, 0, 1.f, 1, 1, 1, 1, 0.f, 0.5f)}, 2, 2, 1);  // half red, half green
-    const uint8_t* c = pixel(render(&f, &st), 0.1f, 0.1f, 0);
+    const auto img = render(&f, &st);
+    const uint8_t* c = pixel(img, 0.1f, 0.1f, 0);
     CHECK(c[0] > 60 && c[1] > 60 && c[2] < 40 && std::abs(int(c[0]) - int(c[1])) < 40);
   }
 
