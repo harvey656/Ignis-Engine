@@ -63,6 +63,15 @@ endif()
 
 include(cmake/IgnisAudioDeps.cmake)  # ignis_audio_codecs: WAV / OGG / FLAC / MP3 decoding (fetches dr_libs; stb comes with it)
 
+# Audio assets and ECS integration: .sound files, mixer.json, AudioSource / AudioListener / ReverbZone / ImpactSound and the system that drives the engine.
+add_library(ignis_audio_scene STATIC engine/audio/sound.cpp engine/audio/mixer_file.cpp engine/audio/audio_scene.cpp)
+target_link_libraries(ignis_audio_scene PUBLIC ignis_audio_codecs ignis_core)
+if(MSVC)
+  target_compile_options(ignis_audio_scene PRIVATE /W4)
+else()
+  target_compile_options(ignis_audio_scene PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # Stable C ABI (consumed by Rust, C#, Luau, ...)
 if(IGNIS_SHARED)
   add_library(ignis SHARED engine/abi/abi.cpp)
@@ -169,6 +178,10 @@ if(IGNIS_BUILD_TESTS)
   target_link_libraries(test_audio_engine PRIVATE ignis_audio_codecs)
   target_compile_definitions(test_audio_engine PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
   add_test(NAME audio_engine COMMAND test_audio_engine)
+  add_executable(test_audio_scene tests/test_audio_scene.cpp)
+  target_link_libraries(test_audio_scene PRIVATE ignis_audio_scene)
+  target_compile_definitions(test_audio_scene PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
+  add_test(NAME audio_scene COMMAND test_audio_scene)
   add_executable(bench_physics tests/bench_physics.cpp)  # not a test: milliseconds per step for heavy scenes
   target_link_libraries(bench_physics PRIVATE ignis)
   # script runtime: three builds of one C++ plugin (variants 1, 2 = good, 3 = start fails) for the lifecycle / hot-reload test
