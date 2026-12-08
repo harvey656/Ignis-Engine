@@ -33,6 +33,8 @@
 #include "png_write.h"
 #include "scene_app.h"
 #include "ui_demo.h"
+#include "ui_widgets_demo.h"
+#include "ui/widgets.h"
 #include "vfx/vfx_render.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include "demo_renderer.h"
@@ -314,10 +316,11 @@ void check_render(Report& rep, const Options& opt, const std::string& api) {
   }
 }
 
-// The runtime UI over a cleared target (no scene): the demo menu at scale 1.5, compared with tests/golden/ui.png.
+// The runtime UI over a cleared target (no scene) at scale 1.5, compared with tests/golden/ui.png (layout demo) and ui-widgets.png (widget showcase).
 template <class App>
-void check_ui(Report& rep, const Options& opt, const std::string& api) {
-  const std::string label = api + " render ui";
+void check_ui(Report& rep, const Options& opt, const std::string& api, bool widgets) {
+  const std::string name = widgets ? "ui-widgets" : "ui";
+  const std::string label = api + " render " + name;
   try {
     std::string err;
     auto regular = ui::Font::from_file(std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans.ttf", &err);
@@ -328,11 +331,13 @@ void check_ui(Report& rep, const Options& opt, const std::string& api) {
     app.width = 960;
     app.height = 540;
     if (!app.init(nullptr, true, assets, &err)) { rep.add("FAIL", label, err); return; }
-    ui::Tree tree;
-    build_ui_demo(tree, regular, bold);
+    ui::Tree demo_tree;
+    ui::Context ctx(ui::Theme::dark(regular, bold));
+    if (widgets) build_widget_demo(ctx, 640.f, 360.f);
+    else build_ui_demo(demo_tree, regular, bold), demo_tree.layout(640.f, 360.f);
+    ui::Tree& tree = widgets ? ctx.tree : demo_tree;
     ui::GlyphAtlas atlas;
     ui::UiFrame frame;
-    tree.layout(640.f, 360.f);
     ui::build_draw(tree, atlas, 1.5f, &frame);
     const float clear[4] = {0, 0, 0, 1};
     for (int i = 0; i < 3; ++i) {
@@ -343,7 +348,7 @@ void check_ui(Report& rep, const Options& opt, const std::string& api) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     if (!app.read_back(px, w, h)) { rep.add("FAIL", label, "readback failed"); return; }
-    golden_check(rep, opt, label, "ui", px, w, h, app.validation_messages());
+    golden_check(rep, opt, label, name, px, w, h, app.validation_messages());
   } catch (const std::exception& e) {
     rep.add("FAIL", label, std::string("exception: ") + e.what());
   }
@@ -597,7 +602,8 @@ bool run_api(Report& rep, const Options& opt) {
   }
   rep.add("INFO", api + " adapter", adapter + (is_software(adapter) ? "  (SOFTWARE RASTERISER: this run validates the tool, not a GPU)" : ""));
   check_render<typename Api::App>(rep, opt, api);
-  check_ui<typename Api::App>(rep, opt, api);
+  check_ui<typename Api::App>(rep, opt, api, false);
+  check_ui<typename Api::App>(rep, opt, api, true);
   Api::async_compute(rep, opt);
   check_perf<typename Api::App>(rep, opt, api);
   if (opt.window) check_resize<typename Api::App>(rep, opt, api);

@@ -1,6 +1,6 @@
 # Runtime UI
 
-In-game UI: text, layout, widgets and a draw list that both renderers consume. This document covers what exists so far (stage 1: the CPU core, stage 2: rendering on both backends). Widgets, `.ui` assets, ECS components, the script ABI and the editor designer follow in later stages.
+In-game UI: text, layout, widgets and a draw list that both renderers consume. This document covers what exists so far (stage 1: the CPU core, stage 2: rendering on both backends, stage 3: widgets, input and styling). `.ui` `.ui` assets, ECS components, the script ABI and the editor designer follow in later stages.
 
 ## Units
 
@@ -57,7 +57,52 @@ last pass of a frame, after tone mapping, into any colour target of the render g
 * The atlas is re-uploaded whole when its revision changes. This waits for the GPU (it happens when new glyphs first appear, then the atlas settles); a
   partial / double-buffered upload is future work. UI images are RGBA8 without mips.
 
+## Widgets and input (`ui/widgets.h`, `ui/theme.h`)
+
+A `ui::Context` owns a `Tree` (`ctx.tree`) and a `Theme` and turns input into widget state, events, focus movement and animation. Widgets are plain tree nodes
+plus a few child nodes (parts) that the context keeps in sync, so the layout and styling of the tree stay yours to adjust. Frame order:
+input calls -> `ctx.update(dt)` -> `ctx.tree.layout(w, h)` -> `build_draw`. Input is resolved against the rectangles of the previous layout.
+
+| Builder | Behaviour |
+|---|---|
+| `button` | click = press and release inside; Enter / Space / Accept when focused (the pressed look flashes) |
+| `toggle` | box + label, whole row is the hit area; `Toggled` event with 0 / 1 |
+| `slider` | `min..max`, optional `step`; drag (keeps working off the track), click on the track, Left / Right when focused |
+| `text_field` | single line: caret, mouse and Shift+arrow selection, Ctrl+A / C / X / V (UTF-8 aware, optional `clipboard_get` / `clipboard_set` hooks), `max_chars`, placeholder, horizontal scrolling, Enter submits, Escape blurs |
+| `scroll_view` / `content_of` | clipping view over a Column; wheel with smooth scrolling, scroll bar thumb drag, `scroll_to`, `scroll_into_view` (focusing a widget inside scrolls it into view) |
+| `list` / `list_add` | scroll view of selectable items; click selects, Up / Down when focused, Accept activates, selection scrolls into view |
+| `panel`, `label` | plain containers / text that do not take the pointer |
+
+Input functions return whether the UI consumed the event: `on_pointer_move / on_pointer_button / on_scroll / on_key / on_text / on_nav`. `pointer_over_ui()` tells
+the game to ignore a click; `wants_text_input()` tells the host to route characters (and open an on-screen keyboard). `Key` and `Nav` are the engine's own enums
+so the platform layer maps SDL keys, text input and gamepad buttons / sticks onto them (stage 4).
+
+**Focus.** Tab / Shift+Tab cycle in tree order (wrapping); arrows and the gamepad d-pad move spatially: among widgets lying beyond the current one in that
+direction, the ones overlapping its extent across the direction win (nearest edge first), then the rest. Disabled, hidden and `focusable = false` widgets are
+skipped; with nothing focused a direction key focuses the first (or last) widget. Escape / Cancel emits `Cancel`.
+
+**Events.** `take_events()` returns `Click`, `Toggled`, `SliderChanged`, `TextChanged`, `TextSubmitted`, `ListSelected`, `ListActivated`, `FocusGained`, `FocusLost`,
+`Cancel`, `Hover`, `Unhover` and `AnimationDone` since the last call; `set_callback(node, fn)` and `on_event` are called synchronously as well. Setters (`set_value`,
+`set_checked`, `set_text`, `select`) are silent unless asked to emit.
+
+**Themes.** `Theme::dark / light_theme` build per-widget `WidgetStyle`s (looks for normal / hover / pressed / checked / disabled, focus outline, radius, blend
+duration and easing) from a palette; edit the palette, call `rebuild()` then `ctx.set_theme(theme)` to restyle live widgets. A widget's own `style` can be edited
+per instance. State changes blend over `style.duration` with the style's easing.
+
+**Tweens.** `ctx.animate(node, Prop::Opacity | OffsetX | OffsetY | Width | Height, target, seconds, Ease)`; eight easings in `ease()`. Restarting the same
+property replaces the running tween; `AnimationDone` follows the last frame.
+
+**Limits.** Use `ctx.remove(node)` (not `tree.remove`) so widget state goes with the node (stale entries are pruned on `update` as a safety net). Text fields are
+single-line (no multi-line editing, IME composition, password masking or undo). Scroll views scroll vertically only and have no touch / drag-to-scroll or
+inertia; no double-click word selection; no tab index, only tree order.
+
 ## Tests
+
+`tests/test_ui_widgets.cpp` drives every widget with scripted input (hover blends, click semantics, drag, keyboard / gamepad focus, UTF-8 editing, clipboard,
+scrolling, list selection, tweens, theme swap, removal) and also runs clean under ASan / UBSan. `ignis_hwcheck` renders a widget showcase
+(`samples/common/ui_widgets_demo.h`) against `tests/golden/ui-widgets.png` on both backends.
+
+Earlier stages:
 
 `tests/test_vulkan_ui.cpp` and `tests/test_d3d12_ui.cpp` run the same pixel checks (`tests/ui_checks.h`): colour pipeline (opaque, translucent, group opacity,
 overlap), rounded corners and anti-aliasing, border width, glyph pixels against the atlas bytes (worst deviation 1/255 on lavapipe), stretched and 9-slice
