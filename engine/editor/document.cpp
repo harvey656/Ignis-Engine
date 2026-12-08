@@ -67,6 +67,7 @@ Document::Document() {
   core = register_core_components(world, schema);
   audio = audio::register_audio_components(world, schema);
   vfx = vfx::register_vfx_components(world, schema);
+  terrain = terrain::register_terrain_components(world, schema);
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});
   prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",
@@ -920,6 +921,7 @@ void Document::reset_world() {
   for (Entity e : all) world.destroy(e);
   by_uid_.clear();
   selection_.clear();
+  ++world_epoch_;
 }
 
 bool Document::set_environment_map(const std::string& path, std::string* error) {
@@ -1188,6 +1190,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
     }
     SaveOptions so;
     so.allow_unschematized = true;
+    so.skip_entities_with.push_back(terrain.chunk);
     doc.set("scene", scene_to_json(world, schema, so));
     if (json::Value ov = prefab_overrides_json(); !ov.as_array().empty()) doc.set("prefab_overrides", std::move(ov));
     const std::string text = doc.dump(2);

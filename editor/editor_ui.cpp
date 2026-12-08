@@ -331,6 +331,7 @@ bool EditorUi::save_project(const std::string& path) {
     dialog_.open(FileDialog::Mode::Save, "Save Project", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
     return false;
   }
+  if (!save_terrains(target)) return false;  // edited height / splat maps first, so the project never points at stale files
   std::string err;
   if (!doc_.save_project(target, &err)) {
     error(err);
@@ -342,6 +343,8 @@ bool EditorUi::save_project(const std::string& path) {
 }
 
 void EditorUi::import_gltf(const std::string& path) {
+  terrain_.detach(doc_.world, doc_.assets);  // generated terrain assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
+  doc_.mesh_names.resize(doc_.assets.meshes.size());
   std::string err;
   uint64_t root = doc_.import_gltf(path, 0, &err);
   if (!root) {
@@ -400,6 +403,9 @@ uint64_t EditorUi::instantiate_prefab(const std::string& path) {
 // ---- simulate in editor --------------------------------------------------------------------------------------------------------------
 void EditorUi::play_simulation() {
   if (!doc_.simulating()) {
+    bool unsaved_terrain = false;
+    doc_.world.each<terrain::Terrain>([&](Entity e, terrain::Terrain&) { unsaved_terrain |= terrain_.edited(e); });
+    if (unsaved_terrain) { error("save the project first: unsaved terrain edits would be lost when the simulation restores the scene"); return; }
     anim_->stop();  // a preview holds the document lock
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
@@ -578,6 +584,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Audio", bottom);
     ImGui::DockBuilderDockWindow("Particles", bottom);
     ImGui::DockBuilderDockWindow("UI Designer", bottom);
+    ImGui::DockBuilderDockWindow("Terrain", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -591,6 +598,7 @@ void EditorUi::frame(const FrameInput& in) {
   audio_panel();
   vfx_panel();
   ui_designer_panel();
+  terrain_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -604,10 +612,12 @@ void EditorUi::shortcuts() {
   if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) { if (shift) stop_simulation(); else play_simulation(); }
   if (ImGui::IsKeyPressed(ImGuiKey_F6, false)) pause_simulation();
   if (ImGui::IsKeyPressed(ImGuiKey_F10, false)) step_simulation();
+  const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && selected_terrain().valid();  // sculpt strokes have their own history
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-    if (shift) doc_.redo(); else doc_.undo();
+    if (terrain_keys) { if (shift) terrain_redo(); else terrain_undo(); }
+    else if (shift) doc_.redo(); else doc_.undo();
   }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) doc_.redo();
+  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (terrain_keys) terrain_redo(); else doc_.redo(); }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
     if (shift) dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
     else save_project();
@@ -669,6 +679,7 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Cube")) create_primitive("Cube", 1);
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
+    if (ImGui::MenuItem("Terrain")) create_terrain();
     if (ImGui::BeginMenu("Physics")) {
       if (ImGui::MenuItem("Dynamic box")) { create_primitive("Dynamic Box", 1); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicBox); }
       if (ImGui::MenuItem("Dynamic sphere")) { create_primitive("Dynamic Sphere", 2); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicSphere); }
@@ -907,7 +918,7 @@ void EditorUi::hierarchy_panel() {
       ImGui::EndPopup();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("%zu entities", doc_.world.entity_count());
+    ImGui::TextDisabled("%zu entities", doc_.all_uids().size());
     ImGui::Separator();
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##filter", "Filter by name...", filter_, sizeof filter_);
@@ -1583,7 +1594,8 @@ void EditorUi::viewport_panel() {
         designer_viewport(origin, avail);   // the UI preview replaces the scene (the host draws dframe_ into the viewport)
       } else {
         draw_overlays(pj, dl);
-        if (!doc_.locked()) {
+        terrain_viewport(dl, v);
+        if (!doc_.locked() && !sculpting()) {
           joint_handles_ui(pj, dl, v);
           draw_gizmo(origin, avail);
         }
@@ -1601,7 +1613,7 @@ void EditorUi::viewport_panel() {
       if (looking_ && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) looking_ = false;
 
       // picking: a click (press+release without dragging) selects
-      if (vp_hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_ && !handle_hover_ && !handle_drag_) {
+      if (vp_hovered_ && !sculpting() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_ && !handle_hover_ && !handle_drag_) {
         click_armed_ = true;
         click_pos_ = io.MousePos;
       }
@@ -1612,6 +1624,11 @@ void EditorUi::viewport_panel() {
           Ray ray;
           if (ray_from_viewport(v.view, v.proj, (io.MousePos.x - origin.x) / avail.x, (io.MousePos.y - origin.y) / avail.y, &ray)) {
             PickHit hit = pick(doc_, ray);
+            terrain::TerrainHit th;
+            if (terrain_.raycast(doc_.world, ray.origin, ray.dir, hit.uid ? hit.distance : 1e6f, &th)) {  // a terrain surface in front of the nearest entity selects its entity
+              const uint64_t tu = doc_.uid_of(th.terrain);
+              if (tu) { hit.uid = tu; hit.distance = th.t; }
+            }
             if (hit.uid) doc_.select(hit.uid, io.KeyCtrl);
             else if (!io.KeyCtrl) doc_.clear_selection();
           }
@@ -1687,6 +1704,7 @@ void EditorUi::assets_panel() {
 void EditorUi::meshes_panel() {
   if (ImGui::Begin("Meshes")) {
     for (uint32_t i = 0; i < doc_.mesh_names.size(); ++i) {
+      if (doc_.mesh_names[i] == "(terrain)") continue;  // generated chunk meshes
       ImGui::PushID(int(i));
       ImGui::Selectable(doc_.mesh_names[i].c_str());
       if (ImGui::BeginDragDropSource()) {

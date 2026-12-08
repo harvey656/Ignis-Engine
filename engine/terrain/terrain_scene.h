@@ -82,6 +82,11 @@ class TerrainSystem {
   TerrainStats stats() const { return stats_; }
   // Forget everything (chunk entities are left to the world); use when the world is cleared.
   void reset() { inst_.clear(); stats_ = {}; }
+  // Takes every terrain's generated entities and assets out of the way: chunk entities are destroyed and the meshes / material / textures the system appended are
+  // cut off the end of `assets` (they are always the last ones as long as you call detach() before anything else appends to `assets`, e.g. a glTF import). The
+  // heights, splat map and unsaved-edit state are kept; the next update() builds the chunks again from them. Also what to do after the world was rebuilt under the
+  // system (a restored simulation): the terrain entities are new, so edits that were not saved are gone.
+  void detach(World& world, SceneAssets& assets);
 
   struct Instance {
     Entity entity;
@@ -97,13 +102,15 @@ class TerrainSystem {
     bool splat_painted = false;    // the splat map is no longer just the rules' output (painted or loaded from a file)
     uint32_t built_hf_revision = 0, built_splat_revision = 0;
     bool failed = false;
+    bool detached = false;         // chunks / assets were taken away by detach(); the next update() rebuilds them from `data`
+    size_t base_mesh = ~size_t(0), base_material = ~size_t(0), base_texture = ~size_t(0);  // sizes of the asset lists before this terrain first added to them
     uint32_t physics_id = ~0u;     // heightfield id in `physics_for`
     PhysicsWorld* physics_for = nullptr;
     bool physics_dirty = true;     // heights changed since the PhysicsWorld last got them
   };
 
  private:
-  void build(World&, SceneAssets&, Instance&, const Terrain&);
+  void build(World&, SceneAssets&, Instance&, const Terrain&, bool keep_data = false);
   void destroy_chunks(World&, Instance&);
   void rebake(SceneAssets&, Instance&, bool* appended);
   void release(SceneAssets&, Instance&);

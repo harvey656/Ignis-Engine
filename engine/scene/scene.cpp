@@ -127,7 +127,11 @@ ComponentId SceneSchema::find(const std::string& name) const {
 
 json::Value scene_to_json(World& world, const SceneSchema& schema, const SaveOptions& opt) {
   std::vector<Entity> order;
-  world.for_each_entity([&](Entity e) { order.push_back(e); });
+  world.for_each_entity([&](Entity e) {
+    for (ComponentId c : opt.skip_entities_with)
+      if (world.has_raw(e, c)) return;
+    order.push_back(e);
+  });
   std::unordered_map<uint64_t, uint32_t> index;  // (index,generation) -> position in file
   auto key = [](Entity e) { return (uint64_t(e.generation) << 32) | e.index; };
   for (uint32_t i = 0; i < order.size(); ++i) index[key(order[i])] = i;

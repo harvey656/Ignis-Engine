@@ -2,6 +2,7 @@
 // assets and console. Graphics-API neutral: the host renders the scene into a texture, hands it over as an ImTextureID, and
 // draws ImGui; everything else lives here.
 #pragma once
+#include <array>
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -109,6 +110,23 @@ public:
   // What the viewport shows instead of the scene while the designer previews (null otherwise); device pixels of the viewport, drawn with designer_atlas().
   const ui::UiFrame* designer_frame() const { return designer_on_ && vp_visible_ ? &dframe_ : nullptr; }
   ui::GlyphAtlas* designer_atlas() { return &uid_->atlas; }
+  // Terrain (docs/TERRAIN.md, docs/EDITOR.md): sculpt / paint the selected Terrain entity in the viewport. update_terrain() runs once per frame after frame():
+  // it (skipped while the renderer has not yet synced the document's latest assets_revision) drives the TerrainSystem (chunks, LOD, partial refresh after brush strokes) and returns true when assets changed in a way the renderer can pick up with a
+  // light sync() (appended / re-uploaded meshes and textures).
+  bool update_terrain(uint64_t renderer_assets_revision);
+  terrain::TerrainSystem& terrain() { return terrain_; }
+  uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
+  void set_sculpt(bool on) { sculpt_ = on; }
+  bool sculpting() const { return sculpt_ && !doc_.locked(); }
+  terrain::Brush& brush() { return brush_; }
+  bool terrain_undo();                             // Ctrl+Z while sculpting
+  bool terrain_redo();
+  size_t terrain_undo_depth() const { return thist_.depth(); }
+  // Writes the heightmap / splat map files of every terrain with unsaved edits next to the project (relative paths) and points the components at them. Returns false
+  // (and logs) on failure. `project_path` decides the directory; empty = the current project.
+  bool save_terrains(const std::string& project_path = "");
+  // Scripted runs: one brush stroke along a world-space polyline (frames each segment with the real dt-based dab loop). Returns false without an editable terrain.
+  bool sculpt_stroke(const std::vector<std::array<float, 3>>& world_points, float seconds);
 
 private:
   struct Projector;
@@ -143,6 +161,10 @@ private:
   void draw_overlays(const Projector& pj, ImDrawList* dl);
   void draw_gizmo(const ImVec2& origin, const ImVec2& size);
   void assets_panel();
+  void terrain_panel();
+  void terrain_viewport(ImDrawList* dl, const ViewSpec& v);
+  Entity selected_terrain() const;
+  bool brush_target(const float origin[3], const float dir[3], float* local_x, float* local_z, float* radius_local, terrain::TerrainHit* hit_out = nullptr);
   void meshes_panel();
   void console_panel();
   void modals();
@@ -172,6 +194,15 @@ private:
 
   Document& doc_;
   FlyCamera fly_;
+  terrain::TerrainSystem terrain_;
+  terrain::Brush brush_;
+  terrain::TerrainHistory thist_;
+  bool sculpt_ = false, stroking_ = false;
+  uint64_t thist_uid_ = 0;                         // the terrain thist_ belongs to
+  uint64_t terrain_epoch_ = 0, terrain_assets_rev_ = ~uint64_t(0);
+  float terrain_hit_[3] = {}, terrain_hit_n_[3] = {0, 1, 0};
+  bool terrain_hover_ = false;
+  std::string terrain_msg_;
   ImTextureID vp_tex_ = 0;
   bool vp_visible_ = false;
   uint32_t vp_px_w_ = 0, vp_px_h_ = 0;

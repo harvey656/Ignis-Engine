@@ -715,6 +715,53 @@ int main() {
     CHECK(back.load_project(proj, &perr) && back.script_path() == sd.script_path());
   }
 
+  // ---- terrain: chunk entities are generated, never saved; detach keeps the edits ---------------------------------------------------------
+  {
+    Document td;
+    const uint64_t tu = td.create_entity("Ground");
+    td.add_component(tu, td.terrain.terrain);
+    terrain::Terrain tp;
+    tp.samples_x = tp.samples_z = 65;
+    tp.chunk_cells = 16;
+    tp.texture_size = 128;
+    td.set_component(tu, td.terrain.terrain, &tp);
+    terrain::TerrainSystem ts;
+    terrain::TerrainView tv;
+    tv.position[1] = 50.f;
+    td.update();
+    CHECK(ts.update(td.world, td.assets, tv));
+    td.update();
+    CHECK(td.world.entity_count() == 1 + 16);                       // the terrain + 4x4 chunks
+    CHECK(td.all_uids().size() == 1 && td.hierarchy().roots.size() == 1);  // chunks have no uid: invisible to the hierarchy
+    const size_t meshes_before = 3, textures_before = 1, materials_before = 2;  // the builtins: cube / sphere / plane, a checker texture, two materials
+    CHECK(td.assets.meshes.size() > meshes_before);
+    const std::string tproj = (tmp / "terrain.ignis").string();
+    std::string terr;
+    CHECK(td.save_project(tproj, &terr));
+    Document tback;
+    CHECK(tback.load_project(tproj, &terr));
+    CHECK(tback.world.entity_count() == 1 && tback.world.has<terrain::Terrain>(tback.find(tu)));  // no chunk entities in the file
+    // sculpt, then detach: the chunk entities and the appended assets go, the edit stays and comes back on the next update
+    terrain::TerrainData* data = ts.data(td.find(tu));
+    CHECK(data != nullptr);
+    terrain::Brush br;
+    br.radius = 10.f; br.strength = 100.f;
+    ts.mark_dirty(td.find(tu), terrain::apply_brush(data, br, 64.f, 64.f, 0.1f));
+    CHECK(ts.edited(td.find(tu)));
+    const float h_edit = data->hf.at(32, 32);
+    ts.detach(td.world, td.assets);
+    td.update();
+    CHECK(td.world.entity_count() == 1 && td.assets.meshes.size() == meshes_before && td.assets.textures.size() == textures_before &&
+          td.assets.materials.size() == materials_before);
+    CHECK(ts.update(td.world, td.assets, tv));
+    td.update();
+    CHECK(td.world.entity_count() == 1 + 16 && ts.edited(td.find(tu)) && ts.data(td.find(tu))->hf.at(32, 32) == h_edit);
+    // a new world epoch (stop simulation / open): reset() forgets the instances
+    const uint64_t epoch = td.world_epoch();
+    td.new_project();
+    CHECK(td.world_epoch() != epoch);
+  }
+
   // ---- particle preview ----------------------------------------------------------------------------------------------------------------
   {
     Document vd;

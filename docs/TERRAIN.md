@@ -74,6 +74,23 @@ about 5 texels per metre).
 * `TerrainSystem::height_at(world, x, z, &y, normal)` and `raycast(world, origin, dir, max, &hit)` answer ground queries in world space without a
   `PhysicsWorld` (they honour the entity's `Transform`, including rotation and scale; run `propagate_transforms` first).
 
+## Sculpting and painting (`engine/terrain/brush.h`)
+
+`apply_brush(data, brush, x, z, dt, &history)` edits a `TerrainData` in place in terrain-local metres. Modes: **Raise / Lower** (`strength` metres per second),
+**Smooth** (towards the neighbourhood average), **Flatten** (towards `flatten_height`), **Paint** (grows one splat layer, weights stay summing to 255; dithered so
+slow strokes still accumulate). Weights fall off with a smoothstep from `hardness * radius` to `radius`. The rates are per second, so a held brush behaves the
+same at any frame rate. `TerrainHistory` records a stroke as one rectangular patch (heights + splat before / after), so undo memory grows with the area edited.
+
+`TerrainSystem::mark_dirty(entity, result)` makes the edit visible: only the chunks already built that touch the changed samples (+1 sample for the border
+normals) have their meshes regenerated in place (vertex counts are constant per chunk and level, so renderers just re-upload by `MeshData::revision`), the albedo
+texels are re-baked and the texture's `TextureData::revision` is bumped (renderers re-upload the image), and the collider is refreshed. Heights moving also moves the
+rule-based splat weights unless the splat map was painted or loaded from a file. `save_terrain_files` writes the heights as 16-bit raw and the splat map as RGBA8 raw
+(through a temporary file); the component's `heightmap` / `splatmap` paths (relative ones resolve against `TerrainSystem::set_base_dir`) read them back, with
+`height_base` / `height_scale` set from the range written. `TerrainSystem::detach` takes the chunk entities and the assets the system appended away (keeping the data), for
+code that must append to the asset lists itself.
+
+In the editor: [docs/EDITOR.md](EDITOR.md#terrain).
+
 ## Running it
 
 ```bash

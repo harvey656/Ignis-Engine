@@ -40,7 +40,7 @@ if(IGNIS_ASSETS)
     target_compile_options(ignis_asset PRIVATE -Wall -Wextra -Wpedantic)
   endif()
   add_library(ignis_editor STATIC engine/editor/document.cpp engine/editor/prefab.cpp engine/editor/simulation.cpp engine/editor/animation_preview.cpp engine/editor/audio_preview.cpp engine/editor/vfx_preview.cpp engine/editor/picking.cpp engine/editor/physics_gizmos.cpp engine/editor/ui_designer.cpp)
-  target_link_libraries(ignis_editor PUBLIC ignis_asset ignis_script_host)
+  target_link_libraries(ignis_editor PUBLIC ignis_asset ignis_script_host ignis_terrain)
   if(MSVC)
     target_compile_options(ignis_editor PRIVATE /W4)
   else()
@@ -510,7 +510,7 @@ endif()
 # ---- Editor ---------------------------------------------------------------------------------------
 if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR IGNIS_D3D12))
   include(cmake/IgnisEditorDeps.cmake)
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/terrain_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -555,6 +555,12 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_uidesigner_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_uidesigner_${api}.png
                  --size 1500x960 --ui samples/assets/ui/menu.ui --ui-select play --focus "UI Designer" --frames 40 --validation)
         set_tests_properties(editor_uidesigner_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        add_test(NAME editor_terrain_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_terrain_${api}.png
+                 --size 1280x800 --terrain-demo --frames 16 --validation)
+        set_tests_properties(editor_terrain_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "terrain-demo: edited=1 strokes=2 chunks=16")
+        add_test(NAME editor_terrain_save_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_terrain_save_${api}.png
+                 --size 1280x800 --terrain-demo --terrain-save ${CMAKE_BINARY_DIR}/terrain_demo_${api}/p.ignis --frames 16 --validation)
+        set_tests_properties(editor_terrain_save_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "terrain-roundtrip: before=[-0-9.]+ after=[-0-9.]+ ok")
         add_test(NAME editor_anim_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_anim_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --animate 1,0.5 --validation)
         set_tests_properties(editor_anim_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

@@ -75,6 +75,7 @@ private:
 struct SaveOptions {
   bool allow_unschematized = false;  // true: components without a schema are skipped instead of throwing
   std::vector<ComponentId> skip;     // components never written (derived data such as WorldMatrix)
+  std::vector<ComponentId> skip_entities_with;  // entities carrying any of these are left out entirely (generated entities, e.g. terrain chunks)
   const RenderSettings* render = nullptr;  // not owned; when set, written as the document's top-level "render" block
 };
 

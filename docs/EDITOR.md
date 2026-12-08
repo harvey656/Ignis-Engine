@@ -33,6 +33,26 @@ While simulating the document is locked (edits, undo and saving are refused; Sav
   materials it appends stay in the asset tables. A plugin that fails to start is reported in the console and the physics still runs.
 * Mesh / hull / compound colliders need ids registered by a runtime (a script can register them); colliders loaded from a project that refer to such ids are ignored.
 
+## Terrain
+
+*Create > Terrain* (or *New terrain* in the **Terrain** panel) adds an entity with a `Terrain` component; its parameters are in the Inspector (changing the geometry
+ones rebuilds it, changing colours / thresholds only re-bakes the look). The chunk entities the system generates are not in the hierarchy, are never saved and never
+get ids; clicking the ground selects the terrain entity.
+
+With a terrain selected and **Sculpt mode** on (the default after creating one), the viewport shows the brush as a ring draped over the surface and dragging paints
+strokes: **Raise, Lower, Smooth, Flatten** (to the height under the cursor when the stroke starts) and **Paint** (Ground / Rock / Sand / Snow). Shift inverts Raise /
+Lower. Radius, strength and hardness are sliders in the panel; the gizmo and click-to-select are off while sculpting. Ctrl+Z / Ctrl+Shift+Z (with the mouse over the
+viewport) undo and redo *strokes*: they have their own history (64 strokes) separate from the document's, because the edits live in the terrain's data.
+
+Edits are held in memory and the project counts as modified. **Save terrain files** (and *File > Save*, which does it first) writes `terrain_<id>.r16` (heights) and
+`terrain_<id>.splat` (paint) next to the `.ignis` file and points the component at them, so a reopened project loads the sculpted terrain. Notes: the terrain files are
+written relative to the project folder (*Save As* to another folder does not move them); simulating, importing glTF and undoing the terrain entity's deletion work
+around the generated assets automatically, but Simulate is refused while a terrain has unsaved edits (stopping restores the scene, which would drop them), and deleting
+a terrain entity discards its unsaved edits (undo rebuilds it from its parameters / files).
+
+`ignis_editor --headless-ui out.png --terrain-demo [--terrain-save p.ignis]` runs two scripted strokes (raise, paint) and optionally saves, reopens and checks the heights;
+the `editor_terrain_*` ctests use it.
+
 ## Animation preview
 
 The **Animation** panel (docked next to Console) previews the clips of imported glTF models and poses morph weights. It is a preview only: nothing

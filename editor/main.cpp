@@ -1,9 +1,10 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,7 +39,8 @@ using namespace ignis::editor;
 namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
-  bool audio_demo = false, vfx_demo = false, no_audio = false;
+  bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false;
+  std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
   float ui_zoom = 1.f;
   float vfx_scroll = -1.f;
@@ -71,6 +73,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
+    else if (!std::strcmp(argv[i], "--terrain-demo")) o->terrain_demo = true;
+    else if (!std::strcmp(argv[i], "--terrain-save") && i + 1 < argc) o->terrain_save = argv[++i];
     else if (!std::strcmp(argv[i], "--ui")) { const char* v = next(); if (!v) return false; o->ui_file = v; }
     else if (!std::strcmp(argv[i], "--ui-select")) { const char* v = next(); if (!v) return false; o->ui_select = v; }
     else if (!std::strcmp(argv[i], "--ui-zoom")) { const char* v = next(); if (!v) return false; o->ui_zoom = float(std::atof(v)); }
@@ -196,6 +200,7 @@ struct VulkanHost {
     renderer->set_assets(a);
     renderer->sync();
   }
+  void sync_light() { renderer->sync(); }  // assets were appended / re-uploaded in place (terrain): no full reset
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool begin_frame() { return be->acquire(); }
   void imgui_new_frame() { ImGui_ImplVulkan_NewFrame(); }
@@ -376,6 +381,7 @@ struct D3D12Host {
     renderer->set_assets(a);
     renderer->sync();
   }
+  void sync_light() { renderer->sync(); }  // assets were appended / re-uploaded in place (terrain): no full reset
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool begin_frame() { return be->acquire(); }
   void imgui_new_frame() { ImGui_ImplDX12_NewFrame(); }
@@ -650,6 +656,20 @@ int run(const Options& opt) {
     const float look[3] = {0, 0.8f, 0};
     ui.camera().look_at(look);
   }
+  if (opt.terrain_demo) {  // a small terrain, selected, with the sculpt tool on; strokes are applied in the frame loop once it is built
+    Document& d = doc;
+    if (!opt.terrain_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.terrain_save).parent_path());
+    d.new_project();
+    const uint64_t tu = ui.create_terrain(129);
+    d.update();
+    d.select_only({tu});
+    ui.brush().radius = 28.f;
+    ui.brush().strength = 6.f;
+    ui.camera().position[0] = 40.f; ui.camera().position[1] = 70.f; ui.camera().position[2] = 150.f;
+    const float look[3] = {128.f, 10.f, 128.f};
+    ui.camera().look_at(look);
+    ui.focus_panel("Terrain");
+  }
   if (!opt.ui_file.empty()) {  // the UI designer on a .ui file (the viewport previews it)
     if (!ui.open_ui_file(opt.ui_file)) return 1;
     ui.set_designer_zoom(opt.ui_zoom);
@@ -660,6 +680,16 @@ int run(const Options& opt) {
   else if (opt.view == "front") ui.view_preset(1);
   else if (opt.view == "right") ui.view_preset(2);
 
+  float hmax_before = -1e9f;
+  auto terrain_hmax = [&] {
+    float hmax = -1e9f;
+    for (uint64_t u : doc.all_uids()) {
+      const Entity te = doc.find(u);
+      if (!doc.world.has<terrain::Terrain>(te)) continue;
+      if (const terrain::TerrainData* td = ui.terrain().data(te)) for (float v : td->hf.heights) hmax = std::max(hmax, v);
+    }
+    return hmax;
+  };
   int frame = 0;
   auto last = std::chrono::steady_clock::now();
   float fps = 60.f;
@@ -731,6 +761,15 @@ int run(const Options& opt) {
     ImGui::Render();
     if (window) window->set_looking(ui.wants_look());
     if (ui.wants_quit()) break;
+    if (opt.terrain_demo && headless) {
+      if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
+      if (frame == 7) { ui.brush().mode = terrain::BrushMode::Paint; ui.brush().layer = 3; ui.brush().radius = 18.f; ui.sculpt_stroke({{128.f, 0.f, 90.f}, {128.f, 0.f, 170.f}}, 1.5f); }
+    }
+    if (opt.terrain_demo && headless && !opt.terrain_save.empty()) {
+      if (frame == 10) { hmax_before = terrain_hmax(); if (!ui.save_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: save failed\n"); }
+      if (frame == 11 && !ui.open_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: reopen failed\n");
+    }
+    if (ui.update_terrain(synced_revision)) host.sync_light();   // chunk meshes / baked albedo changed (editing, LOD): cheap renderer sync
     doc.update();
     if (update_morphs(doc.world, doc.assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : host.gpu_morph_targets())) host.sync_assets(&doc.assets);  // morph weights changed (preview, simulate, import)
     if (window) {
@@ -755,6 +794,21 @@ int run(const Options& opt) {
         if (std::memcmp(&px[i], &px[0], 3) != 0) ++differing;
       std::printf("wrote %s (%ux%u), %zu entities, %zu pixels differ from the corner colour, validation messages: %u\n", opt.headless_png.c_str(), w, h,
                   doc.world.entity_count(), differing, host.validation_messages());
+      if (opt.terrain_demo) {
+        const auto st = ui.terrain().stats();
+        const float hmax = terrain_hmax();
+        uint64_t tuid = 0;
+        for (uint64_t u : doc.all_uids()) if (doc.world.has<terrain::Terrain>(doc.find(u))) tuid = u;
+        const bool edited = tuid && ui.terrain().edited(doc.find(tuid));
+        std::printf("terrain-demo: edited=%d strokes=%zu chunks=%u meshes=%u max_height=%.2f\n", edited ? 1 : 0, ui.terrain_undo_depth(), st.chunks, st.meshes_built, hmax);
+        if (opt.terrain_save.empty()) {
+          if (!edited || ui.terrain_undo_depth() != 2) { std::fprintf(stderr, "terrain demo: the strokes did not land\n"); rc = 4; }
+        } else {  // saved and reopened: the edits now come from the files, nothing is unsaved, and the heights are the saved ones (16-bit quantised)
+          const bool same = std::fabs(hmax - hmax_before) < 0.01f * std::max(1.f, hmax_before);
+          std::printf("terrain-roundtrip: before=%.3f after=%.3f %s\n", hmax_before, hmax, same && !edited ? "ok" : "MISMATCH");
+          if (!same || edited) rc = 4;
+        }
+      }
       if (differing < size_t(w) * h / 4) { std::fprintf(stderr, "output looks empty\n"); rc = 3; }
       if (host.validation_messages() != 0) rc = 2;
     }

@@ -22,6 +22,7 @@
 #include "render/scene_view.h"
 #include "audio/audio_scene.h"
 #include "vfx/vfx_scene.h"
+#include "terrain/terrain_scene.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
 
@@ -106,6 +107,7 @@ public:
   ComponentId uid_comp = kInvalidComponent;
   audio::AudioComponents audio{};  // AudioSource / AudioListener / ReverbZone / ImpactSound
   vfx::VfxComponents vfx{};        // ParticleEmitter
+  terrain::TerrainComponents terrain{};  // Terrain (a heightfield the editor sculpts) and TerrainChunk (its generated entities, never saved)
   ComponentId gltf_node_comp = kInvalidComponent;
   ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;
 
@@ -116,6 +118,9 @@ public:
   // Rendering environment (procedural sky + ambient). Saved with the project; edits are not undoable but mark it dirty.
   Environment environment;
   void environment_changed() { env_dirty_ = true; }
+  void mark_modified() { env_dirty_ = true; }  // something outside the undo history changed (terrain sculpting): the project counts as unsaved
+  // Bumps whenever the world was emptied and rebuilt (new / open / stop simulation): generated entities from before are gone.
+  uint64_t world_epoch() const { return world_epoch_; }
   // HDR environment (image-based lighting): loads a Radiance .hdr and points environment.map at it; the file path is saved
   // with the project. Returns false (and sets *error) if the file cannot be read; the previous map stays.
   bool set_environment_map(const std::string& path, std::string* error = nullptr);
@@ -285,6 +290,7 @@ private:
   bool session_active_ = false;
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
   bool env_dirty_ = false;
+  uint64_t world_epoch_ = 0;
   std::shared_ptr<EnvironmentMap> env_map_;
   std::string env_map_path_;
   uint64_t assets_revision_ = 1;

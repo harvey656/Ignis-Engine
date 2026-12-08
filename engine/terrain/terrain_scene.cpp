@@ -81,22 +81,26 @@ std::string TerrainSystem::resolve(const char* path) const {
   return base_dir_ + "/" + path;
 }
 
-void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const Terrain& params) {
+void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const Terrain& params, bool keep_data) {
   release(assets, in);
   destroy_chunks(world, in);
   in.params = comparable(params);
   in.failed = false;
-  in.edited = false;
-  in.dirty_h = in.dirty_s = DirtyRect{};
-  in.splat_painted = params.splatmap[0] != 0;
-  std::string err;
-  Terrain resolved = params;
-  std::snprintf(resolved.heightmap, sizeof resolved.heightmap, "%s", resolve(params.heightmap).c_str());
-  std::snprintf(resolved.splatmap, sizeof resolved.splatmap, "%s", resolve(params.splatmap).c_str());
-  if (!build_terrain_data(resolved, &in.data, &err)) {
-    std::fprintf(stderr, "terrain: %s\n", err.c_str());
-    in.failed = true;
-    return;
+  in.detached = false;
+  if (in.base_mesh == ~size_t(0)) { in.base_mesh = assets.meshes.size(); in.base_material = assets.materials.size(); in.base_texture = assets.textures.size(); }
+  if (!keep_data) {
+    in.edited = false;
+    in.dirty_h = in.dirty_s = DirtyRect{};
+    in.splat_painted = params.splatmap[0] != 0;
+    std::string err;
+    Terrain resolved = params;
+    std::snprintf(resolved.heightmap, sizeof resolved.heightmap, "%s", resolve(params.heightmap).c_str());
+    std::snprintf(resolved.splatmap, sizeof resolved.splatmap, "%s", resolve(params.splatmap).c_str());
+    if (!build_terrain_data(resolved, &in.data, &err)) {
+      std::fprintf(stderr, "terrain: %s\n", err.c_str());
+      in.failed = true;
+      return;
+    }
   }
   Terrain p = params;
   p.chunk_cells = std::clamp(p.chunk_cells, 4u, 256u);
@@ -107,6 +111,7 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
 
   bool appended = false;
   in.texture = kNoAsset;
+  if (keep_data) in.material = kNoAsset;
   rebake(assets, in, &appended);
   if (in.material == kNoAsset || in.material >= assets.materials.size()) {
     MaterialData mat;
@@ -342,6 +347,24 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
   in.built_splat_revision = in.data.splat_revision;
 }
 
+void TerrainSystem::detach(World& world, SceneAssets& assets) {
+  size_t m = ~size_t(0), mat = ~size_t(0), tex = ~size_t(0);
+  for (auto& kv : inst_) {
+    Instance& in = *kv.second;
+    destroy_chunks(world, in);
+    if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
+    in.mesh.clear();
+    in.material = in.texture = kNoAsset;
+    in.base_mesh = in.base_material = in.base_texture = ~size_t(0);
+    in.detached = true;
+    in.physics_id = ~0u;
+    in.physics_for = nullptr;
+  }
+  if (m != ~size_t(0) && m <= assets.meshes.size()) assets.meshes.resize(m);
+  if (mat != ~size_t(0) && mat <= assets.materials.size()) assets.materials.resize(mat);
+  if (tex != ~size_t(0) && tex <= assets.textures.size()) assets.textures.resize(tex);
+}
+
 bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics) {
   bool appended = false;
   std::vector<Entity> live;
@@ -361,9 +384,12 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
     if (!slot) { slot = std::make_unique<Instance>(); slot->entity = e; slot->params.samples_x = 0; }
     Instance& in = *slot;
     const Terrain want = comparable(*tp);
-    const bool first = in.chunks.empty() && !in.failed && in.infos.empty();
+    const bool first = in.chunks.empty() && !in.failed && in.infos.empty() && !in.detached;
     if (first || tp->rebuild || !same(geometry_of(want), geometry_of(in.params))) {
       build(world, assets, in, *tp);
+      appended = true;
+    } else if (in.detached) {
+      build(world, assets, in, *tp, true);  // keeps the (possibly edited) heights and splat map
       appended = true;
     } else {
       if (!same(want, in.params)) {  // colours / thresholds changed: keep the heights, re-evaluate the rules (unless painted) and bake again
