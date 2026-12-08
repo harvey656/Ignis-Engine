@@ -91,6 +91,7 @@ public:
   bool set_edge_gain(int from, int to, float gain, bool sidechain = false);  // live (no recompile needed)
   int find(const std::string& name) const;       // -1: none
   Node* node(int id) const;
+  std::shared_ptr<Node> node_shared(int id) const;  // keeps a node alive (voices hold their bus inputs this way)
   std::string name_of(int id) const;
   std::vector<int> ids() const;
   struct EdgeInfo { int from, to; float gain; bool side; };

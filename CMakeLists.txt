@@ -53,7 +53,7 @@ add_library(ignis_render STATIC engine/render/render_graph.cpp engine/render/nul
 target_link_libraries(ignis_render PUBLIC ignis_core)
 
 # Audio: DSP graph, mixer, voices, spatialisation (docs/AUDIO.md). The device layer (SDL3) lives in the platform library.
-add_library(ignis_audio STATIC engine/audio/audio.cpp engine/audio/nodes.cpp engine/audio/graph.cpp)
+add_library(ignis_audio STATIC engine/audio/audio.cpp engine/audio/nodes.cpp engine/audio/graph.cpp engine/audio/spatial.cpp)
 target_link_libraries(ignis_audio PUBLIC ignis_core)
 if(MSVC)
   target_compile_options(ignis_audio PRIVATE /W4)
@@ -165,6 +165,10 @@ if(IGNIS_BUILD_TESTS)
   target_link_libraries(test_audio PRIVATE ignis_audio_codecs)
   target_compile_definitions(test_audio PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
   add_test(NAME audio COMMAND test_audio)
+  add_executable(test_audio_engine tests/test_audio_engine.cpp)
+  target_link_libraries(test_audio_engine PRIVATE ignis_audio_codecs)
+  target_compile_definitions(test_audio_engine PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
+  add_test(NAME audio_engine COMMAND test_audio_engine)
   add_executable(bench_physics tests/bench_physics.cpp)  # not a test: milliseconds per step for heavy scenes
   target_link_libraries(bench_physics PRIVATE ignis)
   # script runtime: three builds of one C++ plugin (variants 1, 2 = good, 3 = start fails) for the lifecycle / hot-reload test

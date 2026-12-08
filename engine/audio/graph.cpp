@@ -104,6 +104,10 @@ Node* Graph::node(int id) const {
   for (const Impl::NodeRec& n : impl_->nodes) if (n.id == id) return n.node.get();
   return nullptr;
 }
+std::shared_ptr<Node> Graph::node_shared(int id) const {
+  for (const Impl::NodeRec& n : impl_->nodes) if (n.id == id) return n.node;
+  return nullptr;
+}
 std::string Graph::name_of(int id) const {
   for (const Impl::NodeRec& n : impl_->nodes) if (n.id == id) return n.name;
   return {};
