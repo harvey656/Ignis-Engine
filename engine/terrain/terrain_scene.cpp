@@ -17,6 +17,7 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
 #define FN(name, type, n) {#name, FieldType::type, uint32_t(offsetof(Terrain, name)), n}
   c.terrain = schema.add<Terrain>(world, "Terrain",
                                   {{"heightmap", FieldType::String, uint32_t(offsetof(Terrain, heightmap)), uint32_t(sizeof(Terrain::heightmap))},
+                                   {"splatmap", FieldType::String, uint32_t(offsetof(Terrain, splatmap)), uint32_t(sizeof(Terrain::splatmap))},
                                    F(samples_x, U32), F(samples_z, U32), F(cell, F32), F(height_scale, F32), F(height_base, F32),
                                    F(seed, U32), F(frequency, F32), F(octaves, U32), F(lacunarity, F32), F(gain, F32), F(amplitude, F32), F(offset, F32), F(ridged, U32),
                                    F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32),
@@ -34,10 +35,19 @@ uint64_t key_of(Entity e) { return (uint64_t(e.generation) << 32) | e.index; }
 
 Terrain comparable(const Terrain& t) {  // the parameters that matter: state / one-shot flags zeroed
   Terrain c = t;
-  c.rebuild = 0; c.chunks = 0; c.ready = 0;
+  c.rebuild = 0; c.chunks = 0; c.ready = 0; c.collide = 0;
   return c;
 }
 bool same(const Terrain& a, const Terrain& b) { return std::memcmp(&a, &b, sizeof(Terrain)) == 0; }
+// Only what changes the grid or its chunking; colours, thresholds and the level-of-detail tolerance leave the heights (and any sculpting) alone.
+Terrain geometry_of(const Terrain& t) {
+  Terrain c = comparable(t);
+  std::memset(c.layer_color, 0, sizeof c.layer_color);
+  std::memset(c.layer_detail, 0, sizeof c.layer_detail);
+  std::memset(c.layer_scale, 0, sizeof c.layer_scale);
+  c.roughness = 0; c.rock_start = c.rock_full = c.sand_height = c.sand_blend = c.snow_height = c.snow_blend = 0; c.lod_error_px = 0;
+  return c;
+}
 
 float scale_of(const Mat4& m) { return std::sqrt(m.m[0] * m.m[0] + m.m[1] * m.m[1] + m.m[2] * m.m[2]); }
 }  // namespace
@@ -60,13 +70,30 @@ void TerrainSystem::destroy_chunks(World& world, Instance& in) {
   in.mesh.clear();
 }
 
+void TerrainSystem::release(SceneAssets& assets, Instance& in) {
+  for (int32_t id : in.mesh) if (id >= 0 && size_t(id) < assets.meshes.size()) assets.meshes[size_t(id)] = MeshData{};  // free the CPU copy (a renderer keeps its upload; nothing draws it)
+}
+
+std::string TerrainSystem::resolve(const char* path) const {
+  if (!path[0]) return {};
+  const bool absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+  if (absolute || base_dir_.empty()) return path;
+  return base_dir_ + "/" + path;
+}
+
 void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const Terrain& params) {
-  for (int32_t id : in.mesh) if (id >= 0 && size_t(id) < assets.meshes.size()) assets.meshes[size_t(id)] = MeshData{};  // old chunk meshes: free the CPU copy (a renderer keeps its upload, nothing draws it)
+  release(assets, in);
   destroy_chunks(world, in);
   in.params = comparable(params);
   in.failed = false;
+  in.edited = false;
+  in.dirty_h = in.dirty_s = DirtyRect{};
+  in.splat_painted = params.splatmap[0] != 0;
   std::string err;
-  if (!build_terrain_data(params, &in.data, &err)) {
+  Terrain resolved = params;
+  std::snprintf(resolved.heightmap, sizeof resolved.heightmap, "%s", resolve(params.heightmap).c_str());
+  std::snprintf(resolved.splatmap, sizeof resolved.splatmap, "%s", resolve(params.splatmap).c_str());
+  if (!build_terrain_data(resolved, &in.data, &err)) {
     std::fprintf(stderr, "terrain: %s\n", err.c_str());
     in.failed = true;
     return;
@@ -235,8 +262,84 @@ bool TerrainSystem::raycast(World& world, const float origin[3], const float dir
   return any;
 }
 
+void TerrainSystem::mark_dirty(Entity terrain, const BrushResult& changed) {
+  Instance* in = find(terrain);
+  if (!in || in->failed) return;
+  in->dirty_h.merge(changed.heights);
+  in->dirty_s.merge(changed.splat);
+  if (!changed.heights.empty() || !changed.splat.empty()) in->edited = true;
+  if (!changed.splat.empty()) in->splat_painted = true;
+}
+
 void TerrainSystem::mark_modified(Entity terrain) {
-  if (Instance* in = find(terrain)) { in->data.hf.touch(); ++in->data.splat_revision; }
+  Instance* in = find(terrain);
+  if (!in || in->failed) return;
+  BrushResult all;
+  all.heights.add(0, 0); all.heights.add(in->data.hf.width() - 1, in->data.hf.height() - 1);
+  all.splat = all.heights;
+  mark_dirty(terrain, all);
+}
+
+bool TerrainSystem::edited(Entity terrain) const {
+  const Instance* in = find(terrain);
+  return in && in->edited;
+}
+
+void TerrainSystem::adopt_params(World& world, Entity terrain) {
+  Instance* in = find(terrain);
+  const Terrain* t = world.get<Terrain>(terrain);
+  if (!in || !t) return;
+  in->params = comparable(*t);
+  in->edited = false;
+  in->splat_painted = in->splat_painted || t->splatmap[0] != 0;
+}
+
+void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& in, bool* appended) {
+  (void)world;
+  const Heightfield& hf = in.data.hf;
+  // edits made without telling us (data() writes + revisions only): treat as "everything"
+  if (in.dirty_h.empty() && hf.revision != in.built_hf_revision) { in.dirty_h.add(0, 0); in.dirty_h.add(hf.width() - 1, hf.height() - 1); }
+  if (in.dirty_s.empty() && in.data.splat_revision != in.built_splat_revision) { in.dirty_s.add(0, 0); in.dirty_s.add(hf.width() - 1, hf.height() - 1); }
+  if (!in.dirty_h.empty()) {
+    in.physics_dirty = true;
+    Terrain p = in.params;
+    p.chunk_cells = std::clamp(p.chunk_cells, 4u, 256u);
+    const uint32_t cc = in.grid.chunk_cells;
+    // samples next to the edit change normals too
+    const uint32_t lo_i = in.dirty_h.i0 > 0 ? in.dirty_h.i0 - 1 : 0, lo_j = in.dirty_h.j0 > 0 ? in.dirty_h.j0 - 1 : 0;
+    const uint32_t hi_i = std::min(in.dirty_h.i1 + 1, hf.width() - 1), hi_j = std::min(in.dirty_h.j1 + 1, hf.height() - 1);
+    if (!in.splat_painted) {  // rules-based weights follow the new slopes / heights
+      DirtyRect r;
+      r.add(lo_i, lo_j); r.add(hi_i, hi_j);
+      generate_splat(p, &in.data, &r);
+      in.dirty_s.merge(r);
+    }
+    const uint32_t cx0 = lo_i > 0 ? (lo_i - 1) / cc : 0, cx1 = std::min(hi_i / cc, in.grid.chunks_x - 1);
+    const uint32_t cz0 = lo_j > 0 ? (lo_j - 1) / cc : 0, cz1 = std::min(hi_j / cc, in.grid.chunks_z - 1);
+    for (uint32_t cz = cz0; cz <= cz1; ++cz)
+      for (uint32_t cx = cx0; cx <= cx1; ++cx) {
+        const size_t ci = size_t(cz) * in.grid.chunks_x + cx;
+        in.infos[ci] = analyze_chunk(hf, in.grid, cx, cz, p.max_lod);
+        for (uint32_t l = 0; l < 16; ++l) {
+          const int32_t id = in.mesh[ci * 16 + l];
+          if (id < 0) continue;
+          const uint32_t step = 1u << l;
+          MeshData m = make_chunk_mesh(hf, in.grid, cx, cz, l, in.infos[ci].error[l] * 1.5f + hf.cell() * float(step) * 0.5f, in.material);
+          MeshData& dst = assets.meshes[size_t(id)];
+          dst.vertices = std::move(m.vertices);
+          dst.submeshes = std::move(m.submeshes);
+          ++dst.revision;
+        }
+      }
+    *appended = true;
+  }
+  if (!in.dirty_s.empty() && in.texture != kNoAsset && in.texture < assets.textures.size()) {
+    bake_albedo_region(in.params, in.data, &assets.textures[in.texture], in.dirty_s.i0, in.dirty_s.j0, in.dirty_s.i1, in.dirty_s.j1);
+    *appended = true;
+  }
+  in.dirty_h = in.dirty_s = DirtyRect{};
+  in.built_hf_revision = hf.revision;
+  in.built_splat_revision = in.data.splat_revision;
 }
 
 bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics) {
@@ -246,7 +349,7 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
 
   // forget terrains whose entity is gone
   for (auto it = inst_.begin(); it != inst_.end();) {
-    if (!world.alive(it->second->entity) || !world.has<Terrain>(it->second->entity)) { destroy_chunks(world, *it->second); it = inst_.erase(it); }
+    if (!world.alive(it->second->entity) || !world.has<Terrain>(it->second->entity)) { release(assets, *it->second); destroy_chunks(world, *it->second); it = inst_.erase(it); }
     else ++it;
   }
 
@@ -259,33 +362,23 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
     Instance& in = *slot;
     const Terrain want = comparable(*tp);
     const bool first = in.chunks.empty() && !in.failed && in.infos.empty();
-    if (first || tp->rebuild || !same(want, in.params)) {
-      Terrain params = *tp;
-      build(world, assets, in, params);
+    if (first || tp->rebuild || !same(geometry_of(want), geometry_of(in.params))) {
+      build(world, assets, in, *tp);
       appended = true;
-    } else if (in.data.hf.revision != in.built_hf_revision || in.data.splat_revision != in.built_splat_revision) {
-      // edited in place: regenerate the meshes that exist (same vertex counts, so the renderer re-uploads them) and bake the albedo again
-      Terrain p = in.params;
-      p.chunk_cells = std::clamp(p.chunk_cells, 4u, 256u);
-      for (uint32_t cz = 0; cz < in.grid.chunks_z; ++cz)
-        for (uint32_t cx = 0; cx < in.grid.chunks_x; ++cx) {
-          const size_t ci = size_t(cz) * in.grid.chunks_x + cx;
-          in.infos[ci] = analyze_chunk(in.data.hf, in.grid, cx, cz, p.max_lod);
-          for (uint32_t l = 0; l < 16; ++l) {
-            const int32_t id = in.mesh[ci * 16 + l];
-            if (id < 0) continue;
-            const uint32_t step = 1u << l;
-            MeshData m = make_chunk_mesh(in.data.hf, in.grid, cx, cz, l, in.infos[ci].error[l] * 1.5f + in.data.hf.cell() * float(step) * 0.5f, in.material);
-            assets.meshes[size_t(id)].vertices = std::move(m.vertices);
-            assets.meshes[size_t(id)].submeshes = std::move(m.submeshes);
-            ++assets.meshes[size_t(id)].revision;
-          }
+    } else {
+      if (!same(want, in.params)) {  // colours / thresholds changed: keep the heights, re-evaluate the rules (unless painted) and bake again
+        in.params = want;
+        if (!in.splat_painted) { generate_splat(in.params, &in.data); }
+        if (in.material != kNoAsset && in.material < assets.materials.size()) assets.materials[in.material].roughness = want.roughness;
+        if (in.texture != kNoAsset && in.texture < assets.textures.size()) {
+          const uint32_t rev = assets.textures[in.texture].revision + 1;
+          assets.textures[in.texture] = bake_albedo(in.params, in.data, assets.textures[in.texture].width);
+          assets.textures[in.texture].revision = rev;
+          in.built_splat_revision = in.data.splat_revision;
+          appended = true;
         }
-      if (in.data.splat_revision != in.built_splat_revision) rebake(assets, in, &appended);
-      if (in.data.hf.revision != in.built_hf_revision) in.physics_dirty = true;
-      in.built_hf_revision = in.data.hf.revision;
-      in.built_splat_revision = in.data.splat_revision;
-      appended = true;
+      }
+      refresh_dirty(world, assets, in, &appended);
     }
     if (in.failed) continue;
     sync_physics(world, in, physics, tp->collide != 0);

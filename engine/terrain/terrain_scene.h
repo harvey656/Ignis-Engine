@@ -15,6 +15,7 @@
 #include "physics/physics.h"
 #include "render/scene_assets.h"
 #include "scene/scene.h"
+#include "terrain/brush.h"
 #include "terrain/terrain.h"
 
 namespace ignis::terrain {
@@ -65,8 +66,18 @@ class TerrainSystem {
   // Built data of a terrain entity (null if it has none yet / is not a terrain).
   const TerrainData* data(Entity terrain) const;
   TerrainData* data(Entity terrain);
-  // Heights (or the splat map) of `terrain` were edited: chunk meshes already built are regenerated in place and the albedo is baked again.
+  // Heights / splat weights of `terrain` were edited (apply_brush, undo, your own writes): the chunk meshes already built that touch the changed samples
+  // are regenerated in place (same vertex counts, so renderers just re-upload them), the albedo is re-baked there (texture `revision` bumps) and the
+  // collider is refreshed. mark_modified() = everything. Rules-based splat weights follow height edits; painted ones do not.
+  void mark_dirty(Entity terrain, const BrushResult& changed);
   void mark_modified(Entity terrain);
+  // True when the grid / splat map was edited since the terrain was built or saved (the edits live only in memory).
+  bool edited(Entity terrain) const;
+  // After writing the heightmap / splatmap files and setting the component's paths: the component's current values become the baseline (no rebuild, the edits
+  // count as saved).
+  void adopt_params(World& world, Entity terrain);
+  // Relative `heightmap` / `splatmap` paths are resolved against this directory (default: the working directory).
+  void set_base_dir(const std::string& dir) { base_dir_ = dir; }
 
   TerrainStats stats() const { return stats_; }
   // Forget everything (chunk entities are left to the world); use when the world is cleared.
@@ -81,6 +92,9 @@ class TerrainSystem {
     std::vector<Entity> chunks;
     std::vector<int32_t> mesh;     // [chunk * 16 + lod] -> index in assets.meshes (-1 = not built)
     uint32_t material = kNoAsset, texture = kNoAsset;
+    DirtyRect dirty_h, dirty_s;    // samples changed since the meshes / albedo were last refreshed
+    bool edited = false;           // unsaved sculpting / painting
+    bool splat_painted = false;    // the splat map is no longer just the rules' output (painted or loaded from a file)
     uint32_t built_hf_revision = 0, built_splat_revision = 0;
     bool failed = false;
     uint32_t physics_id = ~0u;     // heightfield id in `physics_for`
@@ -92,6 +106,10 @@ class TerrainSystem {
   void build(World&, SceneAssets&, Instance&, const Terrain&);
   void destroy_chunks(World&, Instance&);
   void rebake(SceneAssets&, Instance&, bool* appended);
+  void release(SceneAssets&, Instance&);
+  void refresh_dirty(World&, SceneAssets&, Instance&, bool* appended);
+  std::string resolve(const char* path) const;
+  std::string base_dir_;
   void sync_physics(World&, Instance&, PhysicsWorld*, bool want);
   Instance* find(Entity e);
   const Instance* find(Entity e) const;

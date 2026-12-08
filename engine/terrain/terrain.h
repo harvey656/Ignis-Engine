@@ -19,6 +19,7 @@ namespace ignis::terrain {
 // 2 = sand (low ground), 3 = snow (high ground).
 struct Terrain {
   char heightmap[128] = {};          // path of a raw 16-bit little-endian height file (samples_x * samples_z); empty = procedural noise
+  char splatmap[128] = {};           // path of a raw RGBA8 splat file (samples_x * samples_z * 4: layer weights); empty = generated from the slope / height rules
   uint32_t samples_x = 257, samples_z = 257;
   float cell = 2.f;                  // metres between samples
   float height_scale = 120.f;        // heightmap file: 0..65535 maps to [height_base, height_base + height_scale]
@@ -57,6 +58,14 @@ struct Terrain {
 
 constexpr uint32_t kTerrainLayers = 4;
 
+// Inclusive rectangle of samples; empty when i0 > i1.
+struct DirtyRect {
+  uint32_t i0 = ~0u, j0 = ~0u, i1 = 0, j1 = 0;
+  bool empty() const { return i0 > i1 || j0 > j1; }
+  void add(uint32_t i, uint32_t j) { i0 = i < i0 ? i : i0; j0 = j < j0 ? j : j0; i1 = i > i1 ? i : i1; j1 = j > j1 ? j : j1; }
+  void merge(const DirtyRect& o) { if (!o.empty()) { add(o.i0, o.j0); add(o.i1, o.j1); } }
+};
+
 // Everything a built terrain holds besides GPU assets.
 struct TerrainData {
   Heightfield hf;
@@ -72,7 +81,12 @@ struct TerrainData {
 // Loads the heightmap file / generates the noise heights and the rule-based splat map. Empty heightfield (and `*err`) on failure.
 bool build_terrain_data(const Terrain& t, TerrainData* out, std::string* err);
 // Fills `data.splat` from slope / height rules of `t`.
-void generate_splat(const Terrain& t, TerrainData* data);
+void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region = nullptr);  // region: only those samples (the rest keep their weights)
+// Writes the heights as a raw 16-bit file and the splat map as a raw RGBA8 file (either path may be empty to skip it). `*lo` / `*hi` receive the height range the
+// 16-bit values span: set the component's height_base = lo and height_scale = hi - lo to read the file back. Writes through a temporary file.
+bool save_terrain_files(const TerrainData& data, const std::string& heightmap_path, const std::string& splatmap_path, float* lo, float* hi, std::string* err);
+// Loads a raw RGBA8 splat file for `data` (size must be hf.width * hf.height * 4); weights are renormalised to sum 255.
+bool load_splat_file(const std::string& path, TerrainData* data, std::string* err);
 
 // Resolved chunk layout of a heightfield.
 struct ChunkGrid {
@@ -105,5 +119,8 @@ uint32_t select_lod(const ChunkInfo& info, float distance, float px_per_metre_at
 // Bakes the albedo of the whole terrain (size x size, sRGB RGBA8 with mips) from the splat map and the layer colours, with per-layer
 // procedural variation. u = x / extent_x, v = z / extent_z (row 0 = z 0).
 TextureData bake_albedo(const Terrain& t, const TerrainData& data, uint32_t size);
+// Re-bakes the texels covered by the inclusive sample rectangle [i0, i1] x [j0, j1] (with a margin for filtering) into `tex` (as made by bake_albedo for the
+// same terrain), rebuilds the mip chain and bumps tex->revision.
+void bake_albedo_region(const Terrain& t, const TerrainData& data, TextureData* tex, uint32_t i0, uint32_t j0, uint32_t i1, uint32_t j1);
 
 }  // namespace ignis::terrain

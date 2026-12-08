@@ -1260,6 +1260,7 @@ void D3D12SceneRenderer::release_content() {
   for (uint32_t s : slots_) be_->bindless_remove_image(s);
   slots_.clear();
   tex_slot_.clear();
+  tex_rev_.clear();
   textures_.clear();
   for (GpuMesh& m : meshes_)
     for (uint32_t slot : {m.slot_dst, m.slot_base, m.slot_delta})
@@ -1328,7 +1329,23 @@ void D3D12SceneRenderer::sync() {
       g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
     }
   }
-  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(be, assets_->textures[i]));
+  tex_slot_.resize(textures_.size(), kNone);
+  for (size_t i = 0; i < textures_.size() && i < assets_->textures.size(); ++i) {  // textures rewritten in place (TextureData::revision, e.g. a painted terrain): upload again
+    const TextureData& td = assets_->textures[i];
+    if (td.revision == tex_rev_[i] || td.mips.empty()) continue;
+    be.wait_idle();  // frames in flight may still sample the old resource
+    if (tex_slot_[i] != kNone) {
+      be.bindless_remove_image(tex_slot_[i]);
+      slots_.erase(std::remove(slots_.begin(), slots_.end(), tex_slot_[i]), slots_.end());
+      tex_slot_[i] = kNone;
+    }
+    textures_[i] = upload_texture(be, td);
+    tex_rev_[i] = td.revision;
+  }
+  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) {
+    textures_.push_back(upload_texture(be, assets_->textures[i]));
+    tex_rev_.push_back(assets_->textures[i].revision);
+  }
   tex_slot_.resize(assets_->textures.size(), kNone);
   for (const MaterialData& m : assets_->materials)
     for (int t : {m.texture, m.mr_texture, m.normal_texture, m.occlusion_texture, m.emissive_texture}) {

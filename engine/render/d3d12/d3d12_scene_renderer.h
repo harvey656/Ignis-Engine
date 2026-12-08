@@ -77,6 +77,7 @@ private:
   std::vector<uint32_t> morph_pending_;    // meshes whose weights changed since the last frame
   std::vector<ComPtr<ID3D12Resource>> textures_;
   std::vector<uint32_t> slots_;        // bindless slots of asset textures (released with the content)
+  std::vector<uint32_t> tex_rev_;      // TextureData::revision of each upload
   std::vector<uint32_t> tex_slot_;     // texture index -> slot (kNone if unused)
   uint32_t white_slot_ = 0;
   ComPtr<ID3D12Resource> white_;

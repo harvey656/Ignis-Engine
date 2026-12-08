@@ -288,10 +288,11 @@ int main() {
     std::vector<uint32_t> revs;
     for (const MeshData& m : assets.meshes) { counts.push_back(m.vertices.size()); first_y.push_back(m.vertices.empty() ? 0.f : m.vertices[0].pos[1]); revs.push_back(m.revision); }
     const size_t textures_before = assets.textures.size();
+    const uint32_t tex_rev = assets.textures[size_t(assets.materials[1].texture)].revision;
     for (float& h : td->hf.heights) h += 10.f;
     sys.mark_modified(terrain);
     sys.update(world, assets, view);
-    CHECK(assets.meshes.size() >= meshes_before && assets.textures.size() == textures_before + 1);
+    CHECK(assets.meshes.size() >= meshes_before && assets.textures.size() == textures_before);  // the albedo was re-baked in place
     size_t updated = 0, freed = 0;  // (meshes of the earlier builds were emptied: GPU uploads are append-only, so slots are never reused)
     for (size_t i = 0; i < meshes_before; ++i) {
       CHECK(assets.meshes[i].vertices.size() == counts[i]);
@@ -301,7 +302,7 @@ int main() {
       ++updated;
     }
     CHECK(updated >= 16 && freed >= 32);
-    CHECK(assets.materials[1].texture == int(assets.textures.size() - 1));  // the material points at the new bake
+    CHECK(assets.textures[size_t(assets.materials[1].texture)].revision == tex_rev + 1);  // and flagged for re-upload
 
     // removing the Terrain component removes its chunks
     world.remove<Terrain>(terrain);

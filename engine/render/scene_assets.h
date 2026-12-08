@@ -65,6 +65,7 @@ struct TextureData {
   uint32_t width = 0, height = 0;
   bool srgb = true;
   bool half_float = false;  // mips hold RGBA16F (8 bytes per texel, HDR data such as environment maps); `srgb` is ignored
+  uint32_t revision = 0;  // bump after rewriting `mips` in place (same size / format): renderers upload the texture again
   std::vector<std::vector<uint8_t>> mips;  // RGBA8 (RGBA16F if half_float); mips[0] is width x height, each next level is halved (min 1)
   uint32_t mip_width(size_t level) const { return width >> level ? width >> level : 1; }
   uint32_t mip_height(size_t level) const { return height >> level ? height >> level : 1; }

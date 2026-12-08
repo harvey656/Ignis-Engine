@@ -381,7 +381,25 @@ void VkSceneRenderer::sync() {
       upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
     }
   }
-  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) textures_.push_back(upload_texture(assets_->textures[i]));
+  for (size_t i = 0; i < textures_.size() && i < assets_->textures.size(); ++i) {  // textures rewritten in place (TextureData::revision, e.g. a painted terrain): upload again
+    const TextureData& td = assets_->textures[i];
+    if (td.revision == textures_[i].revision || td.mips.empty()) continue;
+    vkQueueWaitIdle(be.context().queue);  // frames in flight may still sample the old image
+    for (auto& per_wrap : slots_)
+      if (i < per_wrap.size() && per_wrap[i] != kNone) {
+        be.bindless_remove_image(per_wrap[i]);
+        owned_slots_.erase(std::remove(owned_slots_.begin(), owned_slots_.end(), per_wrap[i]), owned_slots_.end());
+        per_wrap[i] = kNone;
+      }
+    vkDestroyImageView(be.context().device, textures_[i].view, nullptr);
+    vmaDestroyImage(be.context().vma, textures_[i].image, textures_[i].alloc);
+    textures_[i] = upload_texture(td);
+    textures_[i].revision = td.revision;
+  }
+  for (size_t i = textures_.size(); i < assets_->textures.size(); ++i) {
+    textures_.push_back(upload_texture(assets_->textures[i]));
+    textures_.back().revision = assets_->textures[i].revision;
+  }
   for (int w = 0; w < 3; ++w) slots_[w].resize(assets_->textures.size(), kNone);
   for (const MaterialData& m : assets_->materials)
     for (int t : {m.texture, m.mr_texture, m.normal_texture, m.occlusion_texture, m.emissive_texture}) {

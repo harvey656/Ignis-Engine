@@ -68,6 +68,7 @@ private:
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VmaAllocation alloc = nullptr;
+    uint32_t revision = 0;  // TextureData::revision this upload reflects
   };
   GpuTexture upload_texture(const TextureData& t);
   void make_pipelines();

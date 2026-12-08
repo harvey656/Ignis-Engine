@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -33,11 +34,14 @@ void TerrainData::splat_at(float x, float z, float w[kTerrainLayers]) const {
   else { w[0] = 1.f; w[1] = w[2] = w[3] = 0.f; }
 }
 
-void generate_splat(const Terrain& t, TerrainData* data) {
+void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region) {
   const Heightfield& hf = data->hf;
-  data->splat.assign(size_t(hf.width()) * hf.height() * 4, 0);
-  for (uint32_t j = 0; j < hf.height(); ++j)
-    for (uint32_t i = 0; i < hf.width(); ++i) {
+  const size_t want = size_t(hf.width()) * hf.height() * 4;
+  if (!region || data->splat.size() != want) { data->splat.assign(want, 0); region = nullptr; }
+  const uint32_t j0 = region ? region->j0 : 0, j1 = region ? std::min(region->j1, hf.height() - 1) : hf.height() - 1;
+  const uint32_t i0 = region ? region->i0 : 0, i1 = region ? std::min(region->i1, hf.width() - 1) : hf.width() - 1;
+  for (uint32_t j = j0; j <= j1; ++j)
+    for (uint32_t i = i0; i <= i1; ++i) {
       float n[3];
       hf.vertex_normal(i, j, n);
       const float slope = std::acos(std::clamp(n[1], -1.f, 1.f)) * (180.f / 3.14159265f);
@@ -78,6 +82,57 @@ bool build_terrain_data(const Terrain& t, TerrainData* out, std::string* err) {
     out->hf = make_noise_heightfield(t.samples_x, t.samples_z, t.cell, np);
   }
   generate_splat(t, out);
+  if (t.splatmap[0]) {
+    std::string e;
+    if (!load_splat_file(t.splatmap, out, &e)) std::fprintf(stderr, "terrain: %s (using the generated splat map)\n", e.c_str());
+  }
+  return true;
+}
+
+bool load_splat_file(const std::string& path, TerrainData* data, std::string* err) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) { if (err) *err = "cannot open splat map " + path; return false; }
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  const size_t want = size_t(data->hf.width()) * data->hf.height() * 4;
+  if (bytes.size() != want) { if (err) *err = "splat map " + path + " has " + std::to_string(bytes.size()) + " bytes, expected " + std::to_string(want); return false; }
+  for (size_t p = 0; p < bytes.size(); p += 4) {
+    int sum = int(bytes[p]) + bytes[p + 1] + bytes[p + 2] + bytes[p + 3];
+    if (sum == 255) continue;
+    if (sum == 0) { bytes[p] = 255; continue; }
+    int best = 0, total = 0;
+    for (int c = 0; c < 4; ++c) { bytes[p + size_t(c)] = uint8_t(std::lround(float(bytes[p + size_t(c)]) * 255.f / float(sum))); total += bytes[p + size_t(c)]; if (bytes[p + size_t(c)] > bytes[p + size_t(best)]) best = c; }
+    bytes[p + size_t(best)] = uint8_t(std::clamp(int(bytes[p + size_t(best)]) + (255 - total), 0, 255));
+  }
+  data->splat = std::move(bytes);
+  ++data->splat_revision;
+  return true;
+}
+
+namespace {
+bool write_file_atomic(const std::string& path, const uint8_t* bytes, size_t size, std::string* err) {
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) { if (err) *err = "cannot write " + tmp; return false; }
+    f.write(reinterpret_cast<const char*>(bytes), std::streamsize(size));
+    if (!f) { if (err) *err = "write failed: " + tmp; return false; }
+  }
+  std::remove(path.c_str());  // (rename does not replace an existing file on Windows)
+  if (std::rename(tmp.c_str(), path.c_str()) != 0) { if (err) *err = "cannot move " + tmp + " to " + path; return false; }
+  return true;
+}
+}  // namespace
+
+bool save_terrain_files(const TerrainData& data, const std::string& heightmap_path, const std::string& splatmap_path, float* lo, float* hi, std::string* err) {
+  if (!data.hf.valid()) { if (err) *err = "no terrain data"; return false; }
+  if (!heightmap_path.empty()) {
+    float a = 0.f, b = 0.f;
+    const std::vector<uint8_t> raw = to_r16_bytes(data.hf, &a, &b);
+    if (!write_file_atomic(heightmap_path, raw.data(), raw.size(), err)) return false;
+    if (lo) *lo = a;
+    if (hi) *hi = b;
+  }
+  if (!splatmap_path.empty() && !write_file_atomic(splatmap_path, data.splat.data(), data.splat.size(), err)) return false;
   return true;
 }
 
@@ -216,29 +271,47 @@ uint32_t select_lod(const ChunkInfo& info, float distance, float k, float tau, u
   return best;
 }
 
+namespace {
+void bake_texel(const Terrain& t, const TerrainData& data, uint32_t size, uint32_t tx, uint32_t ty, uint8_t* o) {
+  const Heightfield& hf = data.hf;
+  const float x = (float(tx) + 0.5f) / float(size) * hf.extent_x(), z = (float(ty) + 0.5f) / float(size) * hf.extent_z();
+  float w[kTerrainLayers];
+  data.splat_at(x, z, w);
+  float rgb[3] = {0, 0, 0};
+  for (uint32_t l = 0; l < kTerrainLayers; ++l) {
+    if (w[l] <= 0.f) continue;
+    const float s = std::max(t.layer_scale[l], 0.01f);
+    const float n = 0.65f * gradient_noise(x / s, z / s, 101u + l) + 0.35f * gradient_noise(x * 3.f / s, z * 3.f / s, 211u + l);
+    const float f = 1.f + t.layer_detail[l] * n;
+    for (int c = 0; c < 3; ++c) rgb[c] += w[l] * t.layer_color[l * 3 + c] * f;
+  }
+  for (int c = 0; c < 3; ++c) o[c] = uint8_t(std::lround(std::clamp(rgb[c], 0.f, 1.f) * 255.f));
+  o[3] = 255;
+}
+}  // namespace
+
 TextureData bake_albedo(const Terrain& t, const TerrainData& data, uint32_t size) {
   size = std::clamp(size, 4u, 8192u);
-  const Heightfield& hf = data.hf;
   std::vector<uint8_t> px(size_t(size) * size * 4);
-  const float ex = hf.extent_x(), ez = hf.extent_z();
   for (uint32_t ty = 0; ty < size; ++ty)
-    for (uint32_t tx = 0; tx < size; ++tx) {
-      const float x = (float(tx) + 0.5f) / float(size) * ex, z = (float(ty) + 0.5f) / float(size) * ez;
-      float w[kTerrainLayers];
-      data.splat_at(x, z, w);
-      float rgb[3] = {0, 0, 0};
-      for (uint32_t l = 0; l < kTerrainLayers; ++l) {
-        if (w[l] <= 0.f) continue;
-        const float s = std::max(t.layer_scale[l], 0.01f);
-        const float n = 0.65f * gradient_noise(x / s, z / s, 101u + l) + 0.35f * gradient_noise(x * 3.f / s, z * 3.f / s, 211u + l);
-        const float f = 1.f + t.layer_detail[l] * n;
-        for (int c = 0; c < 3; ++c) rgb[c] += w[l] * t.layer_color[l * 3 + c] * f;
-      }
-      uint8_t* o = &px[(size_t(ty) * size + tx) * 4];
-      for (int c = 0; c < 3; ++c) o[c] = uint8_t(std::lround(std::clamp(rgb[c], 0.f, 1.f) * 255.f));
-      o[3] = 255;
-    }
+    for (uint32_t tx = 0; tx < size; ++tx) bake_texel(t, data, size, tx, ty, &px[(size_t(ty) * size + tx) * 4]);
   return make_texture(px.data(), size, size, true);
+}
+
+void bake_albedo_region(const Terrain& t, const TerrainData& data, TextureData* tex, uint32_t i0, uint32_t j0, uint32_t i1, uint32_t j1) {
+  if (!tex || tex->mips.empty() || tex->width != tex->height || !data.hf.valid()) return;
+  const uint32_t size = tex->width;
+  // sample (i, j) <-> texel i / (samples - 1) * size; a one-texel margin covers the bilinear splat lookup
+  const float sx = float(size) / float(data.hf.width() - 1), sz = float(size) / float(data.hf.height() - 1);
+  const uint32_t tx0 = uint32_t(std::max(0.f, std::floor(float(i0) * sx) - 2.f)), ty0 = uint32_t(std::max(0.f, std::floor(float(j0) * sz) - 2.f));
+  const uint32_t tx1 = std::min(size - 1, uint32_t(std::ceil(float(i1) * sx)) + 2), ty1 = std::min(size - 1, uint32_t(std::ceil(float(j1) * sz)) + 2);
+  std::vector<uint8_t>& base = tex->mips[0];
+  for (uint32_t ty = ty0; ty <= ty1; ++ty)
+    for (uint32_t tx = tx0; tx <= tx1; ++tx) bake_texel(t, data, size, tx, ty, &base[(size_t(ty) * size + tx) * 4]);
+  const uint32_t rev = tex->revision + 1;
+  TextureData fresh = make_texture(base.data(), size, size, tex->srgb);
+  fresh.revision = rev;
+  *tex = std::move(fresh);
 }
 
 }  // namespace ignis::terrain
