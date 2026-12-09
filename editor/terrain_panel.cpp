@@ -7,6 +7,7 @@
 
 #include "editor_ui.h"
 #include "scene/transform.h"
+#include "terrain/voxel.h"
 
 namespace ignis::editor {
 namespace fs = std::filesystem;
@@ -60,6 +61,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   std::string dir;
   if (!doc_.project_path().empty()) dir = fs::absolute(fs::path(doc_.project_path())).parent_path().generic_string();
   terrain_.set_base_dir(dir);
+  voxel_.set_base_dir(dir);
   terrain::TerrainView tv;
   for (int i = 0; i < 3; ++i) tv.position[i] = fly_.position[i];
   tv.fov_y = fov_deg_ * 3.14159265f / 180.f;
@@ -142,13 +144,31 @@ bool EditorUi::sculpt_stroke(const std::vector<std::array<float, 3>>& pts, float
 
 bool EditorUi::save_terrains(const std::string& project_path) {
   const std::string pp = project_path.empty() ? doc_.project_path() : project_path;
-  std::vector<Entity> todo;
+  std::vector<Entity> todo, vtodo;
   doc_.world.each<Terrain>([&](Entity e, Terrain&) { if (terrain_.edited(e) && doc_.uid_of(e)) todo.push_back(e); });
-  if (todo.empty()) return true;
+  doc_.world.each<terrain::VoxelTerrain>([&](Entity e, terrain::VoxelTerrain&) { if (voxel_.edited(e) && doc_.uid_of(e)) vtodo.push_back(e); });
+  if (todo.empty() && vtodo.empty()) return true;
   if (pp.empty()) { error("save the project first: terrain files are written next to it"); return false; }
   const fs::path dir = fs::absolute(fs::path(pp)).parent_path();
   terrain_.set_base_dir(dir.generic_string());
+  voxel_.set_base_dir(dir.generic_string());
   bool ok = true;
+  for (Entity e : vtodo) {
+    const uint64_t uid = doc_.uid_of(e);
+    const terrain::VoxelVolume* vol = voxel_.data(e);
+    if (!vol) continue;
+    terrain::VoxelTerrain t = *doc_.world.get<terrain::VoxelTerrain>(e);
+    char rel[128];
+    if (t.file[0]) std::snprintf(rel, sizeof rel, "%s", t.file); else std::snprintf(rel, sizeof rel, "voxels_%llu.vox", (unsigned long long)uid);
+    fs::path p(rel);
+    std::string err;
+    if (!terrain::save_voxel_file(*vol, (p.is_absolute() ? p : dir / p).generic_string(), &err)) { error("voxels: " + err); ok = false; continue; }
+    std::snprintf(t.file, sizeof t.file, "%s", rel);
+    t.size_x = vol->nx; t.size_y = vol->ny; t.size_z = vol->nz; t.voxel = vol->voxel;
+    doc_.set_component(uid, doc_.voxel.volume, &t);
+    voxel_.adopt_params(doc_.world, e);
+    log(std::string("saved voxels ") + rel);
+  }
   for (Entity e : todo) {
     const uint64_t uid = doc_.uid_of(e);
     const terrain::TerrainData* d = terrain_.data(e);
@@ -177,7 +197,8 @@ bool EditorUi::save_terrains(const std::string& project_path) {
 // ---- viewport ---------------------------------------------------------------------------------------------------------------------------
 void EditorUi::terrain_viewport(ImDrawList* dl, const ViewSpec& v) {
   terrain_hover_ = false;
-  if (!sculpting()) { stroking_ = false; return; }
+  if (!sculpting()) { stroking_ = false; vstroking_ = false; return; }
+  if (const Entity ve = selected_voxel(); ve.valid()) { voxel_viewport(dl, v, ve); return; }
   const Entity e = selected_terrain();
   terrain::TerrainData* d = e.valid() ? terrain_.data(e) : nullptr;
   if (!d) { stroking_ = false; return; }
@@ -242,6 +263,7 @@ void EditorUi::terrain_panel() {
   if (ImGui::Button("New terrain")) create_terrain();
   ImGui::SameLine();
   ImGui::TextDisabled("Select a terrain entity to sculpt it; its parameters are in the Inspector.");
+  if (const Entity ve = selected_voxel(); ve.valid()) { voxel_panel(ve); return; }
   const Entity e = selected_terrain();
   const terrain::TerrainData* d = e.valid() ? terrain_.data(e) : nullptr;
   if (!e.valid()) {
@@ -291,6 +313,161 @@ void EditorUi::terrain_panel() {
   if (ImGui::Button("Save terrain files")) save_terrains();
   const terrain::TerrainStats st = terrain_.stats();
   ImGui::TextDisabled("%u chunks drawn, %u meshes built", st.chunks, st.meshes_built);
+  ImGui::End();
+}
+
+
+// ---- voxel volumes ----------------------------------------------------------------------------------------------------------------------
+Entity EditorUi::selected_voxel() const {
+  const uint64_t u = doc_.primary();
+  if (!u) return Entity{};
+  const Entity e = doc_.find(u);
+  return e.valid() && doc_.world.has<terrain::VoxelTerrain>(e) ? e : Entity{};
+}
+
+bool EditorUi::voxel_dab(Entity e, const float center[3], bool place) {
+  terrain::VoxelVolume* vol = e.valid() ? voxel_.data(e) : nullptr;
+  const WorldMatrix* wm = e.valid() ? doc_.world.get<WorldMatrix>(e) : nullptr;
+  if (!vol || !wm || doc_.locked()) return false;
+  if (doc_.uid_of(e) != vhist_uid_) { vundo_.clear(); vredo_.clear(); vhist_uid_ = doc_.uid_of(e); }
+  const Mat4 inv = affine_inverse(wm->m);
+  float lc[3];
+  for (int r = 0; r < 3; ++r) lc[r] = inv.m[r] * center[0] + inv.m[4 + r] * center[1] + inv.m[8 + r] * center[2] + inv.m[12 + r];
+  const float col[3] = {wm->m.m[0], wm->m.m[1], wm->m.m[2]};
+  const float rl = voxel_radius_ / std::max(length3(col), 1e-6f) / vol->voxel + 1.f;  // cells
+  int lo[3], hi[3];
+  for (int a = 0; a < 3; ++a) {
+    lo[a] = std::max(0, int(std::floor(lc[a] / vol->voxel - rl)));
+    hi[a] = std::min(int((a == 0 ? vol->nx : a == 1 ? vol->ny : vol->nz)) - 1, int(std::ceil(lc[a] / vol->voxel + rl)));
+  }
+  if (lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2]) return false;
+  std::vector<uint8_t> before;
+  for (int y = lo[1]; y <= hi[1]; ++y)
+    for (int z = lo[2]; z <= hi[2]; ++z)
+      for (int x = lo[0]; x <= hi[0]; ++x) before.push_back(vol->at(x, y, z));
+  const uint8_t m = place ? uint8_t(std::clamp(voxel_material_, 1, int(terrain::kVoxelMaterials) - 1)) : uint8_t(terrain::kVoxelEmpty);
+  if (!voxel_.edit_sphere(doc_.world, e, center, voxel_radius_, m)) return false;
+  size_t k = 0;
+  for (int y = lo[1]; y <= hi[1]; ++y)
+    for (int z = lo[2]; z <= hi[2]; ++z)
+      for (int x = lo[0]; x <= hi[0]; ++x, ++k) {
+        const uint8_t now = vol->at(x, y, z);
+        if (now == before[k]) continue;
+        const uint32_t idx = uint32_t((size_t(y) * vol->nz + size_t(z)) * vol->nx + size_t(x));
+        auto it = vcur_.cells.find(idx);
+        if (it == vcur_.cells.end()) vcur_.cells[idx] = {before[k], now}; else it->second.second = now;
+      }
+  doc_.mark_modified();
+  if (!vstroking_ && !vcur_.cells.empty()) { vundo_.push_back(std::move(vcur_)); vcur_ = VoxelStroke{}; vredo_.clear(); }  // a lone dab is a stroke of its own
+  return true;
+}
+
+void EditorUi::voxel_apply(Entity e, const VoxelStroke& s, bool redo) {
+  const terrain::VoxelVolume* vol = voxel_.data(e);
+  if (!vol) return;
+  for (const auto& [idx, ba] : s.cells) {
+    const int x = int(idx % vol->nx), z = int((idx / vol->nx) % vol->nz), y = int(idx / (vol->nx * vol->nz));
+    voxel_.set_cell(e, x, y, z, redo ? ba.second : ba.first);
+  }
+  doc_.mark_modified();
+}
+
+bool EditorUi::voxel_undo() {
+  const Entity e = selected_voxel();
+  if (!e.valid() || vundo_.empty() || doc_.uid_of(e) != vhist_uid_) return false;
+  voxel_apply(e, vundo_.back(), false);
+  vredo_.push_back(std::move(vundo_.back()));
+  vundo_.pop_back();
+  return true;
+}
+
+bool EditorUi::voxel_redo() {
+  const Entity e = selected_voxel();
+  if (!e.valid() || vredo_.empty() || doc_.uid_of(e) != vhist_uid_) return false;
+  voxel_apply(e, vredo_.back(), true);
+  vundo_.push_back(std::move(vredo_.back()));
+  vredo_.pop_back();
+  return true;
+}
+
+void EditorUi::voxel_viewport(ImDrawList* dl, const ViewSpec& v, Entity e) {
+  ImGuiIO& io = ImGui::GetIO();
+  terrain::VoxelHit hit;
+  bool have = false;
+  if (vp_hovered_ && !looking_) {
+    Ray ray;
+    Entity hit_vol;
+    if (ray_from_viewport(v.view, v.proj, (io.MousePos.x - vp_origin_.x) / vp_size_.x, (io.MousePos.y - vp_origin_.y) / vp_size_.y, &ray))
+      have = voxel_.raycast(doc_.world, ray.origin, ray.dir, 1e6f, &hit, &hit_vol) && hit_vol == e;
+  }
+  const bool place = io.KeyShift;
+  if (have) {  // brush ring: a circle in the plane of the hit face
+    const float* n = hit.normal;
+    float u[3] = {n[1] ? 1.f : 0.f, n[1] ? 0.f : 1.f, 0.f}, w[3];
+    if (std::fabs(n[0]) > 0.5f) { u[0] = 0; u[1] = 1; u[2] = 0; }
+    w[0] = n[1] * u[2] - n[2] * u[1]; w[1] = n[2] * u[0] - n[0] * u[2]; w[2] = n[0] * u[1] - n[1] * u[0];
+    const Mat4 vp = v.proj * v.view;
+    ImVec2 prev;
+    bool pv = false;
+    const ImU32 col = place ? overlay_color(0.3f, 1.f, 0.4f, 0.9f) : overlay_color(1.f, 0.4f, 0.3f, 0.9f);
+    for (int i = 0; i <= 40; ++i) {
+      const float a = float(i) / 40.f * 6.2831853f, c = std::cos(a) * voxel_radius_, s = std::sin(a) * voxel_radius_;
+      float p[3];
+      for (int k = 0; k < 3; ++k) p[k] = hit.point[k] + n[k] * 0.05f + u[k] * c + w[k] * s;
+      float q[4];
+      for (int r = 0; r < 4; ++r) q[r] = vp.at(r, 0) * p[0] + vp.at(r, 1) * p[1] + vp.at(r, 2) * p[2] + vp.at(r, 3);
+      if (q[2] < 0 || q[3] <= 1e-6f) { pv = false; continue; }
+      const ImVec2 sp(vp_origin_.x + (q[0] / q[3] * 0.5f + 0.5f) * vp_size_.x, vp_origin_.y + (1.f - (q[1] / q[3] * 0.5f + 0.5f)) * vp_size_.y);
+      if (pv) dl->AddLine(prev, sp, col, 2.f);
+      prev = sp;
+      pv = true;
+    }
+  }
+  if (!vstroking_ && have && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (doc_.uid_of(e) != vhist_uid_) { vundo_.clear(); vredo_.clear(); vhist_uid_ = doc_.uid_of(e); }
+    vcur_ = VoxelStroke{};
+    vstroking_ = true;
+  }
+  if (vstroking_) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !looking_) {
+      static double last = 0;
+      const double now = ImGui::GetTime();
+      if (have && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || now - last > 0.12)) {
+        last = now;
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = hit.point[k] + hit.normal[k] * (place ? voxel_radius_ * 0.6f : -0.01f);
+        voxel_dab(e, c, place);
+      }
+    } else {
+      if (!vcur_.cells.empty()) { vundo_.push_back(std::move(vcur_)); vredo_.clear(); }
+      vcur_ = VoxelStroke{};
+      vstroking_ = false;
+    }
+  }
+}
+
+void EditorUi::voxel_panel(Entity e) {
+  const terrain::VoxelVolume* vol = voxel_.data(e);
+  if (!vol) { ImGui::TextDisabled("Building..."); ImGui::End(); return; }
+  ImGui::Text("%u x %u x %u cells, %.2f m, %zu solid%s", vol->nx, vol->ny, vol->nz, vol->voxel, vol->solid_count(), voxel_.edited(e) ? "  - unsaved edits" : "");
+  ImGui::BeginDisabled(doc_.locked());
+  ImGui::Checkbox("Edit mode", &sculpt_);
+  ImGui::SameLine();
+  ImGui::TextDisabled("Left drag digs, Shift + drag places. Ctrl+Z undoes strokes.");
+  ImGui::SetNextItemWidth(220);
+  ImGui::SliderFloat("Radius (m)", &voxel_radius_, 0.5f, 20.f, "%.1f");
+  static const char* kMats[] = {"Grass", "Dirt", "Stone", "Sand", "Snow", "Wood", "Leaf"};
+  ImGui::SetNextItemWidth(220);
+  int m = std::clamp(voxel_material_, 1, 7) - 1;
+  if (ImGui::Combo("Place material", &m, kMats, 7)) voxel_material_ = m + 1;
+  ImGui::EndDisabled();
+  if (ImGui::Button("Undo stroke")) voxel_undo();
+  ImGui::SameLine();
+  if (ImGui::Button("Redo stroke")) voxel_redo();
+  ImGui::SameLine();
+  ImGui::TextDisabled("%zu stroke(s)", vundo_.size());
+  ImGui::SameLine();
+  if (ImGui::Button("Save .vox")) save_terrains();
   ImGui::End();
 }
 

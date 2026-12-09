@@ -108,9 +108,29 @@ In the ECS, the `VoxelTerrain` component (`size_x/y/z` cells, `voxel` metres, `c
 `rebuild`) is filled from the same noise as the heightfield (grass on top, sand low, snow high, dirt, stone), and `VoxelSystem::update(world, assets)` creates chunk entities
 (Transform + Parent + MeshRenderer, never saved) and one palette material. `edit_sphere(world, entity, center, radius, material)` and `set_cell` change the volume and only the
 chunks that touch the change (plus the neighbours across a chunk border) are meshed again: the new mesh is appended and the old one emptied, so the asset list grows a little with
-every edit. `raycast` and `height_at` work in world space like the terrain's. Limits: no physics collider (bodies fall through; use the ray queries), no level of detail, and
-the editor shows / saves a `VoxelTerrain` (add it from the Inspector) but has no brush for it yet.
+every edit. `raycast` and `height_at` work in world space like the terrain's.
+
+**Collision.** Given a `PhysicsWorld` (`update(world, assets, &physics)`; `ignis_run` does), every chunk with faces gets a triangle-mesh `Collider` that is registered again when
+the chunk is re-meshed (the physics world keeps the replaced meshes, so very heavy editing grows it a little). `collide = 0` removes them.
+
+**Files.** `save_voxel_file` / `load_voxel_file` write a run-length coded `.vox` (`IVOX`, version, dimensions, voxel size, then `(material, run)` pairs). The `file` field of
+`VoxelTerrain` names one (relative to the project, like terrain heightmaps); when it loads it replaces the generated volume. The editor writes `voxels_<uid>.vox` next to the
+project on Save and points `file` at it.
+
+Limits: no level of detail, and the mesh is blocks only (no smoothing).
 `ignis_run --scene samples/assets/voxel_scene.json --cam 130,60,130 --look 48,12,48` shows one; `tests/test_voxel.cpp` and the `run_voxel_vulkan` ctest cover it.
+
+## Detail, water and scatter
+
+* **Detail layer.** A tiling pattern per layer (ground blotches, rock cracks, sand ripples, soft snow), generated procedurally, is sampled triplanar in the mesh shader and
+  multiplied into the albedo, weighted by the splat map (`detail_strength`, `detail_scale`), so close-ups keep texture the baked albedo cannot hold.
+* **Water** (`water.h`). A `Water` entity makes a wave-animated surface (`size_x/z`, `wave_amp / length / speed / dir`, `deep_color`, `shallow_color`, `clarity`, `opacity`). Its
+  shoreline fade and foam are baked from the depth of the terrain below (`bake_shoreline`) and re-baked when the terrain is sculpted. The surface is blended, double sided.
+* **Scatter** (`scatter.h`). A `Scatter` entity places `count` candidates of a kind (conifer, broadleaf, rock, bush) on a terrain, keeping those that satisfy the paint `layer`
+  weight, `min/max_slope` (degrees) and `min/max_height`; instances of one `cell` are merged into one mesh, so thousands cost a few draws. After sculpting they are placed again
+  once the terrain has been quiet for a moment. The generated cell entities are never saved.
+
+`samples/assets/terrain_scene.json` uses all of them; the `water` and `scatter` ctests cover the systems.
 
 ## Running it
 

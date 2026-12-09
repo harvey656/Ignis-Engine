@@ -1,16 +1,19 @@
 // The voxel option of the terrain: a block volume (one material id per cell) instead of a heightfield, for caves, overhangs and digging.
 // VoxelVolume is plain data + queries; VoxelTerrain / VoxelSystem put one in the ECS the same way Terrain / TerrainSystem do (chunk entities with
 // face-culled meshes and one palette material), and edits rebuild only the chunks they touch. Rendering needs nothing new: the output is SceneAssets content.
-// Collision is by ray queries (VoxelSystem::raycast / height_at); bodies do not collide with voxels yet.
+// Collision: ray queries (VoxelSystem::raycast / height_at) and, with a PhysicsWorld passed to update(), a triangle-mesh Collider per chunk (rebuilt when the chunk is
+// re-meshed; the physics world keeps the replaced meshes, so heavy editing grows it a little).
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "core/ecs.h"
 #include "render/scene_assets.h"
 #include "scene/scene.h"
+#include "physics/physics.h"
 #include "terrain/heightfield.h"
 
 namespace ignis::terrain {
@@ -48,6 +51,10 @@ struct VoxelVolume {
   bool raycast(const float origin[3], const float dir[3], float max_distance, VoxelHit* hit) const;
 };
 
+// .vox files: "IVOX", u32 version, u32 nx, ny, nz, f32 voxel size, then the cells run-length coded as (u8 material, u32 run) pairs. Little endian.
+bool save_voxel_file(const VoxelVolume& v, const std::string& path, std::string* err);
+bool load_voxel_file(VoxelVolume* v, const std::string& path, std::string* err);
+
 // Columns of the volume filled from a noise heightfield: grass on top (sand near the bottom, snow high up), a few cells of dirt, stone below.
 void fill_volume_from_noise(VoxelVolume* v, const NoiseParams& noise, float sand_height, float snow_height);
 
@@ -68,6 +75,8 @@ struct VoxelTerrain {
   float amplitude = 10.f;                           // metres
   float offset = 14.f;                              // metres
   float sand_height = 6.f, snow_height = 22.f;      // metres
+  char file[128] = {};                              // .vox file of edited cells (see save_voxel_file); when it loads, it replaces the generated volume (size / noise parameters unused)
+  uint32_t collide = 1;                             // 1 = chunk meshes get physics colliders (when the system is given a PhysicsWorld)
   uint32_t rebuild = 0;                             // set to 1 to regenerate from the parameters; cleared by the system
   uint32_t chunks = 0, ready = 0;                   // state, written by the system
 };
@@ -82,7 +91,7 @@ class VoxelSystem {
  public:
   // Builds a volume the first time it is seen (or on `rebuild` / parameter changes, which drops edits) and re-meshes the chunks edits touched. Returns true when
   // assets were appended: call the renderer's sync().
-  bool update(World& world, SceneAssets& assets);
+  bool update(World& world, SceneAssets& assets, PhysicsWorld* physics = nullptr);
   const VoxelVolume* data(Entity volume) const;
   VoxelVolume* data(Entity volume);
   // Edits in world space (honours the entity's Transform): `radius` metres around `center`; `material` kVoxelEmpty digs. Returns the cells changed.
@@ -95,6 +104,10 @@ class VoxelSystem {
   bool edited(Entity volume) const;
   void reset() { inst_.clear(); }
   void detach(World& world, SceneAssets& assets);   // see TerrainSystem::detach
+  void set_base_dir(const std::string& d) { base_dir_ = d; }   // relative `file` paths resolve against it
+  // Accept the entity's current parameters as the ones its built data matches (after the editor saved the file and pointed `file` at it): no rebuild follows.
+  void adopt_params(World& world, Entity volume);
+  std::string resolve(const std::string& file) const;
 
   struct Instance {
     Entity entity;
@@ -104,6 +117,10 @@ class VoxelSystem {
     std::vector<Entity> chunks;
     std::vector<int32_t> mesh;      // per chunk: index in assets.meshes (-1 none)
     std::vector<uint8_t> dirty;     // per chunk
+    std::vector<uint8_t> cdirty;    // per chunk: collider out of date
+    std::vector<uint32_t> phys;     // per chunk: physics mesh id (~0u none)
+    PhysicsWorld* physics_for = nullptr;
+    bool collided = false;
     uint32_t material = kNoAsset, texture = kNoAsset;
     size_t base_mesh = ~size_t(0), base_material = ~size_t(0), base_texture = ~size_t(0);
     bool edited = false, detached = false;
@@ -114,9 +131,11 @@ class VoxelSystem {
   void destroy_chunks(World&, SceneAssets&, Instance&);
   void remesh(World&, SceneAssets&, Instance&, size_t chunk);
   void mark_cell(Instance&, int x, int y, int z);
+  void sync_collision(World&, const SceneAssets&, Instance&, PhysicsWorld*);
   Instance* find(Entity e);
   const Instance* find(Entity e) const;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
+  std::string base_dir_;
 };
 
 }  // namespace ignis::terrain

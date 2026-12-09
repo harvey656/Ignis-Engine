@@ -205,7 +205,7 @@ VoxelComponents register_voxel_components(World& world, SceneSchema& schema) {
 #define F(name, type) {#name, FieldType::type, uint32_t(offsetof(VoxelTerrain, name)), 1}
   c.volume = schema.add<VoxelTerrain>(world, "VoxelTerrain",
                                       {F(size_x, U32), F(size_y, U32), F(size_z, U32), F(voxel, F32), F(chunk, U32), F(seed, U32), F(frequency, F32), F(octaves, U32),
-                                       F(amplitude, F32), F(offset, F32), F(sand_height, F32), F(snow_height, F32), F(rebuild, U32)});
+                                       F(amplitude, F32), F(offset, F32), F(sand_height, F32), F(snow_height, F32), {"file", FieldType::String, uint32_t(offsetof(VoxelTerrain, file)), uint32_t(sizeof(VoxelTerrain::file))}, F(collide, U32), F(rebuild, U32)});
 #undef F
   c.chunk = world.component<VoxelChunk>();
   return c;
@@ -213,7 +213,7 @@ VoxelComponents register_voxel_components(World& world, SceneSchema& schema) {
 
 namespace {
 uint64_t key_of(Entity e) { return (uint64_t(e.generation) << 32) | e.index; }
-VoxelTerrain comparable(const VoxelTerrain& t) { VoxelTerrain c = t; c.rebuild = 0; c.chunks = 0; c.ready = 0; return c; }
+VoxelTerrain comparable(const VoxelTerrain& t) { VoxelTerrain c = t; c.rebuild = 0; c.collide = 0; c.chunks = 0; c.ready = 0; return c; }
 bool same(const VoxelTerrain& a, const VoxelTerrain& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 void xform_point(const Mat4& m, const float p[3], float out[3]) { for (int r = 0; r < 3; ++r) out[r] = m.m[r] * p[0] + m.m[4 + r] * p[1] + m.m[8 + r] * p[2] + m.m[12 + r]; }
 void xform_dir(const Mat4& m, const float p[3], float out[3]) { for (int r = 0; r < 3; ++r) out[r] = m.m[r] * p[0] + m.m[4 + r] * p[1] + m.m[8 + r] * p[2]; }
@@ -239,17 +239,91 @@ void VoxelSystem::destroy_chunks(World& world, SceneAssets& assets, Instance& in
   in.dirty.clear();
 }
 
+std::string VoxelSystem::resolve(const std::string& file) const {
+  if (file.empty() || base_dir_.empty()) return file;
+  const bool absolute = file[0] == '/' || file[0] == '\\' || (file.size() > 1 && file[1] == ':');
+  return absolute ? file : base_dir_ + "/" + file;
+}
+
+void VoxelSystem::adopt_params(World& world, Entity volume) {
+  Instance* in = find(volume);
+  const VoxelTerrain* p = world.get<VoxelTerrain>(volume);
+  if (in && p) { in->params = comparable(*p); in->edited = false; }
+}
+
+bool save_voxel_file(const VoxelVolume& v, const std::string& path, std::string* err) {
+  if (!v.valid()) { if (err) *err = "empty volume"; return false; }
+  std::vector<uint8_t> out = {'I', 'V', 'O', 'X'};
+  auto u32 = [&](uint32_t x) { for (int i = 0; i < 4; ++i) out.push_back(uint8_t(x >> (8 * i))); };
+  u32(1); u32(v.nx); u32(v.ny); u32(v.nz);
+  uint32_t fb;
+  std::memcpy(&fb, &v.voxel, 4);
+  u32(fb);
+  size_t i = 0;
+  while (i < v.cells.size()) {
+    size_t j = i + 1;
+    while (j < v.cells.size() && v.cells[j] == v.cells[i] && j - i < 0xffffffffu) ++j;
+    out.push_back(v.cells[i]);
+    u32(uint32_t(j - i));
+    i = j;
+  }
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) { if (err) *err = "cannot write " + path; return false; }
+  const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
+  std::fclose(f);
+  if (!ok && err) *err = "short write to " + path;
+  return ok;
+}
+
+bool load_voxel_file(VoxelVolume* v, const std::string& path, std::string* err) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) { if (err) *err = "cannot open " + path; return false; }
+  std::vector<uint8_t> d;
+  uint8_t buf[65536];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
+  std::fclose(f);
+  auto bad = [&](const char* m) { if (err) *err = path + ": " + m; return false; };
+  if (d.size() < 24 || std::memcmp(d.data(), "IVOX", 4) != 0) return bad("not a .vox file");
+  auto rd = [&](size_t at) { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8 | uint32_t(d[at + 2]) << 16 | uint32_t(d[at + 3]) << 24; };
+  if (rd(4) != 1) return bad("unsupported version");
+  const uint32_t nx = rd(8), ny = rd(12), nz = rd(16), fb = rd(20);
+  float vs;
+  std::memcpy(&vs, &fb, 4);
+  if (!nx || !ny || !nz || nx > 1024 || ny > 512 || nz > 1024 || !(vs > 0.f)) return bad("bad dimensions");
+  const size_t total = size_t(nx) * ny * nz;
+  std::vector<uint8_t> cells;
+  cells.reserve(total);
+  for (size_t at = 24; at + 5 <= d.size();) {
+    const uint8_t m = d[at];
+    const uint32_t run = rd(at + 1);
+    at += 5;
+    if (cells.size() + run > total) return bad("run past the volume");
+    cells.insert(cells.end(), run, m);
+  }
+  if (cells.size() != total) return bad("truncated");
+  v->resize(nx, ny, nz, vs);
+  v->cells = std::move(cells);
+  return true;
+}
+
 void VoxelSystem::build(World& world, SceneAssets& assets, Instance& in, const VoxelTerrain& p, bool keep_data) {
   destroy_chunks(world, assets, in);
   in.params = comparable(p);
   in.detached = false;
   if (in.base_mesh == ~size_t(0)) { in.base_mesh = assets.meshes.size(); in.base_material = assets.materials.size(); in.base_texture = assets.textures.size(); }
   if (!keep_data) {
-    in.vol.resize(std::clamp(p.size_x, 1u, 1024u), std::clamp(p.size_y, 1u, 512u), std::clamp(p.size_z, 1u, 1024u), std::max(p.voxel, 1e-3f));
-    NoiseParams np;
-    np.seed = p.seed; np.frequency = p.frequency; np.octaves = std::clamp(p.octaves, 1u, 12u); np.amplitude = p.amplitude; np.offset = p.offset;
-    fill_volume_from_noise(&in.vol, np, p.sand_height, p.snow_height);
-    in.edited = false;
+    std::string err;
+    if (p.file[0] && load_voxel_file(&in.vol, resolve(p.file), &err)) {
+      in.edited = false;
+    } else {
+      if (p.file[0]) std::fprintf(stderr, "voxel: %s (generating from the parameters)\n", err.c_str());
+      in.vol.resize(std::clamp(p.size_x, 1u, 1024u), std::clamp(p.size_y, 1u, 512u), std::clamp(p.size_z, 1u, 1024u), std::max(p.voxel, 1e-3f));
+      NoiseParams np;
+      np.seed = p.seed; np.frequency = p.frequency; np.octaves = std::clamp(p.octaves, 1u, 12u); np.amplitude = p.amplitude; np.offset = p.offset;
+      fill_volume_from_noise(&in.vol, np, p.sand_height, p.snow_height);
+      in.edited = false;
+    }
   }
   assets.textures.push_back(make_voxel_palette());
   in.texture = uint32_t(assets.textures.size() - 1);
@@ -265,6 +339,8 @@ void VoxelSystem::build(World& world, SceneAssets& assets, Instance& in, const V
   const size_t count = size_t(in.chunks_x) * in.chunks_y * in.chunks_z;
   in.mesh.assign(count, -1);
   in.dirty.assign(count, 1);
+  in.cdirty.assign(count, 1);
+  in.phys.assign(count, ~0u);
   in.chunks.reserve(count);
   for (uint32_t cy = 0; cy < in.chunks_y; ++cy)
     for (uint32_t cz = 0; cz < in.chunks_z; ++cz)
@@ -287,6 +363,7 @@ void VoxelSystem::remesh(World& world, SceneAssets& assets, Instance& in, size_t
   const VoxelChunk* vc = world.get<VoxelChunk>(in.chunks[chunk]);
   MeshRenderer* mr = world.get<MeshRenderer>(in.chunks[chunk]);
   if (!vc || !mr) return;
+  if (chunk < in.cdirty.size()) in.cdirty[chunk] = 1;
   const int32_t c0[3] = {vc->cx * int32_t(cs), vc->cy * int32_t(cs), vc->cz * int32_t(cs)};
   const int32_t c1[3] = {c0[0] + int32_t(cs), c0[1] + int32_t(cs), c0[2] + int32_t(cs)};
   MeshData m = make_voxel_mesh(in.vol, c0, c1, in.material);
@@ -298,7 +375,36 @@ void VoxelSystem::remesh(World& world, SceneAssets& assets, Instance& in, size_t
   mr->mesh = uint32_t(id);
 }
 
-bool VoxelSystem::update(World& world, SceneAssets& assets) {
+void VoxelSystem::sync_collision(World& world, const SceneAssets& assets, Instance& in, PhysicsWorld* physics) {
+  if (!physics) return;
+  const VoxelTerrain* live = world.get<VoxelTerrain>(in.entity);
+  const bool on = live && live->collide != 0;
+  if (in.physics_for != physics || on != in.collided) {
+    in.physics_for = physics;
+    in.collided = on;
+    std::fill(in.cdirty.begin(), in.cdirty.end(), uint8_t(1));
+  }
+  for (size_t c = 0; c < in.chunks.size() && c < in.cdirty.size(); ++c) {
+    if (!in.cdirty[c]) continue;
+    in.cdirty[c] = 0;
+    const Entity e = in.chunks[c];
+    if (!world.alive(e)) continue;
+    uint32_t id = ~0u;
+    if (on && in.mesh[c] >= 0 && size_t(in.mesh[c]) < assets.meshes.size()) {
+      const MeshData& m = assets.meshes[size_t(in.mesh[c])];
+      std::vector<float> xyz;
+      xyz.reserve(m.vertices.size() * 3);
+      for (const Vertex& v : m.vertices) { xyz.push_back(v.pos[0]); xyz.push_back(v.pos[1]); xyz.push_back(v.pos[2]); }
+      if (!m.indices.empty()) id = physics->add_mesh(xyz.data(), m.vertices.size(), m.indices.data(), m.indices.size() / 3);
+    }
+    in.phys[c] = id;
+    if (id == ~0u) { if (world.has<Collider>(e)) world.remove<Collider>(e); }
+    else if (Collider* col = world.get<Collider>(e)) { col->shape = uint32_t(ColliderShape::Mesh); col->mesh = id; }
+    else { Collider nc; nc.shape = uint32_t(ColliderShape::Mesh); nc.mesh = id; world.add(e, nc); }
+  }
+}
+
+bool VoxelSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physics) {
   bool appended = false;
   std::vector<Entity> live;
   world.each<VoxelTerrain>([&](Entity e, VoxelTerrain&) { live.push_back(e); });
@@ -316,6 +422,7 @@ bool VoxelSystem::update(World& world, SceneAssets& assets) {
     else if (in.detached) { build(world, assets, in, *tp, true); appended = true; }
     for (size_t c = 0; c < in.dirty.size(); ++c)
       if (in.dirty[c]) { in.dirty[c] = 0; remesh(world, assets, in, c); appended = true; }
+    sync_collision(world, assets, in, physics);
   }
   return appended;
 }
@@ -325,7 +432,7 @@ void VoxelSystem::detach(World& world, SceneAssets& assets) {
   for (auto& kv : inst_) {
     Instance& in = *kv.second;
     for (Entity c : in.chunks) if (world.alive(c)) world.destroy(c);
-    in.chunks.clear(); in.mesh.clear(); in.dirty.clear();
+    in.chunks.clear(); in.mesh.clear(); in.dirty.clear(); in.cdirty.clear(); in.phys.clear();
     if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
     in.material = in.texture = kNoAsset;
     in.base_mesh = in.base_material = in.base_texture = ~size_t(0);

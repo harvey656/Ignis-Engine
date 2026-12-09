@@ -50,6 +50,10 @@ written relative to the project folder (*Save As* to another folder does not mov
 around the generated assets automatically, but Simulate is refused while a terrain has unsaved edits (stopping restores the scene, which would drop them), and deleting
 a terrain entity discards its unsaved edits (undo rebuilds it from its parameters / files).
 
+**Voxel volumes.** Select a `VoxelTerrain` entity: the Terrain panel shows the volume, **Edit mode** digs with the left button and places the chosen material with Shift held
+(radius and material in the panel), and Ctrl+Z / Ctrl+Shift+Z undo / redo whole strokes. Save writes the cells to a `.vox` next to the project; Simulate is refused with unsaved
+voxel edits like it is for terrain. `--voxel-demo [--voxel-save p.ignis]` runs scripted dabs (the `editor_voxel_*` ctests).
+
 `ignis_editor --headless-ui out.png --terrain-demo [--terrain-save p.ignis]` runs two scripted strokes (raise, paint) and optionally saves, reopens and checks the heights;
 the `editor_terrain_*` ctests use it.
 

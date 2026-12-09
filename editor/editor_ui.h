@@ -124,7 +124,16 @@ public:
   size_t terrain_undo_depth() const { return thist_.depth(); }
   // Writes the heightmap / splat map files of every terrain with unsaved edits next to the project (relative paths) and points the components at them. Returns false
   // (and logs) on failure. `project_path` decides the directory; empty = the current project.
-  bool save_terrains(const std::string& project_path = "");
+  bool save_terrains(const std::string& project_path = "");   // also writes the .vox files of edited voxel volumes
+  // Voxel volumes (VoxelTerrain entities): the same sculpt mode digs (left) / places (Shift) a sphere of cells at the cursor. Strokes have their own undo history.
+  Entity selected_voxel() const;
+  bool voxel_dab(Entity volume, const float world_center[3], bool place);   // one dig / place at a world point (also for scripted runs); records undo
+  bool voxel_undo();
+  bool voxel_redo();
+  size_t voxel_undo_depth() const { return vundo_.size(); }
+  float& voxel_radius() { return voxel_radius_; }
+  int& voxel_material() { return voxel_material_; }
+  terrain::VoxelSystem& voxels() { return voxel_; }
   // Scripted runs: one brush stroke along a world-space polyline (frames each segment with the real dt-based dab loop). Returns false without an editable terrain.
   bool sculpt_stroke(const std::vector<std::array<float, 3>>& world_points, float seconds);
 
@@ -199,6 +208,16 @@ private:
   terrain::WaterSystem water_;
   terrain::ScatterSystem scatter_;
   terrain::Brush brush_;
+  struct VoxelStroke { std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> cells; };  // flat cell index -> (before, after)
+  std::vector<VoxelStroke> vundo_, vredo_;
+  VoxelStroke vcur_;
+  bool vstroking_ = false;
+  uint64_t vhist_uid_ = 0;
+  float voxel_radius_ = 3.f;
+  int voxel_material_ = 1;
+  void voxel_panel(Entity e);
+  void voxel_viewport(ImDrawList* dl, const ViewSpec& v, Entity e);
+  void voxel_apply(Entity e, const VoxelStroke& s, bool redo);
   terrain::TerrainHistory thist_;
   bool sculpt_ = false, stroking_ = false;
   uint64_t thist_uid_ = 0;                         // the terrain thist_ belongs to

@@ -320,7 +320,7 @@ int run(const Options& opt) {
       if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
       if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
       tv.viewport_height = float(app.be->height());
-      voxel_sys.update(world, assets);
+      voxel_sys.update(world, assets, &hs.physics);
       terrain_sys.update(world, assets, tv, &hs.physics);
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);
       water_moved |= scatter_sys.update(world, assets, &terrain_sys, dt);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below

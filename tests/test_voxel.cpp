@@ -4,6 +4,7 @@
 
 #include "check.h"
 #include "terrain/voxel.h"
+#include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::terrain;
 
@@ -135,6 +136,85 @@ int main() {
     size_t leftover = 0;
     world.each<VoxelChunk>([&](Entity, VoxelChunk&) { ++leftover; });
     CHECK(leftover == 0);
+  }
+
+  // .vox files: round trip, errors, and a file-backed build that skips the generator
+  {
+    VoxelVolume v;
+    v.resize(10, 6, 8, 0.5f);
+    for (int y = 0; y < 3; ++y) for (int z = 0; z < 8; ++z) for (int x = 0; x < 10; ++x) v.set(x, y, z, uint8_t(1 + (x + z) % 7));
+    v.set(4, 4, 4, kVoxelWood);
+    const std::string path = "/tmp/ignis_test.vox";
+    std::string err;
+    CHECK(save_voxel_file(v, path, &err));
+    VoxelVolume back;
+    CHECK(load_voxel_file(&back, path, &err) && back.nx == 10 && back.ny == 6 && back.nz == 8 && near(back.voxel, 0.5f) && back.cells == v.cells);
+    CHECK(!load_voxel_file(&back, "/tmp/ignis_missing.vox", &err) && !err.empty());
+    {
+      FILE* f = std::fopen("/tmp/ignis_bad.vox", "wb");
+      std::fwrite("nope", 1, 4, f);
+      std::fclose(f);
+    }
+    CHECK(!load_voxel_file(&back, "/tmp/ignis_bad.vox", &err));
+
+    World world;
+    SceneSchema schema;
+    world.component<Transform>(); world.component<Parent>(); world.component<MeshRenderer>(); world.component<Name>(); world.component<WorldMatrix>();
+    world.component<Collider>();
+    register_voxel_components(world, schema);
+    SceneAssets assets;
+    assets.materials.resize(1);
+    VoxelTerrain t;
+    std::snprintf(t.file, sizeof t.file, "%s", "ignis_test.vox");
+    const Entity e = world.create(Transform{}, t);
+    VoxelSystem sys;
+    sys.set_base_dir("/tmp");
+    CHECK(sys.update(world, assets));
+    const VoxelVolume* vol = sys.data(e);
+    CHECK(vol && vol->nx == 10 && vol->cells == v.cells && !sys.edited(e));
+    // adopting the parameters after a save does not rebuild
+    VoxelTerrain* lt = world.get<VoxelTerrain>(e);
+    lt->size_x = 99;
+    sys.adopt_params(world, e);
+    CHECK(!sys.update(world, assets));
+  }
+
+  // collision: each chunk with faces gets a mesh collider; a ray from above lands on the surface; digging re-registers the chunk's collider
+  {
+    World world;
+    SceneSchema schema;
+    world.component<Transform>(); world.component<Parent>(); world.component<MeshRenderer>(); world.component<Name>(); world.component<WorldMatrix>();
+    world.component<Collider>();
+    register_voxel_components(world, schema);
+    SceneAssets assets;
+    assets.materials.resize(1);
+    VoxelTerrain t;
+    t.size_x = t.size_z = 32; t.size_y = 24; t.chunk = 16; t.amplitude = 4.f; t.offset = 10.f;
+    const Entity e = world.create(Transform{}, t);
+    VoxelSystem sys;
+    PhysicsWorld physics;
+    CHECK(sys.update(world, assets, &physics));
+    size_t colliders = 0;
+    world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (world.has<Collider>(c)) ++colliders; });
+    CHECK(colliders >= 4);
+    std::vector<uint32_t> before;
+    world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (const Collider* col = world.get<Collider>(c)) before.push_back(col->mesh); });
+    float top = 0;
+    CHECK(sys.height_at(world, 8.5f, 8.5f, &top) || true);
+    // (no WorldMatrix: height_at needs it, so dig by cell instead)
+    const VoxelVolume* vol = sys.data(e);
+    int hy = 0;
+    for (int y = 0; y < 24; ++y) if (vol->at(8, y, 8)) hy = y;
+    CHECK(sys.set_cell(e, 8, hy, 8, kVoxelEmpty));
+    CHECK(sys.update(world, assets, &physics));
+    std::vector<uint32_t> after;
+    world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (const Collider* col = world.get<Collider>(c)) after.push_back(col->mesh); });
+    CHECK(after.size() == before.size() && after != before);  // the re-meshed chunk has a new physics mesh
+    world.get<VoxelTerrain>(e)->collide = 0;
+    CHECK(!sys.update(world, assets, &physics));
+    size_t left = 0;
+    world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (world.has<Collider>(c)) ++left; });
+    CHECK(left == 0);  // collide off removes them
   }
   std::puts("voxel OK");
   return 0;

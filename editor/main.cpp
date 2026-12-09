@@ -39,7 +39,8 @@ using namespace ignis::editor;
 namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
-  bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false;
+  bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false, voxel_demo = false;
+  std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
   float ui_zoom = 1.f;
@@ -74,6 +75,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
     else if (!std::strcmp(argv[i], "--terrain-demo")) o->terrain_demo = true;
+    else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
+    else if (!std::strcmp(argv[i], "--voxel-save") && i + 1 < argc) o->voxel_save = argv[++i];
     else if (!std::strcmp(argv[i], "--terrain-save") && i + 1 < argc) o->terrain_save = argv[++i];
     else if (!std::strcmp(argv[i], "--ui")) { const char* v = next(); if (!v) return false; o->ui_file = v; }
     else if (!std::strcmp(argv[i], "--ui-select")) { const char* v = next(); if (!v) return false; o->ui_select = v; }
@@ -670,6 +673,24 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Terrain");
   }
+  if (opt.voxel_demo) {  // a voxel volume, selected, with the edit tool on; dabs are applied in the frame loop once it is built
+    Document& d = doc;
+    if (!opt.voxel_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.voxel_save).parent_path());
+    d.new_project();
+    const uint64_t vu = d.create_entity("Voxels");
+    d.add_component(vu, d.voxel.volume);
+    terrain::VoxelTerrain vt;
+    vt.size_x = vt.size_z = 64; vt.size_y = 32; vt.amplitude = 8.f; vt.offset = 14.f;
+    d.set_component(vu, d.voxel.volume, &vt);
+    d.update();
+    d.select_only({vu});
+    ui.set_sculpt(true);
+    ui.voxel_radius() = 4.f;
+    ui.camera().position[0] = 20.f; ui.camera().position[1] = 40.f; ui.camera().position[2] = 90.f;
+    const float look[3] = {32.f, 12.f, 32.f};
+    ui.camera().look_at(look);
+    ui.focus_panel("Terrain");
+  }
   if (!opt.ui_file.empty()) {  // the UI designer on a .ui file (the viewport previews it)
     if (!ui.open_ui_file(opt.ui_file)) return 1;
     ui.set_designer_zoom(opt.ui_zoom);
@@ -681,6 +702,7 @@ int run(const Options& opt) {
   else if (opt.view == "right") ui.view_preset(2);
 
   float hmax_before = -1e9f;
+  size_t vox_before = 0;
   auto terrain_hmax = [&] {
     float hmax = -1e9f;
     for (uint64_t u : doc.all_uids()) {
@@ -765,6 +787,19 @@ int run(const Options& opt) {
       if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
       if (frame == 7) { ui.brush().mode = terrain::BrushMode::Paint; ui.brush().layer = 3; ui.brush().radius = 18.f; ui.sculpt_stroke({{128.f, 0.f, 90.f}, {128.f, 0.f, 170.f}}, 1.5f); }
     }
+    if (opt.voxel_demo && headless) {
+      const Entity ve = ui.selected_voxel();
+      const float dig[3] = {32.f, 14.f, 32.f}, put[3] = {16.f, 22.f, 16.f};
+      if (frame == 4 && ve.valid()) ui.voxel_dab(ve, dig, false);
+      if (frame == 5 && ve.valid()) { ui.voxel_material() = 3; ui.voxel_dab(ve, put, true); }
+      if (frame == 6) ui.voxel_undo();
+      if (frame == 7) ui.voxel_redo();
+      if (frame == 8 && ve.valid()) vox_before = ui.voxels().data(ve)->solid_count();
+      if (!opt.voxel_save.empty()) {
+        if (frame == 10 && !ui.save_project(opt.voxel_save)) std::fprintf(stderr, "voxel demo: save failed\n");
+        if (frame == 11 && !ui.open_project(opt.voxel_save)) std::fprintf(stderr, "voxel demo: reopen failed\n");
+      }
+    }
     if (opt.terrain_demo && headless && !opt.terrain_save.empty()) {
       if (frame == 10) { hmax_before = terrain_hmax(); if (!ui.save_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: save failed\n"); }
       if (frame == 11 && !ui.open_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: reopen failed\n");
@@ -794,6 +829,19 @@ int run(const Options& opt) {
         if (std::memcmp(&px[i], &px[0], 3) != 0) ++differing;
       std::printf("wrote %s (%ux%u), %zu entities, %zu pixels differ from the corner colour, validation messages: %u\n", opt.headless_png.c_str(), w, h,
                   doc.world.entity_count(), differing, host.validation_messages());
+      if (opt.voxel_demo) {
+        Entity ve;
+        doc.world.each<terrain::VoxelTerrain>([&](Entity e, terrain::VoxelTerrain&) { ve = e; });  // the selection is gone after a reopen
+        const terrain::VoxelVolume* vol = ve.valid() ? ui.voxels().data(ve) : nullptr;
+        const size_t after = vol ? vol->solid_count() : 0;
+        const bool edited = ve.valid() && ui.voxels().edited(ve);
+        std::printf("voxel-demo: strokes=%zu solid=%zu edited=%d\n", ui.voxel_undo_depth(), after, edited ? 1 : 0);
+        if (opt.voxel_save.empty()) { if (!vol || ui.voxel_undo_depth() != 2 || !edited) { std::fprintf(stderr, "voxel demo: the dabs did not land\n"); rc = 4; } }
+        else {
+          std::printf("voxel-roundtrip: before=%zu after=%zu %s\n", vox_before, after, after == vox_before && !edited ? "ok" : "MISMATCH");
+          if (after != vox_before || edited) rc = 4;
+        }
+      }
       if (opt.terrain_demo) {
         const auto st = ui.terrain().stats();
         const float hmax = terrain_hmax();
