@@ -53,7 +53,7 @@ add_library(ignis_render STATIC engine/render/render_graph.cpp engine/render/nul
 target_link_libraries(ignis_render PUBLIC ignis_core)
 
 # Terrain: chunked LOD meshes, splat-baked albedo and the ECS system that drives them (docs/TERRAIN.md). Output is plain SceneAssets content.
-add_library(ignis_terrain STATIC engine/terrain/terrain.cpp engine/terrain/terrain_scene.cpp engine/terrain/brush.cpp engine/terrain/voxel.cpp)
+add_library(ignis_terrain STATIC engine/terrain/terrain.cpp engine/terrain/terrain_scene.cpp engine/terrain/brush.cpp engine/terrain/voxel.cpp engine/terrain/water.cpp engine/terrain/scatter.cpp)
 target_link_libraries(ignis_terrain PUBLIC ignis_render)
 
 # Audio: DSP graph, mixer, voices, spatialisation (docs/AUDIO.md). The device layer (SDL3) lives in the platform library.
@@ -253,6 +253,12 @@ if(IGNIS_BUILD_TESTS)
   add_executable(test_terrain_host tests/test_terrain_host.cpp)
   target_link_libraries(test_terrain_host PRIVATE ignis_script_host)
   add_test(NAME terrain_host COMMAND test_terrain_host)
+  add_executable(test_water tests/test_water.cpp)
+  target_link_libraries(test_water PRIVATE ignis_script_host)
+  add_test(NAME water COMMAND test_water)
+  add_executable(test_scatter tests/test_scatter.cpp)
+  target_link_libraries(test_scatter PRIVATE ignis_script_host)
+  add_test(NAME scatter COMMAND test_scatter)
   add_executable(test_ui_host tests/test_ui_host.cpp)
   target_link_libraries(test_ui_host PRIVATE ignis_script_host)
   target_compile_definitions(test_ui_host PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")

@@ -45,6 +45,8 @@
 #include "scene/fly_camera.h"
 #include "terrain/terrain_scene.h"
 #include "terrain/voxel.h"
+#include "terrain/water.h"
+#include "terrain/scatter.h"
 #include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
@@ -169,7 +171,11 @@ int run(const Options& opt) {
   terrain::register_terrain_components(world, cpp_schema(cworld));  // Terrain components for scenes; the system below builds them
   terrain::register_voxel_components(world, cpp_schema(cworld));
   terrain::TerrainSystem terrain_sys;
+  terrain::register_water_components(world, cpp_schema(cworld));
   terrain::VoxelSystem voxel_sys;
+  terrain::WaterSystem water_sys;
+  terrain::register_scatter_components(world, cpp_schema(cworld));
+  terrain::ScatterSystem scatter_sys;
   hs.terrain = &terrain_sys;  // script ground queries
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
@@ -308,20 +314,23 @@ int run(const Options& opt) {
 #endif
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
+    bool water_moved = false;
     {
       terrain::TerrainView tv;
       if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
       if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
       tv.viewport_height = float(app.be->height());
       voxel_sys.update(world, assets);
-      terrain_sys.update(world, assets, tv, &hs.physics);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
+      terrain_sys.update(world, assets, tv, &hs.physics);
+      water_moved = water_sys.update(world, assets, &terrain_sys, dt);
+      water_moved |= scatter_sys.update(world, assets, &terrain_sys, dt);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
     }
     ignis_propagate_transforms(cworld);
     hs.audio->update(dt);
     hs.vfx->update(dt);
     if (const auto* cw = world.get<WorldMatrix>(cam)) hs.vfx->build(view_matrix(*cw), &assets, dt);
     const uint32_t morphed = update_morphs(world, assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : app.gpu_morph_targets());
-    if (morphed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
+    if (morphed || water_moved || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
       synced_meshes = assets.meshes.size();
       synced_materials = assets.materials.size();

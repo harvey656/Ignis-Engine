@@ -8,6 +8,8 @@ using namespace ignis;
 
 int main() {
   IgnisWorld* cworld = ignis_world_create();
+  IgnisCore core{};
+  CHECK(ignis_world_register_core(cworld, &core) == IGNIS_OK);
   World& world = cpp_world(cworld);
   SceneSchema schema;
   const terrain::TerrainComponents tc = terrain::register_terrain_components(world, schema);

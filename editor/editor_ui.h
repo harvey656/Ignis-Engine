@@ -113,7 +113,7 @@ public:
   // Terrain (docs/TERRAIN.md, docs/EDITOR.md): sculpt / paint the selected Terrain entity in the viewport. update_terrain() runs once per frame after frame():
   // it (skipped while the renderer has not yet synced the document's latest assets_revision) drives the TerrainSystem (chunks, LOD, partial refresh after brush strokes) and returns true when assets changed in a way the renderer can pick up with a
   // light sync() (appended / re-uploaded meshes and textures).
-  bool update_terrain(uint64_t renderer_assets_revision);
+  bool update_terrain(uint64_t renderer_assets_revision, float dt = 1.f / 60.f);
   terrain::TerrainSystem& terrain() { return terrain_; }
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
   void set_sculpt(bool on) { sculpt_ = on; }
@@ -196,6 +196,8 @@ private:
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;
+  terrain::WaterSystem water_;
+  terrain::ScatterSystem scatter_;
   terrain::Brush brush_;
   terrain::TerrainHistory thist_;
   bool sculpt_ = false, stroking_ = false;

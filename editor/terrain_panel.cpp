@@ -36,7 +36,7 @@ uint64_t EditorUi::create_terrain(uint32_t samples) {
   return u;
 }
 
-bool EditorUi::update_terrain(uint64_t renderer_assets_revision) {
+bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   if (renderer_assets_revision != doc_.assets_revision()) return false;  // a full resync is due: appending now would mix new meshes into the renderer's old ones
   bool bumped = false;
   if (doc_.world_epoch() != terrain_epoch_) {  // the world was emptied and rebuilt: new / open (assets are fresh) or stop simulation (assets are not)
@@ -44,9 +44,13 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision) {
     if (doc_.assets_revision() != terrain_assets_rev_) {
       terrain_.reset();
       voxel_.reset();
+      water_.reset();
+      scatter_.reset();
     } else {
       terrain_.detach(doc_.world, doc_.assets);
       voxel_.detach(doc_.world, doc_.assets);
+      scatter_.detach(doc_.world, doc_.assets);
+      water_.detach(doc_.world, doc_.assets);
       doc_.assets_changed();
       bumped = true;
     }
@@ -62,6 +66,8 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision) {
   tv.viewport_height = float(std::max(vp_px_h_, 1u));
   bool appended = terrain_.update(doc_.world, doc_.assets, tv, nullptr);
   appended |= voxel_.update(doc_.world, doc_.assets);
+  appended |= water_.update(doc_.world, doc_.assets, &terrain_, in_dt);
+  appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   if (doc_.mesh_names.size() != doc_.assets.meshes.size()) doc_.mesh_names.resize(doc_.assets.meshes.size(), "(terrain)");
   if (thist_.depth() + (thist_.can_redo() ? 1 : 0) > 0) {  // the history belongs to one built terrain: a rebuild or another selection drops it
     const Entity e = selected_terrain();

@@ -1,0 +1,246 @@
+#include "terrain/scatter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+
+#include "terrain/voxel.h"
+#include "scene/transform.h"
+
+namespace ignis::terrain {
+
+ScatterComponents register_scatter_components(World& world, SceneSchema& schema) {
+  ScatterComponents c{};
+#define F(name, type) {#name, FieldType::type, uint32_t(offsetof(Scatter, name)), 1}
+  c.scatter = schema.add<Scatter>(world, "Scatter",
+                                  {F(terrain, Entity), F(kind, U32), F(count, U32), F(seed, U32), F(layer, I32), F(layer_min, F32), F(min_slope, F32), F(max_slope, F32),
+                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(rebuild, U32)});
+#undef F
+  c.cell = world.component<ScatterCell>();
+  return c;
+}
+
+namespace {
+uint64_t key_of(Entity e) { return (uint64_t(e.generation) << 32) | e.index; }
+uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }
+float rnd(uint32_t& s) { s = hash32(s + 0x9e3779b9U); return float(s & 0xffffffu) / 16777216.f; }
+bool same_params(const Scatter& a, const Scatter& b) { Scatter x = a, y = b; x.rebuild = y.rebuild = 0; x.instances = y.instances = 0; x.ready = y.ready = 0; return std::memcmp(&x, &y, sizeof x) == 0; }
+
+struct Builder {
+  MeshData* m;
+  float ox, oy, oz, size, cy, sy;
+  float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
+  uint8_t material;
+  uint32_t add(float x, float y, float z, float nx, float ny, float nz) {
+    Vertex v{};
+    const float px = x * size, py = y * size, pz = z * size;
+    v.pos[0] = ox + cy * px + sy * pz; v.pos[1] = oy + py; v.pos[2] = oz - sy * px + cy * pz;
+    v.normal[0] = cy * nx + sy * nz; v.normal[1] = ny; v.normal[2] = -sy * nx + cy * nz;
+    v.uv[0] = (float(material) * 8.f + 4.f) / 64.f; v.uv[1] = 0.5f;
+    for (int a = 0; a < 3; ++a) { bmin[a] = std::min(bmin[a], v.pos[a]); bmax[a] = std::max(bmax[a], v.pos[a]); }
+    m->vertices.push_back(v);
+    return uint32_t(m->vertices.size() - 1);
+  }
+  void tri(uint32_t a, uint32_t b, uint32_t c) { m->indices.push_back(a); m->indices.push_back(b); m->indices.push_back(c); }
+  // Cone / cylinder frustum from y0 (radius r0) to y1 (radius r1), n sides, CCW from outside.
+  void frustum(float y0, float r0, float y1, float r1, int n, bool cap_bottom) {
+    const float slope = (r0 - r1) / std::max(y1 - y0, 1e-4f);
+    const float nl = 1.f / std::sqrt(1.f + slope * slope);
+    const uint32_t base = uint32_t(m->vertices.size());
+    for (int i = 0; i <= n; ++i) {
+      const float a = 6.2831853f * float(i) / float(n), c = std::cos(a), s = std::sin(a);
+      add(r0 * c, y0, r0 * s, c * nl, slope * nl, s * nl);
+      add(r1 * c, y1, r1 * s, c * nl, slope * nl, s * nl);
+    }
+    for (int i = 0; i < n; ++i) {
+      const uint32_t a = base + uint32_t(i) * 2, b = a + 1, c = a + 2, d = a + 3;
+      tri(a, c, b); tri(b, c, d);  // x = cos, z = sin: counter-clockwise seen from outside
+    }
+    if (cap_bottom) {
+      const uint32_t centre = add(0, y0, 0, 0, -1, 0), first = uint32_t(m->vertices.size());
+      for (int i = 0; i <= n; ++i) { const float a = 6.2831853f * float(i) / float(n); add(r0 * std::cos(a), y0, r0 * std::sin(a), 0, -1, 0); }
+      for (int i = 0; i < n; ++i) tri(centre, first + uint32_t(i), first + uint32_t(i) + 1);
+    }
+  }
+  // Lat-long ellipsoid, hashed radial noise `rough` for rocks.
+  void blob(float cx, float cyy, float cz, float rx, float ry, float rz, int lon, int lat, float rough, uint32_t seed) {
+    const uint32_t base = uint32_t(m->vertices.size());
+    for (int j = 0; j <= lat; ++j) {
+      const float t = 3.14159265f * float(j) / float(lat), st = std::sin(t), ct = std::cos(t);
+      for (int i = 0; i <= lon; ++i) {
+        const float a = 6.2831853f * float(i) / float(lon), ca = std::cos(a), sa = std::sin(a);
+        uint32_t h = hash32(seed + uint32_t(j) * 977u + uint32_t(i % lon) * 131u);
+        const float k = 1.f + rough * (float(h & 0xffffu) / 65535.f - 0.5f) * (j == 0 || j == lat ? 0.f : 1.f);
+        const float nx = st * ca, ny = ct, nz = st * sa;
+        add(cx + rx * k * nx, cyy + ry * k * ny, cz + rz * k * nz, nx / std::max(rx, 1e-3f), ny / std::max(ry, 1e-3f), nz / std::max(rz, 1e-3f));
+      }
+    }
+    for (int j = 0; j < lat; ++j)
+      for (int i = 0; i < lon; ++i) {
+        const uint32_t a = base + uint32_t(j * (lon + 1) + i), b = a + 1, c = a + uint32_t(lon + 1), d = c + 1;
+        tri(a, b, c); tri(b, d, c);
+      }
+  }
+};
+}  // namespace
+
+void append_scatter_model(MeshData* out, ScatterKind kind, float x, float y, float z, float size, float yaw, uint32_t seed) {
+  Builder b{out, x, y, z, size, std::cos(yaw), std::sin(yaw), 0, kVoxelWood};
+  auto mat = [&](uint8_t m) { b.material = m; };
+  switch (kind) {
+    case ScatterKind::Conifer:
+      mat(kVoxelWood); b.frustum(0.f, 0.05f, 0.30f, 0.04f, 6, false);
+      mat(kVoxelLeaf);
+      b.frustum(0.18f, 0.30f, 0.52f, 0.12f, 8, true);
+      b.frustum(0.40f, 0.24f, 0.74f, 0.08f, 8, true);
+      b.frustum(0.62f, 0.17f, 1.00f, 0.0f, 8, true);
+      break;
+    case ScatterKind::Broadleaf:
+      mat(kVoxelWood); b.frustum(0.f, 0.07f, 0.55f, 0.05f, 6, false);
+      mat(kVoxelGrass); b.blob(0.f, 0.72f, 0.f, 0.34f, 0.30f, 0.34f, 9, 6, 0.25f, seed);
+      break;
+    case ScatterKind::Rock:
+      mat(kVoxelStone); b.blob(0.f, 0.22f, 0.f, 0.5f, 0.32f, 0.42f, 8, 5, 0.45f, seed);
+      break;
+    case ScatterKind::Bush:
+      mat(kVoxelLeaf); b.blob(0.f, 0.28f, 0.f, 0.45f, 0.30f, 0.45f, 8, 5, 0.3f, seed);
+      break;
+  }
+  (void)b.bmin;
+}
+
+uint32_t ScatterSystem::instance_count(Entity e) const {
+  auto it = inst_.find(key_of(e));
+  return it == inst_.end() ? 0u : it->second->placed;
+}
+
+void ScatterSystem::clear_cells(World& world, SceneAssets& assets, Instance& in) {
+  for (uint32_t id : in.meshes) if (id < assets.meshes.size()) assets.meshes[id] = MeshData{};
+  for (Entity c : in.cells) if (world.alive(c)) world.destroy(c);
+  in.meshes.clear();
+  in.cells.clear();
+}
+
+void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem* terrain, Instance& in) {
+  clear_cells(world, assets, in);
+  in.placed = 0;
+  if (in.base_mesh == ~size_t(0)) { in.base_mesh = assets.meshes.size(); in.base_material = assets.materials.size(); in.base_texture = assets.textures.size(); }
+  if (in.material == kNoAsset) {
+    assets.textures.push_back(make_voxel_palette());
+    in.texture = uint32_t(assets.textures.size() - 1);
+    MaterialData mat;
+    mat.roughness = 0.9f; mat.metallic = 0.f; mat.wrap = WrapMode::Clamp; mat.texture = int(in.texture);
+    assets.materials.push_back(mat);
+    in.material = uint32_t(assets.materials.size() - 1);
+  }
+  const Scatter& p = in.params;
+  Entity te = p.terrain;
+  if (!te.valid() || !world.alive(te) || !world.has<Terrain>(te)) { te = Entity{}; world.each<Terrain>([&](Entity e, Terrain&) { if (!te.valid()) te = e; }); }
+  const TerrainData* d = terrain && te.valid() ? terrain->data(te) : nullptr;
+  if (!d || !d->hf.valid()) return;
+  const Heightfield& hf = d->hf;
+  const float cell = std::max(p.cell, 4.f);
+  const int ncx = int(std::ceil(hf.extent_x() / cell)), ncz = int(std::ceil(hf.extent_z() / cell));
+  std::map<int, MeshData> cells;  // key = cz * ncx + cx
+  uint32_t s = hash32(p.seed * 2654435761u + 7u);
+  const float cos_max = std::cos(std::clamp(p.max_slope, 0.f, 90.f) * 3.14159265f / 180.f), cos_min = std::cos(std::clamp(p.min_slope, 0.f, 90.f) * 3.14159265f / 180.f);
+  for (uint32_t i = 0; i < p.count; ++i) {
+    const float x = rnd(s) * hf.extent_x(), z = rnd(s) * hf.extent_z(), r_size = rnd(s), r_yaw = rnd(s), r_gate = rnd(s);  // always draw the same numbers per candidate
+    const float y = hf.height_at(x, z);
+    if (y < p.min_height || y > p.max_height) continue;
+    float n[3];
+    hf.normal_at(x, z, n);
+    if (n[1] > cos_min + 1e-6f || n[1] < cos_max - 1e-6f) continue;  // slope outside [min, max]
+    if (p.layer >= 0 && p.layer < int(kTerrainLayers)) {
+      float w[kTerrainLayers];
+      d->splat_at(x, z, w);
+      if (w[p.layer] < p.layer_min) continue;
+      (void)r_gate;
+    }
+    const float size = p.size * (1.f + p.size_variation * (r_size * 2.f - 1.f));
+    const int cx = std::min(int(x / cell), ncx - 1), cz = std::min(int(z / cell), ncz - 1);
+    MeshData& m = cells[cz * ncx + cx];
+    append_scatter_model(&m, ScatterKind(std::min(p.kind, 3u)), x, y - 0.05f * size, z, size, r_yaw * 6.2831853f, hash32(i + p.seed));
+    ++in.placed;
+  }
+  for (auto& kv : cells) {
+    MeshData& m = kv.second;
+    if (m.indices.empty()) continue;
+    SubMesh sm;
+    sm.index_count = uint32_t(m.indices.size());
+    sm.material = in.material;
+    for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
+    for (const Vertex& v : m.vertices) for (int a = 0; a < 3; ++a) { sm.bmin[a] = std::min(sm.bmin[a], v.pos[a]); sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]); }
+    m.submeshes.push_back(sm);
+    assets.meshes.push_back(std::move(m));
+    const uint32_t id = uint32_t(assets.meshes.size() - 1);
+    in.meshes.push_back(id);
+    MeshRenderer mr;
+    mr.mesh = id;
+    mr.material = in.material;
+    Name nm;
+    std::snprintf(nm.text, sizeof nm.text, "scatter cell %d,%d", kv.first % ncx, kv.first / ncx);
+    in.cells.push_back(world.create(Transform{}, Parent{te}, mr, nm, ScatterCell{in.entity, kv.first % ncx, kv.first / ncx}));
+  }
+  in.terrain_revs = {d->hf.revision, d->splat_revision};
+  in.built = true;
+  if (Scatter* live = world.get<Scatter>(in.entity)) { live->instances = in.placed; live->ready = 1; live->rebuild = 0; }
+}
+
+bool ScatterSystem::update(World& world, SceneAssets& assets, const TerrainSystem* terrain, float dt) {
+  bool changed = false;
+  std::vector<Entity> live;
+  world.each<Scatter>([&](Entity e, Scatter&) { live.push_back(e); });
+  for (auto it = inst_.begin(); it != inst_.end();) {
+    Instance& in = *it->second;
+    if (!world.alive(in.entity) || !world.has<Scatter>(in.entity)) { clear_cells(world, assets, in); it = inst_.erase(it); }
+    else ++it;
+  }
+  for (Entity e : live) {
+    Scatter* sp = world.get<Scatter>(e);
+    std::unique_ptr<Instance>& slot = inst_[key_of(e)];
+    if (!slot) { slot = std::make_unique<Instance>(); slot->entity = e; }
+    Instance& in = *slot;
+    // wait for the terrain (and its matrices: the cells are its children)
+    Entity te = sp->terrain;
+    if (!te.valid() || !world.alive(te) || !world.has<Terrain>(te)) { te = Entity{}; world.each<Terrain>([&](Entity t, Terrain&) { if (!te.valid()) te = t; }); }
+    const TerrainData* d = terrain && te.valid() ? terrain->data(te) : nullptr;
+    if (!d) continue;
+    const std::vector<uint32_t> revs = {d->hf.revision, d->splat_revision};
+    if (!in.built || in.detached || sp->rebuild || !same_params(*sp, in.params)) { in.params = *sp; in.params.instances = 0; in.pending = true; in.quiet = 1e9f; }
+    else if (revs != in.terrain_revs) { in.pending = true; in.quiet = 0.f; }
+    if (in.pending) {
+      in.quiet += dt;
+      if (in.quiet >= 0.35f || !in.built) {  // sculpting: wait until it has been quiet for a moment
+        in.params = *sp;
+        place(world, assets, terrain, in);
+        in.pending = false;
+        in.detached = false;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+void ScatterSystem::detach(World& world, SceneAssets& assets) {
+  size_t m = ~size_t(0), mat = ~size_t(0), tex = ~size_t(0);
+  for (auto& kv : inst_) {
+    Instance& in = *kv.second;
+    for (Entity c : in.cells) if (world.alive(c)) world.destroy(c);
+    in.cells.clear(); in.meshes.clear();
+    if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
+    in.material = in.texture = kNoAsset;
+    in.base_mesh = in.base_material = in.base_texture = ~size_t(0);
+    in.detached = true;
+    in.built = false;
+    in.pending = true;
+  }
+  if (m != ~size_t(0) && m <= assets.meshes.size()) assets.meshes.resize(m);
+  if (mat != ~size_t(0) && mat <= assets.materials.size()) assets.materials.resize(mat);
+  if (tex != ~size_t(0) && tex <= assets.textures.size()) assets.textures.resize(tex);
+}
+
+}  // namespace ignis::terrain

@@ -769,7 +769,7 @@ int run(const Options& opt) {
       if (frame == 10) { hmax_before = terrain_hmax(); if (!ui.save_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: save failed\n"); }
       if (frame == 11 && !ui.open_project(opt.terrain_save)) std::fprintf(stderr, "terrain demo: reopen failed\n");
     }
-    if (ui.update_terrain(synced_revision)) host.sync_light();   // chunk meshes / baked albedo changed (editing, LOD): cheap renderer sync
+    if (ui.update_terrain(synced_revision, dt)) host.sync_light();   // chunk meshes / baked albedo changed (editing, LOD): cheap renderer sync
     doc.update();
     if (update_morphs(doc.world, doc.assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : host.gpu_morph_targets())) host.sync_assets(&doc.assets);  // morph weights changed (preview, simulate, import)
     if (window) {

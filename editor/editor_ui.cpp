@@ -343,7 +343,9 @@ bool EditorUi::save_project(const std::string& path) {
 }
 
 void EditorUi::import_gltf(const std::string& path) {
+  scatter_.detach(doc_.world, doc_.assets);
   voxel_.detach(doc_.world, doc_.assets);
+  water_.detach(doc_.world, doc_.assets);
   terrain_.detach(doc_.world, doc_.assets);  // generated terrain assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
   doc_.mesh_names.resize(doc_.assets.meshes.size());
   std::string err;
