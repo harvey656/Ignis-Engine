@@ -56,6 +56,10 @@ target_link_libraries(ignis_render PUBLIC ignis_core)
 add_library(ignis_terrain STATIC engine/terrain/terrain.cpp engine/terrain/terrain_scene.cpp engine/terrain/brush.cpp engine/terrain/voxel.cpp engine/terrain/water.cpp engine/terrain/scatter.cpp engine/terrain/wind.cpp)
 target_link_libraries(ignis_terrain PUBLIC ignis_render)
 
+# Cluster geometry: meshes split into clusters with a simplification hierarchy for cracks-free, screen-error driven level of detail (docs/CLUSTERS.md).
+add_library(ignis_cluster STATIC engine/cluster/cluster.cpp)
+target_link_libraries(ignis_cluster PUBLIC ignis_render)
+
 # Audio: DSP graph, mixer, voices, spatialisation (docs/AUDIO.md). The device layer (SDL3) lives in the platform library.
 add_library(ignis_audio STATIC engine/audio/audio.cpp engine/audio/nodes.cpp engine/audio/graph.cpp engine/audio/spatial.cpp)
 target_link_libraries(ignis_audio PUBLIC ignis_core)
@@ -262,6 +266,9 @@ if(IGNIS_BUILD_TESTS)
   add_executable(test_wind tests/test_wind.cpp)
   target_link_libraries(test_wind PRIVATE ignis_script_host)
   add_test(NAME wind COMMAND test_wind)
+  add_executable(test_cluster tests/test_cluster.cpp)
+  target_link_libraries(test_cluster PRIVATE ignis_cluster)
+  add_test(NAME cluster COMMAND test_cluster)
   add_executable(test_ui_host tests/test_ui_host.cpp)
   target_link_libraries(test_ui_host PRIVATE ignis_script_host)
   target_compile_definitions(test_ui_host PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
