@@ -1,0 +1,49 @@
+# Occlusion culling
+
+Occlusion culling is a plug-in point, not a fixed algorithm. `SceneRenderOptions::occlusion` takes any `OcclusionCuller` (`render/occlusion.h`); both renderers call it right after the
+opaque draw list has been frustum culled and sorted, and again hand its depth data (if it has any) to the GPU cluster culling. Nothing in the renderers depends on *how* a culler decides.
+
+```cpp
+SoftwareOcclusion occ;                      // or your own OcclusionCuller
+SceneRenderOptions ro;  ro.occlusion = &occ;
+renderer.render(be, world, camera, ro);     // SceneRenderStats::occluded = items removed
+```
+
+## The interface
+
+```cpp
+class OcclusionCuller {
+  virtual void cull(DrawList*, const SceneAssets&, uint32_t w, uint32_t h) = 0;   // remove hidden items from list->opaque
+  virtual OcclusionStats stats() const;                                            // optional
+  virtual bool depth_pyramid(OcclusionDepth*) const;                               // optional: share a depth pyramid with the GPU cluster test
+};
+```
+
+* `SoftwareOcclusion`: rasterises the nearest big opaque meshes (triangle budget, size filter, `is_occluder` callback, optional depth bias) into a 256x144 depth buffer on the CPU,
+  builds a max-depth pyramid and tests the world bounds of every other draw item against it. Same frame, so there is no lag or popping. Conservative: pixel-centre sampling
+  is covered by dilating the tested rectangle one pixel, and partially covered pixels store the farthest depth they can contain (slope bias).
+* `OcclusionPipeline`: runs several cullers in order (e.g. a portal/PVS culler, then software occlusion).
+* `FunctionOcclusion`: a lambda `(DrawItem, SceneAssets) -> hidden`, for game-specific rules (rooms, distance classes, debug).
+* Your own: derive from `OcclusionCuller`. A GPU Hi-Z culler, a baked PVS or a hardware-query culler fit the same interface; if it can provide a depth pyramid through
+  `depth_pyramid()` the GPU cluster pass uses it too.
+
+## GPU cluster test
+
+Whole-item tests cannot hide parts of big meshes (terrain chunks, scatter cells). When the culler provides a depth pyramid, every main-view *cull job* of the cluster pass
+(docs/CLUSTERS.md) also tests each cluster's bounding box against it in `cluster_cull.comp` (HLSL twin on D3D12) before appending its draw. The pyramid is uploaded with the job
+data, so this costs one extra buffer region and no extra pass. Shadow views are not occlusion culled (hidden objects still cast into the visible area).
+
+## What can occlude
+
+Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at most `max_tris_per_occluder` triangles; at least `min_occluder_pixels` on screen; nearest first until
+`max_occluder_tris`. Occluders must not be *bigger* than the real surface (a simplified proxy that bulges outwards can hide visible geometry): give proxies a `depth_bias`, or exclude
+them with `is_occluder`. Terrain chunks are exact (full-resolution chunk meshes).
+
+## Tools
+
+`ignis_run --occlusion` enables `SoftwareOcclusion`; the headless summary prints how many draws were hidden, plus occluder / triangle / tested counts.
+
+## Tests
+
+`test_occlusion`: wall hiding boxes, camera inside a box, 40 random scenes checked against a brute-force 1280x720 z-buffer (nothing culled may have visible samples), pipeline and function
+cullers. `test_vulkan_clusters` / `test_d3d12_clusters`: with a wall over half of a clustered sphere the GPU drops the hidden clusters and the picture is byte-identical.

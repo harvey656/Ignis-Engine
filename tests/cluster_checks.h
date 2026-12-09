@@ -7,6 +7,7 @@
 
 #include "check.h"
 #include "cluster/cluster.h"
+#include "render/occlusion.h"
 #include "render/scene_view.h"
 #include "scene/transform.h"
 
@@ -38,7 +39,7 @@ inline MeshData cluster_test_sphere(int lon, int lat, float radius) {
 struct ClusterTestScene {
   World world;
   SceneAssets assets;
-  Entity camera;
+  Entity camera, wall;
   cluster::ClusterMesh ref;  // the CPU hierarchy of the same sphere
   size_t full_tris = 0;
   ClusterTestScene() {
@@ -53,14 +54,18 @@ struct ClusterTestScene {
     mat.unlit = true;
     assets.materials = {mat};
     assets.meshes.push_back(sphere);
+    assets.meshes.push_back(make_box_mesh(0.5f, 0.5f, 0.5f, 0));  // 1: a unit box, the occluder of the occlusion check
     camera = world.create(Transform{}, Camera{});
     world.create(Transform{}, MeshRenderer{0, kNoAsset});
+    Transform wt;
+    wt.position[0] = 1e5f;  // parked far outside the view
+    wall = world.create(wt, MeshRenderer{1, kNoAsset});
   }
 };
 
 struct ClusterHarness {
   // renders one frame with the camera at (x, 0, z) (320 x 240, no shadows) and returns the stats + the picture
-  std::function<SceneRenderStats(float z, float x, bool clusters, float px, std::vector<uint8_t>* img)> frame;
+  std::function<SceneRenderStats(float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ)> frame;
   std::function<std::vector<uint32_t>()> selected;  // per cull job of the last frame: clusters chosen
 };
 
@@ -84,8 +89,8 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
   std::vector<uint8_t> plain, clustered;
   // near (threshold 0: the leaf level):  the picture equals the plain full-detail draw
   {
-    h.frame(26.f, 0.f, false, 1.f, &plain);
-    const SceneRenderStats st = h.frame(26.f, 0.f, true, 0.f, &clustered);
+    h.frame(26.f, 0.f, false, 1.f, &plain, nullptr);
+    const SceneRenderStats st = h.frame(26.f, 0.f, true, 0.f, &clustered, nullptr);
     CHECK(st.cluster_jobs == 1);
     const std::vector<uint32_t> sel = h.selected();
     CHECK(sel.size() == 1);
@@ -100,8 +105,8 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
   }
   // far: coarser clusters, same count as the CPU reference, and the silhouette still covers (almost) the same pixels
   for (float z : {150.f, 600.f, 900.f}) {
-    h.frame(z, 0.f, false, 1.f, &plain);
-    h.frame(z, 0.f, true, 1.f, &clustered);
+    h.frame(z, 0.f, false, 1.f, &plain, nullptr);
+    h.frame(z, 0.f, true, 1.f, &clustered, nullptr);
     const std::vector<uint32_t> sel = h.selected();
     CHECK(!sel.empty());
     const std::vector<uint32_t> cpu = cpu_cut(z, 0.f, 1.f);
@@ -119,21 +124,39 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
   }
   // the camera far to the side, looking straight ahead: nothing is visible
   {
-    h.frame(26.f, 400.f, true, 1.f, &clustered);
+    h.frame(26.f, 400.f, true, 1.f, &clustered, nullptr);
     const std::vector<uint32_t> sel = h.selected();
     std::printf("offscreen: %zu jobs\n", sel.size());
     CHECK(sel.empty());  // the whole mesh failed the CPU bounds test: no draw, no job
   }
   // partly in view: the GPU drops the clusters outside the frustum but keeps the ones inside
   for (float x : {16.f, 22.f}) {
-    h.frame(26.f, x, true, 0.f, &clustered);
+    h.frame(26.f, x, true, 0.f, &clustered, nullptr);
     const std::vector<uint32_t> sel = h.selected();
     std::printf("x=%.0f: gpu %u of %u clusters\n", x, sel.empty() ? 0u : sel[0], ref.leaf_clusters);
     CHECK(!sel.empty() && sel[0] > 0 && sel[0] < ref.leaf_clusters);
   }
+  // occlusion: a wall in front of the left half of the sphere. The item as a whole stays visible; the GPU drops the clusters behind the wall, the picture does not change
+  {
+    Transform* wt = sc.world.get<Transform>(sc.wall);
+    wt->position[0] = -12.f; wt->position[1] = 0.f; wt->position[2] = 14.f;
+    wt->scale[0] = 24.f; wt->scale[1] = 60.f; wt->scale[2] = 1.f;
+    propagate_transforms(sc.world);
+    std::vector<uint8_t> with, without;
+    h.frame(26.f, 0.f, true, 0.f, &without, nullptr);
+    const std::vector<uint32_t> a = h.selected();
+    SoftwareOcclusion occ;
+    h.frame(26.f, 0.f, true, 0.f, &with, &occ);
+    const std::vector<uint32_t> b = h.selected();
+    std::printf("occlusion: %u -> %u clusters (%u occluders)\n", a.empty() ? 0u : a[0], b.empty() ? 0u : b[0], occ.stats().occluders);
+    CHECK(!a.empty() && !b.empty() && b[0] < a[0] && occ.stats().occluders >= 1);
+    CHECK(with == without);  // exactly the same picture
+    wt->position[0] = 1e5f;
+    propagate_transforms(sc.world);
+  }
   // a looser threshold picks fewer clusters, again like the CPU
   {
-    h.frame(150.f, 0.f, true, 8.f, &clustered);
+    h.frame(150.f, 0.f, true, 8.f, &clustered, nullptr);
     const std::vector<uint32_t> sel = h.selected();
     const std::vector<uint32_t> cpu = cpu_cut(150.f, 0.f, 8.f);
     std::printf("8 px: gpu %u clusters, cpu %zu\n", sel[0], cpu.size());

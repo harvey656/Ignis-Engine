@@ -4,8 +4,9 @@
 // own screen-space error is within the threshold and its parent's is not (so the chosen clusters form a crack-free cut of the hierarchy), and, for views with a
 // frustum, when its bounding sphere is not outside it. Selected clusters append a VkDrawIndexedIndirectCommand to the job's slice of the command buffer; the
 // job's counter (counts[job]) is read by vkCmdDrawIndexedIndirectCount.
-//   job (48 words = 12 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum test) | [1] px scale, max pixels, world scale, 0 |
-//   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards)
+//   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests) | [1] px scale, max pixels, world scale, 0 |
+//   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards) |
+//   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] unused
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 1) buffer Buf { uint d[]; } bufs[];
 layout(push_constant) uniform PC {
@@ -17,7 +18,7 @@ float F(uint buf, uint i) { return uintBitsToFloat(bufs[nonuniformEXT(buf)].d[i]
 void main() {
   const uint job = gl_WorkGroupID.y;
   if (job >= pc.job_count) return;
-  const uint jb = job * 48u;
+  const uint jb = job * 72u;
   const uint cslot = bufs[nonuniformEXT(pc.jobs)].d[jb + 0u];
   const uint ccount = bufs[nonuniformEXT(pc.jobs)].d[jb + 1u];
   const uint cbase = bufs[nonuniformEXT(pc.jobs)].d[jb + 2u];
@@ -53,6 +54,39 @@ void main() {
     for (uint k = 0u; k < 6u; ++k) {
       const uint pb = jb + 24u + k * 4u;
       if (dot(vec3(F(pc.jobs, pb), F(pc.jobs, pb + 1u), F(pc.jobs, pb + 2u)), wc) + F(pc.jobs, pb + 3u) < -wr) return;
+    }
+  }
+  if ((flags & 1u) != 0u && bufs[nonuniformEXT(pc.jobs)].d[jb + 51u] != 0u) {  // occluded by the depth pyramid?
+    const uint poff = bufs[nonuniformEXT(pc.jobs)].d[jb + 48u], pw = bufs[nonuniformEXT(pc.jobs)].d[jb + 49u], ph = bufs[nonuniformEXT(pc.jobs)].d[jb + 50u];
+    const uint plevels = bufs[nonuniformEXT(pc.jobs)].d[jb + 51u];
+    vec2 lo = vec2(1e30), hi = vec2(-1e30);
+    float zmin = 1e30;
+    bool behind = false;
+    for (uint k = 0u; k < 8u; ++k) {
+      const vec4 p = vec4(wc + vec3((k & 1u) != 0u ? wr : -wr, (k & 2u) != 0u ? wr : -wr, (k & 4u) != 0u ? wr : -wr), 1.0);
+      const vec4 cl = vec4(dot(vec4(F(pc.jobs, jb + 52u), F(pc.jobs, jb + 53u), F(pc.jobs, jb + 54u), F(pc.jobs, jb + 55u)), p),
+                           dot(vec4(F(pc.jobs, jb + 56u), F(pc.jobs, jb + 57u), F(pc.jobs, jb + 58u), F(pc.jobs, jb + 59u)), p),
+                           dot(vec4(F(pc.jobs, jb + 60u), F(pc.jobs, jb + 61u), F(pc.jobs, jb + 62u), F(pc.jobs, jb + 63u)), p),
+                           dot(vec4(F(pc.jobs, jb + 64u), F(pc.jobs, jb + 65u), F(pc.jobs, jb + 66u), F(pc.jobs, jb + 67u)), p));
+      if (cl.w <= 1e-4) { behind = true; break; }
+      const vec2 sc = (cl.xy / cl.w * 0.5 + 0.5) * vec2(float(pw), float(ph));
+      lo = min(lo, sc); hi = max(hi, sc);
+      zmin = min(zmin, cl.z / cl.w);
+    }
+    if (!behind && zmin >= 0.0) {
+      const ivec2 x0 = max(ivec2(floor(lo)) - 1, ivec2(0)), x1 = min(ivec2(floor(hi)) + 1, ivec2(int(pw) - 1, int(ph) - 1));
+      if (x1.x >= x0.x && x1.y >= x0.y) {
+        uint l = 0u;
+        while (l + 1u < plevels && (((x1.x >> l) - (x0.x >> l)) > 1 || ((x1.y >> l) - (x0.y >> l)) > 1)) ++l;
+        uint lofs = poff;
+        for (uint k = 0u; k < l; ++k) lofs += max(pw >> k, 1u) * max(ph >> k, 1u);
+        const uint lw = max(pw >> l, 1u);
+        bool hidden = true;
+        for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
+          for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
+            if (!(F(pc.jobs, lofs + uint(y) * lw + uint(x)) < zmin)) { hidden = false; break; }
+        if (hidden) return;
+      }
     }
   }
   const uint slot = atomicAdd(bufs[nonuniformEXT(pc.counts)].d[job], 1u);

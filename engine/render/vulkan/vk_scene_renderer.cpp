@@ -1,5 +1,6 @@
 #include "vk_scene_renderer.h"
 
+#include "render/occlusion.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -811,7 +812,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     size_t gpu_upload_bytes = 0;
     // GPU cluster culling: one job per (clustered draw, view); draws find theirs by the DrawItem's address (the lists are not modified after this point)
     std::unordered_map<const DrawItem*, uint32_t> cl_job_of;
-    std::vector<float> cl_data;          // 48 floats per job (see shaders/cluster_cull.comp)
+    std::vector<float> cl_data;          // 72 floats per job, then the depth pyramid (see shaders/cluster_cull.comp)
     std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
     uint32_t cl_commands = 0;
     VkBuffer cl_upload = VK_NULL_HANDLE;
@@ -897,6 +898,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     }
   }
   Mat4 unjit_vp{};
+  uint32_t occluded = 0;
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -911,6 +913,11 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
     if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
+    if (opt.occlusion) {
+      const size_t before = st->dl.opaque.size();
+      opt.occlusion->cull(&st->dl, *assets_, width, height);
+      occluded = uint32_t(before - st->dl.opaque.size());
+    }
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -941,7 +948,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       st->cl_cmd_base.push_back(st->cl_commands);
       st->cl_commands += sm.cluster_count;
       const size_t o = st->cl_data.size();
-      st->cl_data.resize(o + 48, 0.f);
+      st->cl_data.resize(o + 72, 0.f);
       float* f = st->cl_data.data() + o;
       auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
       u(0, gm.slot_clusters); u(1, sm.cluster_count); u(2, st->cl_cmd_base.back()); u(3, frustum ? 1u : 0u);
@@ -956,6 +963,22 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     for (const DrawItem& it : st->dl.opaque) add_job(it, true);
     for (const DrawItem& it : st->dl.blend) add_job(it, true);
     for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add_job(it, false);
+    if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
+      OcclusionDepth od;
+      if (opt.occlusion->depth_pyramid(&od) && od.levels > 0) {
+        const uint32_t jobs_n = uint32_t(st->cl_cmd_base.size()), poff = uint32_t(st->cl_data.size());
+        st->cl_data.insert(st->cl_data.end(), od.data.begin(), od.data.end());
+        for (uint32_t j = 0; j < jobs_n; ++j) {
+          float* f = st->cl_data.data() + size_t(j) * 72;
+          uint32_t fl;
+          std::memcpy(&fl, f + 3, 4);
+          if (!(fl & 1u)) continue;
+          const uint32_t w[4] = {poff, od.width, od.height, od.levels};
+          std::memcpy(f + 48, w, sizeof w);
+          for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = od.view_proj.at(r, c);
+        }
+      }
+    }
     cl_job_count_ = uint32_t(st->cl_cmd_base.size());
     if (!st->cl_cmd_base.empty()) {
       vk::Context& ctx = be_->context();
@@ -998,6 +1021,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   SceneRenderStats stats;
   stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
+  stats.occluded = occluded;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -1208,7 +1232,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  const uint32_t pc[4] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs};
                  vkCmdPushConstants(cb, cull_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
                  uint32_t widest = 1;
-                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 48 + 1, 4); widest = std::max(widest, n); }
+                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 72 + 1, 4); widest = std::max(widest, n); }
                  vkCmdDispatch(cb, (widest + 63) / 64, jobs, 1);
                  barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);

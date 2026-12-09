@@ -22,6 +22,7 @@
 //   --cam X,Y,Z [--look X,Y,Z]              place the camera (and aim it at --look, default the origin) before the script runs; also in headless mode
 //   --clusters[=PX]                         GPU-driven cluster rendering (docs/CLUSTERS.md): meshes of 2048+ triangles are split into clusters with a simplification
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
+//   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
@@ -41,6 +42,7 @@
 
 #include "abi/abi_internal.h"
 #include "cluster/cluster.h"
+#include "render/occlusion.h"
 #include "platform/audio_device.h"
 #include "platform/ui_input.h"
 #include "ui/font.h"
@@ -79,7 +81,7 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
-  bool clusters = false;
+  bool clusters = false, occlusion = false;
   float cluster_pixels = 1.f;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
@@ -249,6 +251,7 @@ int run(const Options& opt) {
   }
 
   if (opt.clusters) std::printf("clusters: %zu meshes converted\n", cluster::clusterize_assets(&assets));
+  SoftwareOcclusion occlusion;
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
 #ifdef IGNIS_WITH_ASSETS
@@ -366,6 +369,7 @@ int run(const Options& opt) {
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
+    if (opt.occlusion) ro.occlusion = &occlusion;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
@@ -384,8 +388,8 @@ int run(const Options& opt) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     if (!app.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) { std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str()); return 1; }
-    std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u\n", opt.headless_png.c_str(), w, h, frame,
-                stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages());
+    std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u, occluded %u (%u occluders, %u tris, %u tested)\n", opt.headless_png.c_str(), w, h, frame,
+                stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages(), stats.occluded, occlusion.stats().occluders, occlusion.stats().occluder_tris, occlusion.stats().tested);
     return app.validation_messages() == 0 ? 0 : 2;
   }
   std::printf("%d frames, validation messages: %u\n", frame, app.validation_messages());
@@ -434,6 +438,7 @@ int main(int argc, char** argv) {
       opt.clusters = true;
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
+    else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }

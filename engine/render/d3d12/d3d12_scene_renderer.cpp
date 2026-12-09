@@ -1,5 +1,6 @@
 #include "d3d12_scene_renderer.h"
 
+#include "render/occlusion.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -44,7 +45,7 @@ void MorphCS(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-// GPU cluster selection: HLSL twin of shaders/cluster_cull.comp (read that for the job layout). Root constants: c0 = jobs, cmds, counts (bindless buffer slots),
+// GPU cluster selection: HLSL twin of shaders/cluster_cull.comp (read that for the job layout: 72 words per job). Root constants: c0 = jobs, cmds, counts (bindless buffer slots),
 // job count; c1.x = mode (0: zero the counters, one thread per job; 1: select, one thread per cluster, group y = job).
 const char* kClusterCullHlsl = R"(
 RWByteAddressBuffer gBuf[4096] : register(u0, space1);
@@ -59,7 +60,7 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   }
   const uint job = gid.y;
   if (job >= c0.w) return;
-  const uint jb = job * 48;
+  const uint jb = job * 72;
   const uint cslot = gBuf[c0.x].Load((jb + 0) * 4);
   const uint ccount = gBuf[c0.x].Load((jb + 1) * 4);
   const uint cbase = gBuf[c0.x].Load((jb + 2) * 4);
@@ -90,6 +91,39 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     for (uint k = 0; k < 6; ++k) {
       const uint pb = jb + 24 + k * 4;
       if (dot(float3(F(c0.x, pb), F(c0.x, pb + 1), F(c0.x, pb + 2)), wc) + F(c0.x, pb + 3) < -wr) return;
+    }
+  }
+  if ((flags & 1) != 0 && gBuf[c0.x].Load((jb + 51) * 4) != 0) {  // occluded by the depth pyramid (see shaders/cluster_cull.comp)
+    const uint poff = gBuf[c0.x].Load((jb + 48) * 4), pw = gBuf[c0.x].Load((jb + 49) * 4), ph = gBuf[c0.x].Load((jb + 50) * 4);
+    const uint plevels = gBuf[c0.x].Load((jb + 51) * 4);
+    float2 lo = float2(1e30, 1e30), hi = float2(-1e30, -1e30);
+    float zmin = 1e30;
+    bool behind = false;
+    [loop] for (uint k = 0; k < 8; ++k) {
+      const float4 p = float4(wc + float3((k & 1) != 0 ? wr : -wr, (k & 2) != 0 ? wr : -wr, (k & 4) != 0 ? wr : -wr), 1.0);
+      const float4 cl = float4(dot(float4(F(c0.x, jb + 52), F(c0.x, jb + 53), F(c0.x, jb + 54), F(c0.x, jb + 55)), p),
+                               dot(float4(F(c0.x, jb + 56), F(c0.x, jb + 57), F(c0.x, jb + 58), F(c0.x, jb + 59)), p),
+                               dot(float4(F(c0.x, jb + 60), F(c0.x, jb + 61), F(c0.x, jb + 62), F(c0.x, jb + 63)), p),
+                               dot(float4(F(c0.x, jb + 64), F(c0.x, jb + 65), F(c0.x, jb + 66), F(c0.x, jb + 67)), p));
+      if (cl.w <= 1e-4) { behind = true; break; }
+      const float2 sc = (cl.xy / cl.w * 0.5 + 0.5) * float2(pw, ph);
+      lo = min(lo, sc); hi = max(hi, sc);
+      zmin = min(zmin, cl.z / cl.w);
+    }
+    if (!behind && zmin >= 0.0) {
+      const int2 x0 = max(int2(floor(lo)) - 1, int2(0, 0)), x1 = min(int2(floor(hi)) + 1, int2(int(pw) - 1, int(ph) - 1));
+      if (x1.x >= x0.x && x1.y >= x0.y) {
+        uint l = 0;
+        while (l + 1 < plevels && (((x1.x >> l) - (x0.x >> l)) > 1 || ((x1.y >> l) - (x0.y >> l)) > 1)) ++l;
+        uint lofs = poff;
+        for (uint k2 = 0; k2 < l; ++k2) lofs += max(pw >> k2, 1u) * max(ph >> k2, 1u);
+        const uint lw = max(pw >> l, 1u);
+        bool hidden = true;
+        for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
+          for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
+            if (!(F(c0.x, lofs + uint(y) * lw + uint(x)) < zmin)) { hidden = false; break; }
+        if (hidden) return;
+      }
     }
   }
   uint slot;
@@ -1705,7 +1739,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     size_t gpu_upload_bytes = 0;
     // GPU cluster culling: one job per (clustered draw, view); draws find theirs by the DrawItem's address (the lists are not modified after this point)
     std::unordered_map<const DrawItem*, uint32_t> cl_job_of;
-    std::vector<float> cl_data;          // 48 floats per job (see shaders/cluster_cull.comp)
+    std::vector<float> cl_data;          // 72 floats per job, then the depth pyramid (see shaders/cluster_cull.comp)
     std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
     uint32_t cl_commands = 0;
     ID3D12Resource* cl_upload = nullptr;
@@ -1782,6 +1816,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     }
   }
   Mat4 unjit_vp{};
+  uint32_t occluded = 0;
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -1796,6 +1831,11 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
     if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
+    if (opt.occlusion) {
+      const size_t before = st->dl.opaque.size();
+      opt.occlusion->cull(&st->dl, *assets_, width, height);
+      occluded = uint32_t(before - st->dl.opaque.size());
+    }
     if (opt.taa) {
       unjit_vp = st->dl.view_proj;
       st->unjit_vp = unjit_vp;
@@ -1826,7 +1866,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       st->cl_cmd_base.push_back(st->cl_commands);
       st->cl_commands += sm.cluster_count;
       const size_t o = st->cl_data.size();
-      st->cl_data.resize(o + 48, 0.f);
+      st->cl_data.resize(o + 72, 0.f);
       float* f = st->cl_data.data() + o;
       auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
       u(0, gm.slot_clusters); u(1, sm.cluster_count); u(2, st->cl_cmd_base.back()); u(3, frustum ? 1u : 0u);
@@ -1841,6 +1881,22 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     for (const DrawItem& it : st->dl.opaque) add(it, true);
     for (const DrawItem& it : st->dl.blend) add(it, true);
     for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add(it, false);
+    if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
+      OcclusionDepth od;
+      if (opt.occlusion->depth_pyramid(&od) && od.levels > 0) {
+        const uint32_t jobs_n = uint32_t(st->cl_cmd_base.size()), poff = uint32_t(st->cl_data.size());
+        st->cl_data.insert(st->cl_data.end(), od.data.begin(), od.data.end());
+        for (uint32_t j = 0; j < jobs_n; ++j) {
+          float* f = st->cl_data.data() + size_t(j) * 72;
+          uint32_t fl;
+          std::memcpy(&fl, f + 3, 4);
+          if (!(fl & 1u)) continue;
+          const uint32_t w[4] = {poff, od.width, od.height, od.levels};
+          std::memcpy(f + 48, w, sizeof w);
+          for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = od.view_proj.at(r, c);
+        }
+      }
+    }
     cl_job_count_ = uint32_t(st->cl_cmd_base.size());
     if (!st->cl_cmd_base.empty()) {
       const size_t need_jobs = st->cl_data.size() * 4, need_cmds = size_t(st->cl_commands) * 20, need_counts = st->cl_cmd_base.size() * 4;
@@ -1884,6 +1940,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   }
   SceneRenderStats stats;
   stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
+  stats.occluded = occluded;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -2084,7 +2141,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  const uint32_t cull_k[8] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, 0, 0, 0};
                  d.bind_bindless_compute(cull_k, 8);
                  uint32_t widest = 1;
-                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 48 + 1, 4); widest = std::max(widest, n); }
+                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 72 + 1, 4); widest = std::max(widest, n); }
                  cl->Dispatch((widest + 63) / 64, jobs, 1);
                  uav_barrier();
                  D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, kUav, kInd), transition(cl_counts_.resource, kUav, kCnt)};

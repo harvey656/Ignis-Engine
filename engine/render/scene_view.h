@@ -136,6 +136,8 @@ struct SceneRenderOptions {
   // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
   bool clusters = true;
   float cluster_pixels = 1.f;
+  // Occlusion culling (render/occlusion.h): called on the opaque draw list after frustum culling, may remove hidden items. Not owned; null = none.
+  class OcclusionCuller* occlusion = nullptr;
 };
 
 struct SceneRenderStats {
@@ -152,6 +154,7 @@ struct SceneRenderStats {
   bool taa = false;            // the temporal resolve ran
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
   uint32_t particles = 0;      // particle instances drawn
+  uint32_t occluded = 0;       // opaque draw items removed by SceneRenderOptions::occlusion
   uint32_t cluster_jobs = 0;   // clustered draws culled on the GPU (per view)
 };
 
