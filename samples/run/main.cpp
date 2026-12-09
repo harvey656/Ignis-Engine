@@ -20,6 +20,8 @@
 //   --ui-font FILE [--ui-font-bold FILE]    fonts of the runtime UI (default: DejaVu Sans from the sample assets); UiCanvas components in the scene show their
 //                                           .ui assets over / in the world (docs/UI.md); .ui files are hot reloaded
 //   --cam X,Y,Z [--look X,Y,Z]              place the camera (and aim it at --look, default the origin) before the script runs; also in headless mode
+//   --clusters[=PX]                         GPU-driven cluster rendering (docs/CLUSTERS.md): meshes of 2048+ triangles are split into clusters with a simplification
+//                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
@@ -38,6 +40,7 @@
 #include <vector>
 
 #include "abi/abi_internal.h"
+#include "cluster/cluster.h"
 #include "platform/audio_device.h"
 #include "platform/ui_input.h"
 #include "ui/font.h"
@@ -76,6 +79,8 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
+  bool clusters = false;
+  float cluster_pixels = 1.f;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
 
@@ -243,6 +248,7 @@ int run(const Options& opt) {
 #endif
   }
 
+  if (opt.clusters) std::printf("clusters: %zu meshes converted\n", cluster::clusterize_assets(&assets));
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
 #ifdef IGNIS_WITH_ASSETS
@@ -359,6 +365,8 @@ int run(const Options& opt) {
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
+    ro.clusters = opt.clusters;
+    ro.cluster_pixels = opt.cluster_pixels;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
@@ -422,6 +430,10 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--look") && i + 1 < argc) {
       if (!parse_vec3(argv[++i], opt.look)) { std::fprintf(stderr, "--look needs X,Y,Z\n"); return 1; }
       opt.has_look = true;
+    }
+    else if (!std::strncmp(argv[i], "--clusters", 10) && (argv[i][10] == 0 || argv[i][10] == '=')) {
+      opt.clusters = true;
+      if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }

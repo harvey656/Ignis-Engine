@@ -57,4 +57,8 @@ void select_clusters(const ClusterMesh& m, const float camera[3], float scale, f
 // original surface). Does nothing (returns false) for skinned or morphing meshes and meshes without triangles; bumps nothing else. Call before the mesh is uploaded.
 bool clusterize(MeshData* mesh, const BuildOptions& opt = {});
 
+// clusterize() for every mesh of `assets` with at least `min_triangles` triangles that is not skinned or morphing (small meshes cost more to cull than to draw).
+// Returns how many were converted. Call before the renderer's first sync() of those meshes.
+size_t clusterize_assets(SceneAssets* assets, uint32_t min_triangles = 2048, const BuildOptions& opt = {});
+
 }  // namespace ignis::cluster

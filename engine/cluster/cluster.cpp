@@ -423,4 +423,11 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
   return true;
 }
 
+size_t clusterize_assets(SceneAssets* assets, uint32_t min_triangles, const BuildOptions& opt) {
+  size_t n = 0;
+  for (MeshData& m : assets->meshes)
+    if (m.indices.size() / 3 >= min_triangles && clusterize(&m, opt)) ++n;
+  return n;
+}
+
 }  // namespace ignis::cluster
