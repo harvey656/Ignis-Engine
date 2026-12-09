@@ -57,6 +57,9 @@ bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 
 DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette = nullptr);
 
+// The six frustum planes of a view-projection (clip depth [0,1]) as (nx, ny, nz, d), normalised, pointing inwards: a point is inside when dot(n, p) + d >= 0 for all six.
+void frustum_planes_normalized(const Mat4& view_proj, float out[6][4]);
+
 struct ParticleFrame;  // render/particle_view.h
 
 // Global wind for vertex sway (materials with wind_strength > 0): four float4 in the scene block. [0] unit horizontal direction x, z, 0, speed (m/s) |
@@ -129,6 +132,10 @@ struct SceneRenderOptions {
   const ParticleFrame* particles = nullptr;
   // Wind for vertex sway, copied by add_passes(); may be null (still air).
   const WindFrame* wind = nullptr;
+  // Clustered submeshes (SubMesh::cluster_count > 0, see cluster/cluster.h): the renderer picks the cut of each hierarchy on the GPU so that no cluster is off by
+  // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
+  bool clusters = true;
+  float cluster_pixels = 1.f;
 };
 
 struct SceneRenderStats {
@@ -145,6 +152,7 @@ struct SceneRenderStats {
   bool taa = false;            // the temporal resolve ran
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
   uint32_t particles = 0;      // particle instances drawn
+  uint32_t cluster_jobs = 0;   // clustered draws culled on the GPU (per view)
 };
 
 // ---- GPU data shared by both backends ------------------------------------------------------------------------------------

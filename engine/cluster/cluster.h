@@ -52,4 +52,9 @@ float projected_error(float error, const float center[3], float radius, const fl
 // The cut for a camera (object space, i.e. already transformed into the mesh's space): clusters whose own error is within `max_pixels` and whose parent's is not.
 void select_clusters(const ClusterMesh& m, const float camera[3], float scale, float max_pixels, std::vector<uint32_t>* out);
 
+// Replaces `mesh`'s triangles by the cluster hierarchy of every submesh (SubMesh::cluster_first / cluster_count, MeshData::clusters; indices then hold all levels,
+// base_vertex becomes 0, and each submesh's first_index / index_count cover just its full-detail level so a renderer that cannot cull on the GPU still draws the
+// original surface). Does nothing (returns false) for skinned or morphing meshes and meshes without triangles; bumps nothing else. Call before the mesh is uploaded.
+bool clusterize(MeshData* mesh, const BuildOptions& opt = {});
+
 }  // namespace ignis::cluster

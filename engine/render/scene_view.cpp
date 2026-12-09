@@ -40,6 +40,16 @@ bool aabb_outside(const Plane planes[6], const float c[8][3]) {
 }
 }  // namespace
 
+void frustum_planes_normalized(const Mat4& vp, float out[6][4]) {
+  Plane pl[6];
+  frustum_planes(vp, pl);
+  for (int i = 0; i < 6; ++i) {
+    const float l = std::sqrt(pl[i].n[0] * pl[i].n[0] + pl[i].n[1] * pl[i].n[1] + pl[i].n[2] * pl[i].n[2]);
+    const float k = l > 1e-20f ? 1.f / l : 1.f;
+    out[i][0] = pl[i].n[0] * k; out[i][1] = pl[i].n[1] * k; out[i][2] = pl[i].n[2] * k; out[i][3] = pl[i].d * k;
+  }
+}
+
 bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out) {
   if (!camera.valid() || !world.alive(camera) || !world.has<Camera>(camera) || !world.has<WorldMatrix>(camera)) return false;
   const Camera* cam = world.get<Camera>(camera);

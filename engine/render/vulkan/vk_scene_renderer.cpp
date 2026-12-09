@@ -9,6 +9,7 @@
 #include "morph.comp.spv.h"
 #include "particle.frag.spv.h"
 #include "particle_sim.comp.spv.h"
+#include "cluster_cull.comp.spv.h"
 #include "particle.vert.spv.h"
 #include "mesh.vert.spv.h"
 #include "mesh_skin.vert.spv.h"
@@ -233,6 +234,8 @@ VkSceneRenderer::~VkSceneRenderer() {
   for (BlockBuf& b : blocks_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
   for (ParticleBuf& b : particle_bufs_) if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
   for (GpuUpload& u : gpu_upload_) if (u.buffer) vmaDestroyBuffer(ctx.vma, u.buffer, u.alloc);
+  for (GpuUpload& u : cl_upload_) if (u.buffer) vmaDestroyBuffer(ctx.vma, u.buffer, u.alloc);
+  release_clusters();
   for (auto& kv : gpu_sets_) release_gpu_set(kv.second);
   if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
   if (block_pool_) vkDestroyDescriptorPool(ctx.device, block_pool_, nullptr);
@@ -294,6 +297,20 @@ void VkSceneRenderer::release_env() {
   env_id_ = 0;
 }
 
+void VkSceneRenderer::release_clusters() {
+  for (uint32_t* slot : {&cl_slot_jobs_, &cl_slot_cmds_, &cl_slot_counts_})
+    if (*slot != ~0u) { be_->bindless_remove_buffer(*slot); *slot = ~0u; }
+  for (BufferRef* b : {&cl_jobs_, &cl_cmds_, &cl_counts_})
+    if (b->buffer) { be_->destroy_device_buffer(*b); *b = {}; }
+}
+
+std::vector<uint32_t> VkSceneRenderer::cluster_selected() {
+  be_->wait_idle();
+  std::vector<uint32_t> out(cl_job_count_, 0);
+  if (cl_readback_.ptr && cl_job_count_) std::memcpy(out.data(), cl_readback_.ptr, std::min<size_t>(cl_job_count_ * 4, cl_readback_.size));
+  return out;
+}
+
 void VkSceneRenderer::release_content() {
   if (meshes_.empty() && textures_.empty()) return;
   be_->wait_idle();
@@ -302,6 +319,8 @@ void VkSceneRenderer::release_content() {
     if (m.vertices.buffer) be_->destroy_device_buffer(m.vertices);
     if (m.indices.buffer) be_->destroy_device_buffer(m.indices);
     if (m.skin.buffer) be_->destroy_device_buffer(m.skin);
+    if (m.slot_clusters != ~0u) be_->bindless_remove_buffer(m.slot_clusters);
+    if (m.clusters.buffer) be_->destroy_device_buffer(m.clusters);
     for (uint32_t* slot : {&m.slot_dst, &m.slot_base, &m.slot_delta, &m.slot_w})
       if (*slot != ~0u) be_->bindless_remove_buffer(*slot);
     if (m.base.buffer) be_->destroy_device_buffer(m.base);
@@ -334,6 +353,11 @@ void VkSceneRenderer::sync() {
       g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
       upload_buffer(be, g.vertices, m.vertices.data(), vb);
       upload_buffer(be, g.indices, m.indices.data(), ib);
+      if (!m.clusters.empty()) {
+        g.clusters = be.create_device_buffer(m.clusters.size() * sizeof(ClusterInfo), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        upload_buffer(be, g.clusters, m.clusters.data(), m.clusters.size() * sizeof(ClusterInfo));
+        g.slot_clusters = be.bindless_add_buffer(g.clusters.buffer);
+      }
       if (m.skin.size() == m.vertices.size()) {
         const size_t sb = m.skin.size() * sizeof(SkinVertex);
         g.skin = be.create_device_buffer(sb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -643,6 +667,21 @@ void VkSceneRenderer::make_pipelines() {
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &psim_pipeline_));
     be.defer_destroy([p = psim_pipeline_, l = psim_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
   }
+  if (be.context().indirect_count_supported) {  // GPU cluster selection (shaders/cluster_cull.comp)
+    VkPushConstantRange cpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * 4};
+    VkPipelineLayoutCreateInfo clc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    clc.setLayoutCount = 1;
+    clc.pSetLayouts = &bl;
+    clc.pushConstantRangeCount = 1;
+    clc.pPushConstantRanges = &cpc;
+    IGNIS_VK(vkCreatePipelineLayout(dev, &clc, nullptr, &cull_layout_));
+    VkShaderModule cs = be.create_shader_module(spv_cluster_cull_comp, sizeof(spv_cluster_cull_comp));
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
+    ci.layout = cull_layout_;
+    IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &cull_pipeline_));
+    be.defer_destroy([p = cull_pipeline_, l = cull_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+  }
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl)
       pipelines_[blend][dbl] = make_pipeline(be, vs, fs, layout_, hdr_format_, depth_format_, true, blend != 0,
@@ -753,6 +792,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     std::vector<GpuJob> gpu_jobs;
     VkBuffer gpu_upload = VK_NULL_HANDLE;
     size_t gpu_upload_bytes = 0;
+    // GPU cluster culling: one job per (clustered draw, view); draws find theirs by the DrawItem's address (the lists are not modified after this point)
+    std::unordered_map<const DrawItem*, uint32_t> cl_job_of;
+    std::vector<float> cl_data;          // 48 floats per job (see shaders/cluster_cull.comp)
+    std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
+    uint32_t cl_commands = 0;
+    VkBuffer cl_upload = VK_NULL_HANDLE;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
@@ -864,7 +909,78 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
+  if (scene && opt.clusters && gpu_clusters()) {  // GPU cluster culling jobs
+    const float pxs = 0.5f * float(height) * st->dl.proj.at(1, 1);
+    float planes[6][4];
+    frustum_planes_normalized(st->dl.view_proj, planes);
+    auto add_job = [&](const DrawItem& it, bool frustum) {
+      if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) return;
+      const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
+      const GpuMesh& gm = meshes_[it.mesh];
+      if (!sm.cluster_count || gm.slot_clusters == ~0u || gm.vertices.buffer == VK_NULL_HANDLE) return;
+      if (it.skin_offset != ~0u && sm.skinned) return;
+      const uint32_t job = uint32_t(st->cl_cmd_base.size());
+      st->cl_job_of[&it] = job;
+      st->cl_cmd_base.push_back(st->cl_commands);
+      st->cl_commands += sm.cluster_count;
+      const size_t o = st->cl_data.size();
+      st->cl_data.resize(o + 48, 0.f);
+      float* f = st->cl_data.data() + o;
+      auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
+      u(0, gm.slot_clusters); u(1, sm.cluster_count); u(2, st->cl_cmd_base.back()); u(3, frustum ? 1u : 0u);
+      const Mat4& m = it.model;
+      float sc = 0.f;
+      for (int c = 0; c < 3; ++c) sc = std::max(sc, std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]));
+      f[4] = pxs; f[5] = opt.cluster_pixels; f[6] = sc;
+      for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
+      for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
+      for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+    };
+    for (const DrawItem& it : st->dl.opaque) add_job(it, true);
+    for (const DrawItem& it : st->dl.blend) add_job(it, true);
+    for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add_job(it, false);
+    cl_job_count_ = uint32_t(st->cl_cmd_base.size());
+    if (!st->cl_cmd_base.empty()) {
+      vk::Context& ctx = be_->context();
+      auto grow = [&](BufferRef* b, uint32_t* slot, size_t bytes, VkBufferUsageFlags usage) {
+        if (b->size >= bytes) return;
+        be_->wait_idle();
+        if (*slot != ~0u) be_->bindless_remove_buffer(*slot);
+        if (b->buffer) be_->destroy_device_buffer(*b);
+        size_t cap = std::max<size_t>(b->size * 2, 64 * 1024);
+        while (cap < bytes) cap *= 2;
+        *b = be_->create_device_buffer(cap, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        *slot = be_->bindless_add_buffer(b->buffer);
+      };
+      const size_t jb = st->cl_data.size() * 4;
+      grow(&cl_jobs_, &cl_slot_jobs_, jb, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+      grow(&cl_cmds_, &cl_slot_cmds_, size_t(st->cl_commands) * 20, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+      grow(&cl_counts_, &cl_slot_counts_, st->cl_cmd_base.size() * 4, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+      GpuUpload& up = cl_upload_[cl_upload_next_++ % 4];
+      if (up.capacity < jb) {
+        be_->wait_idle();
+        if (up.buffer) vmaDestroyBuffer(ctx.vma, up.buffer, up.alloc);
+        size_t cap = std::max<size_t>(up.capacity * 2, 64 * 1024);
+        while (cap < jb) cap *= 2;
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = cap;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VmaAllocationCreateInfo ac{};
+        ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+        ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info{};
+        IGNIS_VK(vmaCreateBuffer(ctx.vma, &bi, &ac, &up.buffer, &up.alloc, &info));
+        up.ptr = info.pMappedData;
+        up.capacity = cap;
+      }
+      std::memcpy(up.ptr, st->cl_data.data(), jb);
+      vmaFlushAllocation(ctx.vma, up.alloc, 0, VK_WHOLE_SIZE);
+      st->cl_upload = up.buffer;
+      if (cl_readback_on_ && cl_readback_.size < cl_job_count_ * 4) cl_readback_ = be_->create_host_buffer(std::max<size_t>(size_t(cl_job_count_) * 4, 4096));
+    }
+  }
   SceneRenderStats stats;
+  stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -1047,6 +1163,46 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
                });
   }
+  if (!st->cl_cmd_base.empty()) {  // GPU cluster culling: choose each clustered draw's cut and build its indirect commands
+    g.add_pass("cluster_cull", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this, st](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 VkCommandBuffer cb = vkb.cmd();
+                 auto barrier = [&](VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+                   VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                   mb.srcStageMask = src; mb.srcAccessMask = sa; mb.dstStageMask = dst; mb.dstAccessMask = da;
+                   VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                   di.memoryBarrierCount = 1;
+                   di.pMemoryBarriers = &mb;
+                   vkCmdPipelineBarrier2(cb, &di);
+                 };
+                 const uint32_t jobs = uint32_t(st->cl_cmd_base.size());
+                 // earlier frames may still be drawing from the buffers written below
+                 barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                 VkBufferCopy region{0, 0, st->cl_data.size() * 4};
+                 vkCmdCopyBuffer(cb, st->cl_upload, cl_jobs_.buffer, 1, &region);
+                 vkCmdFillBuffer(cb, cl_counts_.buffer, 0, jobs * 4, 0);
+                 barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                 VkDescriptorSet set = vkb.bindless_set();
+                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cull_pipeline_);
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cull_layout_, 0, 1, &set, 0, nullptr);
+                 const uint32_t pc[4] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs};
+                 vkCmdPushConstants(cb, cull_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+                 uint32_t widest = 1;
+                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 48 + 1, 4); widest = std::max(widest, n); }
+                 vkCmdDispatch(cb, (widest + 63) / 64, jobs, 1);
+                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+                 if (cl_readback_on_ && cl_readback_.buffer) {
+                   VkBufferCopy rc{0, 0, jobs * 4};
+                   vkCmdCopyBuffer(cb, cl_counts_.buffer, cl_readback_.buffer, 1, &rc);
+                 }
+                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+               });
+  }
   auto set_viewport = [](VkCommandBuffer cb, int32_t x, int32_t y, uint32_t w, uint32_t h) {
     // Negative height flips Y so clip space is Y-up like D3D12 / GL (needs Vulkan 1.1+).
     VkViewport vp{float(x), float(y) + float(h), float(w), -float(h), 0, 1};
@@ -1085,6 +1241,14 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         dc.aux = aux;
         if (skinned) (mode == 1 ? dc.aux : dc.tile) = it.skin_offset;  // palette offset: forward in `tile` (unused there), shadow in `aux`
         vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof dc, &dc);
+      }
+      if (sm.cluster_count) {
+        auto jit = st->cl_job_of.find(&it);
+        if (jit != st->cl_job_of.end()) {  // GPU-selected clusters
+          vkCmdDrawIndexedIndirectCount(cb, cl_cmds_.buffer, VkDeviceSize(st->cl_cmd_base[jit->second]) * 20, cl_counts_.buffer, VkDeviceSize(jit->second) * 4,
+                                        sm.cluster_count, 20);
+          continue;
+        }
       }
       vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
     }

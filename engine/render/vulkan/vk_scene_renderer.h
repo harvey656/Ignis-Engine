@@ -55,6 +55,14 @@ public:
   bool particle_state(uint64_t key, uint32_t emitter, std::vector<float>* words);
   size_t gpu_particle_sets() const { return gpu_sets_.size(); }
 
+  // GPU-driven cluster draws (cluster/cluster.h): true when the device can run them (vkCmdDrawIndexedIndirectCount); otherwise clustered submeshes draw their
+  // full-detail level like ordinary ones.
+  bool gpu_clusters() const { return cull_pipeline_ != VK_NULL_HANDLE; }
+  // Test hook. While on, each frame copies the cluster-selection counters to host memory; cluster_selected() (waits for the device) returns, per cull job of the last
+  // frame in the order jobs were made (draw-list opaque, blend, then shadow tiles), how many clusters were chosen.
+  void set_cluster_readback(bool on) { cl_readback_on_ = on; }
+  std::vector<uint32_t> cluster_selected();
+
 private:
   struct GpuMesh {
     BufferRef vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
@@ -63,6 +71,8 @@ private:
     BufferRef base, deltas, weights;
     uint32_t slot_dst = ~0u, slot_base = ~0u, slot_delta = ~0u, slot_w = ~0u, targets = 0, morph_flags = 0;
     std::vector<float> pending_w;       // weights the next frame's morph pass writes (empty: nothing to do)
+    BufferRef clusters;                 // ClusterInfo records (MeshData::clusters) for the culling shader
+    uint32_t slot_clusters = ~0u;
   };
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
@@ -144,6 +154,18 @@ private:
   VkPipeline psim_pipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout psim_layout_ = VK_NULL_HANDLE;
   bool gpu_readback_ = false;
+  // Cluster culling (shaders/cluster_cull.comp): per frame a list of jobs (one per clustered draw and view) goes through a ring of host buffers into `cl_jobs_`; the
+  // compute pass fills `cl_cmds_` (VkDrawIndexedIndirectCommand slices) and `cl_counts_` (one counter per job), which the draws read.
+  VkPipeline cull_pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout cull_layout_ = VK_NULL_HANDLE;
+  GpuUpload cl_upload_[4];
+  uint32_t cl_upload_next_ = 0;
+  BufferRef cl_jobs_, cl_cmds_, cl_counts_;
+  uint32_t cl_slot_jobs_ = ~0u, cl_slot_cmds_ = ~0u, cl_slot_counts_ = ~0u;
+  bool cl_readback_on_ = false;
+  HostBuffer cl_readback_{};
+  uint32_t cl_job_count_ = 0;
+  void release_clusters();
   void release_gpu_set(GpuSet& s);
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;

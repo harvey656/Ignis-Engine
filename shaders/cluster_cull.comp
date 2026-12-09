@@ -1,0 +1,65 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+// GPU cluster selection (cluster/cluster.h is the CPU reference): one invocation per cluster of one job (gl_WorkGroupID.y = job). A cluster is drawn when its
+// own screen-space error is within the threshold and its parent's is not (so the chosen clusters form a crack-free cut of the hierarchy), and, for views with a
+// frustum, when its bounding sphere is not outside it. Selected clusters append a VkDrawIndexedIndirectCommand to the job's slice of the command buffer; the
+// job's counter (counts[job]) is read by vkCmdDrawIndexedIndirectCount.
+//   job (48 words = 12 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum test) | [1] px scale, max pixels, world scale, 0 |
+//   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards)
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1) buffer Buf { uint d[]; } bufs[];
+layout(push_constant) uniform PC {
+  uint jobs, cmds, counts, job_count;  // bindless buffer slots
+} pc;
+
+float F(uint buf, uint i) { return uintBitsToFloat(bufs[nonuniformEXT(buf)].d[i]); }
+
+void main() {
+  const uint job = gl_WorkGroupID.y;
+  if (job >= pc.job_count) return;
+  const uint jb = job * 48u;
+  const uint cslot = bufs[nonuniformEXT(pc.jobs)].d[jb + 0u];
+  const uint ccount = bufs[nonuniformEXT(pc.jobs)].d[jb + 1u];
+  const uint cbase = bufs[nonuniformEXT(pc.jobs)].d[jb + 2u];
+  const uint flags = bufs[nonuniformEXT(pc.jobs)].d[jb + 3u];
+  const uint id = gl_GlobalInvocationID.x;
+  if (id >= ccount) return;
+  const float px_scale = F(pc.jobs, jb + 4u), max_px = F(pc.jobs, jb + 5u), ws = F(pc.jobs, jb + 6u);
+  const vec3 cam = vec3(F(pc.jobs, jb + 8u), F(pc.jobs, jb + 9u), F(pc.jobs, jb + 10u));
+  vec4 m0 = vec4(F(pc.jobs, jb + 12u), F(pc.jobs, jb + 13u), F(pc.jobs, jb + 14u), F(pc.jobs, jb + 15u));
+  vec4 m1 = vec4(F(pc.jobs, jb + 16u), F(pc.jobs, jb + 17u), F(pc.jobs, jb + 18u), F(pc.jobs, jb + 19u));
+  vec4 m2 = vec4(F(pc.jobs, jb + 20u), F(pc.jobs, jb + 21u), F(pc.jobs, jb + 22u), F(pc.jobs, jb + 23u));
+
+  const uint cb = id * 12u;
+  const vec3 c = vec3(F(cslot, cb + 0u), F(cslot, cb + 1u), F(cslot, cb + 2u));
+  const float r = F(cslot, cb + 3u);
+  const vec3 pc3 = vec3(F(cslot, cb + 4u), F(cslot, cb + 5u), F(cslot, cb + 6u));
+  const float pr = F(cslot, cb + 7u);
+  const float err = F(cslot, cb + 8u), perr = F(cslot, cb + 9u);
+  const uint first = bufs[nonuniformEXT(cslot)].d[cb + 10u], count = bufs[nonuniformEXT(cslot)].d[cb + 11u];
+
+  const vec3 wc = vec3(dot(m0, vec4(c, 1.0)), dot(m1, vec4(c, 1.0)), dot(m2, vec4(c, 1.0)));
+  const float wr = r * ws;
+  // own error within the threshold ...
+  float own = err * ws / max(length(wc - cam) - wr, 1e-4) * px_scale;
+  if (own > max_px) return;
+  // ... and the parent's is not (roots have no parent)
+  if (perr < 3.0e38) {
+    const vec3 wp = vec3(dot(m0, vec4(pc3, 1.0)), dot(m1, vec4(pc3, 1.0)), dot(m2, vec4(pc3, 1.0)));
+    const float parent = perr * ws / max(length(wp - cam) - pr * ws, 1e-4) * px_scale;
+    if (parent <= max_px) return;
+  }
+  if ((flags & 1u) != 0u) {
+    for (uint k = 0u; k < 6u; ++k) {
+      const uint pb = jb + 24u + k * 4u;
+      if (dot(vec3(F(pc.jobs, pb), F(pc.jobs, pb + 1u), F(pc.jobs, pb + 2u)), wc) + F(pc.jobs, pb + 3u) < -wr) return;
+    }
+  }
+  const uint slot = atomicAdd(bufs[nonuniformEXT(pc.counts)].d[job], 1u);
+  const uint o = (cbase + slot) * 5u;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 0u] = count;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 1u] = 1u;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 2u] = first;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 3u] = 0u;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 4u] = 0u;
+}

@@ -30,7 +30,20 @@ struct SubMesh {
   uint32_t material = 0;  // index into SceneAssets::materials
   float bmin[3] = {0, 0, 0}, bmax[3] = {0, 0, 0};  // object-space bounds (bind pose; skinned submeshes are never frustum-culled)
   bool skinned = false;  // vertices carry SkinVertex data (MeshData::skin) and follow the joints of the entity's SkinRef
+  // Cluster hierarchy (cluster/cluster.h, clusterize()): MeshData::clusters[cluster_first, +cluster_count) are this submesh's clusters (0 = a plain submesh).
+  // first_index / index_count then cover only the finest level (the whole mesh at full detail), which is what a renderer without GPU culling draws.
+  uint32_t cluster_first = 0, cluster_count = 0;
 };
+
+// One cluster of a clustered submesh as the culling shader reads it (48 bytes; same layout in GLSL / HLSL): bounding sphere + error of the cluster and of its
+// parent group, and its triangles (absolute index range in MeshData::indices). See cluster/cluster.h for how the cut is chosen.
+struct ClusterInfo {
+  float center[3], radius;
+  float parent_center[3], parent_radius;
+  float error, parent_error;
+  uint32_t first_index, index_count;
+};
+static_assert(sizeof(ClusterInfo) == 48, "ClusterInfo is read by shaders");
 
 // One morph target of a whole mesh: deltas for every vertex of MeshData::vertices (xyz each; normals may be empty = unchanged).
 struct MorphTargetData {
@@ -43,6 +56,7 @@ struct MeshData {
   std::vector<SkinVertex> skin;   // empty, or one per vertex (valid for the submeshes flagged `skinned`)
   std::vector<uint32_t> indices;  // triangle list, CCW front faces
   std::vector<SubMesh> submeshes;
+  std::vector<ClusterInfo> clusters;  // see SubMesh::cluster_first; empty for ordinary meshes
   // Morphing (CPU): with targets present, `vertices` is rewritten by update_morphs() from `base` (the unmorphed vertices) and the
   // weights of the entity's MorphWeights; every rewrite bumps `revision`, which makes the renderers upload the vertices again.
   std::vector<MorphTargetData> morphs;

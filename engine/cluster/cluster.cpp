@@ -375,4 +375,52 @@ void select_clusters(const ClusterMesh& m, const float camera[3], float scale, f
   }
 }
 
+bool clusterize(MeshData* mesh, const BuildOptions& opt) {
+  if (!mesh || mesh->vertices.empty() || mesh->indices.size() < 3 || !mesh->skin.empty() || !mesh->morphs.empty()) return false;
+  if (!mesh->clusters.empty()) return true;  // already done
+  std::vector<SubMesh> subs = mesh->submeshes;
+  if (subs.empty()) {
+    SubMesh s;
+    s.index_count = uint32_t(mesh->indices.size());
+    for (int a = 0; a < 3; ++a) { s.bmin[a] = 1e30f; s.bmax[a] = -1e30f; }
+    for (const Vertex& v : mesh->vertices) for (int a = 0; a < 3; ++a) { s.bmin[a] = std::min(s.bmin[a], v.pos[a]); s.bmax[a] = std::max(s.bmax[a], v.pos[a]); }
+    subs.push_back(s);
+  }
+  std::vector<uint32_t> indices;
+  std::vector<ClusterInfo> infos;
+  for (SubMesh& sm : subs) {
+    MeshData part;
+    part.vertices = mesh->vertices;
+    part.indices = mesh->indices;
+    part.submeshes = {sm};
+    const ClusterMesh cm = build_cluster_mesh(part, opt);
+    const uint32_t base = uint32_t(indices.size());
+    sm.cluster_first = uint32_t(infos.size());
+    sm.cluster_count = uint32_t(cm.clusters.size());
+    sm.first_index = base;
+    sm.base_vertex = 0;
+    uint32_t leaf = 0;
+    for (uint32_t i = 0; i < cm.clusters.size(); ++i) {
+      const Cluster& c = cm.clusters[i];
+      if (i < cm.leaf_clusters) leaf += c.index_count;
+      ClusterInfo ci{};
+      std::memcpy(ci.center, c.center, 12);
+      ci.radius = c.radius;
+      std::memcpy(ci.parent_center, c.parent_center, 12);
+      ci.parent_radius = c.parent_radius;
+      ci.error = c.error;
+      ci.parent_error = c.parent_error;
+      ci.first_index = base + c.first_index;
+      ci.index_count = c.index_count;
+      infos.push_back(ci);
+    }
+    sm.index_count = leaf;
+    indices.insert(indices.end(), cm.indices.begin(), cm.indices.end());
+  }
+  mesh->indices = std::move(indices);
+  mesh->submeshes = std::move(subs);
+  mesh->clusters = std::move(infos);
+  return true;
+}
+
 }  // namespace ignis::cluster
