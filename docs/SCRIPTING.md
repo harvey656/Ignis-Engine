@@ -92,6 +92,11 @@ Members `ui_events`, `ui_set_text`, `ui_get_text`, `ui_set_value`, `ui_get_value
 visibility of nodes by the `"name"` they have in their `.ui` asset; see [UI.md](UI.md#from-scripts-c-abi). Rust: `ctx.ui_events()`, `set_ui_text`, `ui_text`, `set_ui_value`,
 `ui_value`, `set_ui_visible`, `set_ui_enabled`, `ui_pointer_over` (example: `bindings/rust/examples/menu`). `UiCanvas` components in the scene need no calls.
 
+Members `terrain_height` and `terrain_raycast` (present when `host->size` covers `terrain_raycast`) answer ground queries against the scene's `Terrain` components in world space
+(the entity's Transform, rotation and scale included; the matrices of the latest propagation): `terrain_height(x, z, &y, normal | NULL)` returns 1 and the surface height / unit
+normal when a terrain covers (x, z); `terrain_raycast(origin, dir, max_distance, &hit)` fills an `IgnisRayHit` (entity = the terrain entity). They return 0 on hosts without a
+terrain system. Rust: `Context::terrain_height(x, z) -> Option<(f32, [f32; 3])>` and `terrain_raycast(origin, dir, max) -> Option<RayHit>`. See [docs/TERRAIN.md](TERRAIN.md).
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the

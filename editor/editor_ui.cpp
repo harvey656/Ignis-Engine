@@ -343,6 +343,7 @@ bool EditorUi::save_project(const std::string& path) {
 }
 
 void EditorUi::import_gltf(const std::string& path) {
+  voxel_.detach(doc_.world, doc_.assets);
   terrain_.detach(doc_.world, doc_.assets);  // generated terrain assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
   doc_.mesh_names.resize(doc_.assets.meshes.size());
   std::string err;
@@ -409,6 +410,7 @@ void EditorUi::play_simulation() {
     anim_->stop();  // a preview holds the document lock
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
+    sim_->set_terrain(&terrain_);
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
     sim_steps_ = 0;

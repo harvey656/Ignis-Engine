@@ -28,6 +28,8 @@ public:
   void step(const IgnisInput& input);
 
   PhysicsWorld& physics() { return host_.physics; }
+  // The editor's terrain system, for the script's terrain_height / terrain_raycast queries (not owned).
+  void set_terrain(terrain::TerrainSystem* t) { host_.terrain = t; }
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }

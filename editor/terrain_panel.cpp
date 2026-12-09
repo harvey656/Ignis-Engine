@@ -43,8 +43,10 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision) {
     terrain_epoch_ = doc_.world_epoch();
     if (doc_.assets_revision() != terrain_assets_rev_) {
       terrain_.reset();
+      voxel_.reset();
     } else {
       terrain_.detach(doc_.world, doc_.assets);
+      voxel_.detach(doc_.world, doc_.assets);
       doc_.assets_changed();
       bumped = true;
     }
@@ -58,7 +60,8 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision) {
   for (int i = 0; i < 3; ++i) tv.position[i] = fly_.position[i];
   tv.fov_y = fov_deg_ * 3.14159265f / 180.f;
   tv.viewport_height = float(std::max(vp_px_h_, 1u));
-  const bool appended = terrain_.update(doc_.world, doc_.assets, tv, nullptr);
+  bool appended = terrain_.update(doc_.world, doc_.assets, tv, nullptr);
+  appended |= voxel_.update(doc_.world, doc_.assets);
   if (doc_.mesh_names.size() != doc_.assets.meshes.size()) doc_.mesh_names.resize(doc_.assets.meshes.size(), "(terrain)");
   if (thist_.depth() + (thist_.can_redo() ? 1 : 0) > 0) {  // the history belongs to one built terrain: a rebuild or another selection drops it
     const Entity e = selected_terrain();

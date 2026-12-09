@@ -463,6 +463,22 @@ IgnisResult host_audio_set_bus(void* user, const char* bus, float volume_db, uin
   const bool ok = a->engine.set_bus_volume_db(bus, volume_db) & a->engine.set_bus_mute(bus, mute != 0);
   return ok ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- terrain ----
+uint32_t host_terrain_height(void* user, float x, float z, float* out_y, float* out_normal) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.terrain || !hs.cworld || !out_y) return 0;
+  return hs.terrain->height_at(cpp_world(hs.cworld), x, z, out_y, out_normal) ? 1u : 0u;
+}
+uint32_t host_terrain_raycast(void* user, const float origin[3], const float dir[3], float max_distance, IgnisRayHit* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.terrain || !hs.cworld || !origin || !dir || !out) return 0;
+  terrain::TerrainHit hit;
+  if (!hs.terrain->raycast(cpp_world(hs.cworld), origin, dir, max_distance, &hit)) return 0;
+  out->entity = {hit.terrain.index, hit.terrain.generation};
+  out->distance = hit.t;
+  for (int i = 0; i < 3; ++i) { out->point[i] = hit.point[i]; out->normal[i] = hit.normal[i]; }
+  return 1;
+}
 // ---- particle effects ----
 vfx::VfxSystem* host_vfx(void* user) { auto& hs = *static_cast<HostState*>(user); return hs.vfx ? &hs.vfx->system : nullptr; }
 Mat4 matrix_arg(const float* m) {
@@ -745,6 +761,8 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.ui_set_visible = host_ui_set_visible;
   host.ui_set_enabled = host_ui_set_enabled;
   host.ui_pointer_over = host_ui_pointer_over;
+  host.terrain_height = host_terrain_height;
+  host.terrain_raycast = host_terrain_raycast;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

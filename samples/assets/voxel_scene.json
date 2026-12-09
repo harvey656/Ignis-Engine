@@ -1,0 +1,11 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "render": {"shadows": 1, "draw_background": 1},
+  "entities": [
+    {"components": {"Name": {"text": "sun"}, "Transform": {"rotation": [-0.25508, -0.33001, -0.09311, 0.90408]},
+                    "Light": {"type": 0, "color": [1.0, 0.95, 0.85], "intensity": 3.2, "cast_shadows": 1}}},
+    {"components": {"Name": {"text": "voxels"}, "Transform": {"position": [0, 0, 0]},
+                    "VoxelTerrain": {"size_x": 96, "size_y": 40, "size_z": 96, "voxel": 1.0, "chunk": 16, "seed": 5, "frequency": 0.03, "octaves": 4,
+                                     "amplitude": 12, "offset": 14, "sand_height": 8, "snow_height": 21}}}
+  ]
+}

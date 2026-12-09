@@ -23,6 +23,7 @@
 #include "audio/audio_scene.h"
 #include "vfx/vfx_scene.h"
 #include "terrain/terrain_scene.h"
+#include "terrain/voxel.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
 
@@ -107,7 +108,8 @@ public:
   ComponentId uid_comp = kInvalidComponent;
   audio::AudioComponents audio{};  // AudioSource / AudioListener / ReverbZone / ImpactSound
   vfx::VfxComponents vfx{};        // ParticleEmitter
-  terrain::TerrainComponents terrain{};  // Terrain (a heightfield the editor sculpts) and TerrainChunk (its generated entities, never saved)
+  terrain::TerrainComponents terrain{};
+  terrain::VoxelComponents voxel{};      // VoxelTerrain (a block volume) and VoxelChunk (generated, never saved)  // Terrain (a heightfield the editor sculpts) and TerrainChunk (its generated entities, never saved)
   ComponentId gltf_node_comp = kInvalidComponent;
   ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;
 

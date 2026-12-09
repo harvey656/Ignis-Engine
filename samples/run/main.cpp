@@ -44,6 +44,7 @@
 #include "png_write.h"
 #include "scene/fly_camera.h"
 #include "terrain/terrain_scene.h"
+#include "terrain/voxel.h"
 #include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
@@ -166,7 +167,10 @@ int run(const Options& opt) {
   }
   host_enable_vfx(hs);  // ParticleEmitter components for scenes (and the particle renderer's data)
   terrain::register_terrain_components(world, cpp_schema(cworld));  // Terrain components for scenes; the system below builds them
+  terrain::register_voxel_components(world, cpp_schema(cworld));
   terrain::TerrainSystem terrain_sys;
+  terrain::VoxelSystem voxel_sys;
+  hs.terrain = &terrain_sys;  // script ground queries
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
     std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
@@ -309,6 +313,7 @@ int run(const Options& opt) {
       if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
       if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
       tv.viewport_height = float(app.be->height());
+      voxel_sys.update(world, assets);
       terrain_sys.update(world, assets, tv, &hs.physics);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
     }
     ignis_propagate_transforms(cworld);

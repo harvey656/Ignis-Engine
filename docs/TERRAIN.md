@@ -91,6 +91,27 @@ code that must append to the asset lists itself.
 
 In the editor: [docs/EDITOR.md](EDITOR.md#terrain).
 
+## Script access
+
+`IgnisHost::terrain_height` and `terrain_raycast` (docs/SCRIPTING.md; Rust `Context::terrain_height`, `terrain_raycast`) expose `TerrainSystem::height_at` / `raycast` to scripts, so
+a script can place objects on the ground or cast aim rays without a physics body. `ignis_run` and the editor's Simulate provide them (`HostState::terrain`); the
+`terrain_host` ctest covers the ABI.
+
+## Voxel option (`engine/terrain/voxel.h`)
+
+A block volume instead of a heightfield, for caves, overhangs and digging. `VoxelVolume` is one material id per cell (`kVoxelGrass`, `Dirt`, `Stone`, `Sand`, `Snow`, `Wood`,
+`Leaf`; 0 = empty) with `set`, `fill_sphere` (dig or place a ball), `height_at` and an exact 3D grid-walk `raycast` that reports the hit cell, the empty cell in front of it
+(where a block would go) and the face normal. `make_voxel_mesh` emits only the faces between a solid and an empty cell (CCW from outside, uv into a 64 x 8 palette
+texture, one block of 8 x 8 texels per material) so the output is ordinary `SceneAssets` content and no renderer changes are needed.
+
+In the ECS, the `VoxelTerrain` component (`size_x/y/z` cells, `voxel` metres, `chunk` cells, noise `seed / frequency / octaves / amplitude / offset`, `sand_height`, `snow_height`,
+`rebuild`) is filled from the same noise as the heightfield (grass on top, sand low, snow high, dirt, stone), and `VoxelSystem::update(world, assets)` creates chunk entities
+(Transform + Parent + MeshRenderer, never saved) and one palette material. `edit_sphere(world, entity, center, radius, material)` and `set_cell` change the volume and only the
+chunks that touch the change (plus the neighbours across a chunk border) are meshed again: the new mesh is appended and the old one emptied, so the asset list grows a little with
+every edit. `raycast` and `height_at` work in world space like the terrain's. Limits: no physics collider (bodies fall through; use the ray queries), no level of detail, and
+the editor shows / saves a `VoxelTerrain` (add it from the Inspector) but has no brush for it yet.
+`ignis_run --scene samples/assets/voxel_scene.json --cam 130,60,130 --look 48,12,48` shows one; `tests/test_voxel.cpp` and the `run_voxel_vulkan` ctest cover it.
+
 ## Running it
 
 ```bash

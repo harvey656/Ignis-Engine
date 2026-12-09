@@ -103,6 +103,9 @@ struct RawHost {
     ui_set_visible: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, u32) -> i32>,
     ui_set_enabled: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, u32) -> i32>,
     ui_pointer_over: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    // terrain ground queries: present only if `size` covers them
+    terrain_height: Option<unsafe extern "C" fn(*mut c_void, f32, f32, *mut f32, *mut f32) -> u32>,
+    terrain_raycast: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, f32, *mut RayHitRaw) -> u32>,
 }
 #[repr(C)] struct UiEventRaw { canvas: ffi::IgnisEntity, kind: u32, value: f32, index: i32, node: [c_char; 48], text: [c_char; 96] }
 /// What happened to a UI widget (mirrors the `IGNIS_UI_*` constants).
@@ -338,7 +341,8 @@ impl Context<'_> {
     fn has_morph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, audio_play) } }
     fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, vfx_spawn) } }
     fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ui_events) } }
-    fn has_ui_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_ui_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, terrain_height) } }
+    fn has_terrain_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -516,6 +520,22 @@ impl Context<'_> {
     pub fn move_effect(&mut self, e: Effect, world: [f32; 16]) -> Result<(), Error> {
         let h = self.host();
         match h.vfx_move { Some(f) if self.has_vfx_api() => check(unsafe { f(h.user, e.0, world.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    // ---- terrain ground queries (docs/TERRAIN.md) ----
+    /// Surface height (and unit normal) of the first terrain that covers world (x, z); `None` when there is none (or the host has no terrain).
+    pub fn terrain_height(&self, x: f32, z: f32) -> Option<(f32, [f32; 3])> {
+        let h = self.host();
+        let f = h.terrain_height.filter(|_| self.has_terrain_api())?;
+        let (mut y, mut n) = (0.0f32, [0.0f32; 3]);
+        if unsafe { f(h.user, x, z, &mut y, n.as_mut_ptr()) } != 0 { Some((y, n)) } else { None }
+    }
+    /// Nearest terrain surface along the ray (direction need not be unit length); `entity` of the hit is the terrain entity.
+    pub fn terrain_raycast(&self, origin: [f32; 3], dir: [f32; 3], max_distance: f32) -> Option<RayHit> {
+        let h = self.host();
+        let f = h.terrain_raycast.filter(|_| self.has_terrain_api())?;
+        let mut r = RayHitRaw { entity: ffi::IgnisEntity { index: 0, generation: 0 }, distance: 0.0, point: [0.0; 3], normal: [0.0; 3] };
+        if unsafe { f(h.user, origin.as_ptr(), dir.as_ptr(), max_distance, &mut r) } == 0 { return None; }
+        Some(RayHit { entity: r.entity.into(), distance: r.distance, point: r.point, normal: r.normal })
     }
     /// Spawns `count` particles now from the named emitter (`None` = every emitter).
     pub fn burst_effect(&mut self, e: Effect, emitter: Option<&str>, count: u32) -> Result<(), Error> {

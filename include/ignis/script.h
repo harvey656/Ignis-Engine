@@ -223,6 +223,13 @@ typedef struct IgnisHost {
   IgnisResult (*ui_set_enabled)(void* user, IgnisEntity canvas, const char* node, uint32_t enabled);  /* widgets only */
   /* 1 when the pointer is over a UI widget (ignore the click in the game). */
   uint32_t (*ui_pointer_over)(void* user);
+  /* Terrain ground queries (docs/TERRAIN.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, terrain_raycast) + sizeof(void*)).
+   * They need a host with terrain enabled (ignis_run and the editor's Simulate have it); otherwise they return 0. Positions and directions are world space and
+   * honour the terrain entity's Transform; the answers follow the transform matrices of the latest propagation. */
+  /* Height of the first terrain whose footprint contains world (x, z): writes the surface height to *out_y and, if out_normal is not NULL, the unit surface normal. 1 = found. */
+  uint32_t (*terrain_height)(void* user, float x, float z, float* out_y, float* out_normal);
+  /* Nearest terrain surface along the ray (dir need not be unit length), up to max_distance; fills `out` like physics_raycast (entity = the terrain entity). 1 = hit. */
+  uint32_t (*terrain_raycast)(void* user, const float origin[3], const float dir[3], float max_distance, IgnisRayHit* out);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

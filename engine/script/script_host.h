@@ -7,6 +7,7 @@
 #include <map>
 
 #include "audio/audio_host.h"
+#include "terrain/terrain_scene.h"
 #include "vfx/vfx_render.h"
 #include "ui/ui_scene.h"
 #include "vfx/vfx_scene.h"
@@ -73,6 +74,7 @@ struct HostState {
   std::unique_ptr<audio::AudioHost> audio;  // null until host_enable_audio
   std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
   std::unique_ptr<UiHost> ui;               // null until host_enable_ui
+  terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
 };
 
 

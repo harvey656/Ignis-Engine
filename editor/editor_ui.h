@@ -195,6 +195,7 @@ private:
   Document& doc_;
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
+  terrain::VoxelSystem voxel_;
   terrain::Brush brush_;
   terrain::TerrainHistory thist_;
   bool sculpt_ = false, stroking_ = false;
