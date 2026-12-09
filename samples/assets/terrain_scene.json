@@ -9,6 +9,7 @@
                                 "chunk_cells": 32, "max_lod": 4, "texture_size": 2048, "snow_height": 78, "sand_height": 8}}}
     ,{"components": {"Name": {"text": "water"}, "Transform": {"position": [0, 17, 0]},
                     "Water": {"size_x": 384, "size_z": 384, "clarity": 7, "wave_amp": 0.3, "wave_length": 16, "texture_size": 1024, "grid": 96}}}
+    ,{"components": {"Name": {"text": "wind"}, "Transform": {}, "Wind": {"direction": 25, "speed": 9, "gust_strength": 0.6, "turbulence": 0.3, "grid_cell": 6}}}
     ,{"components": {"Name": {"text": "conifers"}, "Transform": {}, "Scatter": {"kind": 0, "count": 6000, "seed": 3, "layer": 0, "layer_min": 0.6, "max_slope": 26, "min_height": 20, "max_height": 52, "size": 8, "cell": 64}}}
     ,{"components": {"Name": {"text": "trees"}, "Transform": {}, "Scatter": {"kind": 1, "count": 3000, "seed": 5, "layer": 0, "layer_min": 0.6, "max_slope": 18, "min_height": 18.5, "max_height": 34, "size": 6, "cell": 64}}}
     ,{"components": {"Name": {"text": "rocks"}, "Transform": {}, "Scatter": {"kind": 2, "count": 2500, "seed": 8, "layer": -1, "min_slope": 25, "max_slope": 80, "min_height": 19, "size": 3.5, "cell": 64}}}

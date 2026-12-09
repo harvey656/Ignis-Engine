@@ -16,7 +16,7 @@ ScatterComponents register_scatter_components(World& world, SceneSchema& schema)
 #define F(name, type) {#name, FieldType::type, uint32_t(offsetof(Scatter, name)), 1}
   c.scatter = schema.add<Scatter>(world, "Scatter",
                                   {F(terrain, Entity), F(kind, U32), F(count, U32), F(seed, U32), F(layer, I32), F(layer_min, F32), F(min_slope, F32), F(max_slope, F32),
-                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(rebuild, U32)});
+                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(sway, F32), F(rebuild, U32)});
 #undef F
   c.cell = world.component<ScatterCell>();
   return c;
@@ -33,12 +33,16 @@ struct Builder {
   float ox, oy, oz, size, cy, sy;
   float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
   uint8_t material;
+  float phase = 0.f, hmax = 0.f;  // wind: per-instance phase 0..1; height (unit) that has full stiffness weight (0 = rigid)
   uint32_t add(float x, float y, float z, float nx, float ny, float nz) {
     Vertex v{};
     const float px = x * size, py = y * size, pz = z * size;
     v.pos[0] = ox + cy * px + sy * pz; v.pos[1] = oy + py; v.pos[2] = oz - sy * px + cy * pz;
     v.normal[0] = cy * nx + sy * nz; v.normal[1] = ny; v.normal[2] = -sy * nx + cy * nz;
-    v.uv[0] = (float(material) * 8.f + 4.f) / 64.f; v.uv[1] = 0.5f;
+    // uv selects the palette block (flat colour) and carries the wind data: u = phase inside the block, v = stiffness weight (height fraction) of the vertex
+    const float stiff = hmax > 0.f ? std::clamp(y / hmax, 0.f, 1.f) : 0.f;
+    v.uv[0] = (float(material) * 8.f + 1.f + 6.f * phase) / 64.f;
+    v.uv[1] = (0.5f + 7.f * stiff) / 8.f;
     for (int a = 0; a < 3; ++a) { bmin[a] = std::min(bmin[a], v.pos[a]); bmax[a] = std::max(bmax[a], v.pos[a]); }
     m->vertices.push_back(v);
     return uint32_t(m->vertices.size() - 1);
@@ -89,6 +93,8 @@ struct Builder {
 void append_scatter_model(MeshData* out, ScatterKind kind, float x, float y, float z, float size, float yaw, uint32_t seed) {
   Builder b{out, x, y, z, size, std::cos(yaw), std::sin(yaw), 0, kVoxelWood};
   auto mat = [&](uint8_t m) { b.material = m; };
+  b.phase = float(hash32(seed * 2654435761u + 77u) & 0xffffu) / 65535.f;
+  b.hmax = kind == ScatterKind::Rock ? 0.f : kind == ScatterKind::Bush ? 0.6f : 1.f;
   switch (kind) {
     case ScatterKind::Conifer:
       mat(kVoxelWood); b.frustum(0.f, 0.05f, 0.30f, 0.04f, 6, false);
@@ -135,6 +141,8 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
     assets.materials.push_back(mat);
     in.material = uint32_t(assets.materials.size() - 1);
   }
+  assets.materials[in.material].wind_strength = in.params.sway >= 0.f ? in.params.sway
+      : in.params.kind == uint32_t(ScatterKind::Rock) ? 0.f : in.params.kind == uint32_t(ScatterKind::Bush) ? 0.08f : in.params.kind == uint32_t(ScatterKind::Broadleaf) ? 0.06f : 0.045f;
   const Scatter& p = in.params;
   Entity te = p.terrain;
   if (!te.valid() || !world.alive(te) || !world.has<Terrain>(te)) { te = Entity{}; world.each<Terrain>([&](Entity e, Terrain&) { if (!te.valid()) te = e; }); }

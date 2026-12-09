@@ -71,6 +71,7 @@ Document::Document() {
   voxel = terrain::register_voxel_components(world, schema);
   water = terrain::register_water_components(world, schema);
   scatter = terrain::register_scatter_components(world, schema);
+  wind = terrain::register_wind_components(world, schema);
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});
   prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",

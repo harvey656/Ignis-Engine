@@ -97,6 +97,9 @@ struct MaterialData {
   // multiplied by 1 + detail_strength * (pattern - 0.5) * 2. Both textures must be set and detail_strength > 0 for it to apply.
   int detail_texture = -1, splat_texture = -1;
   float detail_scale = 0.25f, detail_strength = 0.f;
+  // Vertex sway in the global wind (see WindFrame): metres of displacement per m/s of wind at full stiffness. The vertex uv encodes the per-vertex stiffness (v) and the
+  // per-instance phase (u, within the 8 texel palette block); see terrain/scatter.h. 0 = off.
+  float wind_strength = 0.f;
 };
 
 // One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.

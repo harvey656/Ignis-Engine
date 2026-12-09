@@ -58,6 +58,16 @@ bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette = nullptr);
 
 struct ParticleFrame;  // render/particle_view.h
+
+// Global wind for vertex sway (materials with wind_strength > 0): four float4 in the scene block. [0] unit horizontal direction x, z, 0, speed (m/s) |
+// [1] gust strength (0..1 of the speed), gust speed (rad/s), gust scale (rad/m along the wind), time (s) | [2] turbulence (0..1 of the speed), turbulence scale (rad/m), 0, 0 |
+// [3] shelter map: origin x, origin z, cell size (m), base float4 index (uint bits; written by pack_scene_block). [2].zw (uint bits) hold the map size. All zero = still air. The CPU twin of the shader's field is terrain::wind_at (terrain/wind.h).
+struct WindFrame {
+  float v[16] = {};
+  // Shelter map (optional): map_nx * map_nz float2 = horizontal wind (m/s per m/s of free stream) at foliage height, bilinear in the shader.
+  std::vector<float> map;
+  uint32_t map_nx = 0, map_nz = 0;
+};
 // Adds the frame's mesh particles to the draw list as unkeyed items (frustum culled; one per submesh). Particles whose colour is not white get a tinted
 // copy of their material, appended to `extra_materials` (indices follow assets.materials, see material_at); copies are shared between equal colours.
 // Call before the list is jittered / sorted for anything else; the blend list is re-sorted back-to-front.
@@ -117,6 +127,8 @@ struct SceneRenderOptions {
   float taa_blend = 0.1f;  // weight of the current frame (lower = smoother, more ghosting)
   // Particles drawn in the forward pass after the meshes (see render/particle_view.h). Copied by add_passes(); may be null.
   const ParticleFrame* particles = nullptr;
+  // Wind for vertex sway, copied by add_passes(); may be null (still air).
+  const WindFrame* wind = nullptr;
 };
 
 struct SceneRenderStats {
@@ -180,10 +192,12 @@ constexpr uint32_t kMaxLights = 16;
 constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] direction.xyz (travel) type | [2] colour*intensity | [3] spot scale, spot offset, shadow tile (-1 none)
 constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (float4 index, uint bits), y ambient-occlusion strength, z shadow softness (PCSS), w skin palette base
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
-constexpr uint32_t kMaterials = 157;
+constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
+constexpr uint32_t kMaterials = 161;
 constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
-                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, 0, 0
-constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4;  // bits 4..5: WrapMode
+                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, 0
+constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4,  // bits 4..5: WrapMode
+                         kFlagWind = 1u << 6;
 constexpr uint32_t kMaxBlockMaterials = 12000;
 // Shadow atlas (4096 x 1536): row 0 holds 1024^2 tiles (sun cascades 0..2, spot at slot 3); row 1 holds the six 512^2 faces of
 // the shadowing point light's cube (+X, -X, +Y, -Y, +Z, -Z).
@@ -253,6 +267,7 @@ struct SceneBlockInputs {
   float shadow_softness = 0.f;
   const Mat4* unjit_vp = nullptr;  // TAA: this frame's view-projection without jitter (null: list->view_proj)
   const SkinPalette* palette = nullptr;  // joint matrices appended to the block (kPost.w = current base, kPost.x = previous base)
+  const WindFrame* wind = nullptr;       // may be null
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);

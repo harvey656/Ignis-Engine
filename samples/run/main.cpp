@@ -47,6 +47,7 @@
 #include "terrain/voxel.h"
 #include "terrain/water.h"
 #include "terrain/scatter.h"
+#include "terrain/wind.h"
 #include "physics/hull.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
@@ -176,6 +177,8 @@ int run(const Options& opt) {
   terrain::WaterSystem water_sys;
   terrain::register_scatter_components(world, cpp_schema(cworld));
   terrain::ScatterSystem scatter_sys;
+  terrain::register_wind_components(world, cpp_schema(cworld));
+  terrain::WindSystem wind_sys;
   hs.terrain = &terrain_sys;  // script ground queries
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
@@ -312,6 +315,7 @@ int run(const Options& opt) {
     hs.anims.update(world, dt);
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
+    wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     bool water_moved = false;
@@ -353,6 +357,7 @@ int run(const Options& opt) {
     ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
+    ro.wind = wind_sys.frame();
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }

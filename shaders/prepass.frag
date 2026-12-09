@@ -15,7 +15,7 @@ layout(location = 3) in vec4 vCur;
 layout(location = 4) in vec4 vPrev;
 layout(location = 0) out vec4 outDepth;
 void main() {
-  uint mb = 157u + pc.material * 6u;
+  uint mb = 161u + pc.material * 6u;
   uvec4 tex = floatBitsToUint(S[mb + 3u]);
   uint flags = floatBitsToUint(S[mb + 4u].y);
   if ((flags & 1u) != 0u) {

@@ -585,7 +585,9 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   const size_t nmat = std::min<size_t>(nbase + (in.extra_materials ? in.extra_materials->size() : 0), kMaxBlockMaterials);
   const size_t pal_f4 = in.palette ? in.palette->data.size() / 4 : 0;
   const size_t pal_base = kMaterials + nmat * kMaterialStride;
-  out->assign((pal_base + 2 * pal_f4) * 4, 0.f);
+  const size_t map_f4 = in.wind && in.wind->map_nx * in.wind->map_nz > 0 && in.wind->map.size() >= size_t(in.wind->map_nx) * in.wind->map_nz * 2 ? (size_t(in.wind->map_nx) * in.wind->map_nz * 2 + 3) / 4 : 0;
+  const size_t map_base = pal_base + 2 * pal_f4;
+  out->assign((map_base + map_f4) * 4, 0.f);
   float* b = out->data();
   auto v4 = [&](uint32_t idx) { return b + size_t(idx) * 4; };
   auto put_u32 = [](float* dst, uint32_t v) { std::memcpy(dst, &v, 4); };
@@ -671,6 +673,15 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     p[13] = l.spot_offset;
     p[14] = !sh ? -1.f : (int(i) == spot_light ? float(sh->spot_tile) : (int(i) == point_light ? float(sh->point_tile) : -1.f));
   }
+  if (in.wind) {
+    std::memcpy(v4(kWind), in.wind->v, sizeof in.wind->v);
+    if (map_f4) {
+      std::memcpy(v4(uint32_t(map_base)), in.wind->map.data(), size_t(in.wind->map_nx) * in.wind->map_nz * 8);
+      put_u32(v4(kWind + 2) + 2, in.wind->map_nx);
+      put_u32(v4(kWind + 2) + 3, in.wind->map_nz);
+      put_u32(v4(kWind + 3) + 3, uint32_t(map_base));
+    }
+  }
   for (size_t i = 0; i < nmat; ++i) {
     const MaterialData& m = i < nbase ? in.assets->materials[i] : (*in.extra_materials)[i - nbase];
     float* p = v4(kMaterials + uint32_t(i) * kMaterialStride);
@@ -689,10 +700,10 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     rep.wrap = WrapMode::Repeat;
     clamped.wrap = WrapMode::Clamp;
     const uint32_t ds = detail ? slot(rep, m.detail_texture) : 0u, ss = detail ? slot(clamped, m.splat_texture) : 0u;
-    put_u32(p + 17, flags | (detail && ds != ~0u && ss != ~0u ? kFlagDetail : 0u));
+    put_u32(p + 17, flags | (detail && ds != ~0u && ss != ~0u ? kFlagDetail : 0u) | (m.wind_strength > 0.f ? kFlagWind : 0u));
     put_u32(p + 18, ds);
     put_u32(p + 19, ss);
-    p[20] = m.detail_scale; p[21] = m.detail_strength; p[22] = 0.f; p[23] = 0.f;
+    p[20] = m.detail_scale; p[21] = m.detail_strength; p[22] = m.wind_strength; p[23] = 0.f;
   }
 }
 

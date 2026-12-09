@@ -115,6 +115,8 @@ public:
   // light sync() (appended / re-uploaded meshes and textures).
   bool update_terrain(uint64_t renderer_assets_revision, float dt = 1.f / 60.f);
   terrain::TerrainSystem& terrain() { return terrain_; }
+  const WindFrame* wind_frame() const { return wind_.frame(); }   // SceneRenderOptions::wind
+  terrain::WindSystem& wind() { return wind_; }
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
   void set_sculpt(bool on) { sculpt_ = on; }
   bool sculpting() const { return sculpt_ && !doc_.locked(); }
@@ -207,6 +209,7 @@ private:
   terrain::VoxelSystem voxel_;
   terrain::WaterSystem water_;
   terrain::ScatterSystem scatter_;
+  terrain::WindSystem wind_;
   terrain::Brush brush_;
   struct VoxelStroke { std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> cells; };  // flat cell index -> (before, after)
   std::vector<VoxelStroke> vundo_, vredo_;

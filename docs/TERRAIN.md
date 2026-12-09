@@ -130,6 +130,20 @@ Limits: no level of detail, and the mesh is blocks only (no smoothing).
   weight, `min/max_slope` (degrees) and `min/max_height`; instances of one `cell` are merged into one mesh, so thousands cost a few draws. After sculpting they are placed again
   once the terrain has been quiet for a moment. The generated cell entities are never saved.
 
+## Wind (`engine/terrain/wind.h`)
+
+A `Wind` entity (one per world) is the global wind: `direction` (degrees, 0 = +X, 90 = +Z), `speed`, travelling gusts (`gust_strength / speed / scale`) and a non-travelling
+turbulence swirl (`turbulence`, `turbulence_scale`). `WindSystem::update(world, &terrain_system, dt)` advances the time and returns the `WindFrame` for
+`SceneRenderOptions::wind`; the renderers put it in the scene block (`sceneblock::kWind`).
+
+* **Foliage sway.** Materials with `wind_strength > 0` (scatter makes them for conifers, trees and bushes; rocks are rigid) move their vertices in the vertex stage (main,
+  depth pre-pass and shadow shaders; D3D12 has the same function in HLSL): metres of displacement per m/s of wind, weighted by the vertex's stiffness (height fraction squared). The
+  vertex uv carries the data (v = stiffness, u inside its palette block = a per-instance phase) so merged scatter cells need no extra vertex stream. `Scatter::sway` overrides the strength.
+* **Shelter.** With `shelter = 1` the system solves a coarse 3D flow around the terrain (pressure projection, `grid_cell` metres, potential flow: valleys and lee slopes lose wind,
+  the flow bends around hills; no wakes) whenever the terrain is edited or the direction changes (after a quiet moment), and hands the shader a 2D map of the horizontal wind at
+  `shelter_height` above the ground, per unit free stream. `WindSystem::sample(x, y, z, out, phase)` evaluates the same field on the CPU.
+* **Bodies.** A `WindDrag { drag }` component on a dynamic body relaxes its velocity towards the wind at `drag / mass` per second.
+
 `samples/assets/terrain_scene.json` uses all of them; the `water` and `scatter` ctests cover the systems.
 
 ## Running it

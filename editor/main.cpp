@@ -229,6 +229,7 @@ struct VulkanHost {
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
+      ro.wind = ui.wind_frame();
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;
@@ -410,6 +411,7 @@ struct D3D12Host {
       ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
+      ro.wind = ui.wind_frame();
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;

@@ -70,6 +70,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   appended |= voxel_.update(doc_.world, doc_.assets);
   appended |= water_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
+  wind_.update(doc_.world, &terrain_, in_dt);
   if (doc_.mesh_names.size() != doc_.assets.meshes.size()) doc_.mesh_names.resize(doc_.assets.meshes.size(), "(terrain)");
   if (thist_.depth() + (thist_.can_redo() ? 1 : 0) > 0) {  // the history belongs to one built terrain: a rebuild or another selection drops it
     const Entity e = selected_terrain();

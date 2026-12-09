@@ -742,6 +742,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
     VkDescriptorSet block = VK_NULL_HANDLE;
     ParticleFrame particles;
+    WindFrame wind;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
     struct GpuJob {
       GpuEmitter* em;
@@ -757,6 +758,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   st->env = opt.env;
   const bool scene = assets_ && opt.draw_scene;
   if (scene && opt.particles) st->particles = *opt.particles;
+  if (scene && opt.wind) st->wind = *opt.wind;
   if (scene && !st->particles.gpu.empty()) {  // GPU particles: make sure every emitter has its buffers and gather this frame's data into one upload
     using namespace gpu_particles;
     ++gpu_frame_;
@@ -951,6 +953,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.ao_strength = ao_strength;
     in.shadow_softness = softness;
     in.palette = &st->palette;
+    in.wind = &st->wind;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;
