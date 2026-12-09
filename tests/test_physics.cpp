@@ -526,6 +526,20 @@ int main() {
     return make(w, t, c, nullptr);
   };
   {
+    // remove_mesh frees the id (reused by the next mesh); a collider naming a freed mesh makes no body, and a ball falls through where the floor was removed
+    World w; PhysicsWorld p;
+    const uint32_t a = grid(p, 4, 20.f, [](float, float) { return 0.f; });
+    const uint32_t b = grid(p, 4, 20.f, [](float, float) { return 0.f; });
+    CHECK(a != b && p.mesh_count() == 2);
+    CHECK(p.remove_mesh(a) && !p.remove_mesh(a) && !p.remove_mesh(999) && p.mesh_count() == 1);
+    CHECK(grid(p, 4, 20.f, [](float, float) { return 0.f; }) == a && p.mesh_count() == 2);
+    CHECK(p.remove_mesh(b));
+    mesh_at(w, b);
+    Entity ball = make(w, Transform{}, Collider{}, nullptr);
+    (void)ball;
+    p.step(w, 1.f / 60.f);  // must not crash with a collider on a freed mesh
+  }
+  {
     // flat mesh floor: a sphere, box and capsule come to rest at the right heights and fall asleep
     World w; PhysicsWorld p;
     const uint32_t id = grid(p, 12, 30.f, [](float, float) { return 0.f; });

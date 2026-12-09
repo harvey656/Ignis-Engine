@@ -234,6 +234,8 @@ bool VoxelSystem::edited(Entity e) const { const Instance* i = find(e); return i
 void VoxelSystem::destroy_chunks(World& world, SceneAssets& assets, Instance& in) {
   for (int32_t id : in.mesh) if (id >= 0 && size_t(id) < assets.meshes.size()) assets.meshes[size_t(id)] = MeshData{};
   for (Entity c : in.chunks) if (world.alive(c)) world.destroy(c);
+  for (uint32_t id : in.phys) if (id != ~0u) in.stale_phys.push_back(id);  // the colliders went with the entities; freed in sync_collision (the PhysicsWorld may be gone by now)
+  std::fill(in.phys.begin(), in.phys.end(), ~0u);
   in.chunks.clear();
   in.mesh.clear();
   in.dirty.clear();
@@ -379,6 +381,12 @@ void VoxelSystem::sync_collision(World& world, const SceneAssets& assets, Instan
   if (!physics) return;
   const VoxelTerrain* live = world.get<VoxelTerrain>(in.entity);
   const bool on = live && live->collide != 0;
+  if (in.physics_for != physics) {   // another PhysicsWorld: the ids of the old one mean nothing here
+    in.stale_phys.clear();
+    std::fill(in.phys.begin(), in.phys.end(), ~0u);
+  }
+  for (uint32_t id : in.stale_phys) physics->remove_mesh(id);
+  in.stale_phys.clear();
   if (in.physics_for != physics || on != in.collided) {
     in.physics_for = physics;
     in.collided = on;
@@ -397,7 +405,9 @@ void VoxelSystem::sync_collision(World& world, const SceneAssets& assets, Instan
       for (const Vertex& v : m.vertices) { xyz.push_back(v.pos[0]); xyz.push_back(v.pos[1]); xyz.push_back(v.pos[2]); }
       if (!m.indices.empty()) id = physics->add_mesh(xyz.data(), m.vertices.size(), m.indices.data(), m.indices.size() / 3);
     }
+    const uint32_t old = in.phys[c];
     in.phys[c] = id;
+    if (old != ~0u && old != id) physics->remove_mesh(old);  // the replaced triangle mesh is no longer referenced (the collider below points at the new one)
     if (id == ~0u) { if (world.has<Collider>(e)) world.remove<Collider>(e); }
     else if (Collider* col = world.get<Collider>(e)) { col->shape = uint32_t(ColliderShape::Mesh); col->mesh = id; }
     else { Collider nc; nc.shape = uint32_t(ColliderShape::Mesh); nc.mesh = id; world.add(e, nc); }
@@ -432,6 +442,7 @@ void VoxelSystem::detach(World& world, SceneAssets& assets) {
   for (auto& kv : inst_) {
     Instance& in = *kv.second;
     for (Entity c : in.chunks) if (world.alive(c)) world.destroy(c);
+    for (uint32_t id : in.phys) if (id != ~0u) in.stale_phys.push_back(id);
     in.chunks.clear(); in.mesh.clear(); in.dirty.clear(); in.cdirty.clear(); in.phys.clear();
     if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
     in.material = in.texture = kNoAsset;

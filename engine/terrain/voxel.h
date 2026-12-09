@@ -2,7 +2,7 @@
 // VoxelVolume is plain data + queries; VoxelTerrain / VoxelSystem put one in the ECS the same way Terrain / TerrainSystem do (chunk entities with
 // face-culled meshes and one palette material), and edits rebuild only the chunks they touch. Rendering needs nothing new: the output is SceneAssets content.
 // Collision: ray queries (VoxelSystem::raycast / height_at) and, with a PhysicsWorld passed to update(), a triangle-mesh Collider per chunk (rebuilt when the chunk is
-// re-meshed; the physics world keeps the replaced meshes, so heavy editing grows it a little).
+// re-meshed; the replaced physics meshes are freed with PhysicsWorld::remove_mesh and their ids reused, so heavy editing does not grow the physics world).
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -119,6 +119,7 @@ class VoxelSystem {
     std::vector<uint8_t> dirty;     // per chunk
     std::vector<uint8_t> cdirty;    // per chunk: collider out of date
     std::vector<uint32_t> phys;     // per chunk: physics mesh id (~0u none)
+    std::vector<uint32_t> stale_phys;  // ids of destroyed chunks, freed at the next sync_collision
     PhysicsWorld* physics_for = nullptr;
     bool collided = false;
     uint32_t material = kNoAsset, texture = kNoAsset;

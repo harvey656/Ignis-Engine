@@ -197,7 +197,7 @@ bool make_body(Body& b, Entity e, const Transform& t, const Collider& c, const s
     b.radius = std::fabs(c.size[0]) * std::max(sc.x, sc.z);
     b.half_len = std::fabs(c.size[1]) * sc.y;
   } else if (b.shape == ColliderShape::Mesh) {
-    if (c.mesh >= meshes.size()) return false;
+    if (c.mesh >= meshes.size() || !meshes[c.mesh]) return false;
     b.mesh = meshes[c.mesh].get();
     const PhysicsMeshData& md = *b.mesh;
     b.mesh_center = {(md.lo[0] + md.hi[0]) * 0.5f, (md.lo[1] + md.hi[1]) * 0.5f, (md.lo[2] + md.hi[2]) * 0.5f};
@@ -2397,18 +2397,34 @@ uint32_t PhysicsWorld::add_mesh(const float* xyz, size_t vertex_count, const uin
   if (!tris.empty()) builder.build(0, tris.size());
   md->idx.reserve(tris.size() * 3);
   for (const Tri& t : tris) for (int k = 0; k < 3; ++k) md->idx.push_back(t.i[k]);
+  return store_mesh(std::move(md));
+}
+
+uint32_t PhysicsWorld::store_mesh(std::shared_ptr<const PhysicsMeshData> md) {
+  if (!free_meshes_.empty()) {
+    const uint32_t id = free_meshes_.back();
+    free_meshes_.pop_back();
+    meshes_[id] = std::move(md);
+    return id;
+  }
   meshes_.push_back(std::move(md));
   return uint32_t(meshes_.size() - 1);
 }
 
+bool PhysicsWorld::remove_mesh(uint32_t id) {
+  if (id >= meshes_.size() || !meshes_[id]) return false;
+  meshes_[id].reset();
+  free_meshes_.push_back(id);
+  return true;
+}
+
 uint32_t PhysicsWorld::add_heightfield(const terrain::Heightfield& hf) {
   if (!hf.valid()) return UINT32_MAX;
-  meshes_.push_back(make_heightfield_data(hf));
-  return uint32_t(meshes_.size() - 1);
+  return store_mesh(make_heightfield_data(hf));
 }
 
 bool PhysicsWorld::update_heightfield(uint32_t id, const terrain::Heightfield& hf) {
-  if (id >= meshes_.size() || !meshes_[id]->hf || !hf.valid()) return false;
+  if (id >= meshes_.size() || !meshes_[id] || !meshes_[id]->hf || !hf.valid()) return false;
   meshes_[id] = make_heightfield_data(hf);  // bodies read meshes_ afresh every step
   wake_all_ = true;
   return true;

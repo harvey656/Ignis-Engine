@@ -213,8 +213,17 @@ int main() {
     std::vector<uint32_t> after;
     world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (const Collider* col = world.get<Collider>(c)) after.push_back(col->mesh); });
     CHECK(after.size() == before.size() && after != before);  // the re-meshed chunk has a new physics mesh
+    CHECK(physics.mesh_count() == before.size());   // the replaced mesh was freed, not kept
+    for (int i = 0; i < 20; ++i) {                   // heavy editing: the physics world does not grow
+      int ty = 0;
+      for (int y = 0; y < 24; ++y) if (sys.data(e)->at(8, y, 8)) ty = y;
+      sys.set_cell(e, 8, ty, 8, kVoxelEmpty);
+      sys.update(world, assets, &physics);
+    }
+    CHECK(physics.mesh_count() <= before.size() + 1);
     world.get<VoxelTerrain>(e)->collide = 0;
     CHECK(!sys.update(world, assets, &physics));
+    CHECK(physics.mesh_count() == 0);               // collide off frees them all
     size_t left = 0;
     world.each<VoxelChunk>([&](Entity c, VoxelChunk&) { if (world.has<Collider>(c)) ++left; });
     CHECK(left == 0);  // collide off removes them

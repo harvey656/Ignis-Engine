@@ -148,7 +148,10 @@ public:
   // Replaces the heights of a heightfield registered with add_heightfield (sculpting); false for an unknown id or a mesh id. Sleeping bodies wake up
   // at the next step, so they do not hover over ground that was lowered; bodies the ground rose into are pushed out like any sheet penetration.
   bool update_heightfield(uint32_t id, const terrain::Heightfield& hf);
-  size_t mesh_count() const { return meshes_.size(); }
+  // Frees a mesh / heightfield id (its geometry is released and the id is handed out again by a later add_mesh / add_heightfield). Colliders that still name it are
+  // ignored (no body) until they point elsewhere. False for an unknown or already freed id.
+  bool remove_mesh(uint32_t id);
+  size_t mesh_count() const { return meshes_.size() - free_meshes_.size(); }  // live meshes
 
   // Registers a convex hull of a point cloud (xyz) and returns its id for Collider::mesh (shape Hull); UINT32_MAX if the points are flat or
   // collinear. Unlike meshes, hulls can be dynamic: the centre of mass and inertia come from the hull's volume (the body's mass is spread
@@ -216,7 +219,9 @@ private:
   };
   struct Sleeper { uint32_t island = 0; std::vector<uint32_t> partners, members; };  // partners: entity indices it rests on / hangs from
   struct Pose { float p[3]; float q[4]; bool valid = false; };
-  std::vector<std::shared_ptr<const PhysicsMeshData>> meshes_;
+  std::vector<std::shared_ptr<const PhysicsMeshData>> meshes_;  // freed slots are null (see free_meshes_)
+  std::vector<uint32_t> free_meshes_;
+  uint32_t store_mesh(std::shared_ptr<const PhysicsMeshData> md);
   std::vector<std::shared_ptr<const HullGeom>> hulls_;
   std::vector<std::shared_ptr<const CompoundData>> compounds_;
   std::unordered_map<uint32_t, JointImpulses> jprev_;  // by joint entity index
