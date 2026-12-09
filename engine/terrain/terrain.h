@@ -46,6 +46,8 @@ struct Terrain {
   float layer_detail[4] = {0.30f, 0.35f, 0.20f, 0.08f};  // colour variation per layer (0..1)
   float layer_scale[4] = {3.f, 4.f, 2.5f, 6.f};          // size in metres of the variation's features
   float roughness = 0.92f;
+  float detail_strength = 0.6f;      // fine tiling detail (grain, cracks, ripples) multiplied into the albedo by the shader, per layer (0 = off)
+  float detail_scale = 0.25f;        // detail pattern repeats per metre
   float rock_start = 28.f, rock_full = 44.f;   // slope in degrees where rock starts to show / fully covers
   float sand_height = 8.f, sand_blend = 5.f;   // metres: sand below sand_height, fading out over sand_blend
   float snow_height = 70.f, snow_blend = 12.f; // metres: snow above snow_height, fading in over snow_blend
@@ -85,6 +87,10 @@ void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region
 // Writes the heights as a raw 16-bit file and the splat map as a raw RGBA8 file (either path may be empty to skip it). `*lo` / `*hi` receive the height range the
 // 16-bit values span: set the component's height_base = lo and height_scale = hi - lo to read the file back. Writes through a temporary file.
 bool save_terrain_files(const TerrainData& data, const std::string& heightmap_path, const std::string& splatmap_path, float* lo, float* hi, std::string* err);
+// 256-ish RGBA tileable pattern texture (linear, mean about 0.5): one pattern per layer, blotches for ground, cracks for rock, ripples for sand, soft noise for snow.
+TextureData make_detail_texture(uint32_t size);
+// The splat weights as a linear RGBA8 texture (one texel per height sample, mipmapped).
+TextureData make_splat_texture(const TerrainData& data);
 // Loads a raw RGBA8 splat file for `data` (size must be hf.width * hf.height * 4); weights are renormalised to sum 255.
 bool load_splat_file(const std::string& path, TerrainData* data, std::string* err);
 

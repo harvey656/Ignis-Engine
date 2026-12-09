@@ -242,7 +242,8 @@ int main() {
     view.position[0] = 64.f; view.position[1] = 30.f; view.position[2] = 64.f;
     CHECK(sys.update(world, assets, view));
     CHECK(sys.stats().terrains == 1 && sys.stats().chunks == 16 && world.get<Terrain>(terrain)->chunks == 16 && world.get<Terrain>(terrain)->ready == 1);
-    CHECK(assets.textures.size() == 1 && assets.materials.size() == 2 && assets.materials[1].texture == 0);
+    CHECK(assets.textures.size() == 3 && assets.materials.size() == 2 && assets.materials[1].texture == 0);  // albedo, detail pattern, splat weights
+    CHECK(assets.materials[1].detail_texture == 1 && assets.materials[1].splat_texture == 2 && assets.materials[1].detail_strength > 0.f && assets.textures[1].width == 256);
     CHECK(sys.data(terrain) && sys.data(terrain)->hf.width() == 65);
     size_t chunk_entities = 0;
     world.each<TerrainChunk>([&](Entity, TerrainChunk& c) { ++chunk_entities; CHECK(c.terrain == terrain && c.lod != ~0u); });

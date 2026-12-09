@@ -18,7 +18,7 @@ layout(location = 0) out vec4 outColor;
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
            kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kMaterials = 157u,
-           kMaterialStride = 5u;
+           kMaterialStride = 6u;
 
 vec3 envRotate(vec3 d) {
   float rot = S[kEnvParams].z, c = cos(rot), s = sin(rot);
@@ -146,6 +146,18 @@ void main() {
   vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
   vec2 du1 = dFdx(vUV), du2 = dFdy(vUV);
   vec4 base = baseF * texture(textures[nonuniformEXT(tex.x)], vUV);
+  if ((flags & 8u) != 0u) {  // detail layer: four tiling patterns, triplanar by world position, weighted by the splat map
+    vec4 dp = S[mb + 5u];
+    vec3 an = pow(abs(normalize(vNormal)), vec3(4.0));
+    an /= max(an.x + an.y + an.z, 1e-4);
+    vec2 pxz = vWorld.xz * dp.x, pxy = vWorld.xy * dp.x, pzy = vWorld.zy * dp.x;
+    uint ds = floatBitsToUint(S[mb + 4u]).z;
+    vec4 pat = textureGrad(textures[nonuniformEXT(ds)], pxz, dp1.xz * dp.x, dp2.xz * dp.x) * an.y +
+               textureGrad(textures[nonuniformEXT(ds)], pxy, dp1.xy * dp.x, dp2.xy * dp.x) * an.z +
+               textureGrad(textures[nonuniformEXT(ds)], pzy, dp1.zy * dp.x, dp2.zy * dp.x) * an.x;
+    vec4 w = texture(textures[nonuniformEXT(floatBitsToUint(S[mb + 4u]).w)], vUV);
+    base.rgb *= max(1.0 + dp.y * (dot(pat, w) * 2.0 - 1.0), 0.0);
+  }
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) { outColor = base; return; }
 

@@ -21,7 +21,7 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
                                    F(samples_x, U32), F(samples_z, U32), F(cell, F32), F(height_scale, F32), F(height_base, F32),
                                    F(seed, U32), F(frequency, F32), F(octaves, U32), F(lacunarity, F32), F(gain, F32), F(amplitude, F32), F(offset, F32), F(ridged, U32),
                                    F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32),
-                                   F(texture_size, U32), FN(layer_color, F32, 12), FN(layer_detail, F32, 4), FN(layer_scale, F32, 4), F(roughness, F32),
+                                   F(texture_size, U32), FN(layer_color, F32, 12), FN(layer_detail, F32, 4), FN(layer_scale, F32, 4), F(roughness, F32), F(detail_strength, F32), F(detail_scale, F32),
                                    F(rock_start, F32), F(rock_full, F32), F(sand_height, F32), F(sand_blend, F32), F(snow_height, F32), F(snow_blend, F32),
                                    F(collide, U32), F(rebuild, U32)});
 #undef F
@@ -45,7 +45,7 @@ Terrain geometry_of(const Terrain& t) {
   std::memset(c.layer_color, 0, sizeof c.layer_color);
   std::memset(c.layer_detail, 0, sizeof c.layer_detail);
   std::memset(c.layer_scale, 0, sizeof c.layer_scale);
-  c.roughness = 0; c.rock_start = c.rock_full = c.sand_height = c.sand_blend = c.snow_height = c.snow_blend = 0; c.lod_error_px = 0;
+  c.roughness = 0; c.detail_strength = c.detail_scale = 0; c.rock_start = c.rock_full = c.sand_height = c.sand_blend = c.snow_height = c.snow_blend = 0; c.lod_error_px = 0;
   return c;
 }
 
@@ -123,6 +123,14 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   }
   assets.materials[in.material].texture = int(in.texture);
   assets.materials[in.material].roughness = params.roughness;
+  assets.textures.push_back(make_detail_texture(256));
+  in.detail_tex = uint32_t(assets.textures.size() - 1);
+  assets.textures.push_back(make_splat_texture(in.data));
+  in.splat_tex = uint32_t(assets.textures.size() - 1);
+  assets.materials[in.material].detail_texture = int(in.detail_tex);
+  assets.materials[in.material].splat_texture = int(in.splat_tex);
+  assets.materials[in.material].detail_scale = params.detail_scale;
+  assets.materials[in.material].detail_strength = params.detail_strength;
 
   const float cell = in.data.hf.cell();
   for (uint32_t cz = 0; cz < in.grid.chunks_z; ++cz)
@@ -342,6 +350,12 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
     bake_albedo_region(in.params, in.data, &assets.textures[in.texture], in.dirty_s.i0, in.dirty_s.j0, in.dirty_s.i1, in.dirty_s.j1);
     *appended = true;
   }
+  if (!in.dirty_s.empty() && in.splat_tex != kNoAsset && in.splat_tex < assets.textures.size()) {  // the shader's detail weights follow the paint
+    const uint32_t rev = assets.textures[in.splat_tex].revision + 1;
+    assets.textures[in.splat_tex] = make_splat_texture(in.data);
+    assets.textures[in.splat_tex].revision = rev;
+    *appended = true;
+  }
   in.dirty_h = in.dirty_s = DirtyRect{};
   in.built_hf_revision = hf.revision;
   in.built_splat_revision = in.data.splat_revision;
@@ -395,7 +409,13 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
       if (!same(want, in.params)) {  // colours / thresholds changed: keep the heights, re-evaluate the rules (unless painted) and bake again
         in.params = want;
         if (!in.splat_painted) { generate_splat(in.params, &in.data); }
-        if (in.material != kNoAsset && in.material < assets.materials.size()) assets.materials[in.material].roughness = want.roughness;
+        if (in.material != kNoAsset && in.material < assets.materials.size()) {
+          assets.materials[in.material].roughness = want.roughness;
+          assets.materials[in.material].detail_scale = want.detail_scale;
+          assets.materials[in.material].detail_strength = want.detail_strength;
+          appended = true;
+        }
+        if (in.splat_tex != kNoAsset && in.splat_tex < assets.textures.size() && in.data.splat_revision != in.built_splat_revision) in.dirty_s.add(0, 0);
         if (in.texture != kNoAsset && in.texture < assets.textures.size()) {
           const uint32_t rev = assets.textures[in.texture].revision + 1;
           assets.textures[in.texture] = bake_albedo(in.params, in.data, assets.textures[in.texture].width);

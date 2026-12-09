@@ -315,3 +315,52 @@ void bake_albedo_region(const Terrain& t, const TerrainData& data, TextureData* 
 }
 
 }  // namespace ignis::terrain
+
+namespace ignis::terrain {
+namespace {
+uint32_t hash2(uint32_t x, uint32_t y, uint32_t seed) {
+  uint32_t h = x * 374761393u + y * 668265263u + seed * 2246822519u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return h ^ (h >> 16);
+}
+// Value noise that repeats every `period` lattice cells; (x, y) in lattice units.
+float tile_noise(float x, float y, uint32_t period, uint32_t seed) {
+  const float fx = std::floor(x), fy = std::floor(y);
+  const float tx = x - fx, ty = y - fy;
+  const uint32_t x0 = uint32_t(int(fx)) % period, y0 = uint32_t(int(fy)) % period, x1 = (x0 + 1) % period, y1 = (y0 + 1) % period;
+  auto v = [&](uint32_t a, uint32_t b) { return float(hash2(a, b, seed) & 0xffffu) / 65535.f; };
+  const float sx = tx * tx * (3.f - 2.f * tx), sy = ty * ty * (3.f - 2.f * ty);
+  const float a = v(x0, y0) + (v(x1, y0) - v(x0, y0)) * sx, b = v(x0, y1) + (v(x1, y1) - v(x0, y1)) * sx;
+  return a + (b - a) * sy;
+}
+float tile_fbm(float u, float v, uint32_t base_period, int octaves, uint32_t seed) {  // u, v in [0, 1)
+  float sum = 0.f, amp = 0.5f, norm = 0.f;
+  uint32_t p = base_period;
+  for (int o = 0; o < octaves; ++o, p *= 2, amp *= 0.5f) {
+    sum += amp * tile_noise(u * float(p), v * float(p), p, seed + uint32_t(o) * 17u);
+    norm += amp;
+  }
+  return sum / norm;
+}
+}  // namespace
+
+TextureData make_detail_texture(uint32_t size) {
+  size = std::clamp(size, 16u, 1024u);
+  std::vector<uint8_t> px(size_t(size) * size * 4);
+  for (uint32_t j = 0; j < size; ++j)
+    for (uint32_t i = 0; i < size; ++i) {
+      const float u = float(i) / float(size), v = float(j) / float(size);
+      float ch[4];
+      ch[0] = 0.5f + (tile_fbm(u, v, 4, 4, 1) - 0.5f) * 1.5f;                                   // ground: soft blotches over fine grain
+      ch[1] = 0.65f - std::fabs(tile_fbm(u, v, 6, 3, 2) * 2.f - 1.f) * 0.9f + (tile_fbm(u, v, 32, 1, 3) - 0.5f) * 0.25f;  // rock: crack lines
+      ch[2] = 0.5f + 0.22f * std::sin((u * 24.f + tile_fbm(u, v, 4, 2, 4) * 2.f) * 6.2831853f) + (tile_fbm(u, v, 64, 1, 5) - 0.5f) * 0.35f;  // sand: ripples + grain
+      ch[3] = 0.5f + (tile_fbm(u, v, 3, 3, 6) - 0.5f) * 0.6f;                                   // snow: very soft
+      for (int c = 0; c < 4; ++c) px[(size_t(j) * size + i) * 4 + size_t(c)] = uint8_t(std::lround(std::clamp(ch[c], 0.f, 1.f) * 255.f));
+    }
+  return make_texture(px.data(), size, size, false);
+}
+
+TextureData make_splat_texture(const TerrainData& data) {
+  return make_texture(data.splat.data(), data.hf.width(), data.hf.height(), false);
+}
+}  // namespace ignis::terrain

@@ -96,7 +96,7 @@ class TerrainSystem {
     std::vector<ChunkInfo> infos;
     std::vector<Entity> chunks;
     std::vector<int32_t> mesh;     // [chunk * 16 + lod] -> index in assets.meshes (-1 = not built)
-    uint32_t material = kNoAsset, texture = kNoAsset;
+    uint32_t material = kNoAsset, texture = kNoAsset, detail_tex = kNoAsset, splat_tex = kNoAsset;
     DirtyRect dirty_h, dirty_s;    // samples changed since the meshes / albedo were last refreshed
     bool edited = false;           // unsaved sculpting / painting
     bool splat_painted = false;    // the splat map is no longer just the rules' output (painted or loaded from a file)

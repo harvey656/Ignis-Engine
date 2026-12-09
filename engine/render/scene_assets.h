@@ -92,6 +92,11 @@ struct MaterialData {
   float alpha_cutoff = 0.5f;
   bool unlit = false;
   bool double_sided = false;
+  // Detail layer (terrain): `detail_texture` is a tileable RGBA texture whose four channels are four patterns (linear, mean 0.5) sampled by world position
+  // (triplanar, `detail_scale` repeats per metre); `splat_texture` (RGBA weights over the same uv as `texture`) says how much of each pattern shows. The albedo is
+  // multiplied by 1 + detail_strength * (pattern - 0.5) * 2. Both textures must be set and detail_strength > 0 for it to apply.
+  int detail_texture = -1, splat_texture = -1;
+  float detail_scale = 0.25f, detail_strength = 0.f;
 };
 
 // One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.

@@ -181,9 +181,9 @@ constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] directi
 constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (float4 index, uint bits), y ambient-occlusion strength, z shadow softness (PCSS), w skin palette base
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kMaterials = 157;
-constexpr uint32_t kMaterialStride = 5;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
-                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, 0, 0
-constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagWrapShift = 4;  // bits 4..5: WrapMode
+constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
+                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, 0, 0
+constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4;  // bits 4..5: WrapMode
 constexpr uint32_t kMaxBlockMaterials = 12000;
 // Shadow atlas (4096 x 1536): row 0 holds 1024^2 tiles (sun cascades 0..2, spot at slot 3); row 1 holds the six 512^2 faces of
 // the shadowing point light's cube (+X, -X, +Y, -Y, +Z, -Z).

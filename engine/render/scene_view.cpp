@@ -684,7 +684,15 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     put_u32(p + 16, slot(m, m.emissive_texture));
     const uint32_t flags = (m.alpha == MaterialAlpha::Mask ? kFlagAlphaMask : 0u) | (m.unlit ? kFlagUnlit : 0u) |
                            (m.normal_texture >= 0 ? kFlagNormalMap : 0u) | (uint32_t(m.wrap) << kFlagWrapShift);
-    put_u32(p + 17, flags);
+    const bool detail = m.detail_strength > 0.f && m.detail_texture >= 0 && m.splat_texture >= 0;
+    MaterialData rep = m, clamped = m;  // the detail pattern tiles, the weights do not
+    rep.wrap = WrapMode::Repeat;
+    clamped.wrap = WrapMode::Clamp;
+    const uint32_t ds = detail ? slot(rep, m.detail_texture) : 0u, ss = detail ? slot(clamped, m.splat_texture) : 0u;
+    put_u32(p + 17, flags | (detail && ds != ~0u && ss != ~0u ? kFlagDetail : 0u));
+    put_u32(p + 18, ds);
+    put_u32(p + 19, ss);
+    p[20] = m.detail_scale; p[21] = m.detail_strength; p[22] = 0.f; p[23] = 0.f;
   }
 }
 

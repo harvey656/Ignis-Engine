@@ -244,6 +244,7 @@ int main() {
     const size_t meshes_before = assets.meshes.size();
     const size_t tex_idx = size_t(assets.materials[1].texture);
     const uint32_t tex_rev = assets.textures[tex_idx].revision;
+    const uint32_t splat_rev = assets.textures[size_t(assets.materials[1].splat_texture)].revision;
     const std::vector<uint8_t> tex_before = assets.textures[tex_idx].mips[0];
 
     TerrainData* td = sys.data(te);
@@ -261,7 +262,8 @@ int main() {
     size_t touched = 0, total = 0;
     for (size_t i = 0; i < revs.size(); ++i) { if (assets.meshes[i].vertices.empty()) continue; ++total; if (assets.meshes[i].revision != revs[i]) ++touched; }
     CHECK(touched >= 1 && touched < total / 4);             // only the chunks around (20, 20)
-    CHECK(assets.textures[tex_idx].revision == tex_rev + 1 && assets.textures.size() == 1);
+    CHECK(assets.textures[tex_idx].revision == tex_rev + 1 && assets.textures.size() == 3);  // albedo, detail, splat
+    CHECK(assets.textures[size_t(assets.materials[1].splat_texture)].revision == splat_rev + 1);  // the shader's detail weights follow the paint
     // the bake changed near the edit and nowhere else (compare the texel at the brush with one far away)
     auto texel = [&](const std::vector<uint8_t>& px, uint32_t x, uint32_t y) { return std::vector<uint8_t>(px.begin() + long((size_t(y) * 128 + x) * 4), px.begin() + long((size_t(y) * 128 + x) * 4) + 3); };
     CHECK(texel(assets.textures[tex_idx].mips[0], 20, 20) != texel(tex_before, 20, 20) && texel(assets.textures[tex_idx].mips[0], 100, 100) == texel(tex_before, 100, 100));
@@ -287,7 +289,7 @@ int main() {
     world.get<Terrain>(te)->roughness = 0.5f;
     sys.update(world, assets, view, &pw);
     CHECK(td == sys.data(te) && near(sys.data(te)->hf.at(20, 20), edited_h, 1e-6f) && sys.edited(te));
-    CHECK(assets.textures[tex_idx].revision == rev_look + 1 && assets.textures.size() == 1 && near(assets.materials[1].roughness, 0.5f));
+    CHECK(assets.textures[tex_idx].revision == rev_look + 1 && assets.textures.size() == 3 && near(assets.materials[1].roughness, 0.5f));
     size_t chunk_count2 = 0;
     world.each<TerrainChunk>([&](Entity, TerrainChunk&) { ++chunk_count2; });
     CHECK(chunk_count2 == chunk_count);

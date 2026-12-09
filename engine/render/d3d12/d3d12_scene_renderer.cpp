@@ -481,7 +481,7 @@ cbuffer PC : register(b0) { uint4 c[7]; };
 static const float PI = 3.14159265359;
 static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
                   kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 64, kTileRects = 74, kLights = 84, kLightStride = 4,
-                  kPost = 148, kMotion = 149, kMaterials = 157, kMaterialStride = 5;
+                  kPost = 148, kMotion = 149, kMaterials = 157, kMaterialStride = 6;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -665,6 +665,17 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   float2 dx = ddx(i.uv), dy = ddy(i.uv);
 
   float4 base = baseF * Tex(tex.x, i.uv, dx, dy, wrap);
+  if ((flags & 8u) != 0u) {  // detail layer: four tiling patterns, triplanar by world position, weighted by the splat map
+    float4 dp = S(mb + 5);
+    float3 an = pow(abs(normalize(i.nrm)), float3(4.0, 4.0, 4.0));
+    an /= max(an.x + an.y + an.z, 1e-4);
+    uint ti = NonUniformResourceIndex(tex2.z);
+    float4 pat = gTextures[ti].SampleGrad(sRepeat, i.world.xz * dp.x, dp1.xz * dp.x, dp2.xz * dp.x) * an.y +
+                 gTextures[ti].SampleGrad(sRepeat, i.world.xy * dp.x, dp1.xy * dp.x, dp2.xy * dp.x) * an.z +
+                 gTextures[ti].SampleGrad(sRepeat, i.world.zy * dp.x, dp1.zy * dp.x, dp2.zy * dp.x) * an.x;
+    float4 w = gTextures[NonUniformResourceIndex(tex2.w)].SampleGrad(sClamp, i.uv, dx, dy);
+    base.rgb *= max(1.0 + dp.y * (dot(pat, w) * 2.0 - 1.0), 0.0);
+  }
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) return base;
 
@@ -1349,6 +1360,12 @@ void D3D12SceneRenderer::sync() {
   tex_slot_.resize(assets_->textures.size(), kNone);
   for (const MaterialData& m : assets_->materials)
     for (int t : {m.texture, m.mr_texture, m.normal_texture, m.occlusion_texture, m.emissive_texture}) {
+      if (t < 0 || size_t(t) >= textures_.size() || tex_slot_[size_t(t)] != kNone) continue;
+      tex_slot_[size_t(t)] = be.bindless_add_image(textures_[size_t(t)].Get());
+      slots_.push_back(tex_slot_[size_t(t)]);
+    }
+  for (const MaterialData& m : assets_->materials)  // detail pattern and its weights (the shader picks their samplers itself)
+    for (int t : {m.detail_texture, m.splat_texture}) {
       if (t < 0 || size_t(t) >= textures_.size() || tex_slot_[size_t(t)] != kNone) continue;
       tex_slot_[size_t(t)] = be.bindless_add_image(textures_[size_t(t)].Get());
       slots_.push_back(tex_slot_[size_t(t)]);

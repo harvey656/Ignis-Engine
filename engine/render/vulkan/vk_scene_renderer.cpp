@@ -410,6 +410,19 @@ void VkSceneRenderer::sync() {
         owned_slots_.push_back(slot);
       }
     }
+  for (const MaterialData& m : assets_->materials) {  // the detail pattern tiles, its weights do not: their samplers do not depend on the material's wrap mode
+    const int ts[2] = {m.detail_texture, m.splat_texture};
+    for (int k = 0; k < 2; ++k) {
+      const int t = ts[k];
+      if (t < 0 || size_t(t) >= textures_.size()) continue;
+      const int w = k == 0 ? int(WrapMode::Repeat) : int(WrapMode::Clamp);
+      uint32_t& slot = slots_[w][size_t(t)];
+      if (slot == kNone) {
+        slot = be.bindless_add_image(textures_[size_t(t)].view, samplers_[w]);
+        owned_slots_.push_back(slot);
+      }
+    }
+  }
 }
 
 VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t) {
