@@ -345,41 +345,6 @@ static const uint kCamera = 4, kCameraFwd = 5;
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 float mf(uint i) { return asfloat(c[i >> 2][i & 3]); }
 
-// Vertex sway in the global wind (mirrors windSway in shaders/mesh.vert): uv.y = stiffness, uv.x within the palette block = phase.
-float3 wind_sway(float3 world, float2 uv, uint material) {
-  uint mb = kMaterials + material * kMaterialStride;
-  float k = S(mb + 5).z;
-  if ((SU(mb + 4).y & 64u) == 0u || k <= 0.0) return world;
-  float4 w0 = S(kWind), w1 = S(kWind + 1), w2 = S(kWind + 2);
-  float t = w1.w;
-  float stiff = saturate((uv.y * 8.0 - 0.5) / 7.0);
-  float phase = saturate((frac(uv.x * 8.0) * 8.0 - 1.0) / 6.0);
-  float4 w3 = S(kWind + 3);
-  float2 d = w0.xy;
-  float s = w0.w;
-  float g = 0.5 + 0.5 * sin(dot(d, world.xz) * w1.z - t * w1.y);
-  g *= g;
-  float tm = 1.0;
-  uint mnx = asuint(w2.z), mnz = asuint(w2.w);
-  if (mnx != 0u && mnz != 0u) {  // shelter map (see shaders/mesh.vert)
-    uint mbase = asuint(w3.w);
-    float2 q = clamp((world.xz - w3.xy) / w3.z - 0.5, float2(0.0, 0.0), float2(float(mnx - 1u), float(mnz - 1u)));
-    uint2 i0 = uint2(floor(q));
-    float2 fr = q - float2(i0);
-    uint2 i1 = min(i0 + 1u, uint2(mnx - 1u, mnz - 1u));
-    uint ia = i0.y * mnx + i0.x, ib = i0.y * mnx + i1.x, ic = i1.y * mnx + i0.x, ie = i1.y * mnx + i1.x;
-    float4 va = S(mbase + (ia >> 1u)), vb = S(mbase + (ib >> 1u)), vc = S(mbase + (ic >> 1u)), ve = S(mbase + (ie >> 1u));
-    float2 ma = (ia & 1u) == 0u ? va.xy : va.zw, mb2 = (ib & 1u) == 0u ? vb.xy : vb.zw, mc = (ic & 1u) == 0u ? vc.xy : vc.zw, me = (ie & 1u) == 0u ? ve.xy : ve.zw;
-    d = lerp(lerp(ma, mb2, fr.x), lerp(mc, me, fr.x), fr.y);
-    tm = length(d);
-  }
-  float2 w = d * s * (1.0 + w1.x * (g * 2.0 - 1.0));
-  float2 tp = world.xz * w2.y;
-  float ph = phase * 6.2831853;
-  w += float2(sin(tp.x * 1.7 + t * 1.9 + ph + sin(tp.y)), sin(tp.y * 1.3 - t * 1.4 + ph + sin(tp.x * 0.8))) * w2.x * s * tm;
-  float f = stiff * stiff * k;
-  return world + float3(w.x * f, -0.2 * length(w) * f, w.y * f);
-}
 float4 transform(uint first, float3 w) { return S(first) * w.x + S(first + 1) * w.y + S(first + 2) * w.z + S(first + 3); }
 
 struct PVIn { float4 ps : POSITION; float4 col : COLOR; float4 vr : TEXCOORD1; float4 fr : TEXCOORD2; uint vid : SV_VertexID; };
@@ -532,6 +497,42 @@ float3 model_pos(float3 p) {
   return c0 * p.x + c1 * p.y + c2 * p.z + c3;
 }
 float4 transform(uint first, float3 w) { return S(first) * w.x + S(first + 1) * w.y + S(first + 2) * w.z + S(first + 3); }
+
+// Vertex sway in the global wind (mirrors windSway in shaders/mesh.vert): uv.y = stiffness, uv.x within the palette block = phase.
+float3 wind_sway(float3 world, float2 uv, uint material) {
+  uint mb = kMaterials + material * kMaterialStride;
+  float k = S(mb + 5).z;
+  if ((SU(mb + 4).y & 64u) == 0u || k <= 0.0) return world;
+  float4 w0 = S(kWind), w1 = S(kWind + 1), w2 = S(kWind + 2);
+  float t = w1.w;
+  float stiff = saturate((uv.y * 8.0 - 0.5) / 7.0);
+  float phase = saturate((frac(uv.x * 8.0) * 8.0 - 1.0) / 6.0);
+  float4 w3 = S(kWind + 3);
+  float2 d = w0.xy;
+  float s = w0.w;
+  float g = 0.5 + 0.5 * sin(dot(d, world.xz) * w1.z - t * w1.y);
+  g *= g;
+  float tm = 1.0;
+  uint mnx = asuint(w2.z), mnz = asuint(w2.w);
+  if (mnx != 0u && mnz != 0u) {  // shelter map (see shaders/mesh.vert)
+    uint mbase = asuint(w3.w);
+    float2 q = clamp((world.xz - w3.xy) / w3.z - 0.5, float2(0.0, 0.0), float2(float(mnx - 1u), float(mnz - 1u)));
+    uint2 i0 = uint2(floor(q));
+    float2 fr = q - float2(i0);
+    uint2 i1 = min(i0 + 1u, uint2(mnx - 1u, mnz - 1u));
+    uint ia = i0.y * mnx + i0.x, ib = i0.y * mnx + i1.x, ic = i1.y * mnx + i0.x, ie = i1.y * mnx + i1.x;
+    float4 va = S(mbase + (ia >> 1u)), vb = S(mbase + (ib >> 1u)), vc = S(mbase + (ic >> 1u)), ve = S(mbase + (ie >> 1u));
+    float2 ma = (ia & 1u) == 0u ? va.xy : va.zw, mb2 = (ib & 1u) == 0u ? vb.xy : vb.zw, mc = (ic & 1u) == 0u ? vc.xy : vc.zw, me = (ie & 1u) == 0u ? ve.xy : ve.zw;
+    d = lerp(lerp(ma, mb2, fr.x), lerp(mc, me, fr.x), fr.y);
+    tm = length(d);
+  }
+  float2 w = d * s * (1.0 + w1.x * (g * 2.0 - 1.0));
+  float2 tp = world.xz * w2.y;
+  float ph = phase * 6.2831853;
+  w += float2(sin(tp.x * 1.7 + t * 1.9 + ph + sin(tp.y)), sin(tp.y * 1.3 - t * 1.4 + ph + sin(tp.x * 0.8))) * w2.x * s * tm;
+  float f = stiff * stiff * k;
+  return world + float3(w.x * f, -0.2 * length(w) * f, w.y * f);
+}
 
 // Linear-blend skinning (mirrors skin() in shaders/mesh.vert): the palette (3 float4 per joint = rows of jointWorld * inverseBind) starts at
 // float4 `base`; returns the world position, `n` the blended normal (rotation part only).
