@@ -30,6 +30,7 @@ struct Scatter {
   float size_variation = 0.35f;         // +- fraction
   float cell = 48.f;                    // metres: instances inside one cell become one mesh
   float sway = -1.f;                    // wind sway: metres of displacement per m/s of wind at the crown (see terrain/wind.h); < 0 = by kind (rocks do not sway)
+  uint32_t clustered = 0;               // 1: each cell mesh gets a cluster hierarchy (docs/CLUSTERS.md): the GPU culls it per cluster and drops detail far away; costs build time when placing
   uint32_t rebuild = 0;
   uint32_t instances = 0, ready = 0;    // state, written by the system
 };

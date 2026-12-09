@@ -365,8 +365,7 @@ int run(const Options& opt) {
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
-    ro.clusters = opt.clusters;
-    ro.cluster_pixels = opt.cluster_pixels;
+    if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }

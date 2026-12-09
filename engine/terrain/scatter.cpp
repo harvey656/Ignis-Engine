@@ -1,5 +1,7 @@
 #include "terrain/scatter.h"
 
+#include "cluster/cluster.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,7 +18,7 @@ ScatterComponents register_scatter_components(World& world, SceneSchema& schema)
 #define F(name, type) {#name, FieldType::type, uint32_t(offsetof(Scatter, name)), 1}
   c.scatter = schema.add<Scatter>(world, "Scatter",
                                   {F(terrain, Entity), F(kind, U32), F(count, U32), F(seed, U32), F(layer, I32), F(layer_min, F32), F(min_slope, F32), F(max_slope, F32),
-                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(sway, F32), F(rebuild, U32)});
+                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(sway, F32), F(clustered, U32), F(rebuild, U32)});
 #undef F
   c.cell = world.component<ScatterCell>();
   return c;
@@ -182,6 +184,7 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
     for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
     for (const Vertex& v : m.vertices) for (int a = 0; a < 3; ++a) { sm.bmin[a] = std::min(sm.bmin[a], v.pos[a]); sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]); }
     m.submeshes.push_back(sm);
+    if (p.clustered) cluster::clusterize(&m);
     assets.meshes.push_back(std::move(m));
     const uint32_t id = uint32_t(assets.meshes.size() - 1);
     in.meshes.push_back(id);

@@ -1416,29 +1416,37 @@ void D3D12SceneRenderer::set_assets(const SceneAssets* assets) {
   assets_ = assets;
 }
 
+void D3D12SceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
+  D3D12Backend& be = *be_;
+  GpuMesh& g = *out;
+  g.icount = m.indices.size(); g.ccount = m.clusters.size();
+  if (!m.vertices.empty() && !m.indices.empty()) {
+    const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+    g.vertices = upload_buffer(be, m.vertices.data(), vb, !m.morphs.empty());
+    g.indices = upload_buffer(be, m.indices.data(), ib);
+    g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
+    g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
+    if (!m.clusters.empty()) {
+      const size_t cb = m.clusters.size() * sizeof(ClusterInfo);
+      g.clusters = upload_buffer(be, m.clusters.data(), cb, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      g.slot_clusters = be.bindless_add_buffer(g.clusters.Get(), cb);
+    }
+    if (m.skin.size() == m.vertices.size()) {
+      const size_t sb = m.skin.size() * sizeof(SkinVertex);
+      g.skin = upload_buffer(be, m.skin.data(), sb);
+      g.skin_vbv = {g.skin->GetGPUVirtualAddress(), UINT(sb), UINT(sizeof(SkinVertex))};
+    }
+  }
+  g.vertex_count = m.vertices.size();
+}
+
 void D3D12SceneRenderer::sync() {
   if (!assets_) return;
   D3D12Backend& be = *be_;
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
-    if (!m.vertices.empty() && !m.indices.empty()) {
-      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = upload_buffer(be, m.vertices.data(), vb, !m.morphs.empty());
-      g.indices = upload_buffer(be, m.indices.data(), ib);
-      g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
-      g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
-      if (!m.clusters.empty()) {
-        const size_t cb = m.clusters.size() * sizeof(ClusterInfo);
-        g.clusters = upload_buffer(be, m.clusters.data(), cb, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        g.slot_clusters = be.bindless_add_buffer(g.clusters.Get(), cb);
-      }
-      if (m.skin.size() == m.vertices.size()) {
-        const size_t sb = m.skin.size() * sizeof(SkinVertex);
-        g.skin = upload_buffer(be, m.skin.data(), sb);
-        g.skin_vbv = {g.skin->GetGPUVirtualAddress(), UINT(sb), UINT(sizeof(SkinVertex))};
-      }
-    }
+    create_mesh_buffers(m, &g);
     g.revision = m.morph_gpu ? m.revision - 1 : m.revision;  // (a GPU-morphed mesh still needs its first blend)
     g.vertex_count = m.vertices.size();
     meshes_.push_back(std::move(g));
@@ -1470,6 +1478,12 @@ void D3D12SceneRenderer::sync() {
       std::fill(std::begin(g.pending_w), std::end(g.pending_w), 0.f);
       for (size_t t = 0; t < m.morph_applied.size() && t < 24; ++t) g.pending_w[t] = m.morph_applied[t];
       if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
+    } else if (m.vertices.size() != g.vertex_count || m.indices.size() != g.icount || m.clusters.size() != g.ccount) {  // rebuilt (re-clustered): new buffers
+      be.wait_idle();
+      if (g.slot_clusters != ~0u) be.bindless_remove_buffer(g.slot_clusters);
+      g.vertices.Reset(); g.indices.Reset(); g.skin.Reset(); g.clusters.Reset();
+      g.slot_clusters = ~0u;
+      create_mesh_buffers(m, &g);
     } else if (g.vertices && m.vertices.size() == g.vertex_count) {  // CPU morphing: a fresh vertex buffer (the upload waits for the GPU, so the old one is idle)
       const size_t vb = m.vertices.size() * sizeof(Vertex);
       g.vertices = upload_buffer(be, m.vertices.data(), vb);

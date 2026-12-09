@@ -1,0 +1,18 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "render": {"shadows": 1, "draw_background": 1},
+  "entities": [
+    {"components": {"Name": {"text": "sun"}, "Transform": {"rotation": [-0.25508, -0.33001, -0.09311, 0.90408]},
+                    "Light": {"type": 0, "color": [1.0, 0.95, 0.85], "intensity": 3.2, "cast_shadows": 1}}},
+    {"components": {"Name": {"text": "terrain"}, "Transform": {"position": [0, 0, 0]},
+                    "Terrain": {"samples_x": 257, "samples_z": 257, "cell": 1.5, "seed": 11, "frequency": 0.006, "octaves": 6, "amplitude": 75, "offset": 32,
+                                "chunk_cells": 32, "max_lod": 4, "clustered": 1, "texture_size": 2048, "snow_height": 78, "sand_height": 8}}}
+    ,{"components": {"Name": {"text": "water"}, "Transform": {"position": [0, 17, 0]},
+                    "Water": {"size_x": 384, "size_z": 384, "clarity": 7, "wave_amp": 0.3, "wave_length": 16, "texture_size": 1024, "grid": 96}}}
+    ,{"components": {"Name": {"text": "wind"}, "Transform": {}, "Wind": {"direction": 25, "speed": 9, "gust_strength": 0.6, "turbulence": 0.3, "grid_cell": 6}}}
+    ,{"components": {"Name": {"text": "conifers"}, "Transform": {}, "Scatter": {"kind": 0, "count": 6000, "seed": 3, "layer": 0, "layer_min": 0.6, "max_slope": 26, "min_height": 20, "max_height": 52, "size": 8, "cell": 64, "clustered": 1}}}
+    ,{"components": {"Name": {"text": "trees"}, "Transform": {}, "Scatter": {"kind": 1, "count": 3000, "seed": 5, "layer": 0, "layer_min": 0.6, "max_slope": 18, "min_height": 18.5, "max_height": 34, "size": 6, "cell": 64, "clustered": 1}}}
+    ,{"components": {"Name": {"text": "rocks"}, "Transform": {}, "Scatter": {"kind": 2, "count": 2500, "seed": 8, "layer": -1, "min_slope": 25, "max_slope": 80, "min_height": 19, "size": 3.5, "cell": 64, "clustered": 1}}}
+    ,{"components": {"Name": {"text": "bushes"}, "Transform": {}, "Scatter": {"kind": 3, "count": 2500, "seed": 9, "layer": 0, "layer_min": 0.6, "max_slope": 20, "min_height": 18.5, "max_height": 40, "size": 2, "cell": 64, "clustered": 1}}}
+  ]
+}

@@ -70,7 +70,9 @@ private:
     float pending_w[24] = {};
     ComPtr<ID3D12Resource> clusters;  // ClusterInfo records (MeshData::clusters) for the culling shader, a raw UAV buffer
     uint32_t slot_clusters = ~0u;
+    size_t icount = 0, ccount = 0;  // sizes of the uploaded MeshData (a different size on a revision change means the mesh was rebuilt)
   };
+  void create_mesh_buffers(const MeshData& m, GpuMesh* out);
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
   // `uav`: the buffer may be written by compute; `final_state`: what it is left in (vertex/index data: VB | IB, storage: UAV)
   ComPtr<ID3D12Resource> upload_buffer(D3D12Backend& be, const void* data, size_t size, bool uav = false,

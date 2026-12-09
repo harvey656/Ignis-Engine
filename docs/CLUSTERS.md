@@ -31,12 +31,20 @@ SceneRenderOptions ro;  ro.clusters = true;  ro.cluster_pixels = 1.f;   // error
 `ignis_run --clusters[=PX]` does this for everything loaded by `--gltf` / `--scene`. `SceneRenderStats::cluster_jobs` reports how many draws were culled on the GPU.
 `build_cluster_mesh` / `select_clusters` are the CPU reference of the same algorithm (used by the tests, and handy for tools).
 
+## Terrain and scatter
+
+* `Terrain::clustered = 1`: chunks become full-resolution cluster meshes (the GPU picks detail per cluster, `Terrain::cluster_pixels` documents the budget; set
+  `SceneRenderOptions::cluster_pixels` from it). Chunk-level LODs keep covering chunks whose hierarchy is not built yet (two hierarchies are built per `update()`).
+  Chunk borders are never simplified, so neighbouring chunks stay watertight. Sculpting moves the vertices immediately; the hierarchy is rebuilt 0.4 s after the edit
+  pauses (the renderers re-create a mesh's buffers when its sizes change).
+* `Scatter::clustered = 1`: each cell mesh gets a hierarchy when it is placed (frustum culling per cluster; low-poly models with split vertices reduce less).
+* Samples: `samples/assets/terrain_cluster_scene.json`.
+
 ## Limits (current)
 
 * Clustered meshes are static, unskinned and not morphed; materials are per submesh (a cluster never spans two).
 * No streaming and no occlusion culling (the hierarchy lives entirely in GPU memory; the frustum test is per cluster, occluded clusters are still drawn).
 * Seam vertices (the same position under several indices, e.g. sphere poles, uv seams) are never moved, which limits how far dense, heavily split meshes reduce.
-* Terrain chunks and scatter cells keep their own chunk LOD; they are not clustered yet.
 
 ## Tests
 

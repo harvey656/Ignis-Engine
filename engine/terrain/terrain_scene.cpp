@@ -1,5 +1,9 @@
 #include "terrain/terrain_scene.h"
 
+#include <chrono>
+
+#include "cluster/cluster.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -20,7 +24,7 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
                                    {"splatmap", FieldType::String, uint32_t(offsetof(Terrain, splatmap)), uint32_t(sizeof(Terrain::splatmap))},
                                    F(samples_x, U32), F(samples_z, U32), F(cell, F32), F(height_scale, F32), F(height_base, F32),
                                    F(seed, U32), F(frequency, F32), F(octaves, U32), F(lacunarity, F32), F(gain, F32), F(amplitude, F32), F(offset, F32), F(ridged, U32),
-                                   F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32),
+                                   F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32), F(clustered, U32), F(cluster_pixels, F32),
                                    F(texture_size, U32), FN(layer_color, F32, 12), FN(layer_detail, F32, 4), FN(layer_scale, F32, 4), F(roughness, F32), F(detail_strength, F32), F(detail_scale, F32),
                                    F(rock_start, F32), F(rock_full, F32), F(sand_height, F32), F(sand_blend, F32), F(snow_height, F32), F(snow_blend, F32),
                                    F(collide, U32), F(rebuild, U32)});
@@ -31,6 +35,9 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
 }
 
 namespace {
+double now_seconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1.0;  // (+1: never 0, 0 means "clean")
+}
 uint64_t key_of(Entity e) { return (uint64_t(e.generation) << 32) | e.index; }
 
 Terrain comparable(const Terrain& t) {  // the parameters that matter: state / one-shot flags zeroed
@@ -45,7 +52,7 @@ Terrain geometry_of(const Terrain& t) {
   std::memset(c.layer_color, 0, sizeof c.layer_color);
   std::memset(c.layer_detail, 0, sizeof c.layer_detail);
   std::memset(c.layer_scale, 0, sizeof c.layer_scale);
-  c.roughness = 0; c.detail_strength = c.detail_scale = 0; c.rock_start = c.rock_full = c.sand_height = c.sand_blend = c.snow_height = c.snow_blend = 0; c.lod_error_px = 0;
+  c.roughness = 0; c.detail_strength = c.detail_scale = 0; c.rock_start = c.rock_full = c.sand_height = c.sand_blend = c.snow_height = c.snow_blend = 0; c.lod_error_px = 0; c.clustered = 0; c.cluster_pixels = 0;
   return c;
 }
 
@@ -68,6 +75,7 @@ void TerrainSystem::destroy_chunks(World& world, Instance& in) {
   in.chunks.clear();
   in.infos.clear();
   in.mesh.clear();
+  in.cl_dirty.clear();
 }
 
 void TerrainSystem::release(SceneAssets& assets, Instance& in) {
@@ -107,6 +115,7 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   in.grid = make_chunk_grid(in.data.hf, p.chunk_cells);
   in.infos.resize(in.grid.count());
   in.mesh.assign(size_t(in.grid.count()) * 16, -1);
+  in.cl_dirty.assign(in.grid.count(), 0.0);
   in.chunks.reserve(in.grid.count());
 
   bool appended = false;
@@ -339,6 +348,13 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
           const uint32_t step = 1u << l;
           MeshData m = make_chunk_mesh(hf, in.grid, cx, cz, l, in.infos[ci].error[l] * 1.5f + hf.cell() * float(step) * 0.5f, in.material);
           MeshData& dst = assets.meshes[size_t(id)];
+          if (!dst.clusters.empty() && !m.submeshes.empty() && dst.submeshes.size() == 1) {  // a cluster mesh: same vertex order, so move the vertices; the hierarchy is rebuilt once the edit pauses
+            dst.vertices = std::move(m.vertices);
+            for (int a = 0; a < 3; ++a) { dst.submeshes[0].bmin[a] = m.submeshes[0].bmin[a]; dst.submeshes[0].bmax[a] = m.submeshes[0].bmax[a]; }
+            ++dst.revision;
+            if (ci < in.cl_dirty.size()) in.cl_dirty[ci] = now_seconds();
+            continue;
+          }
           dst.vertices = std::move(m.vertices);
           dst.submeshes = std::move(m.submeshes);
           ++dst.revision;
@@ -381,6 +397,7 @@ void TerrainSystem::detach(World& world, SceneAssets& assets) {
 
 bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics) {
   bool appended = false;
+  int cluster_budget = 2;  // cluster hierarchies built or rebuilt per call (each costs a few ms)
   std::vector<Entity> live;
   world.each<Terrain>([&](Entity e, Terrain&) { live.push_back(e); });
 
@@ -453,7 +470,24 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
       TerrainChunk* tc = world.get<TerrainChunk>(in.chunks[ci]);
       MeshRenderer* mr = world.get<MeshRenderer>(in.chunks[ci]);
       if (!tc || !mr) continue;
-      const uint32_t lod = select_lod(info, std::sqrt(d2) * s, k, tau, tc->lod);
+      uint32_t lod = select_lod(info, std::sqrt(d2) * s, k, tau, tc->lod);
+      if (in.params.clustered) {  // full-resolution cluster mesh; the chunk LODs cover the chunks whose hierarchy is not built yet
+        int32_t& c0 = in.mesh[ci * 16];
+        bool ready = c0 >= 0 && !assets.meshes[size_t(c0)].clusters.empty();
+        const bool due = ready && ci < in.cl_dirty.size() && in.cl_dirty[ci] > 0 && now_seconds() - in.cl_dirty[ci] > 0.4;
+        if ((!ready || due) && cluster_budget > 0) {
+          MeshData m = make_chunk_mesh(in.data.hf, in.grid, cx, cz, 0, info.error[0] * 1.5f + in.data.hf.cell() * 0.5f, in.material);
+          cluster::clusterize(&m);
+          --cluster_budget;
+          if (c0 < 0) { assets.meshes.push_back(std::move(m)); c0 = int32_t(assets.meshes.size() - 1); ++stats_.meshes_built; }
+          else { MeshData& dst = assets.meshes[size_t(c0)]; const uint32_t rev = dst.revision + 1; dst = std::move(m); dst.revision = rev; }
+          if (ci < in.cl_dirty.size()) in.cl_dirty[ci] = 0;
+          ready = !assets.meshes[size_t(c0)].clusters.empty();
+          appended = true;
+        }
+        if (ready) lod = 0;
+        else if (lod == 0 && in.params.max_lod > 0) lod = 1;
+      }
       int32_t& id = in.mesh[ci * 16 + lod];
       if (id < 0) {
         const uint32_t step = 1u << lod;

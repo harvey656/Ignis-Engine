@@ -37,6 +37,10 @@ struct Terrain {
   uint32_t chunk_cells = 32;         // cells per chunk side (power of two, 4..256)
   uint32_t max_lod = 4;              // coarsest level (each level halves the resolution); limited by what the chunk size allows
   float lod_error_px = 2.5f;         // a chunk is drawn at the coarsest level whose geometric error stays below this many pixels
+  // Cluster geometry (docs/CLUSTERS.md): 1 = chunks near the camera are full-resolution cluster meshes whose detail the GPU picks per cluster (instead of the
+  // chunk-level LODs above, which still cover chunks whose clusters are not built yet); needs a renderer with gpu_clusters(), otherwise the full-resolution mesh is drawn.
+  uint32_t clustered = 0;
+  float cluster_pixels = 1.f;        // screen-space error budget of the cluster cut, pixels (a renderer option: set SceneRenderOptions::cluster_pixels from it)
   // materials
   uint32_t texture_size = 1024;      // baked albedo resolution over the whole terrain (power of two, 64..4096)
   float layer_color[12] = {0.27f, 0.40f, 0.17f,   // ground

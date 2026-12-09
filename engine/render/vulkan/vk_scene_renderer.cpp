@@ -341,29 +341,36 @@ void VkSceneRenderer::release_content() {
   for (auto& s : slots_) s.clear();
 }
 
+void VkSceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
+  VulkanBackend& be = *be_;
+  GpuMesh& g = *out;
+  g.vcount = m.vertices.size(); g.icount = m.indices.size(); g.ccount = m.clusters.size();
+  if (!m.vertices.empty() && !m.indices.empty()) {
+    const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+    g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
+    g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    upload_buffer(be, g.vertices, m.vertices.data(), vb);
+    upload_buffer(be, g.indices, m.indices.data(), ib);
+    if (!m.clusters.empty()) {
+      g.clusters = be.create_device_buffer(m.clusters.size() * sizeof(ClusterInfo), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+      upload_buffer(be, g.clusters, m.clusters.data(), m.clusters.size() * sizeof(ClusterInfo));
+      g.slot_clusters = be.bindless_add_buffer(g.clusters.buffer);
+    }
+    if (m.skin.size() == m.vertices.size()) {
+      const size_t sb = m.skin.size() * sizeof(SkinVertex);
+      g.skin = be.create_device_buffer(sb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+      upload_buffer(be, g.skin, m.skin.data(), sb);
+    }
+  }
+}
+
 void VkSceneRenderer::sync() {
   if (!assets_) return;
   VulkanBackend& be = *be_;
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
     GpuMesh g;
-    if (!m.vertices.empty() && !m.indices.empty()) {
-      const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
-      g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
-      g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-      upload_buffer(be, g.vertices, m.vertices.data(), vb);
-      upload_buffer(be, g.indices, m.indices.data(), ib);
-      if (!m.clusters.empty()) {
-        g.clusters = be.create_device_buffer(m.clusters.size() * sizeof(ClusterInfo), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        upload_buffer(be, g.clusters, m.clusters.data(), m.clusters.size() * sizeof(ClusterInfo));
-        g.slot_clusters = be.bindless_add_buffer(g.clusters.buffer);
-      }
-      if (m.skin.size() == m.vertices.size()) {
-        const size_t sb = m.skin.size() * sizeof(SkinVertex);
-        g.skin = be.create_device_buffer(sb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        upload_buffer(be, g.skin, m.skin.data(), sb);
-      }
-    }
+    create_mesh_buffers(m, &g);
     g.revision = m.morph_gpu ? m.revision - 1 : m.revision;  // (a GPU-morphed mesh still needs its first blend)
     meshes_.push_back(g);
   }
@@ -400,6 +407,16 @@ void VkSceneRenderer::sync() {
       g.pending_w = m.morph_applied;
       g.pending_w.resize(kMaxMorphTargets, 0.f);
       if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
+    } else if (m.vertices.size() != g.vcount || m.indices.size() != g.icount || m.clusters.size() != g.ccount) {  // the mesh was rebuilt (re-clustered): new buffers
+      be.wait_idle();
+      if (g.vertices.buffer) be.destroy_device_buffer(g.vertices);
+      if (g.indices.buffer) be.destroy_device_buffer(g.indices);
+      if (g.skin.buffer) be.destroy_device_buffer(g.skin);
+      if (g.slot_clusters != ~0u) be.bindless_remove_buffer(g.slot_clusters);
+      if (g.clusters.buffer) be.destroy_device_buffer(g.clusters);
+      g.vertices = g.indices = g.skin = g.clusters = {};
+      g.slot_clusters = ~0u;
+      create_mesh_buffers(m, &g);
     } else if (g.vertices.buffer && !m.vertices.empty()) {  // CPU morphing: same buffer, new vertices (the upload waits for the GPU)
       vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
       upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));

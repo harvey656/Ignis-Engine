@@ -73,7 +73,9 @@ private:
     std::vector<float> pending_w;       // weights the next frame's morph pass writes (empty: nothing to do)
     BufferRef clusters;                 // ClusterInfo records (MeshData::clusters) for the culling shader
     uint32_t slot_clusters = ~0u;
+    size_t vcount = 0, icount = 0, ccount = 0;  // sizes of the uploaded MeshData (a different size on a revision change means the mesh was rebuilt)
   };
+  void create_mesh_buffers(const MeshData& m, GpuMesh* out);
   struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
