@@ -1,6 +1,7 @@
 #include "d3d12_scene_renderer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -40,6 +41,65 @@ void MorphCS(uint3 id : SV_DispatchThreadID) {
   gBuf[h0.x].Store3(o, asuint(p));
   gBuf[h0.x].Store3(o + 12, asuint(n));
   gBuf[h0.x].Store2(o + 24, asuint(uv));
+}
+)";
+
+// GPU cluster selection: HLSL twin of shaders/cluster_cull.comp (read that for the job layout). Root constants: c0 = jobs, cmds, counts (bindless buffer slots),
+// job count; c1.x = mode (0: zero the counters, one thread per job; 1: select, one thread per cluster, group y = job).
+const char* kClusterCullHlsl = R"(
+RWByteAddressBuffer gBuf[4096] : register(u0, space1);
+cbuffer PC : register(b0) { uint4 c0; uint4 c1; };
+float F(uint buf, uint i) { return asfloat(gBuf[NonUniformResourceIndex(buf)].Load(i * 4)); }
+[numthreads(64, 1, 1)]
+void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
+  const uint id = gid.x * 64 + tid.x;
+  if (c1.x == 0) {
+    if (id < c0.w) gBuf[c0.z].Store(id * 4, 0);
+    return;
+  }
+  const uint job = gid.y;
+  if (job >= c0.w) return;
+  const uint jb = job * 48;
+  const uint cslot = gBuf[c0.x].Load((jb + 0) * 4);
+  const uint ccount = gBuf[c0.x].Load((jb + 1) * 4);
+  const uint cbase = gBuf[c0.x].Load((jb + 2) * 4);
+  const uint flags = gBuf[c0.x].Load((jb + 3) * 4);
+  if (id >= ccount) return;
+  const float px_scale = F(c0.x, jb + 4), max_px = F(c0.x, jb + 5), ws = F(c0.x, jb + 6);
+  const float3 cam = float3(F(c0.x, jb + 8), F(c0.x, jb + 9), F(c0.x, jb + 10));
+  const float4 m0 = float4(F(c0.x, jb + 12), F(c0.x, jb + 13), F(c0.x, jb + 14), F(c0.x, jb + 15));
+  const float4 m1 = float4(F(c0.x, jb + 16), F(c0.x, jb + 17), F(c0.x, jb + 18), F(c0.x, jb + 19));
+  const float4 m2 = float4(F(c0.x, jb + 20), F(c0.x, jb + 21), F(c0.x, jb + 22), F(c0.x, jb + 23));
+  const uint cb = id * 12;
+  const float3 c = float3(F(cslot, cb + 0), F(cslot, cb + 1), F(cslot, cb + 2));
+  const float r = F(cslot, cb + 3);
+  const float3 pc3 = float3(F(cslot, cb + 4), F(cslot, cb + 5), F(cslot, cb + 6));
+  const float pr = F(cslot, cb + 7);
+  const float err = F(cslot, cb + 8), perr = F(cslot, cb + 9);
+  const uint first = gBuf[NonUniformResourceIndex(cslot)].Load((cb + 10) * 4), count = gBuf[NonUniformResourceIndex(cslot)].Load((cb + 11) * 4);
+  const float3 wc = float3(dot(m0, float4(c, 1.0)), dot(m1, float4(c, 1.0)), dot(m2, float4(c, 1.0)));
+  const float wr = r * ws;
+  const float own = err * ws / max(length(wc - cam) - wr, 1e-4) * px_scale;
+  if (own > max_px) return;
+  if (perr < 3.0e38) {
+    const float3 wp = float3(dot(m0, float4(pc3, 1.0)), dot(m1, float4(pc3, 1.0)), dot(m2, float4(pc3, 1.0)));
+    const float parent = perr * ws / max(length(wp - cam) - pr * ws, 1e-4) * px_scale;
+    if (parent <= max_px) return;
+  }
+  if ((flags & 1) != 0) {
+    for (uint k = 0; k < 6; ++k) {
+      const uint pb = jb + 24 + k * 4;
+      if (dot(float3(F(c0.x, pb), F(c0.x, pb + 1), F(c0.x, pb + 2)), wc) + F(c0.x, pb + 3) < -wr) return;
+    }
+  }
+  uint slot;
+  gBuf[c0.z].InterlockedAdd(job * 4, 1, slot);
+  const uint o = (cbase + slot) * 20;
+  gBuf[c0.y].Store(o + 0, count);
+  gBuf[c0.y].Store(o + 4, 1);
+  gBuf[c0.y].Store(o + 8, first);
+  gBuf[c0.y].Store(o + 12, 0);
+  gBuf[c0.y].Store(o + 16, 0);
 }
 )";
 
@@ -1224,6 +1284,24 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   } catch (const std::exception& e) {
     std::fprintf(stderr, "particle simulation shader unavailable (%s); GPU particle effects are not simulated\n", e.what());
   }
+  try {  // GPU cluster culling + indirect draws; if this does not build, clustered meshes draw their full-detail level
+    auto cs = D3D12Backend::compile_hlsl(kClusterCullHlsl, "ClusterCullCS", "cs_5_1");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+    cd.pRootSignature = be.bindless_root_signature();
+    cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    cull_pso_ = be.create_compute_pso(L"cluster_cull", cd);
+    D3D12_INDIRECT_ARGUMENT_DESC arg{};
+    arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC sd{};
+    sd.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+    sd.NumArgumentDescs = 1;
+    sd.pArgumentDescs = &arg;
+    check(be.device()->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&cl_sig_)), "CreateCommandSignature");
+  } catch (const std::exception& e) {
+    cull_pso_.Reset();
+    cl_sig_.Reset();
+    std::fprintf(stderr, "cluster culling unavailable (%s); clustered meshes draw at full detail\n", e.what());
+  }
   {
     auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
@@ -1284,8 +1362,24 @@ void D3D12SceneRenderer::release_env() {
   env_id_ = 0;
 }
 
+void D3D12SceneRenderer::release_clusters() {
+  for (uint32_t* slot : {&cl_slot_jobs_, &cl_slot_cmds_, &cl_slot_counts_})
+    if (*slot != ~0u) { be_->bindless_remove_buffer(*slot); *slot = ~0u; }
+  for (D3D12BufferRef* b : {&cl_jobs_, &cl_cmds_, &cl_counts_})
+    if (b->resource) { be_->destroy_device_buffer(*b); *b = {}; }
+  cl_indirect_ = false;
+}
+
+std::vector<uint32_t> D3D12SceneRenderer::cluster_selected() {
+  be_->wait_idle();
+  std::vector<uint32_t> out(cl_job_count_, 0);
+  if (cl_readback_.ptr && cl_job_count_) std::memcpy(out.data(), cl_readback_.ptr, std::min<size_t>(cl_job_count_ * 4, cl_readback_.size));
+  return out;
+}
+
 D3D12SceneRenderer::~D3D12SceneRenderer() {
   be_->wait_idle();
+  release_clusters();
   for (auto& kv : gpu_sets_) release_gpu_set(kv.second);
   gpu_sets_.clear();
   if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
@@ -1311,7 +1405,7 @@ void D3D12SceneRenderer::release_content() {
   tex_rev_.clear();
   textures_.clear();
   for (GpuMesh& m : meshes_)
-    for (uint32_t slot : {m.slot_dst, m.slot_base, m.slot_delta})
+    for (uint32_t slot : {m.slot_dst, m.slot_base, m.slot_delta, m.slot_clusters})
       if (slot != ~0u) be_->bindless_remove_buffer(slot);
   meshes_.clear();
   morph_pending_.clear();
@@ -1334,6 +1428,11 @@ void D3D12SceneRenderer::sync() {
       g.indices = upload_buffer(be, m.indices.data(), ib);
       g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
       g.ibv = {g.indices->GetGPUVirtualAddress(), UINT(ib), DXGI_FORMAT_R32_UINT};
+      if (!m.clusters.empty()) {
+        const size_t cb = m.clusters.size() * sizeof(ClusterInfo);
+        g.clusters = upload_buffer(be, m.clusters.data(), cb, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g.slot_clusters = be.bindless_add_buffer(g.clusters.Get(), cb);
+      }
       if (m.skin.size() == m.vertices.size()) {
         const size_t sb = m.skin.size() * sizeof(SkinVertex);
         g.skin = upload_buffer(be, m.skin.data(), sb);
@@ -1590,6 +1689,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     std::vector<GpuJob> gpu_jobs;
     ID3D12Resource* gpu_upload = nullptr;
     size_t gpu_upload_bytes = 0;
+    // GPU cluster culling: one job per (clustered draw, view); draws find theirs by the DrawItem's address (the lists are not modified after this point)
+    std::unordered_map<const DrawItem*, uint32_t> cl_job_of;
+    std::vector<float> cl_data;          // 48 floats per job (see shaders/cluster_cull.comp)
+    std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
+    uint32_t cl_commands = 0;
+    ID3D12Resource* cl_upload = nullptr;
   };
   auto st = std::make_shared<FrameState>();
   st->env = opt.env;
@@ -1692,7 +1797,79 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
+  if (scene && opt.clusters && gpu_clusters()) {  // GPU cluster culling jobs
+    const float pxs = 0.5f * float(height) * st->dl.proj.at(1, 1);
+    float planes[6][4];
+    frustum_planes_normalized(st->dl.view_proj, planes);
+    auto add = [&](const DrawItem& it, bool frustum) {
+      if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) return;
+      const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
+      const GpuMesh& gm = meshes_[it.mesh];
+      if (!sm.cluster_count || gm.slot_clusters == ~0u || !gm.vertices) return;
+      if (it.skin_offset != ~0u && sm.skinned) return;
+      const uint32_t job = uint32_t(st->cl_cmd_base.size());
+      st->cl_job_of[&it] = job;
+      st->cl_cmd_base.push_back(st->cl_commands);
+      st->cl_commands += sm.cluster_count;
+      const size_t o = st->cl_data.size();
+      st->cl_data.resize(o + 48, 0.f);
+      float* f = st->cl_data.data() + o;
+      auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
+      u(0, gm.slot_clusters); u(1, sm.cluster_count); u(2, st->cl_cmd_base.back()); u(3, frustum ? 1u : 0u);
+      const Mat4& m = it.model;
+      float sc = 0.f;
+      for (int c = 0; c < 3; ++c) sc = std::max(sc, std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]));
+      f[4] = pxs; f[5] = opt.cluster_pixels; f[6] = sc;
+      for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
+      for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
+      for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+    };
+    for (const DrawItem& it : st->dl.opaque) add(it, true);
+    for (const DrawItem& it : st->dl.blend) add(it, true);
+    for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add(it, false);
+    cl_job_count_ = uint32_t(st->cl_cmd_base.size());
+    if (!st->cl_cmd_base.empty()) {
+      const size_t need_jobs = st->cl_data.size() * 4, need_cmds = size_t(st->cl_commands) * 20, need_counts = st->cl_cmd_base.size() * 4;
+      if (cl_jobs_.size < need_jobs || cl_cmds_.size < need_cmds || cl_counts_.size < need_counts) {
+        be_->wait_idle();
+        if (cl_indirect_) {  // bring the pair back to UAV before any of it is replaced
+          be_->submit_and_wait([&](ID3D12GraphicsCommandList* cl) {
+            D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                                              transition(cl_counts_.resource, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+            cl->ResourceBarrier(2, bars);
+          });
+          cl_indirect_ = false;
+        }
+        auto grow = [&](D3D12BufferRef* b, uint32_t* slot, size_t bytes) {
+          if (b->size >= bytes) return;
+          if (*slot != ~0u) be_->bindless_remove_buffer(*slot);
+          if (b->resource) be_->destroy_device_buffer(*b);
+          size_t cap = std::max<size_t>(b->size * 2, 64 * 1024);
+          while (cap < bytes) cap *= 2;
+          *b = make_uav_buffer(cap);
+          *slot = be_->bindless_add_buffer(b->resource, b->size);
+        };
+        grow(&cl_jobs_, &cl_slot_jobs_, need_jobs);
+        grow(&cl_cmds_, &cl_slot_cmds_, need_cmds);
+        grow(&cl_counts_, &cl_slot_counts_, need_counts);
+      }
+      ParticleBuf& up = cl_upload_[cl_upload_next_++ % 4];
+      const size_t jb = st->cl_data.size() * 4;
+      if (up.capacity < jb) {
+        be_->wait_idle();
+        size_t cap = std::max<size_t>(up.capacity * 2, 64 * 1024);
+        while (cap < jb) cap *= 2;
+        up.resource = make_upload(be_->device(), cap, &up.ptr);
+        up.capacity = cap;
+      }
+      std::memcpy(up.ptr, st->cl_data.data(), jb);
+      st->cl_upload = up.resource.Get();
+      if (cl_readback_on_ && cl_readback_.size < cl_job_count_ * 4) cl_readback_ = be_->create_host_buffer(std::max<size_t>(size_t(cl_job_count_) * 4, 4096));
+    }
+  }
   SceneRenderStats stats;
+  stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -1863,6 +2040,45 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  cl->ResourceBarrier(UINT(bars.size()), bars.data());
                });
   }
+  if (!st->cl_cmd_base.empty()) {  // GPU cluster culling: choose each clustered draw's cut and build its indirect commands
+    g.add_pass("cluster_cull", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [this, st](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kInd = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                                                 kCnt = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_COPY_SOURCE;
+                 const uint32_t jobs = uint32_t(st->cl_cmd_base.size());
+                 auto uav_barrier = [&] {
+                   D3D12_RESOURCE_BARRIER b{};
+                   b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                   cl->ResourceBarrier(1, &b);
+                 };
+                 {  // last frame's draws are over (same list order): back to UAV; the jobs from the upload buffer
+                   std::vector<D3D12_RESOURCE_BARRIER> bars;
+                   if (cl_indirect_) { bars.push_back(transition(cl_cmds_.resource, kInd, kUav)); bars.push_back(transition(cl_counts_.resource, kCnt, kUav)); }
+                   bars.push_back(transition(cl_jobs_.resource, kUav, D3D12_RESOURCE_STATE_COPY_DEST));
+                   cl->ResourceBarrier(UINT(bars.size()), bars.data());
+                   cl->CopyBufferRegion(cl_jobs_.resource, 0, st->cl_upload, 0, st->cl_data.size() * 4);
+                   D3D12_RESOURCE_BARRIER back = transition(cl_jobs_.resource, D3D12_RESOURCE_STATE_COPY_DEST, kUav);
+                   cl->ResourceBarrier(1, &back);
+                 }
+                 cl->SetPipelineState(cull_pso_.Get());
+                 const uint32_t clear_k[8] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 0, 0, 0, 0};
+                 d.bind_bindless_compute(clear_k, 8);
+                 cl->Dispatch((jobs + 63) / 64, 1, 1);
+                 uav_barrier();
+                 const uint32_t cull_k[8] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, 0, 0, 0};
+                 d.bind_bindless_compute(cull_k, 8);
+                 uint32_t widest = 1;
+                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 48 + 1, 4); widest = std::max(widest, n); }
+                 cl->Dispatch((widest + 63) / 64, jobs, 1);
+                 uav_barrier();
+                 D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, kUav, kInd), transition(cl_counts_.resource, kUav, kCnt)};
+                 cl->ResourceBarrier(2, bars);
+                 cl_indirect_ = true;
+                 if (cl_readback_on_ && cl_readback_.resource) cl->CopyBufferRegion(cl_readback_.resource, 0, cl_counts_.resource, 0, jobs * 4);
+               });
+  }
   auto draw_items = [this, st](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
                            bool* bound, uint32_t* bound_mesh, ID3D12PipelineState** bound_pso, D3D12_GPU_VIRTUAL_ADDRESS block,
                            uint32_t aux = ~0u) {
@@ -1904,6 +2120,14 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         cl->IASetVertexBuffers(0, 2, vbvs);
         cl->IASetIndexBuffer(&gm.ibv);
         *bound_mesh = it.mesh;
+      }
+      if (sm.cluster_count) {
+        auto jit = st->cl_job_of.find(&it);
+        if (jit != st->cl_job_of.end()) {  // GPU-selected clusters
+          cl->ExecuteIndirect(cl_sig_.Get(), sm.cluster_count, cl_cmds_.resource, uint64_t(st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
+                              uint64_t(jit->second) * 4);
+          continue;
+        }
       }
       cl->DrawIndexedInstanced(sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
     }

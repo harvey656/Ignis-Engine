@@ -49,6 +49,14 @@ public:
   size_t gpu_particle_sets() const { return gpu_sets_.size(); }
   bool gpu_particles_supported() const { return psim_pso_ != nullptr; }
 
+  // GPU-driven cluster draws (cluster/cluster.h): true when the cull shader and the indirect-draw signature were created; otherwise clustered submeshes draw
+  // their full-detail level like ordinary ones.
+  bool gpu_clusters() const { return cull_pso_ != nullptr && cl_sig_ != nullptr; }
+  // Test hook. While on, each frame copies the cluster-selection counters to host memory; cluster_selected() (waits for the device) returns, per cull job of the last
+  // frame in the order jobs were made (draw-list opaque, blend, then shadow tiles), how many clusters were chosen.
+  void set_cluster_readback(bool on) { cl_readback_on_ = on; }
+  std::vector<uint32_t> cluster_selected();
+
 private:
   struct GpuMesh {
     ComPtr<ID3D12Resource> vertices, indices, skin;  // skin: SkinVertex stream (only for meshes with skinned submeshes)
@@ -60,6 +68,8 @@ private:
     ComPtr<ID3D12Resource> base, deltas;
     uint32_t slot_dst = ~0u, slot_base = ~0u, slot_delta = ~0u, targets = 0, morph_flags = 0;
     float pending_w[24] = {};
+    ComPtr<ID3D12Resource> clusters;  // ClusterInfo records (MeshData::clusters) for the culling shader, a raw UAV buffer
+    uint32_t slot_clusters = ~0u;
   };
   ComPtr<ID3D12Resource> upload_texture(D3D12Backend& be, const TextureData& t);
   // `uav`: the buffer may be written by compute; `final_state`: what it is left in (vertex/index data: VB | IB, storage: UAV)
@@ -136,6 +146,19 @@ private:
   uint32_t gpu_data_slot_ = ~0u;
   ComPtr<ID3D12PipelineState> psim_pso_;  // null: the HLSL did not compile, GPU effects are not simulated
   bool gpu_readback_ = false;
+  // Cluster culling (HLSL twin of shaders/cluster_cull.comp): per frame a list of jobs (one per clustered draw and view) goes through a ring of upload buffers into
+  // `cl_jobs_`; the compute pass fills `cl_cmds_` (D3D12_DRAW_INDEXED_ARGUMENTS slices) and `cl_counts_` (one counter per job), which ExecuteIndirect reads.
+  ComPtr<ID3D12PipelineState> cull_pso_;
+  ComPtr<ID3D12CommandSignature> cl_sig_;
+  ParticleBuf cl_upload_[4];
+  uint32_t cl_upload_next_ = 0;
+  D3D12BufferRef cl_jobs_, cl_cmds_, cl_counts_;
+  uint32_t cl_slot_jobs_ = ~0u, cl_slot_cmds_ = ~0u, cl_slot_counts_ = ~0u;
+  bool cl_indirect_ = false;  // cl_cmds_ / cl_counts_ are in the indirect-argument state (drawn last frame), not UAV
+  bool cl_readback_on_ = false;
+  D3D12HostBuffer cl_readback_{};
+  uint32_t cl_job_count_ = 0;
+  void release_clusters();
   void release_gpu_set(GpuSet& s);
   D3D12BufferRef make_uav_buffer(uint64_t bytes);  // device buffer left in the UNORDERED_ACCESS state
   ComPtr<ID3DBlob> tone_vs_, tone_ps_;
