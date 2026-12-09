@@ -178,6 +178,7 @@ struct EmitterDef {
   bool random_color = false;     // lerp between color and color_b by a per-particle random
   float gravity[3] = {0.f, 0.f, 0.f};
   float drag = 0.f;              // 1/s, linear
+  float wind = 0.f;              // 0..1: how much the global wind carries the particles (the air moves; drag pulls them to it, so it needs drag > 0)
   Turbulence turbulence;
   std::vector<Attractor> attractors;
   Collision collision;

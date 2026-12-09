@@ -407,6 +407,8 @@ EffectInstance::Fate EffectInstance::advance(size_t ei, Particle& p, float h_ful
   for (int s = 0; s < n && !dead; ++s) {
     const float t0 = p.age / p.life, t1 = (p.age + hs) / p.life;
     float a[3] = {d.gravity[0], d.gravity[1], d.gravity[2]};
+    if (d.wind != 0.f && d.drag > 1e-6f)  // the air moves: drag pulls towards its velocity (terminal velocity = wind)
+      for (int i = 0; i < 3; ++i) a[i] += d.drag * d.wind * wind[i];
     if (d.turbulence.strength != 0.f) {
       float ta[3];
       turbulence_accel(d.turbulence, p.pos, t_now + float(s) * hs, ta);

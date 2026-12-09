@@ -97,7 +97,7 @@ void append_gpu_set(EffectInstance& fx, const ParticleBuildOptions& opt, Particl
     if (!r.texture.empty() && opt.material) b.material = opt.material(resolve_path(def, r.texture));
     run.data.assign(param::Words, 0.f);
     float* P = run.data.data();
-    for (int i = 0; i < 3; ++i) P[param::Gravity + i] = d.gravity[i];
+    for (int i = 0; i < 3; ++i) P[param::Gravity + i] = d.gravity[i] + (d.wind != 0.f && d.drag > 1e-6f ? d.drag * d.wind * fx.wind[i] : 0.f);
     P[param::Drag] = d.drag;
     P[param::TurbStrength] = d.turbulence.strength;
     P[param::TurbFreq] = d.turbulence.frequency;

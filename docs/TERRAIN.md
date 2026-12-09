@@ -142,6 +142,7 @@ turbulence swirl (`turbulence`, `turbulence_scale`). `WindSystem::update(world, 
 * **Shelter.** With `shelter = 1` the system solves a coarse 3D flow around the terrain (pressure projection, `grid_cell` metres, potential flow: valleys and lee slopes lose wind,
   the flow bends around hills; no wakes) whenever the terrain is edited or the direction changes (after a quiet moment), and hands the shader a 2D map of the horizontal wind at
   `shelter_height` above the ground, per unit free stream. `WindSystem::sample(x, y, z, out, phase)` evaluates the same field on the CPU.
+* **Particles.** Emitters with `"wind": 1` and a `drag` follow the wind (see docs/VFX.md); `ignis_run` wires `VfxSystem::wind` to `WindSystem::sample`.
 * **Bodies.** A `WindDrag { drag }` component on a dynamic body relaxes its velocity towards the wind at `drag / mass` per second.
 
 `samples/assets/terrain_scene.json` uses all of them; the `water` and `scatter` ctests cover the systems.

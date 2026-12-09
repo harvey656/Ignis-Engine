@@ -147,6 +147,7 @@ void VfxSystem::update(float dt) {
         for (size_t i = 0; i < in.emitter_count(); ++i) in.burst(i, c.burst);
       c.burst = 0;
     }
+    if (wind) wind(&wm.m.m[12], in.wind);
     in.rate_scale = c.rate_scale;
     std::memcpy(in.tint, c.tint, sizeof(in.tint));
     if (st.active && !c.paused) in.update(dt * c.time_scale, wm.m, collide_world ? query_.get() : nullptr);
@@ -160,6 +161,7 @@ void VfxSystem::update(float dt) {
   }
   // ---- spawned effects ----
   for (auto it = oneshots_.begin(); it != oneshots_.end();) {
+    if (wind) wind(&it->second.target.m[12], it->second.inst->wind);
     it->second.inst->update(dt, it->second.target, collide_world ? query_.get() : nullptr);
     if (it->second.inst->finished() && it->second.inst->events().empty()) it = oneshots_.erase(it);
     else ++it;

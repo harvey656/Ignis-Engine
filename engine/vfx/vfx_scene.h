@@ -87,6 +87,8 @@ public:
   // Called for every event the instances recorded this update (then the lists are cleared).
   std::function<void(const Item&, const Event&)> on_event;
   const std::string& last_error() const { return error_; }
+  // World wind (m/s) at a point, for emitters with `wind` > 0; unset = still air. Called once per instance per update.
+  std::function<void(const float pos[3], float out[3])> wind;
   bool collide_world = true;   // false: "world" collisions are ignored (no PhysicsWorld, or editing)
 
 private:

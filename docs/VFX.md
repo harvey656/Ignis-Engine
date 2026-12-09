@@ -20,6 +20,7 @@ Events (birth / death / collision, per emitter `events` mask) are recorded with 
 ## Simulation (CPU reference)
 
 * Deterministic for `(effect, seed, sequence of update(dt))`; `play()` restarts the same sequence.
+* **Wind.** An emitter with `"wind": 1` (0..1) and `"drag" > 0` follows the global wind (`terrain/wind.h`): the host sets `EffectInstance::wind` (world m/s at the emitter, `VfxSystem::wind` samples it per instance each update) and the closed-form step gets the extra acceleration `drag * wind * velocity`, so the terminal velocity is the air's. Both the CPU and the GPU simulation use it (the GPU gets it through its gravity parameter).
 * Constant acceleration plus linear drag is integrated **in closed form** per step (exact for gravity + drag whatever `dt` is). Turbulence, attractors and collisions use sub-steps of at most 1/60 s.
 * Particles spawned inside a step are advanced only for the rest of the step, so the count and positions do not depend on the frame rate (100/s for 2 s gives 199-200 at 30, 60 or 144 Hz).
 * `speed_over_life` scales each step's displacement (and is the constant 1 when absent).

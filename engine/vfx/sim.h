@@ -116,6 +116,7 @@ public:
   std::vector<Event>& events() { return events_; }   // recorded since the last clear (per emitter's event_mask); the caller clears them
   void clear_events() { events_.clear(); }
 
+  float wind[3] = {0.f, 0.f, 0.f};  // world velocity of the air at the emitter (m/s), set by the host each frame; emitters with `wind` > 0 and `drag` > 0 follow it
   float rate_scale = 1.f;            // multiplies rate / rate_over_distance (the component's rate_scale)
   float tint[4] = {1.f, 1.f, 1.f, 1.f};  // multiplies the colours when drawn (read by the renderer)
 

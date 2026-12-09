@@ -204,6 +204,26 @@ static void test_ballistic() {
     const Particle& p = in.particles(0)[0];
     CHECK(near(p.pos[1], y, 2e-3f) && near(p.vel[1], vy, 2e-3f));
   }
+  // wind: with drag, particles relax towards the air's velocity; without drag or influence they ignore it
+  for (int mode = 0; mode < 3; ++mode) {
+    EffectDef d = ballistic(0.f);
+    d.emitters[0].drag = mode == 1 ? 0.f : 2.f;
+    d.emitters[0].wind = mode == 2 ? 0.f : 1.f;
+    EffectInstance in(make(d), 3);
+    in.wind[0] = 6.f; in.wind[2] = -3.f;
+    in.update(1e-6f);
+    const float t0 = in.time();
+    run(in, 1.5f, 1.f / 30.f);
+    const float t = in.time() - t0, e = std::exp(-2.f * t);
+    const Particle& p = in.particles(0)[0];
+    if (mode == 0) CHECK(near(p.vel[0], 6.f * (1.f - e), 2e-3f) && near(p.vel[2], -3.f * (1.f - e), 2e-3f) && near(p.pos[0], 6.f * (t - (1.f - e) / 2.f), 2e-3f));
+    else CHECK(near(p.vel[0], 0.f, 1e-5f) && near(p.vel[2], 0.f, 1e-5f));
+  }
+  {
+    EffectDef d = effect_from_json(json::Value::parse(R"({ "format": "ignis-vfx", "version": 1, "emitters": [ { "drag": 1, "wind": 0.5 } ] })"));
+    CHECK(d.emitters[0].wind == 0.5f);
+    CHECK(effect_from_json(effect_to_json(d)).emitters[0].wind == 0.5f);
+  }
   // speed over life scales the displacement: a constant 0.5 halves the distance
   {
     EffectDef d = ballistic(4.f);

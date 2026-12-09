@@ -179,6 +179,7 @@ int run(const Options& opt) {
   terrain::ScatterSystem scatter_sys;
   terrain::register_wind_components(world, cpp_schema(cworld));
   terrain::WindSystem wind_sys;
+  hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)

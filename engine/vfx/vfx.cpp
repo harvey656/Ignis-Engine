@@ -203,7 +203,7 @@ json::Value shape_to(const ShapeDef& s) {
 EmitterDef emitter_from(const json::Value& v, size_t index) {
   const std::string ctx = "emitters[" + std::to_string(index) + "]";
   keys_ok(v, ctx, {"name", "max_particles", "rate", "rate_over_distance", "bursts", "start_delay", "local_space", "inherit_velocity", "shape",
-                    "lifetime", "speed", "size", "rotation", "angular_velocity", "color", "color_b", "gravity", "drag", "turbulence", "attractors",
+                    "lifetime", "speed", "size", "rotation", "angular_velocity", "color", "color_b", "gravity", "drag", "wind", "turbulence", "attractors",
                     "collision", "size_over_life", "speed_over_life", "spin_over_life", "color_over_life", "sub_emitters", "sounds", "events",
                     "render", "light"});
   EmitterDef e;
@@ -227,6 +227,7 @@ EmitterDef emitter_from(const json::Value& v, size_t index) {
   }
   if (const auto* x = v.find("gravity")) vec(*x, ctx + ".gravity", e.gravity, 3);
   if (const auto* x = v.find("drag")) e.drag = num(*x, ctx + ".drag");
+  if (const auto* x = v.find("wind")) e.wind = num(*x, ctx + ".wind");
   if (const auto* x = v.find("size_over_life")) e.size_over_life = curve_from(*x, ctx + ".size_over_life");
   if (const auto* x = v.find("speed_over_life")) e.speed_over_life = curve_from(*x, ctx + ".speed_over_life");
   if (const auto* x = v.find("spin_over_life")) e.spin_over_life = curve_from(*x, ctx + ".spin_over_life");
@@ -382,6 +383,7 @@ json::Value emitter_to(const EmitterDef& e) {
   if (e.random_color) o.set("color_b", fvec(e.color_b, 4));
   o.set("gravity", fvec(e.gravity, 3));
   o.set("drag", double(e.drag));
+  if (e.wind != 0.f) o.set("wind", double(e.wind));
   {
     json::Value t = json::Value::object();
     t.set("strength", double(e.turbulence.strength));
