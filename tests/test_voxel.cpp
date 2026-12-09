@@ -1,6 +1,8 @@
 // Voxel volume: cells, digging, ray walk, face-culled meshing, and the ECS system (build, edit, re-mesh, detach).
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <string>
 
 #include "check.h"
 #include "terrain/voxel.h"
@@ -144,18 +146,19 @@ int main() {
     v.resize(10, 6, 8, 0.5f);
     for (int y = 0; y < 3; ++y) for (int z = 0; z < 8; ++z) for (int x = 0; x < 10; ++x) v.set(x, y, z, uint8_t(1 + (x + z) % 7));
     v.set(4, 4, 4, kVoxelWood);
-    const std::string path = "/tmp/ignis_test.vox";
+    const std::filesystem::path tmpdir = std::filesystem::temp_directory_path();
+    const std::string path = (tmpdir / "ignis_test.vox").string();
     std::string err;
     CHECK(save_voxel_file(v, path, &err));
     VoxelVolume back;
     CHECK(load_voxel_file(&back, path, &err) && back.nx == 10 && back.ny == 6 && back.nz == 8 && near(back.voxel, 0.5f) && back.cells == v.cells);
-    CHECK(!load_voxel_file(&back, "/tmp/ignis_missing.vox", &err) && !err.empty());
+    CHECK(!load_voxel_file(&back, (tmpdir / "ignis_missing.vox").string(), &err) && !err.empty());
     {
-      FILE* f = std::fopen("/tmp/ignis_bad.vox", "wb");
+      FILE* f = std::fopen((tmpdir / "ignis_bad.vox").string().c_str(), "wb");
       std::fwrite("nope", 1, 4, f);
       std::fclose(f);
     }
-    CHECK(!load_voxel_file(&back, "/tmp/ignis_bad.vox", &err));
+    CHECK(!load_voxel_file(&back, (tmpdir / "ignis_bad.vox").string(), &err));
 
     World world;
     SceneSchema schema;
@@ -168,7 +171,7 @@ int main() {
     std::snprintf(t.file, sizeof t.file, "%s", "ignis_test.vox");
     const Entity e = world.create(Transform{}, t);
     VoxelSystem sys;
-    sys.set_base_dir("/tmp");
+    sys.set_base_dir(tmpdir.generic_string());
     CHECK(sys.update(world, assets));
     const VoxelVolume* vol = sys.data(e);
     CHECK(vol && vol->nx == 10 && vol->cells == v.cells && !sys.edited(e));
