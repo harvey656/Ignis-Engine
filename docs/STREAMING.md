@@ -26,10 +26,22 @@ if (ts.update(assets, draw_list, proj_scale, frame)) renderer.sync();
 
 The wanted mip of a texture is the finest over all draw items that use it: texels per metre (texture size x the mesh's uv density, an area-weighted estimate cached per mesh; detail textures use `detail_scale`) against pixels per metre at the item's distance. Priority is 1 / distance of the nearest user. `set_hint(index, {uv_per_metre, bias, pinned})` overrides the estimate, biases the mip, or keeps a texture fully resident.
 
+## Meshes (`stream/mesh_stream.h`)
+
+`MeshStreamer` streams level of detail of static meshes. `build_mesh_lods()` makes up to N LODs (level 0 = the mesh, each next ~1/4 of the triangles) as watertight cuts through the cluster hierarchy of every submesh, with compacted vertices. `add(assets, index, id, levels, &memory_source)` keeps the coarsest LOD in `assets` and registers the rest; `write_mesh_pack()` writes the same data for a `PackSource`. `update(assets, draw_list, proj_scale, frame)` asks for the LOD whose triangle count matches the mesh's size on screen (`set_pixels_per_triangle`, default 24 px per triangle), applies finished loads (the mesh's `revision` is bumped; the renderers re-create its buffers on `sync()`), and gives detail back after the idle time or under budget pressure. Skinned, morphing and already clustered meshes are refused. CPU copies of the resident coarser LODs are kept so eviction can step down without I/O.
+
+## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
+
+`AudioStreamer` decides which sounds are held decoded in memory. Level 0 is the decoded PCM (decoded on a worker thread by `AudioFileSource`), the baseline is the engine's disk-streamed clip, so every registered sound is always playable. Call `demand(id, priority)` (or `demand_in_range(id, distance, max_distance)`) for sounds that may play soon, `update(frame)` once per frame, and play `clip(id)`: the decoded clip when resident, else the streaming one. Voices keep the clip they started with, so eviction never cuts a sound.
+
 ## Other resources
 
-Meshes, audio, anything with levels: `mgr.add()` a `ResourceDesc` (bytes per level and baseline), call `demand()` from your own heuristic, and apply `poll()` events.
+Anything else with levels: `mgr.add()` a `ResourceDesc` (bytes per level and baseline), call `demand()` from your own heuristic, and apply `poll()` events.
+
+## ignis_run
+
+`--stream[=MB]` streams the scene's textures (over 256 px; 64 px baseline, packed into a temporary pack file) and meshes (4096+ triangles, from memory) and prints what is resident. Headless runs load inside `update()` so they are repeatable. Meshes converted by `--clusters` are not streamed, and the scene's audio is not part of the flag (use `AudioStreamer` from code).
 
 ## Limits
 
-Textures swap in whole mip chains (no sparse / partially resident GPU images), so a changed texture is uploaded again; this is cheap at the level of a few textures per frame, and the per-update throttles bound it. Streaming is by the texture only, not by mesh. There is no `ignis_run` flag yet; the integration tests (`vulkan_stream`, `d3d12_stream`) check that a streamed texture renders identically to one holding the same mips.
+Textures swap in whole mip chains (no sparse / partially resident GPU images), so a changed texture is uploaded again; this is cheap at the level of a few textures per frame, and the per-update throttles bound it. Mesh LODs replace the whole vertex/index buffers of a mesh. The integration tests (`vulkan_stream`, `d3d12_stream`) check that streamed textures and meshes render identically to resident ones.

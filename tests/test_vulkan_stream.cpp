@@ -18,7 +18,7 @@ int main() {
   std::printf("device: %s\n", be->device_name());
   // one renderer per asset set, kept across frames: the streamed texture must be picked up through its revision
   std::unordered_map<SceneAssets*, std::unique_ptr<VkSceneRenderer>> renderers;
-  check_streamed_render([&](World& w, SceneAssets& a, Entity cam, std::vector<uint8_t>* img) {
+  RenderFn fn = [&](World& w, SceneAssets& a, Entity cam, std::vector<uint8_t>* img) {
     auto& rp = renderers[&a];
     if (!rp) rp = std::make_unique<VkSceneRenderer>(*be, a);
     VkSceneRenderer& renderer = *rp;
@@ -30,7 +30,10 @@ int main() {
     renderer.render(*be, w, cam, opt);
     uint32_t ww = 0, hh = 0;
     CHECK(be->read_back(*img, ww, hh) && ww == 320 && hh == 240);
-  });
+  };
+  check_streamed_render(fn);
+  renderers.clear();   // (the next scene may reuse an address)
+  check_streamed_mesh_render(fn);
   renderers.clear();
   std::puts("vulkan stream ok");
   return 0;

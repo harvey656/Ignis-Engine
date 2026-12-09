@@ -2,11 +2,13 @@
 #pragma once
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "check.h"
 #include "render/scene_view.h"
 #include "stream/stream.h"
+#include "stream/mesh_stream.h"
 #include "stream/texture_stream.h"
 
 using namespace ignis;
@@ -62,5 +64,39 @@ inline void check_streamed_render(const RenderFn& render) {
   t.mips.erase(t.mips.begin(), t.mips.begin() + level);
   t.width = full.mip_width(level); t.height = full.mip_height(level);
   render(r.world, r.assets, r.cam, &ref);
+  CHECK(ref == streamed);
+}
+
+// Same for mesh LODs: a sphere streamed up from its coarsest LOD must render exactly like a scene whose mesh simply is that LOD, and differ from the baseline render.
+inline void check_streamed_mesh_render(const RenderFn& render) {
+  using namespace ignis::stream;
+  auto make = [] {
+    struct S { World world; SceneAssets assets; Entity cam; };
+    auto s = std::make_unique<S>();
+    s->assets.materials.push_back(MaterialData{});
+    s->assets.meshes.push_back(make_sphere_mesh(1.f, 48, 0));
+    s->world.create(Transform{}, MeshRenderer{0, kNoAsset});
+    s->cam = s->world.create(Transform{}, Camera{});
+    s->world.get<Transform>(s->cam)->position[2] = 3.f;
+    propagate_transforms(s->world);
+    return s;
+  };
+  auto s = make();
+  const MeshData full = s->assets.meshes[0];
+  MemorySource src;
+  ManagerOptions o; o.workers = 0; o.max_requests_per_update = 16;
+  Manager m(&src, o);
+  MeshStreamer ms(&m);
+  CHECK(ms.add(s->assets, 0, 7, 3, &src));
+  const float proj_scale = 240.f / (2.f * std::tan(0.5f * 1.0f));
+  std::vector<uint8_t> baseline, streamed, ref;
+  render(s->world, s->assets, s->cam, &baseline);
+  for (uint64_t f = 1; f < 12; ++f) { DrawList dl = build_draw_list(s->world, s->assets, s->cam, 320.f / 240.f); ms.update(s->assets, dl, proj_scale, f); }
+  const uint32_t level = ms.resident_level(0);
+  CHECK(level == 0);
+  render(s->world, s->assets, s->cam, &streamed);
+  CHECK(baseline != streamed);
+  auto r = make();
+  render(r->world, r->assets, r->cam, &ref);   // the untouched sphere is LOD 0
   CHECK(ref == streamed);
 }

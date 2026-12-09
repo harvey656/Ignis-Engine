@@ -23,10 +23,14 @@
 //   --clusters[=PX]                         GPU-driven cluster rendering (docs/CLUSTERS.md): meshes of 2048+ triangles are split into clusters with a simplification
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
+//   --stream[=MB]                           resource streaming (docs/STREAMING.md): textures larger than 256 px start at a 64 px baseline and meshes of 4096+ triangles at their coarsest
+//                                           LOD, finer levels are loaded from a pack as the camera needs them (budget MB of streamed texture data, default 256); the
+//                                           headless summary reports what is resident. Meshes made into clusters by --clusters are not streamed.
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <map>
 #include <iterator>
 #include <chrono>
@@ -54,6 +58,8 @@
 #include "terrain/scatter.h"
 #include "terrain/wind.h"
 #include "physics/hull.h"
+#include "stream/mesh_stream.h"
+#include "stream/texture_stream.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
 #include "scene_app.h"
@@ -81,7 +87,8 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
-  bool clusters = false, occlusion = false;
+  bool clusters = false, occlusion = false, stream = false;
+  uint32_t stream_mb = 256;
   float cluster_pixels = 1.f;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
@@ -252,6 +259,40 @@ int run(const Options& opt) {
 
   if (opt.clusters) std::printf("clusters: %zu meshes converted\n", cluster::clusterize_assets(&assets));
   SoftwareOcclusion occlusion;
+  // streaming: big textures keep a small baseline in `assets`, big meshes their coarsest LOD; the rest comes from a pack / memory as the camera needs it
+  std::string stream_pack;
+  std::unique_ptr<stream::PackSource> tex_src;
+  std::unique_ptr<stream::MemorySource> mesh_src;
+  std::unique_ptr<stream::Manager> tex_mgr, mesh_mgr;
+  std::unique_ptr<stream::TextureStreamer> tex_stream;
+  std::unique_ptr<stream::MeshStreamer> mesh_stream;
+  if (opt.stream) {
+    stream::ManagerOptions mo;
+    mo.workers = headless ? 0 : 2;   // headless: loads happen inside update(), so a run is repeatable
+    mo.budget_bytes = uint64_t(opt.stream_mb) << 20;
+    std::vector<uint32_t> big;
+    for (uint32_t t = 0; t < assets.textures.size(); ++t) {
+      const TextureData& td = assets.textures[t];
+      if (!td.half_float && std::max(td.width, td.height) > 256 && td.mips.size() == 1 + size_t(std::floor(std::log2(double(std::max(td.width, td.height)))))) big.push_back(t);
+    }
+    if (!big.empty()) {
+      stream_pack = (std::filesystem::temp_directory_path() / ("ignis_stream_" + std::to_string(unsigned(std::chrono::steady_clock::now().time_since_epoch().count())) + ".pak")).string();
+      tex_src = std::make_unique<stream::PackSource>();
+      if (stream::write_texture_pack(stream_pack, assets, big) && tex_src->open(stream_pack)) {
+        tex_mgr = std::make_unique<stream::Manager>(tex_src.get(), mo);
+        tex_stream = std::make_unique<stream::TextureStreamer>(tex_mgr.get());
+        for (uint32_t t : big) tex_stream->add(assets, t, t, 64);
+      } else std::fprintf(stderr, "stream: could not write the texture pack %s\n", stream_pack.c_str());
+    }
+    mesh_src = std::make_unique<stream::MemorySource>();
+    mo.workers = headless ? 0 : 1;
+    mesh_mgr = std::make_unique<stream::Manager>(mesh_src.get(), mo);
+    mesh_stream = std::make_unique<stream::MeshStreamer>(mesh_mgr.get());
+    uint32_t streamed_meshes = 0;
+    for (uint32_t m = 0; m < assets.meshes.size(); ++m)
+      if (assets.meshes[m].indices.size() >= 4096u * 3 && mesh_stream->add(assets, m, 1000000u + m, 4, mesh_src.get())) ++streamed_meshes;
+    std::printf("stream: %zu textures, %u meshes under streaming\n", big.size(), streamed_meshes);
+  }
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
 #ifdef IGNIS_WITH_ASSETS
@@ -343,8 +384,20 @@ int run(const Options& opt) {
     hs.audio->update(dt);
     hs.vfx->update(dt);
     if (const auto* cw = world.get<WorldMatrix>(cam)) hs.vfx->build(view_matrix(*cw), &assets, dt);
+    bool streamed = false;
+    if (opt.stream) {
+      const auto* cw = world.get<WorldMatrix>(cam);
+      const auto* cc = world.get<Camera>(cam);
+      if (cw && cc) {
+        const float aspect = float(app.be->width()) / float(std::max(app.be->height(), 1u));
+        const DrawList dl = build_draw_list(world, assets, cam, aspect);
+        const float proj_scale = float(app.be->height()) / (2.f * std::tan(0.5f * cc->fov_y));
+        if (tex_stream) streamed |= tex_stream->update(assets, dl, proj_scale, uint64_t(frame) + 1);
+        if (mesh_stream) streamed |= mesh_stream->update(assets, dl, proj_scale, uint64_t(frame) + 1);
+      }
+    }
     const uint32_t morphed = update_morphs(world, assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : app.gpu_morph_targets());
-    if (morphed || water_moved || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
+    if (morphed || water_moved || streamed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
       app.sync();
       synced_meshes = assets.meshes.size();
       synced_materials = assets.materials.size();
@@ -373,6 +426,13 @@ int run(const Options& opt) {
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
+  if (opt.stream) {
+    const stream::StreamStats ts = tex_mgr ? tex_mgr->stats() : stream::StreamStats{}, ms = mesh_mgr ? mesh_mgr->stats() : stream::StreamStats{};
+    std::printf("stream: textures %.1f MB resident of %u MB (%llu loads, %llu evictions), meshes %.1f MB resident (%llu loads, %llu evictions)\n", double(ts.resident_bytes) / 1048576.0, opt.stream_mb,
+                (unsigned long long)ts.loads_done, (unsigned long long)ts.evictions, double(ms.resident_bytes) / 1048576.0, (unsigned long long)ms.loads_done, (unsigned long long)ms.evictions);
+  }
+  tex_stream.reset(); mesh_stream.reset(); tex_mgr.reset(); mesh_mgr.reset();
+  if (!stream_pack.empty()) { std::error_code ec; std::filesystem::remove(stream_pack, ec); }
   rt.shutdown();
   audio_device.reset();
   if (!opt.audio_out.empty()) {
@@ -439,6 +499,10 @@ int main(int argc, char** argv) {
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
+    else if (!std::strncmp(argv[i], "--stream", 8) && (argv[i][8] == 0 || argv[i][8] == '=')) {
+      opt.stream = true;
+      if (argv[i][8] == '=') opt.stream_mb = uint32_t(std::max(std::atoi(argv[i] + 9), 1));
+    }
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }
