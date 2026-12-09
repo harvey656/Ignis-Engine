@@ -30,6 +30,8 @@ public:
   PhysicsWorld& physics() { return host_.physics; }
   // The editor's terrain system, for the script's terrain_height / terrain_raycast queries (not owned).
   void set_terrain(terrain::TerrainSystem* t) { host_.terrain = t; }
+  // The editor's wind system (not owned): emitters with `wind` > 0 in the scene follow the scene's Wind entity while the simulation runs.
+  void set_wind(terrain::WindSystem* w);
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }

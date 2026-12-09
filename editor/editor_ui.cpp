@@ -88,6 +88,7 @@ EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
   anim_ = std::make_unique<AnimationPreview>(doc_);
   audio_ = std::make_unique<AudioPreview>();
   vfxp_ = std::make_unique<VfxPreview>(doc_, &audio_->engine(), &audio_->bank());
+  vfxp_->set_wind(&wind_);
   uid_ = std::make_unique<UiDesigner>();
   fly_.position[0] = 6;
   fly_.position[1] = 4.5f;
@@ -414,6 +415,7 @@ void EditorUi::play_simulation() {
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     sim_->set_terrain(&terrain_);
+    sim_->set_wind(&wind_);
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
     sim_steps_ = 0;
@@ -688,6 +690,12 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
     if (ImGui::MenuItem("Terrain")) create_terrain();
+    if (ImGui::MenuItem("Wind", nullptr, false, !doc_.locked())) {   // the world's wind field (one per scene)
+      bool have = false;
+      doc_.world.each<terrain::Wind>([&](Entity, terrain::Wind&) { have = true; });
+      if (have) error("the scene already has a Wind entity");
+      else { const uint64_t u = doc_.create_entity("Wind"); doc_.add_component(u, doc_.wind.wind); doc_.select(u); }
+    }
     if (ImGui::BeginMenu("Physics")) {
       if (ImGui::MenuItem("Dynamic box")) { create_primitive("Dynamic Box", 1); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicBox); }
       if (ImGui::MenuItem("Dynamic sphere")) { create_primitive("Dynamic Sphere", 2); add_body_preset(doc_, doc_.primary(), PhysicsPreset::DynamicSphere); }

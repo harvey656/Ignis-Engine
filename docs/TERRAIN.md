@@ -146,6 +146,8 @@ turbulence swirl (`turbulence`, `turbulence_scale`). `WindSystem::update(world, 
   the flow bends around hills; no wakes) whenever the terrain is edited or the direction changes (after a quiet moment), and hands the shader a 2D map of the horizontal wind at
   `shelter_height` above the ground, per unit free stream. `WindSystem::sample(x, y, z, out, phase)` evaluates the same field on the CPU.
 * **Particles.** Emitters with `"wind": 1` and a `drag` follow the wind (see docs/VFX.md); `ignis_run` wires `VfxSystem::wind` to `WindSystem::sample`.
+* **In the editor.** Create > Wind adds the scene's `Wind` entity (one per scene). The editor's wind system drives the viewport sway, the Particles preview and Simulate (`VfxPreview::set_wind`,
+  `Simulation::set_wind`), so emitters with `wind` drift downwind in all three. `samples/assets/fx/leaves.vfx` is a ready-made wind-carried effect.
 * **Bodies.** A `WindDrag { drag }` component on a dynamic body relaxes its velocity towards the wind at `drag / mass` per second.
 
 `samples/assets/terrain_scene.json` uses all of them; the `water` and `scatter` ctests cover the systems.

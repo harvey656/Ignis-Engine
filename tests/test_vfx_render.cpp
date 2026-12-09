@@ -273,8 +273,10 @@ static void test_gpu_sample() {
   using namespace vfx;
   const EffectDef d = load_effect(std::string(IGNIS_SAMPLE_ASSETS) + "/fx/swarm_gpu.vfx");
   CHECK(d.simulation == Simulation::Gpu && d.emitters.size() == 1 && d.emitters[0].max_particles == 20000);
+  const EffectDef leaves = load_effect(std::string(IGNIS_SAMPLE_ASSETS) + "/fx/leaves.vfx");
+  CHECK(leaves.emitters.size() == 1 && leaves.emitters[0].wind == 1.f && leaves.emitters[0].drag > 0.f);   // follows the global wind
   // what the editor does when it saves: write, read again, write again: nothing the file holds may be lost
-  for (const char* name : {"swarm_gpu.vfx", "campfire.vfx"}) {
+  for (const char* name : {"swarm_gpu.vfx", "campfire.vfx", "leaves.vfx"}) {
     const EffectDef a = load_effect(std::string(IGNIS_SAMPLE_ASSETS) + "/fx/" + name);
     const std::string once = effect_to_json(a).dump(2);
     const EffectDef b = effect_from_json(json::Value::parse(once));

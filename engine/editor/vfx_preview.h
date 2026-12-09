@@ -45,7 +45,11 @@ public:
   const ParticleFrame* build(const Mat4& view, float dt);
   void reload_effects();   // files edited on disk are read again (running emitters restart)
 
+  // The editor's wind system (not owned): emitters with `wind` > 0 follow the scene's Wind entity in the preview.
+  void set_wind(terrain::WindSystem* w) { wind_ = w; }
+
 private:
+  terrain::WindSystem* wind_ = nullptr;
   void sync();
   Document& doc_;
   audio::Engine* engine_;

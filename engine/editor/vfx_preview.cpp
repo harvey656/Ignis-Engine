@@ -25,6 +25,7 @@ bool VfxPreview::start() {
   host_->assets = &doc_.assets;
   VfxHost& v = host_attach_vfx(*host_, doc_.world);
   v.system.collide_world = false;  // no physics world while previewing
+  if (wind_) v.system.wind = [w = wind_](const float p[3], float out[3]) { w->sample(p[0], p[1], p[2], out); };
   if (engine_ && bank_) {
     audio::Engine* e = engine_;
     audio::SoundBank* b = bank_;

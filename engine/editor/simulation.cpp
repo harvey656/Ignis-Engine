@@ -80,4 +80,8 @@ void Simulation::step(const IgnisInput& input) {
   tick(host_.physics.settings.fixed_dt, input);
 }
 
+void Simulation::set_wind(terrain::WindSystem* w) {
+  if (host_.vfx) host_.vfx->system.wind = w ? std::function<void(const float[3], float[3])>([w](const float p[3], float out[3]) { w->sample(p[0], p[1], p[2], out); }) : nullptr;
+}
+
 }  // namespace ignis::editor

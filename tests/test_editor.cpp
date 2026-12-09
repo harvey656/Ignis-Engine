@@ -810,6 +810,52 @@ int main() {
     CHECK(vd.copy_text(vd.all_uids()) == before);
   }
 
+  // ---- wind reaches the preview and the simulation: emitters with `wind` drift downwind --------------------------------------------------
+  {
+    Document wd;
+    const std::string fxpath = (tmp / "wind.vfx").string();
+    {
+      std::ofstream f(fxpath);
+      f << R"({ "format": "ignis-vfx", "version": 1, "duration": 2, "loop": true, "emitters": [
+        { "name": "a", "max_particles": 100, "rate": 50, "lifetime": [2, 2], "speed": [0, 0], "drag": 2, "wind": 1, "color": [1, 1, 1, 1] } ] })";
+    }
+    const uint64_t wu = wd.create_entity("Wind");
+    wd.add_component(wu, wd.wind.wind);
+    terrain::Wind w;
+    w.direction = 0.f; w.speed = 20.f; w.gust_strength = 0.f; w.turbulence = 0.f; w.shelter = 0;
+    wd.set_component(wu, wd.wind.wind, &w);
+    const uint64_t fire = wd.create_entity("Leaves");
+    wd.add_component(fire, wd.vfx.emitter);
+    vfx::ParticleEmitter pe;
+    std::snprintf(pe.effect, sizeof pe.effect, "%s", fxpath.c_str());
+    wd.set_component(fire, wd.vfx.emitter, &pe);
+    wd.update();
+    auto mean_x = [](const ParticleFrame* f) { double sx = 0; for (const auto& i : f->instances) sx += double(i.pos[0]); return f->instances.empty() ? 0.0 : sx / double(f->instances.size()); };
+    terrain::WindSystem ws;
+    {
+      VfxPreview vp(wd);
+      vp.set_wind(&ws);
+      CHECK(vp.start());
+      for (int i = 0; i < 90; ++i) { ws.update(wd.world, nullptr, 1.f / 60.f); vp.tick(1.f / 60.f); }
+      const ParticleFrame* pf = vp.build(Mat4{}, 1.f / 60.f);
+      CHECK(pf && !pf->instances.empty() && mean_x(pf) > 2.0);   // blown along +X
+      vp.stop();
+    }
+    {
+      Simulation sim(wd);
+      sim.set_wind(&ws);
+      for (int i = 0; i < 90; ++i) { ws.update(wd.world, nullptr, 1.f / 60.f); sim.tick(1.f / 60.f, IgnisInput{}); }
+      const ParticleFrame* pf = sim.build_particles(Mat4{}, 1.f / 60.f);
+      CHECK(pf && !pf->instances.empty() && mean_x(pf) > 2.0);
+    }
+    {
+      Simulation still(wd);   // no wind sampler: the air does not move
+      for (int i = 0; i < 90; ++i) still.tick(1.f / 60.f, IgnisInput{});
+      const ParticleFrame* pf = still.build_particles(Mat4{}, 1.f / 60.f);
+      CHECK(pf && !pf->instances.empty() && std::fabs(mean_x(pf)) < 0.5);
+    }
+  }
+
   // ---- animation preview -----------------------------------------------------------------------------------------------------------------
   {
     Document ad;
