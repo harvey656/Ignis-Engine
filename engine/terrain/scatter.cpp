@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 
 #include "terrain/voxel.h"
@@ -18,7 +19,8 @@ ScatterComponents register_scatter_components(World& world, SceneSchema& schema)
 #define F(name, type) {#name, FieldType::type, uint32_t(offsetof(Scatter, name)), 1}
   c.scatter = schema.add<Scatter>(world, "Scatter",
                                   {F(terrain, Entity), F(kind, U32), F(count, U32), F(seed, U32), F(layer, I32), F(layer_min, F32), F(min_slope, F32), F(max_slope, F32),
-                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(sway, F32), F(clustered, U32), F(rebuild, U32)});
+                                   F(min_height, F32), F(max_height, F32), F(size, F32), F(size_variation, F32), F(cell, F32), F(sway, F32), F(clustered, U32),
+                                   {"mask", FieldType::String, uint32_t(offsetof(Scatter, mask)), uint32_t(sizeof(Scatter::mask))}, F(use_mask, U32), F(rebuild, U32)});
 #undef F
   c.cell = world.component<ScatterCell>();
   return c;
@@ -156,6 +158,7 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
   std::map<int, MeshData> cells;  // key = cz * ncx + cx
   uint32_t s = hash32(p.seed * 2654435761u + 7u);
   const float cos_max = std::cos(std::clamp(p.max_slope, 0.f, 90.f) * 3.14159265f / 180.f), cos_min = std::cos(std::clamp(p.min_slope, 0.f, 90.f) * 3.14159265f / 180.f);
+  const bool use_mask = p.use_mask && in.mask.valid();
   for (uint32_t i = 0; i < p.count; ++i) {
     const float x = rnd(s) * hf.extent_x(), z = rnd(s) * hf.extent_z(), r_size = rnd(s), r_yaw = rnd(s), r_gate = rnd(s);  // always draw the same numbers per candidate
     const float y = hf.height_at(x, z);
@@ -167,8 +170,8 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
       float w[kTerrainLayers];
       d->splat_at(x, z, w);
       if (w[p.layer] < p.layer_min) continue;
-      (void)r_gate;
     }
+    if (use_mask && r_gate >= in.mask.sample(x, z)) continue;   // hand-painted density
     const float size = p.size * (1.f + p.size_variation * (r_size * 2.f - 1.f));
     const int cx = std::min(int(x / cell), ncx - 1), cz = std::min(int(z / cell), ncz - 1);
     MeshData& m = cells[cz * ncx + cx];
@@ -219,6 +222,12 @@ bool ScatterSystem::update(World& world, SceneAssets& assets, const TerrainSyste
     if (!te.valid() || !world.alive(te) || !world.has<Terrain>(te)) { te = Entity{}; world.each<Terrain>([&](Entity t, Terrain&) { if (!te.valid()) te = t; }); }
     const TerrainData* d = terrain && te.valid() ? terrain->data(te) : nullptr;
     if (!d) continue;
+    if (sp->use_mask && sp->mask[0] && in.mask_loaded != sp->mask) {   // a mask file named by the component: load it (a missing one leaves the mask as it is)
+      std::string err;
+      ScatterMask m;
+      in.mask_loaded = sp->mask;
+      if (load_scatter_mask(&m, resolve(sp->mask), &err)) { m.revision = in.mask.revision + 1; in.mask = std::move(m); in.mask_edited = false; in.pending = true; in.quiet = 1e9f; }
+    }
     const std::vector<uint32_t> revs = {d->hf.revision, d->splat_revision};
     if (!in.built || in.detached || sp->rebuild || !same_params(*sp, in.params)) { in.params = *sp; in.params.instances = 0; in.pending = true; in.quiet = 1e9f; }
     else if (revs != in.terrain_revs) { in.pending = true; in.quiet = 0.f; }
@@ -234,6 +243,138 @@ bool ScatterSystem::update(World& world, SceneAssets& assets, const TerrainSyste
     }
   }
   return changed;
+}
+
+std::string ScatterSystem::resolve(const std::string& f) const {
+  if (f.empty() || base_dir_.empty()) return f;
+  const bool absolute = f[0] == '/' || f[0] == '\\' || (f.size() > 1 && f[1] == ':');
+  return absolute ? f : base_dir_ + "/" + f;
+}
+
+ScatterSystem::Instance* ScatterSystem::find(Entity e) const {
+  auto it = inst_.find(key_of(e));
+  return it == inst_.end() ? nullptr : it->second.get();
+}
+
+const ScatterMask* ScatterSystem::mask(Entity e) const { const Instance* in = find(e); return in && in->mask.valid() ? &in->mask : nullptr; }
+ScatterMask* ScatterSystem::mask(Entity e) { Instance* in = find(e); return in && in->mask.valid() ? &in->mask : nullptr; }
+bool ScatterSystem::mask_edited(Entity e) const { const Instance* in = find(e); return in && in->mask_edited; }
+
+bool ScatterSystem::create_mask(World& world, Entity e, const TerrainSystem* terrain, bool filled) {
+  Instance* in = find(e);
+  Scatter* sp = world.get<Scatter>(e);
+  if (!in || !sp || !terrain) return false;
+  Entity te = sp->terrain;
+  if (!te.valid() || !world.alive(te) || !world.has<Terrain>(te)) { te = Entity{}; world.each<Terrain>([&](Entity t, Terrain&) { if (!te.valid()) te = t; }); }
+  const TerrainData* d = te.valid() ? terrain->data(te) : nullptr;
+  if (!d || !d->hf.valid()) return false;
+  const float ex = d->hf.extent_x(), ez = d->hf.extent_z();
+  const uint32_t n = std::clamp(uint32_t(std::max(ex, ez) / 4.f), 32u, 512u);
+  in->mask.reset(std::max(2u, uint32_t(std::lround(float(n) * ex / std::max(ex, ez)))), std::max(2u, uint32_t(std::lround(float(n) * ez / std::max(ex, ez)))), ex, ez, filled);
+  in->mask_edited = true;
+  in->mask_loaded.clear();
+  sp->use_mask = 1;
+  sp->mask[0] = 0;   // an unsaved mask: the file name is filled in when the project is saved
+  in->pending = true; in->quiet = 1e9f;
+  return true;
+}
+
+void ScatterSystem::remove_mask(World& world, Entity e) {
+  Instance* in = find(e);
+  if (Scatter* sp = world.get<Scatter>(e)) { sp->use_mask = 0; sp->mask[0] = 0; }
+  if (!in) return;
+  in->mask = ScatterMask{};
+  in->mask_loaded.clear();
+  in->mask_edited = false;
+  in->pending = true; in->quiet = 1e9f;
+}
+
+bool ScatterSystem::paint_mask(Entity e, float x, float z, float radius, float amount, float hardness) {
+  Instance* in = find(e);
+  if (!in || !in->mask.valid()) return false;
+  if (!in->mask.paint(x, z, radius, amount, hardness)) return false;
+  in->mask_edited = true;
+  in->pending = true; in->quiet = 0.f;
+  return true;
+}
+
+void ScatterSystem::mask_changed(Entity e) {
+  Instance* in = find(e);
+  if (!in) return;
+  ++in->mask.revision;
+  in->mask_edited = true;
+  in->pending = true; in->quiet = 0.f;
+}
+
+bool ScatterSystem::save_mask(Entity e, const std::string& path, std::string* err) {
+  Instance* in = find(e);
+  if (!in || !in->mask.valid()) { if (err) *err = "no mask"; return false; }
+  if (!save_scatter_mask(in->mask, resolve(path), err)) return false;
+  in->mask_edited = false;
+  in->mask_loaded = path;
+  return true;
+}
+
+float ScatterMask::sample(float x, float z) const {
+  if (!valid()) return 1.f;
+  const float fx = std::clamp(x / std::max(ex, 1e-6f), 0.f, 1.f) * float(nx - 1), fz = std::clamp(z / std::max(ez, 1e-6f), 0.f, 1.f) * float(nz - 1);
+  const uint32_t x0 = std::min(uint32_t(fx), nx - 2), z0 = std::min(uint32_t(fz), nz - 2);
+  const float tx = fx - float(x0), tz = fz - float(z0);
+  auto at = [&](uint32_t i, uint32_t j) { return float(v[size_t(j) * nx + i]) / 255.f; };
+  return (at(x0, z0) * (1.f - tx) + at(x0 + 1, z0) * tx) * (1.f - tz) + (at(x0, z0 + 1) * (1.f - tx) + at(x0 + 1, z0 + 1) * tx) * tz;
+}
+
+bool ScatterMask::paint(float x, float z, float radius, float amount, float hardness) {
+  if (!valid() || radius <= 0.f) return false;
+  const float sx = ex / float(nx - 1), sz = ez / float(nz - 1);
+  const int i0 = std::max(0, int(std::floor((x - radius) / sx))), i1 = std::min(int(nx) - 1, int(std::ceil((x + radius) / sx)));
+  const int j0 = std::max(0, int(std::floor((z - radius) / sz))), j1 = std::min(int(nz) - 1, int(std::ceil((z + radius) / sz)));
+  const float h = std::clamp(hardness, 0.f, 0.999f);
+  bool changed = false;
+  for (int j = j0; j <= j1; ++j)
+    for (int i = i0; i <= i1; ++i) {
+      const float d = std::sqrt((float(i) * sx - x) * (float(i) * sx - x) + (float(j) * sz - z) * (float(j) * sz - z));
+      if (d >= radius) continue;
+      float w = 1.f;
+      if (d > h * radius) { const float t = 1.f - (d - h * radius) / ((1.f - h) * radius); w = t * t * (3.f - 2.f * t); }
+      uint8_t& c = v[size_t(j) * nx + size_t(i)];
+      const int nv = std::clamp(int(std::lround(float(c) + amount * w * 255.f)), 0, 255);
+      if (nv != c) { c = uint8_t(nv); changed = true; }
+    }
+  if (changed) ++revision;
+  return changed;
+}
+
+bool save_scatter_mask(const ScatterMask& m, const std::string& path, std::string* err) {
+  if (!m.valid()) { if (err) *err = "empty mask"; return false; }
+  std::ofstream f(path, std::ios::binary);
+  if (!f) { if (err) *err = "cannot write " + path; return false; }
+  const uint32_t head[3] = {1, m.nx, m.nz};
+  const float ext[2] = {m.ex, m.ez};
+  f.write("ISMK", 4);
+  f.write(reinterpret_cast<const char*>(head), sizeof head);
+  f.write(reinterpret_cast<const char*>(ext), sizeof ext);
+  f.write(reinterpret_cast<const char*>(m.v.data()), std::streamsize(m.v.size()));
+  if (!f) { if (err) *err = "write failed: " + path; return false; }
+  return true;
+}
+
+bool load_scatter_mask(ScatterMask* m, const std::string& path, std::string* err) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) { if (err) *err = "cannot open " + path; return false; }
+  char magic[4];
+  uint32_t head[3];
+  float ext[2];
+  f.read(magic, 4); f.read(reinterpret_cast<char*>(head), sizeof head); f.read(reinterpret_cast<char*>(ext), sizeof ext);
+  if (!f || std::memcmp(magic, "ISMK", 4) != 0 || head[0] != 1 || head[1] < 2 || head[2] < 2 || head[1] > 4096 || head[2] > 4096) { if (err) *err = path + ": not a scatter mask"; return false; }
+  ScatterMask r;
+  r.nx = head[1]; r.nz = head[2]; r.ex = ext[0]; r.ez = ext[1];
+  r.v.resize(size_t(r.nx) * r.nz);
+  f.read(reinterpret_cast<char*>(r.v.data()), std::streamsize(r.v.size()));
+  if (!f) { if (err) *err = path + ": truncated"; return false; }
+  r.revision = 1;
+  *m = std::move(r);
+  return true;
 }
 
 void ScatterSystem::detach(World& world, SceneAssets& assets) {

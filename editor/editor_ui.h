@@ -136,6 +136,14 @@ public:
   float& voxel_radius() { return voxel_radius_; }
   int& voxel_material() { return voxel_material_; }
   terrain::VoxelSystem& voxels() { return voxel_; }
+  // Scatter brush: with a Scatter entity selected, the sculpt-mode brush paints (left) / erases (Shift) its density mask (terrain/scatter.h, ScatterMask), so instances
+  // grow only where you painted. Radius / strength / hardness are the terrain brush's. Mask strokes have their own undo; the mask is saved next to the project.
+  Entity selected_scatter() const;
+  bool scatter_dab(Entity scatter, const float world_point[3], bool erase, float dt);   // one dab at a world point (also for scripted runs); records undo, creates an empty mask if there is none
+  bool scatter_undo();
+  bool scatter_redo();
+  size_t scatter_undo_depth() const { return sundo_.size(); }
+  terrain::ScatterSystem& scatters() { return scatter_; }
   // Scripted runs: one brush stroke along a world-space polyline (frames each segment with the real dt-based dab loop). Returns false without an editable terrain.
   bool sculpt_stroke(const std::vector<std::array<float, 3>>& world_points, float seconds);
 
@@ -218,6 +226,14 @@ private:
   uint64_t vhist_uid_ = 0;
   float voxel_radius_ = 3.f;
   int voxel_material_ = 1;
+  struct MaskSnap { std::vector<uint8_t> v; };
+  std::vector<MaskSnap> sundo_, sredo_;
+  MaskSnap scur_;
+  bool sstroking_ = false;
+  uint64_t shist_uid_ = 0;
+  void scatter_panel(Entity e);
+  void scatter_viewport(ImDrawList* dl, const ViewSpec& v, Entity e);
+  bool scatter_terrain_local(Entity scatter, const float world_point[3], float* lx, float* lz, float* scale) const;
   void voxel_panel(Entity e);
   void voxel_viewport(ImDrawList* dl, const ViewSpec& v, Entity e);
   void voxel_apply(Entity e, const VoxelStroke& s, bool redo);

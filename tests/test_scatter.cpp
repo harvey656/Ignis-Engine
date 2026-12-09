@@ -104,6 +104,50 @@ int main() {
   CHECK(ss.update(world, assets, &ts, 0.4f));
   CHECK(ss.instance_count(se) == placed);
 
+  // density mask: erasing a region removes the instances there, painting is bounded by the rules, the file round-trips, removing the mask restores everything
+  {
+    const uint32_t full = ss.instance_count(se);
+    CHECK(!ss.mask(se) && !ss.paint_mask(se, 10.f, 10.f, 5.f, -1.f, 0.5f));
+    CHECK(ss.create_mask(world, se, &ts, true));
+    CHECK(world.get<Scatter>(se)->use_mask == 1);
+    ss.update(world, assets, &ts, 0.02f);
+    CHECK(ss.instance_count(se) == full);                              // a full mask changes nothing
+    const ScatterMask* mk = ss.mask(se);
+    CHECK(mk && mk->valid() && mk->sample(40.f, 40.f) > 0.99f);
+    const float ex = ts.data(te)->hf.extent_x();
+    CHECK(ss.paint_mask(se, ex * 0.5f, ex * 0.5f, ex * 0.3f, -1.f, 0.5f));  // clear a disc in the middle
+    CHECK(mk->sample(ex * 0.5f, ex * 0.5f) < 0.01f && mk->sample(2.f, 2.f) > 0.99f);
+    CHECK(!ss.update(world, assets, &ts, 0.1f));                       // strokes pause first
+    CHECK(ss.update(world, assets, &ts, 0.4f));
+    const uint32_t holed = ss.instance_count(se);
+    CHECK(holed < full && holed > full / 4);
+    CHECK(ss.mask_edited(se));
+    const std::string path = "test_scatter.msk";
+    std::string err;
+    CHECK(ss.save_mask(se, path, &err) && !ss.mask_edited(se));
+    ScatterMask back;
+    CHECK(load_scatter_mask(&back, path, &err) && back.v == mk->v && back.nx == mk->nx);
+    // a fresh system loads the file named by the component
+    World& w2 = world;
+    Scatter* live2 = w2.get<Scatter>(se);
+    std::snprintf(live2->mask, sizeof live2->mask, "%s", path.c_str());
+    ScatterSystem ss2;
+    ss2.update(world, assets, &ts, 0.02f);
+    CHECK(ss2.instance_count(se) == holed);
+    // erase everything -> empty; painting back refills up to the rules
+    ss.paint_mask(se, ex * 0.5f, ex * 0.5f, ex, -1.f, 1.f);
+    ss.update(world, assets, &ts, 0.4f);
+    CHECK(ss.instance_count(se) == 0);
+    ss.paint_mask(se, ex * 0.5f, ex * 0.5f, ex, 1.f, 1.f);
+    ss.update(world, assets, &ts, 0.4f);
+    CHECK(ss.instance_count(se) == full);
+    ss.remove_mask(world, se);
+    ss.update(world, assets, &ts, 0.4f);
+    CHECK(!ss.mask(se) && world.get<Scatter>(se)->use_mask == 0 && ss.instance_count(se) == full);
+    std::remove(path.c_str());
+    ss2.detach(world, assets);   // (the second system's cells are not the first's)
+  }
+
   // destroying the entity takes its cells away
   world.destroy(se);
   ss.update(world, assets, &ts, 0.02f);

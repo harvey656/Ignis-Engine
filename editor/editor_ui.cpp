@@ -617,12 +617,15 @@ void EditorUi::shortcuts() {
   if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) { if (shift) stop_simulation(); else play_simulation(); }
   if (ImGui::IsKeyPressed(ImGuiKey_F6, false)) pause_simulation();
   if (ImGui::IsKeyPressed(ImGuiKey_F10, false)) step_simulation();
-  const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && (selected_terrain().valid() || selected_voxel().valid());  // sculpt strokes have their own history
+  const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && (selected_terrain().valid() || selected_voxel().valid() || selected_scatter().valid());  // sculpt strokes have their own history
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-    if (terrain_keys) { const bool vx = selected_voxel().valid(); if (shift) (vx ? voxel_redo() : terrain_redo()); else (vx ? voxel_undo() : terrain_undo()); }
+    if (terrain_keys) {
+      const bool vx = selected_voxel().valid(), sx = selected_scatter().valid();
+      if (shift) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo());
+    }
     else if (shift) doc_.redo(); else doc_.undo();
   }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (terrain_keys) { if (selected_voxel().valid()) voxel_redo(); else terrain_redo(); } else doc_.redo(); }
+  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (terrain_keys) { if (selected_voxel().valid()) voxel_redo(); else if (selected_scatter().valid()) scatter_redo(); else terrain_redo(); } else doc_.redo(); }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
     if (shift) dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
     else save_project();

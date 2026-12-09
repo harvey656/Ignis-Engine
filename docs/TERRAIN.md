@@ -129,6 +129,9 @@ Limits: no level of detail, and the mesh is blocks only (no smoothing).
 * **Scatter** (`scatter.h`). A `Scatter` entity places `count` candidates of a kind (conifer, broadleaf, rock, bush) on a terrain, keeping those that satisfy the paint `layer`
   weight, `min/max_slope` (degrees) and `min/max_height`; instances of one `cell` are merged into one mesh, so thousands cost a few draws. After sculpting they are placed again
   once the terrain has been quiet for a moment. The generated cell entities are never saved.
+  **Density mask** (`use_mask`, `mask` file): a hand-painted map over the terrain (`ScatterMask`, 0 = nothing grows, 1 = the rules decide; candidates are kept with that
+  probability). `ScatterSystem::create_mask / paint_mask / remove_mask / save_mask` edit it from code; the editor's scatter brush paints it (see EDITOR.md). Files are "ISMK"
+  (version, size, terrain extent, one byte per cell); a relative `mask` path resolves against `ScatterSystem::set_base_dir`.
 
 ## Wind (`engine/terrain/wind.h`)
 

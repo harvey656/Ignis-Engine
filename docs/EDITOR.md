@@ -50,6 +50,11 @@ written relative to the project folder (*Save As* to another folder does not mov
 around the generated assets automatically, but Simulate is refused while a terrain has unsaved edits (stopping restores the scene, which would drop them), and deleting
 a terrain entity discards its unsaved edits (undo rebuilds it from its parameters / files).
 
+**Scatter brush.** Select a `Scatter` entity and turn on **Paint mode** in the Terrain panel: the left button paints instances in, Shift erases (radius, strength, hardness as for
+the terrain brush; the ring is green / red). A scatter without a mask starts from an empty one, so trees grow only where you paint; **Full mask** starts with everything and you
+erase. The paint layer / slope / height rules still apply inside the painted area. Ctrl+Z / Ctrl+Shift+Z undo whole strokes; Save writes `scatter_<id>.msk` next to the project.
+`--scatter-demo [--scatter-save p.ignis]` runs scripted dabs (the `editor_scatter_*` ctests).
+
 **Voxel volumes.** Select a `VoxelTerrain` entity: the Terrain panel shows the volume, **Edit mode** digs with the left button and places the chosen material with Shift held
 (radius and material in the panel), and Ctrl+Z / Ctrl+Shift+Z undo / redo whole strokes. Save writes the cells to a `.vox` next to the project; Simulate is refused with unsaved
 voxel edits like it is for terrain. `--voxel-demo [--voxel-save p.ignis]` runs scripted dabs (the `editor_voxel_*` ctests).

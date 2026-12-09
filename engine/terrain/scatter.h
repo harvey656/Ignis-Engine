@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -31,9 +32,27 @@ struct Scatter {
   float cell = 48.f;                    // metres: instances inside one cell become one mesh
   float sway = -1.f;                    // wind sway: metres of displacement per m/s of wind at the crown (see terrain/wind.h); < 0 = by kind (rocks do not sway)
   uint32_t clustered = 0;               // 1: each cell mesh gets a cluster hierarchy (docs/CLUSTERS.md): the GPU culls it per cluster and drops detail far away; costs build time when placing
+  char mask[128] = {};                  // optional density mask file (see ScatterMask): the rules above only apply where it is painted; empty = no mask file
+  uint32_t use_mask = 0;                // 1: placement follows the density mask (painted in the editor, or loaded from `mask`)
   uint32_t rebuild = 0;
   uint32_t instances = 0, ready = 0;    // state, written by the system
 };
+// A hand-painted density map over the terrain (terrain-local x / z, 0 = no instances, 1 = the rules decide): candidates are kept with that probability. The editor's scatter
+// brush paints it; it is stored as an "ISMK" file (u32 version, u32 nx, u32 nz, f32 extent x, f32 extent z, nx*nz bytes).
+struct ScatterMask {
+  uint32_t nx = 0, nz = 0;
+  float ex = 0, ez = 0;           // terrain extent (metres) the grid covers
+  std::vector<uint8_t> v;
+  uint32_t revision = 0;
+  bool valid() const { return nx >= 2 && nz >= 2 && v.size() == size_t(nx) * nz; }
+  void reset(uint32_t w, uint32_t h, float extent_x, float extent_z, bool filled) { nx = w; nz = h; ex = extent_x; ez = extent_z; v.assign(size_t(w) * h, filled ? 255 : 0); ++revision; }
+  float sample(float x, float z) const;   // bilinear, 0..1 (1 outside the grid is clamped to the edge)
+  // Moves the density inside `radius` metres of (x, z) by `amount` (+ paints, - erases; scaled by the brush weight: full up to hardness * radius, smooth to the rim). True when a cell changed.
+  bool paint(float x, float z, float radius, float amount, float hardness);
+};
+bool save_scatter_mask(const ScatterMask& m, const std::string& path, std::string* err);
+bool load_scatter_mask(ScatterMask* m, const std::string& path, std::string* err);
+
 struct ScatterCell { Entity scatter; int32_t cx = 0, cz = 0; };
 struct ScatterComponents { ComponentId scatter, cell; };
 ScatterComponents register_scatter_components(World& world, SceneSchema& schema);
@@ -46,6 +65,18 @@ class ScatterSystem {
   // Call after TerrainSystem::update. Returns true when assets changed (call the renderer's sync()).
   bool update(World& world, SceneAssets& assets, const TerrainSystem* terrain, float dt);
   void reset() { inst_.clear(); }
+  // Density mask (Scatter::use_mask): relative `Scatter::mask` paths resolve against this directory.
+  void set_base_dir(const std::string& d) { base_dir_ = d; }
+  // Creates a mask over the scatter's terrain (resolution about 1 m per 4 cells up to 512), all painted or all erased, and turns use_mask on; false without a built terrain.
+  bool create_mask(World& world, Entity scatter, const TerrainSystem* terrain, bool filled);
+  void remove_mask(World& world, Entity scatter);
+  const ScatterMask* mask(Entity scatter) const;
+  ScatterMask* mask(Entity scatter);
+  // Paints in terrain-local metres; the instances are re-placed once the strokes pause. False without a mask.
+  bool paint_mask(Entity scatter, float local_x, float local_z, float radius, float amount, float hardness);
+  void mask_changed(Entity scatter);   // after editing mask() directly (undo): re-place
+  bool mask_edited(Entity scatter) const;
+  bool save_mask(Entity scatter, const std::string& path, std::string* err);   // relative paths resolve against the base dir; clears the edited flag
   void detach(World& world, SceneAssets& assets);
   uint32_t instance_count(Entity scatter) const;
 
@@ -60,11 +91,17 @@ class ScatterSystem {
     float quiet = 0.f;                    // seconds since the terrain last changed
     bool pending = true, detached = false, built = false;
     uint32_t placed = 0;
+    ScatterMask mask;
+    std::string mask_loaded;       // the file the mask came from (so a changed `mask` path loads again)
+    bool mask_edited = false;
   };
 
  private:
   void place(World&, SceneAssets&, const TerrainSystem*, Instance&);
   void clear_cells(World&, SceneAssets&, Instance&);
+  std::string resolve(const std::string& f) const;
+  Instance* find(Entity e) const;
+  std::string base_dir_;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
 };
 

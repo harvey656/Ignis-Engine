@@ -62,6 +62,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   if (!doc_.project_path().empty()) dir = fs::absolute(fs::path(doc_.project_path())).parent_path().generic_string();
   terrain_.set_base_dir(dir);
   voxel_.set_base_dir(dir);
+  scatter_.set_base_dir(dir);
   terrain::TerrainView tv;
   for (int i = 0; i < 3; ++i) tv.position[i] = fly_.position[i];
   tv.fov_y = fov_deg_ * 3.14159265f / 180.f;
@@ -145,15 +146,29 @@ bool EditorUi::sculpt_stroke(const std::vector<std::array<float, 3>>& pts, float
 
 bool EditorUi::save_terrains(const std::string& project_path) {
   const std::string pp = project_path.empty() ? doc_.project_path() : project_path;
-  std::vector<Entity> todo, vtodo;
+  std::vector<Entity> todo, vtodo, stodo;
   doc_.world.each<Terrain>([&](Entity e, Terrain&) { if (terrain_.edited(e) && doc_.uid_of(e)) todo.push_back(e); });
   doc_.world.each<terrain::VoxelTerrain>([&](Entity e, terrain::VoxelTerrain&) { if (voxel_.edited(e) && doc_.uid_of(e)) vtodo.push_back(e); });
-  if (todo.empty() && vtodo.empty()) return true;
+  doc_.world.each<terrain::Scatter>([&](Entity e, terrain::Scatter&) { if (scatter_.mask_edited(e) && doc_.uid_of(e)) stodo.push_back(e); });
+  if (todo.empty() && vtodo.empty() && stodo.empty()) return true;
   if (pp.empty()) { error("save the project first: terrain files are written next to it"); return false; }
   const fs::path dir = fs::absolute(fs::path(pp)).parent_path();
   terrain_.set_base_dir(dir.generic_string());
   voxel_.set_base_dir(dir.generic_string());
+  scatter_.set_base_dir(dir.generic_string());
   bool ok = true;
+  for (Entity e : stodo) {
+    const uint64_t uid = doc_.uid_of(e);
+    terrain::Scatter sc = *doc_.world.get<terrain::Scatter>(e);
+    char rel[128];
+    if (sc.mask[0]) std::snprintf(rel, sizeof rel, "%s", sc.mask); else std::snprintf(rel, sizeof rel, "scatter_%llu.msk", (unsigned long long)uid);
+    std::string err;
+    if (!scatter_.save_mask(e, rel, &err)) { error("scatter mask: " + err); ok = false; continue; }
+    std::snprintf(sc.mask, sizeof sc.mask, "%s", rel);
+    sc.use_mask = 1;
+    doc_.set_component(uid, doc_.scatter.scatter, &sc);
+    log(std::string("saved scatter mask ") + rel);
+  }
   for (Entity e : vtodo) {
     const uint64_t uid = doc_.uid_of(e);
     const terrain::VoxelVolume* vol = voxel_.data(e);
@@ -200,6 +215,7 @@ void EditorUi::terrain_viewport(ImDrawList* dl, const ViewSpec& v) {
   terrain_hover_ = false;
   if (!sculpting()) { stroking_ = false; vstroking_ = false; return; }
   if (const Entity ve = selected_voxel(); ve.valid()) { voxel_viewport(dl, v, ve); return; }
+  if (const Entity se = selected_scatter(); se.valid()) { scatter_viewport(dl, v, se); return; }
   const Entity e = selected_terrain();
   terrain::TerrainData* d = e.valid() ? terrain_.data(e) : nullptr;
   if (!d) { stroking_ = false; return; }
@@ -265,6 +281,7 @@ void EditorUi::terrain_panel() {
   ImGui::SameLine();
   ImGui::TextDisabled("Select a terrain entity to sculpt it; its parameters are in the Inspector.");
   if (const Entity ve = selected_voxel(); ve.valid()) { voxel_panel(ve); return; }
+  if (const Entity se = selected_scatter(); se.valid()) { scatter_panel(se); return; }
   const Entity e = selected_terrain();
   const terrain::TerrainData* d = e.valid() ? terrain_.data(e) : nullptr;
   if (!e.valid()) {
@@ -469,6 +486,148 @@ void EditorUi::voxel_panel(Entity e) {
   ImGui::TextDisabled("%zu stroke(s)", vundo_.size());
   ImGui::SameLine();
   if (ImGui::Button("Save .vox")) save_terrains();
+  ImGui::End();
+}
+
+// ---- scatter brush ----------------------------------------------------------------------------------------------------------------------
+Entity EditorUi::selected_scatter() const {
+  const uint64_t u = doc_.primary();
+  if (!u) return Entity{};
+  const Entity e = doc_.find(u);
+  return e.valid() && doc_.world.has<terrain::Scatter>(e) ? e : Entity{};
+}
+
+bool EditorUi::scatter_terrain_local(Entity scatter, const float p[3], float* lx, float* lz, float* scale) const {
+  const terrain::Scatter* sc = doc_.world.get<terrain::Scatter>(scatter);
+  if (!sc) return false;
+  Entity te = sc->terrain;
+  if (!te.valid() || !doc_.world.alive(te) || !doc_.world.has<Terrain>(te)) {
+    te = Entity{};
+    doc_.world.each<Terrain>([&](Entity t, Terrain&) { if (!te.valid()) te = t; });
+  }
+  const WorldMatrix* wm = te.valid() ? doc_.world.get<WorldMatrix>(te) : nullptr;
+  if (!wm) return false;
+  const Mat4 inv = affine_inverse(wm->m);
+  *lx = inv.m[0] * p[0] + inv.m[4] * p[1] + inv.m[8] * p[2] + inv.m[12];
+  *lz = inv.m[2] * p[0] + inv.m[6] * p[1] + inv.m[10] * p[2] + inv.m[14];
+  const float col[3] = {wm->m.m[0], wm->m.m[1], wm->m.m[2]};
+  *scale = std::max(length3(col), 1e-6f);
+  return true;
+}
+
+bool EditorUi::scatter_dab(Entity e, const float world_point[3], bool erase, float dt) {
+  if (!e.valid() || doc_.locked()) return false;
+  float lx, lz, sc;
+  if (!scatter_terrain_local(e, world_point, &lx, &lz, &sc)) return false;
+  if (!scatter_.mask(e) && !scatter_.create_mask(doc_.world, e, &terrain_, false)) return false;   // painting on a scatter without a mask starts from an empty one
+  if (doc_.uid_of(e) != shist_uid_) { sundo_.clear(); sredo_.clear(); shist_uid_ = doc_.uid_of(e); }
+  MaskSnap before;
+  if (!sstroking_) before.v = scatter_.mask(e)->v;
+  const bool changed = scatter_.paint_mask(e, lx, lz, brush_.radius / sc, (erase ? -1.f : 1.f) * brush_.strength * dt, brush_.hardness);
+  if (changed) doc_.mark_modified();
+  if (!sstroking_ && changed) { sundo_.push_back(std::move(before)); sredo_.clear(); }   // a lone dab is a stroke of its own
+  return changed;
+}
+
+bool EditorUi::scatter_undo() {
+  const Entity e = selected_scatter();
+  terrain::ScatterMask* m = e.valid() ? scatter_.mask(e) : nullptr;
+  if (!m || sundo_.empty() || doc_.uid_of(e) != shist_uid_) return false;
+  sredo_.push_back(MaskSnap{m->v});
+  m->v = std::move(sundo_.back().v);
+  sundo_.pop_back();
+  scatter_.mask_changed(e);
+  doc_.mark_modified();
+  return true;
+}
+
+bool EditorUi::scatter_redo() {
+  const Entity e = selected_scatter();
+  terrain::ScatterMask* m = e.valid() ? scatter_.mask(e) : nullptr;
+  if (!m || sredo_.empty() || doc_.uid_of(e) != shist_uid_) return false;
+  sundo_.push_back(MaskSnap{m->v});
+  m->v = std::move(sredo_.back().v);
+  sredo_.pop_back();
+  scatter_.mask_changed(e);
+  doc_.mark_modified();
+  return true;
+}
+
+void EditorUi::scatter_viewport(ImDrawList* dl, const ViewSpec& v, Entity e) {
+  ImGuiIO& io = ImGui::GetIO();
+  terrain::TerrainHit hit;
+  bool have = false;
+  if (vp_hovered_ && !looking_) {
+    Ray ray;
+    if (ray_from_viewport(v.view, v.proj, (io.MousePos.x - vp_origin_.x) / vp_size_.x, (io.MousePos.y - vp_origin_.y) / vp_size_.y, &ray)) have = terrain_.raycast(doc_.world, ray.origin, ray.dir, 1e6f, &hit);
+  }
+  const bool erase = io.KeyShift;
+  if (have) {   // brush ring draped over the terrain (green paints, red erases)
+    const ImU32 col = erase ? overlay_color(1.f, 0.4f, 0.3f, 0.9f) : overlay_color(0.3f, 1.f, 0.4f, 0.9f);
+    const Mat4 vp = v.proj * v.view;
+    ImVec2 prev;
+    bool pv = false;
+    for (int i = 0; i <= 48; ++i) {
+      const float a = float(i) / 48.f * 6.2831853f;
+      float p[3] = {hit.point[0] + brush_.radius * std::cos(a), 0.f, hit.point[2] + brush_.radius * std::sin(a)};
+      float y, n[3];
+      if (!terrain_.height_at(doc_.world, p[0], p[2], &y, n)) { pv = false; continue; }
+      p[1] = y + 0.05f;
+      float c[4];
+      for (int r = 0; r < 4; ++r) c[r] = vp.at(r, 0) * p[0] + vp.at(r, 1) * p[1] + vp.at(r, 2) * p[2] + vp.at(r, 3);
+      if (c[2] < 0 || c[3] <= 1e-6f) { pv = false; continue; }
+      const ImVec2 sp(vp_origin_.x + (c[0] / c[3] * 0.5f + 0.5f) * vp_size_.x, vp_origin_.y + (1.f - (c[1] / c[3] * 0.5f + 0.5f)) * vp_size_.y);
+      if (pv) dl->AddLine(prev, sp, col, 2.f);
+      prev = sp;
+      pv = true;
+    }
+  }
+  if (!sstroking_ && have && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (!scatter_.mask(e)) scatter_.create_mask(doc_.world, e, &terrain_, false);
+    if (doc_.uid_of(e) != shist_uid_) { sundo_.clear(); sredo_.clear(); shist_uid_ = doc_.uid_of(e); }
+    if (const terrain::ScatterMask* m = scatter_.mask(e)) { scur_.v = m->v; sstroking_ = true; }
+  }
+  if (sstroking_) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !looking_) {
+      if (have) scatter_dab(e, hit.point, erase, std::min(io.DeltaTime, 0.1f));
+    } else {
+      const terrain::ScatterMask* m = scatter_.mask(e);
+      if (m && m->v != scur_.v) { sundo_.push_back(std::move(scur_)); sredo_.clear(); }
+      scur_ = MaskSnap{};
+      sstroking_ = false;
+    }
+  }
+}
+
+void EditorUi::scatter_panel(Entity e) {
+  terrain::Scatter* sc = doc_.world.get<terrain::Scatter>(e);
+  const terrain::ScatterMask* m = scatter_.mask(e);
+  ImGui::Text("Scatter: %u instances%s", scatter_.instance_count(e), scatter_.mask_edited(e) ? "  - unsaved mask" : "");
+  if (m) ImGui::Text("Density mask %u x %u%s", m->nx, m->nz, sc && sc->use_mask ? "" : " (off)");
+  else ImGui::TextDisabled("No density mask: the rules place instances everywhere they allow.");
+  ImGui::BeginDisabled(doc_.locked());
+  ImGui::Checkbox("Paint mode", &sculpt_);
+  ImGui::SameLine();
+  ImGui::TextDisabled("Left drag paints instances in, Shift + drag erases. Ctrl+Z undoes strokes.");
+  ImGui::SetNextItemWidth(220);
+  ImGui::SliderFloat("Radius (m)", &brush_.radius, 0.5f, 200.f, "%.1f", ImGuiSliderFlags_Logarithmic);
+  ImGui::SetNextItemWidth(220);
+  ImGui::SliderFloat("Strength", &brush_.strength, 0.01f, 20.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+  ImGui::SetNextItemWidth(220);
+  ImGui::SliderFloat("Hardness", &brush_.hardness, 0.f, 1.f, "%.2f");
+  if (ImGui::Button("Empty mask")) { scatter_.create_mask(doc_.world, e, &terrain_, false); doc_.mark_modified(); sundo_.clear(); sredo_.clear(); }
+  ImGui::SameLine();
+  if (ImGui::Button("Full mask")) { scatter_.create_mask(doc_.world, e, &terrain_, true); doc_.mark_modified(); sundo_.clear(); sredo_.clear(); }
+  ImGui::SameLine();
+  if (m && ImGui::Button("Remove mask")) { scatter_.remove_mask(doc_.world, e); doc_.mark_modified(); sundo_.clear(); sredo_.clear(); }
+  ImGui::EndDisabled();
+  if (ImGui::Button("Undo stroke")) scatter_undo();
+  ImGui::SameLine();
+  if (ImGui::Button("Redo stroke")) scatter_redo();
+  ImGui::SameLine();
+  ImGui::TextDisabled("%zu stroke(s)", sundo_.size());
+  ImGui::SameLine();
+  if (ImGui::Button("Save mask")) save_terrains();
   ImGui::End();
 }
 

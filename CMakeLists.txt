@@ -631,6 +631,12 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_voxel_save_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_voxel_save_${api}.png
                  --size 1280x800 --voxel-demo --voxel-save ${CMAKE_BINARY_DIR}/voxel_demo_${api}/p.ignis --frames 16 --validation)
         set_tests_properties(editor_voxel_save_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "voxel-roundtrip: before=[0-9]+ after=[0-9]+ ok")
+        add_test(NAME editor_scatter_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_scatter_${api}.png
+                 --size 1280x800 --scatter-demo --frames 40 --validation)
+        set_tests_properties(editor_scatter_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "scatter-demo: strokes=2 instances=[1-9][0-9]* edited=1")
+        add_test(NAME editor_scatter_save_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_scatter_save_${api}.png
+                 --size 1280x800 --scatter-demo --scatter-save ${CMAKE_BINARY_DIR}/scatter_demo_${api}/p.ignis --frames 44 --validation)
+        set_tests_properties(editor_scatter_save_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "scatter-roundtrip: before=[0-9]+ after=[0-9]+ ok")
         add_test(NAME editor_anim_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_anim_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --animate 1,0.5 --validation)
         set_tests_properties(editor_anim_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

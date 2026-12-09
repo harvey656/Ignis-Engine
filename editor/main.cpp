@@ -39,7 +39,8 @@ using namespace ignis::editor;
 namespace {
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
-  bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false, voxel_demo = false;
+  bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false, voxel_demo = false, scatter_demo = false;
+  std::string scatter_save;  // --scatter-save PATH.ignis: save the project (writes the density mask), open it again and check the instance count survived
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
@@ -76,6 +77,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
     else if (!std::strcmp(argv[i], "--terrain-demo")) o->terrain_demo = true;
     else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
+    else if (!std::strcmp(argv[i], "--scatter-demo")) o->scatter_demo = true;
+    else if (!std::strcmp(argv[i], "--scatter-save") && i + 1 < argc) o->scatter_save = argv[++i];
     else if (!std::strcmp(argv[i], "--voxel-save") && i + 1 < argc) o->voxel_save = argv[++i];
     else if (!std::strcmp(argv[i], "--terrain-save") && i + 1 < argc) o->terrain_save = argv[++i];
     else if (!std::strcmp(argv[i], "--ui")) { const char* v = next(); if (!v) return false; o->ui_file = v; }
@@ -675,6 +678,27 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Terrain");
   }
+  if (opt.scatter_demo) {  // a terrain with a conifer scatter, selected, with the paint tool on; dabs are applied in the frame loop once the instances are placed
+    Document& d = doc;
+    if (!opt.scatter_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.scatter_save).parent_path());
+    d.new_project();
+    ui.create_terrain(129);
+    d.update();
+    const uint64_t su = d.create_entity("Forest");
+    d.add_component(su, d.scatter.scatter);
+    terrain::Scatter sc;
+    sc.count = 4000; sc.layer = -1; sc.max_slope = 90.f; sc.size = 6.f; sc.cell = 64.f;
+    d.set_component(su, d.scatter.scatter, &sc);
+    d.update();
+    d.select_only({su});
+    ui.set_sculpt(true);
+    ui.brush().radius = 40.f;
+    ui.brush().strength = 20.f;   // dabs of 0.1 s paint the density to full
+    ui.camera().position[0] = 40.f; ui.camera().position[1] = 90.f; ui.camera().position[2] = 190.f;
+    const float look[3] = {128.f, 10.f, 128.f};
+    ui.camera().look_at(look);
+    ui.focus_panel("Terrain");
+  }
   if (opt.voxel_demo) {  // a voxel volume, selected, with the edit tool on; dabs are applied in the frame loop once it is built
     Document& d = doc;
     if (!opt.voxel_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.voxel_save).parent_path());
@@ -705,6 +729,8 @@ int run(const Options& opt) {
 
   float hmax_before = -1e9f;
   size_t vox_before = 0;
+  uint32_t scatter_before = 0;
+  auto scatter_entity = [&] { Entity se; doc.world.each<terrain::Scatter>([&](Entity e, terrain::Scatter&) { se = e; }); return se; };
   auto terrain_hmax = [&] {
     float hmax = -1e9f;
     for (uint64_t u : doc.all_uids()) {
@@ -789,6 +815,19 @@ int run(const Options& opt) {
       if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
       if (frame == 7) { ui.brush().mode = terrain::BrushMode::Paint; ui.brush().layer = 3; ui.brush().radius = 18.f; ui.sculpt_stroke({{128.f, 0.f, 90.f}, {128.f, 0.f, 170.f}}, 1.5f); }
     }
+    if (opt.scatter_demo && headless) {
+      const Entity se = scatter_entity();
+      float y = 0.f, n[3];
+      ui.terrain().height_at(doc.world, 100.f, 100.f, &y, n);
+      const float p1[3] = {100.f, y, 100.f}, p2[3] = {150.f, y, 150.f};
+      if (frame == 6 && se.valid()) ui.scatter_dab(se, p1, false, 0.1f);   // the first dab starts from an empty mask: only the painted disc grows trees
+      if (frame == 7 && se.valid()) ui.scatter_dab(se, p2, false, 0.1f);
+      if (frame == 28 && se.valid()) scatter_before = ui.scatters().instance_count(se);
+      if (!opt.scatter_save.empty()) {
+        if (frame == 30 && !ui.save_project(opt.scatter_save)) std::fprintf(stderr, "scatter demo: save failed\n");
+        if (frame == 31 && !ui.open_project(opt.scatter_save)) std::fprintf(stderr, "scatter demo: reopen failed\n");
+      }
+    }
     if (opt.voxel_demo && headless) {
       const Entity ve = ui.selected_voxel();
       const float dig[3] = {32.f, 14.f, 32.f}, put[3] = {16.f, 22.f, 16.f};
@@ -831,6 +870,17 @@ int run(const Options& opt) {
         if (std::memcmp(&px[i], &px[0], 3) != 0) ++differing;
       std::printf("wrote %s (%ux%u), %zu entities, %zu pixels differ from the corner colour, validation messages: %u\n", opt.headless_png.c_str(), w, h,
                   doc.world.entity_count(), differing, host.validation_messages());
+      if (opt.scatter_demo) {
+        const Entity se = scatter_entity();
+        const uint32_t after = se.valid() ? ui.scatters().instance_count(se) : 0;
+        const bool edited = se.valid() && ui.scatters().mask_edited(se);
+        std::printf("scatter-demo: strokes=%zu instances=%u edited=%d\n", ui.scatter_undo_depth(), after, edited ? 1 : 0);
+        if (opt.scatter_save.empty()) { if (!se.valid() || ui.scatter_undo_depth() != 2 || !edited || after == 0 || after >= 4000) { std::fprintf(stderr, "scatter demo: the dabs did not land\n"); rc = 4; } }
+        else {
+          std::printf("scatter-roundtrip: before=%u after=%u %s\n", scatter_before, after, after == scatter_before && after > 0 && !edited ? "ok" : "MISMATCH");
+          if (after != scatter_before || after == 0 || edited) rc = 4;
+        }
+      }
       if (opt.voxel_demo) {
         Entity ve;
         doc.world.each<terrain::VoxelTerrain>([&](Entity e, terrain::VoxelTerrain&) { ve = e; });  // the selection is gone after a reopen
