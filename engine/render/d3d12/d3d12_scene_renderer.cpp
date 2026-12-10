@@ -1632,8 +1632,9 @@ void D3D12SceneRenderer::sync() {
       g.vertices.Reset(); g.indices.Reset(); g.skin.Reset(); g.clusters.Reset();
       g.slot_clusters = ~0u;
       create_mesh_buffers(m, &g);
-    } else if (g.vertices && m.vertices.size() == g.vertex_count) {  // CPU morphing: a fresh vertex buffer (the upload waits for the GPU, so the old one is idle)
+    } else if (g.vertices && m.vertices.size() == g.vertex_count) {  // CPU morphing: a fresh vertex buffer, the old one is retired
       const size_t vb = m.vertices.size() * sizeof(Vertex);
+      be.retire_resource(std::move(g.vertices));   // frames in flight may still read the old buffer
       g.vertices = upload_buffer(be, m.vertices.data(), vb);
       g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
     }
