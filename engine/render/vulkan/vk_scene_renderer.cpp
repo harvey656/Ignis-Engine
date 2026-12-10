@@ -489,15 +489,20 @@ void VkSceneRenderer::sync() {
   for (size_t i = 0; i < textures_.size() && i < assets_->textures.size(); ++i) {  // textures rewritten in place (TextureData::revision, e.g. a painted terrain): upload again
     const TextureData& td = assets_->textures[i];
     if (td.revision == textures_[i].revision || td.mips.empty()) continue;
-    vkQueueWaitIdle(be.context().queue);  // frames in flight may still sample the old image
     for (auto& per_wrap : slots_)
       if (i < per_wrap.size() && per_wrap[i] != kNone) {
         be.bindless_remove_image(per_wrap[i]);
         owned_slots_.erase(std::remove(owned_slots_.begin(), owned_slots_.end(), per_wrap[i]), owned_slots_.end());
         per_wrap[i] = kNone;
       }
-    vkDestroyImageView(be.context().device, textures_[i].view, nullptr);
-    vmaDestroyImage(be.context().vma, textures_[i].image, textures_[i].alloc);
+    {  // frames in flight may still sample the old image: free it after they retire (no GPU idle)
+      vk::Context& ctx = be.context();
+      const GpuTexture old = textures_[i];
+      be.retire_later([&ctx, old] {
+        vkDestroyImageView(ctx.device, old.view, nullptr);
+        vmaDestroyImage(ctx.vma, old.image, old.alloc);
+      });
+    }
     textures_[i] = upload_texture(td);
     textures_[i].revision = td.revision;
   }

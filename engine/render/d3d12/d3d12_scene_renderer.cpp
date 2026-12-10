@@ -1621,12 +1621,12 @@ void D3D12SceneRenderer::sync() {
   for (size_t i = 0; i < textures_.size() && i < assets_->textures.size(); ++i) {  // textures rewritten in place (TextureData::revision, e.g. a painted terrain): upload again
     const TextureData& td = assets_->textures[i];
     if (td.revision == tex_rev_[i] || td.mips.empty()) continue;
-    be.wait_idle();  // frames in flight may still sample the old resource
     if (tex_slot_[i] != kNone) {
       be.bindless_remove_image(tex_slot_[i]);
       slots_.erase(std::remove(slots_.begin(), slots_.end(), tex_slot_[i]), slots_.end());
       tex_slot_[i] = kNone;
     }
+    be.retire_resource(std::move(textures_[i]));   // frames in flight may still sample the old resource: freed after they retire
     textures_[i] = upload_texture(be, td);
     tex_rev_[i] = td.revision;
   }

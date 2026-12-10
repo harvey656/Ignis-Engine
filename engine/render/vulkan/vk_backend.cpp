@@ -267,6 +267,8 @@ void VulkanBackend::shutdown() {
   }
   if (bindless_pool_) vkDestroyDescriptorPool(dev, bindless_pool_, nullptr);
   if (bindless_layout_) vkDestroyDescriptorSetLayout(dev, bindless_layout_, nullptr);
+  for (RetiredFn& r : retired_fns_) r.fn();
+  retired_fns_.clear();
   for (const RetiredBuffer& r : retired_buffers_) vmaDestroyBuffer(ctx_->vma, r.buffer, r.alloc);
   retired_buffers_.clear();
   for (size_t i = 0; i < device_buffers_.size(); ++i) vmaDestroyBuffer(ctx_->vma, device_buffers_[i], device_allocs_[i]);
@@ -501,6 +503,14 @@ uint32_t VulkanBackend::bindless_alloc(std::vector<uint32_t>& free_list, uint32_
 }
 
 void VulkanBackend::bindless_retire() {
+  for (size_t i = 0; i < retired_fns_.size();) {
+    if (stats_.frames >= retired_fns_[i].retire_frame) {
+      retired_fns_[i].fn();
+      retired_fns_.erase(retired_fns_.begin() + long(i));
+    } else {
+      ++i;
+    }
+  }
   for (size_t i = 0; i < retired_buffers_.size();) {
     if (stats_.frames >= retired_buffers_[i].retire_frame) {
       vmaDestroyBuffer(ctx_->vma, retired_buffers_[i].buffer, retired_buffers_[i].alloc);

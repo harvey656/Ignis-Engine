@@ -97,6 +97,8 @@ public:
   // Like destroy_device_buffer without the stall: the buffer is freed once the frames in flight that may still read it have retired (same rule as
   // bindless_remove_buffer). Use it when content is replaced while rendering (streaming); the caller must not touch the buffer afterwards.
   void retire_device_buffer(BufferRef b);
+  // Runs `fn` once the frames in flight that may still use what it frees have retired (or at shutdown). For images, views and other objects the backend does not own.
+  void retire_later(std::function<void()> fn) { retired_fns_.push_back({std::move(fn), uint64_t(stats_.frames) + kFramesInFlight}); }
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute. Like
   // bind_backbuffer, call it every frame after acquire(); the buffer must be in the graph's declared `initial` state.
   void bind_buffer(ResourceHandle h, BufferRef b) { imported_buffers_[h.id] = b; }
@@ -226,6 +228,8 @@ private:
   std::vector<uint8_t> res_is_buffer_;      // by resource id, from the realized graph
   struct RetiredBuffer { VkBuffer buffer; VmaAllocation alloc; uint64_t retire_frame; };
   std::vector<RetiredBuffer> retired_buffers_;
+  struct RetiredFn { std::function<void()> fn; uint64_t retire_frame; };
+  std::vector<RetiredFn> retired_fns_;
   std::vector<VkBuffer> device_buffers_;
   std::vector<VmaAllocation> device_allocs_;
   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
