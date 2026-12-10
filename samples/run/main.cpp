@@ -23,6 +23,7 @@
 //   --clusters[=PX]                         GPU-driven cluster rendering (docs/CLUSTERS.md): meshes of 2048+ triangles are split into clusters with a simplification
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
+//   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
 //                                           limited to a quarter of the --stream budget
@@ -91,7 +92,7 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
-  bool clusters = false, occlusion = false, gpu_hiz = false, stream = false;
+  bool clusters = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
   float cluster_pixels = 1.f;
@@ -441,6 +442,7 @@ int run(const Options& opt) {
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
     if (opt.occlusion) ro.occlusion = &occlusion;
     ro.gpu_hiz = opt.gpu_hiz;
+    ro.hiz_two_phase = opt.hiz_two_phase;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
@@ -526,6 +528,7 @@ int main(int argc, char** argv) {
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
     else if (!std::strcmp(argv[i], "--gpu-hiz")) opt.gpu_hiz = true;
+    else if (!std::strcmp(argv[i], "--hiz-two-phase")) opt.gpu_hiz = opt.hiz_two_phase = true;
     else if (!std::strncmp(argv[i], "--stream", 8) && (argv[i][8] == 0 || argv[i][8] == '=')) {
       opt.stream = true;
       if (argv[i][8] == '=') opt.stream_mb = uint32_t(std::max(std::atoi(argv[i] + 9), 1));

@@ -66,6 +66,8 @@ struct ClusterTestScene {
 struct ClusterHarness {
   // renders one frame with the camera at (x, 0, z) (320 x 240, no shadows) and returns the stats + the picture
   std::function<SceneRenderStats(float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ)> frame;
+  std::function<void(bool)> hiz_two_phase;          // SceneRenderOptions::hiz_two_phase for the following frames (optional; needs gpu_hiz)
+  std::function<std::vector<uint32_t>()> late;      // per job of the last frame: clusters the second Hi-Z phase rescued (optional)
   std::function<void(bool)> gpu_hiz;                // switches SceneRenderOptions::gpu_hiz for the following frames (optional)
   std::function<std::vector<uint32_t>()> selected;  // per cull job of the last frame: clusters chosen
 };
@@ -173,6 +175,33 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
       h.frame(24.f, 1.f, true, 0.f, &m2, nullptr);
       std::printf("gpu hi-z after a camera move: %s\n", m1 == m2 ? "identical" : "differs");
       CHECK(m1 == m2);
+    }
+    // two-phase: after a jump of the camera the clusters that were hidden a frame ago are tested again within the frame, so the picture is right at once
+    if (h.gpu_hiz && h.hiz_two_phase && h.late) {
+      struct Jump { float z, x; };
+      bool rescued_any = false;
+      for (const Jump j : {Jump{26.f, -30.f}, Jump{26.f, 30.f}, Jump{40.f, 0.f}, Jump{20.f, -8.f}}) {
+        std::vector<uint8_t> exact, one, two, warm;
+        uint32_t one_count = 0;
+        h.gpu_hiz(false); h.hiz_two_phase(false);
+        h.frame(j.z, j.x, true, 0.f, &exact, nullptr);
+        for (int mode = 0; mode < 2; ++mode) {
+          h.gpu_hiz(true); h.hiz_two_phase(mode == 1);
+          for (int i = 0; i < 3; ++i) h.frame(26.f, 0.f, true, 0.f, &warm, nullptr);   // history: the wall hides the left half
+          h.frame(j.z, j.x, true, 0.f, mode == 1 ? &two : &one, nullptr);
+          if (mode == 0) { const std::vector<uint32_t> o = h.selected(); one_count = o.empty() ? 0u : o[0]; }
+          if (mode == 1) {
+            const std::vector<uint32_t> late = h.late(), total = h.selected();
+            std::printf("two-phase jump (z %.0f, x %.0f): %u clusters drawn, %u of them rescued; picture %s (one-phase: %s)\n", j.z, j.x, total.empty() ? 0u : total[0],
+                        late.empty() ? 0u : late[0], two == exact ? "exact" : "DIFFERS", one == exact ? "exact" : "differs");
+            CHECK(!total.empty() && !late.empty() && total[0] == one_count + late[0]);   // the same first phase, plus what the second one brought back
+            if (late[0] > 0) rescued_any = true;
+          }
+        }
+        CHECK(two == exact);
+      }
+      CHECK(rescued_any);
+      h.gpu_hiz(false); h.hiz_two_phase(false);
     }
     wt->position[0] = 1e5f;
     propagate_transforms(sc.world);

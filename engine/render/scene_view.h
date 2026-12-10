@@ -142,6 +142,10 @@ struct SceneRenderOptions {
   // (clustered meshes only; needs `clusters`). Costs no CPU rasterisation and sees every opaque draw, but is one frame late: something that was hidden last frame and is
   // uncovered by this frame's motion shows up one frame later. Takes the place of the CPU pyramid of `occlusion` for the cluster test (whole-item culling still uses it).
   bool gpu_hiz = false;
+  // With gpu_hiz: remove the one-frame lag. Clusters that only the previous frame's pyramid hides are queued; once a depth pre-pass has drawn the rest of this frame, a pyramid is
+  // built from it and the queued clusters are tested again with this frame's matrices, the survivors drawn in the same frame. Costs the pre-pass (also used by SSAO / TAA / soft
+  // particles) and one more small compute pass; the pre-pass itself does not contain the rescued clusters, so SSAO / TAA see them as background for that frame.
+  bool hiz_two_phase = false;
 };
 
 struct SceneRenderStats {

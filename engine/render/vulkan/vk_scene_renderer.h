@@ -61,7 +61,8 @@ public:
   // Test hook. While on, each frame copies the cluster-selection counters to host memory; cluster_selected() (waits for the device) returns, per cull job of the last
   // frame in the order jobs were made (draw-list opaque, blend, then shadow tiles), how many clusters were chosen.
   void set_cluster_readback(bool on) { cl_readback_on_ = on; }
-  std::vector<uint32_t> cluster_selected();
+  std::vector<uint32_t> cluster_selected();   // per job: clusters drawn (both phases)
+  std::vector<uint32_t> cluster_late();       // per job: of them, the ones the second phase rescued
 
 private:
   struct GpuMesh {
@@ -168,7 +169,8 @@ private:
   // GPU Hi-Z (shaders/hiz_build.comp): the pyramid of the previous frame's depth, in a bindless buffer the cull pass reads
   VkPipeline hiz_pipeline_ = VK_NULL_HANDLE;
   VkPipelineLayout hiz_layout_ = VK_NULL_HANDLE;
-  BufferRef hiz_buf_;
+  BufferRef hiz_buf_, hiz2_buf_;   // end of last frame (phase 1 of this one) / after this frame's pre-pass (phase 2)
+  uint32_t hiz2_slot_ = ~0u;
   uint32_t hiz_slot_ = ~0u, hiz_w_ = 0, hiz_h_ = 0, hiz_levels_ = 0;
   Mat4 hiz_vp_{};          // view-projection the pyramid's depth was rendered with
   bool hiz_ready_ = false; // a pyramid of hiz_w_ x hiz_h_ was recorded by an earlier frame

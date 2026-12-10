@@ -4,13 +4,19 @@
 // own screen-space error is within the threshold and its parent's is not (so the chosen clusters form a crack-free cut of the hierarchy), and, for views with a
 // frustum, when its bounding sphere is not outside it. Selected clusters append a VkDrawIndexedIndirectCommand to the job's slice of the command buffer; the
 // job's counter (counts[job]) is read by vkCmdDrawIndexedIndirectCount.
-//   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests) | [1] px scale, max pixels, world scale, 0 |
+// Two-phase occlusion (SceneRenderOptions::hiz_two_phase): mode 0 tests against the previous frame's pyramid and, when flag bit 1 is set, queues the clusters that failed ONLY
+// that test in a late list (words 10N + base + i of the command buffer, counter counts[jobs + job]); mode 2 runs after this frame's depth pre-pass built a fresh pyramid: it
+// re-tests the queued clusters against it with this frame's matrix (push constants) and appends the survivors to the second command region (command N + base + i, counter
+// counts[2 jobs + job]). N = n_cmds = commands per region. The command buffer holds [commands | late commands | late list], the counter buffer [phase 1 | queued | phase 2].
+//   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests, bit 1: queue occluded clusters for phase 2) | [1] px scale, max pixels, world scale, 0 |
 //   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards) |
 //   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] x: bindless slot + 1 of the buffer holding the pyramid (0 = the jobs buffer itself)
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 1) buffer Buf { uint d[]; } bufs[];
 layout(push_constant) uniform PC {
   uint jobs, cmds, counts, job_count;  // bindless buffer slots
+  uint mode, n_cmds, pyr_slot, pyr_dims;  // mode 0 / 2; commands per region; mode 2: pyramid buffer slot, width | height << 12 | levels << 24
+  vec4 vp[4];                              // mode 2: this frame's view-projection rows
 } pc;
 
 float F(uint buf, uint i) { return uintBitsToFloat(bufs[nonuniformEXT(buf)].d[i]); }
@@ -23,8 +29,11 @@ void main() {
   const uint ccount = bufs[nonuniformEXT(pc.jobs)].d[jb + 1u];
   const uint cbase = bufs[nonuniformEXT(pc.jobs)].d[jb + 2u];
   const uint flags = bufs[nonuniformEXT(pc.jobs)].d[jb + 3u];
-  const uint id = gl_GlobalInvocationID.x;
-  if (id >= ccount) return;
+  uint id = gl_GlobalInvocationID.x;
+  if (pc.mode == 2u) {
+    if (id >= bufs[nonuniformEXT(pc.counts)].d[pc.job_count + job]) return;                    // the job's queue
+    id = bufs[nonuniformEXT(pc.cmds)].d[pc.n_cmds * 10u + cbase + id];
+  } else if (id >= ccount) return;
   const float px_scale = F(pc.jobs, jb + 4u), max_px = F(pc.jobs, jb + 5u), ws = F(pc.jobs, jb + 6u);
   const vec3 cam = vec3(F(pc.jobs, jb + 8u), F(pc.jobs, jb + 9u), F(pc.jobs, jb + 10u));
   vec4 m0 = vec4(F(pc.jobs, jb + 12u), F(pc.jobs, jb + 13u), F(pc.jobs, jb + 14u), F(pc.jobs, jb + 15u));
@@ -43,33 +52,42 @@ void main() {
   const float wr = r * ws;
   // own error within the threshold ...
   float own = err * ws / max(length(wc - cam) - wr, 1e-4) * px_scale;
-  if (own > max_px) return;
+  if (pc.mode == 0u && own > max_px) return;
   // ... and the parent's is not (roots have no parent)
-  if (perr < 3.0e38) {
+  if (pc.mode == 0u && perr < 3.0e38) {
     const vec3 wp = vec3(dot(m0, vec4(pc3, 1.0)), dot(m1, vec4(pc3, 1.0)), dot(m2, vec4(pc3, 1.0)));
     const float parent = perr * ws / max(length(wp - cam) - pr * ws, 1e-4) * px_scale;
     if (parent <= max_px) return;
   }
-  if ((flags & 1u) != 0u) {
+  if (pc.mode == 0u && (flags & 1u) != 0u) {
     for (uint k = 0u; k < 6u; ++k) {
       const uint pb = jb + 24u + k * 4u;
       if (dot(vec3(F(pc.jobs, pb), F(pc.jobs, pb + 1u), F(pc.jobs, pb + 2u)), wc) + F(pc.jobs, pb + 3u) < -wr) return;
     }
   }
-  if ((flags & 1u) != 0u && bufs[nonuniformEXT(pc.jobs)].d[jb + 51u] != 0u) {  // occluded by the depth pyramid?
-    const uint poff = bufs[nonuniformEXT(pc.jobs)].d[jb + 48u], pw = bufs[nonuniformEXT(pc.jobs)].d[jb + 49u], ph = bufs[nonuniformEXT(pc.jobs)].d[jb + 50u];
-    const uint plevels = bufs[nonuniformEXT(pc.jobs)].d[jb + 51u];
-    const uint pslot = bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] == 0u ? pc.jobs : bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] - 1u;
+  const bool late = pc.mode == 2u;
+  if (late || ((flags & 1u) != 0u && bufs[nonuniformEXT(pc.jobs)].d[jb + 51u] != 0u)) {  // occluded by the depth pyramid?
+    const uint pword = bufs[nonuniformEXT(pc.jobs)].d[jb + 68u];
+    const uint poff = late ? 0u : bufs[nonuniformEXT(pc.jobs)].d[jb + 48u];
+    const uint pw = late ? (pc.pyr_dims & 4095u) : bufs[nonuniformEXT(pc.jobs)].d[jb + 49u];
+    const uint ph = late ? ((pc.pyr_dims >> 12) & 4095u) : bufs[nonuniformEXT(pc.jobs)].d[jb + 50u];
+    const uint plevels = late ? (pc.pyr_dims >> 24) : bufs[nonuniformEXT(pc.jobs)].d[jb + 51u];
+    const uint pslot = late ? pc.pyr_slot : (pword == 0u ? pc.jobs : pword - 1u);
+    vec4 v0, v1, v2, v3;
+    if (late) { v0 = pc.vp[0]; v1 = pc.vp[1]; v2 = pc.vp[2]; v3 = pc.vp[3]; }
+    else {
+      v0 = vec4(F(pc.jobs, jb + 52u), F(pc.jobs, jb + 53u), F(pc.jobs, jb + 54u), F(pc.jobs, jb + 55u));
+      v1 = vec4(F(pc.jobs, jb + 56u), F(pc.jobs, jb + 57u), F(pc.jobs, jb + 58u), F(pc.jobs, jb + 59u));
+      v2 = vec4(F(pc.jobs, jb + 60u), F(pc.jobs, jb + 61u), F(pc.jobs, jb + 62u), F(pc.jobs, jb + 63u));
+      v3 = vec4(F(pc.jobs, jb + 64u), F(pc.jobs, jb + 65u), F(pc.jobs, jb + 66u), F(pc.jobs, jb + 67u));
+    }
     vec2 lo = vec2(1e30), hi = vec2(-1e30);
     float zmin = 1e30;
     bool behind = false;
-    const float bias = bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] == 0u ? 0.0 : 2.0e-4;  // a pyramid from the previous frame gets some slack
+    const float bias = (!late && pword == 0u) ? 0.0 : 2.0e-4;  // a pyramid from another frame (or built at low resolution from this one) gets some slack
     for (uint k = 0u; k < 8u; ++k) {
       const vec4 p = vec4(wc + vec3((k & 1u) != 0u ? wr : -wr, (k & 2u) != 0u ? wr : -wr, (k & 4u) != 0u ? wr : -wr), 1.0);
-      const vec4 cl = vec4(dot(vec4(F(pc.jobs, jb + 52u), F(pc.jobs, jb + 53u), F(pc.jobs, jb + 54u), F(pc.jobs, jb + 55u)), p),
-                           dot(vec4(F(pc.jobs, jb + 56u), F(pc.jobs, jb + 57u), F(pc.jobs, jb + 58u), F(pc.jobs, jb + 59u)), p),
-                           dot(vec4(F(pc.jobs, jb + 60u), F(pc.jobs, jb + 61u), F(pc.jobs, jb + 62u), F(pc.jobs, jb + 63u)), p),
-                           dot(vec4(F(pc.jobs, jb + 64u), F(pc.jobs, jb + 65u), F(pc.jobs, jb + 66u), F(pc.jobs, jb + 67u)), p));
+      const vec4 cl = vec4(dot(v0, p), dot(v1, p), dot(v2, p), dot(v3, p));
       if (cl.w <= 1e-4) { behind = true; break; }
       const vec2 sc = (cl.xy / cl.w * 0.5 + 0.5) * vec2(float(pw), float(ph));
       lo = min(lo, sc); hi = max(hi, sc);
@@ -87,12 +105,18 @@ void main() {
         for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
           for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
             if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
-        if (hidden) return;
+        if (hidden) {
+          if (!late && (flags & 2u) != 0u) {   // only the old pyramid hides it: queue it for the second look
+            const uint q = atomicAdd(bufs[nonuniformEXT(pc.counts)].d[pc.job_count + job], 1u);
+            bufs[nonuniformEXT(pc.cmds)].d[pc.n_cmds * 10u + cbase + q] = id;
+          }
+          return;
+        }
       }
     }
   }
-  const uint slot = atomicAdd(bufs[nonuniformEXT(pc.counts)].d[job], 1u);
-  const uint o = (cbase + slot) * 5u;
+  const uint slot = atomicAdd(bufs[nonuniformEXT(pc.counts)].d[late ? pc.job_count * 2u + job : job], 1u);
+  const uint o = ((late ? pc.n_cmds : 0u) + cbase + slot) * 5u;
   bufs[nonuniformEXT(pc.cmds)].d[o + 0u] = count;
   bufs[nonuniformEXT(pc.cmds)].d[o + 1u] = 1u;
   bufs[nonuniformEXT(pc.cmds)].d[o + 2u] = first;

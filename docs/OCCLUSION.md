@@ -47,6 +47,15 @@ not just the big meshes the CPU picks. Differences from `SoftwareOcclusion`:
 
 `ignis_run --clusters --gpu-hiz` turns it on.
 
+### Two-phase (`hiz_two_phase`, `ignis_run --hiz-two-phase`)
+
+Removes the one-frame lag. The cull pass (phase 1) tests against the previous frame's pyramid as before, but a cluster that *only* that test hides goes into a per-job queue instead of
+being dropped. After the depth pre-pass has drawn everything else, a second pyramid is built from that depth (`hiz_build_early`), and `cluster_cull_late` (mode 2 of the same shader)
+tests the queued clusters again against it with this frame's view-projection; the survivors go into a second command region that the forward pass draws right after the first
+(`counts` = [phase 1 | queued | phase 2], commands = [phase 1 | phase 2 | queue]). Something uncovered by a camera jump is therefore drawn in the same frame. Costs: the pre-pass (also what SSAO / TAA /
+soft particles use, so it is shared when they are on), one more pyramid build and one small dispatch. The pre-pass lacks the rescued clusters, so SSAO / TAA see them as background for that frame.
+`SceneRenderStats` / the test hooks `cluster_selected()` (both phases) and `cluster_late()` (phase 2 only) show the split.
+
 ## What can occlude
 
 Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at most `max_tris_per_occluder` triangles; at least `min_occluder_pixels` on screen; nearest first until
@@ -60,4 +69,4 @@ them with `is_occluder`. Terrain chunks are exact (full-resolution chunk meshes)
 ## Tests
 
 `test_occlusion`: wall hiding boxes, camera inside a box, 40 random scenes checked against a brute-force 1280x720 z-buffer (nothing culled may have visible samples), pipeline and function
-cullers. `test_vulkan_clusters` / `test_d3d12_clusters` (also with `gpu_hiz`: no history = same count, then fewer clusters, picture identical, still identical after a camera move): with a wall over half of a clustered sphere the GPU drops the hidden clusters and the picture is byte-identical.
+cullers. `test_vulkan_clusters` / `test_d3d12_clusters` (also with `gpu_hiz` and `hiz_two_phase`: after a camera jump the second phase rescues clusters and the picture is exact; with `gpu_hiz`: no history = same count, then fewer clusters, picture identical, still identical after a camera move): with a wall over half of a clustered sphere the GPU drops the hidden clusters and the picture is byte-identical.

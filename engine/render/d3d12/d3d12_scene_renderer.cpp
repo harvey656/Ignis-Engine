@@ -73,16 +73,18 @@ void HizBuildCS(uint3 t : SV_DispatchThreadID) {
 )";
 
 // GPU cluster selection: HLSL twin of shaders/cluster_cull.comp (read that for the job layout: 72 words per job). Root constants: c0 = jobs, cmds, counts (bindless buffer slots),
-// job count; c1.x = mode (0: zero the counters, one thread per job; 1: select, one thread per cluster, group y = job).
+// job count; c1.x = mode (0: zero the counters, one thread per counter; 1: select, one thread per cluster, group y = job; 2: the second phase of the two-phase Hi-Z, one thread per
+// queued cluster, see shaders/cluster_cull.comp), c1.y = commands per region, c1.z = pyramid buffer slot, c1.w = pyramid width | height << 12 | levels << 24 (mode 2), vp = this frame's
+// view-projection rows (mode 2). The command buffer holds [commands | late commands | late list], the counter buffer [phase 1 | queued | phase 2].
 const char* kClusterCullHlsl = R"(
 RWByteAddressBuffer gBuf[4096] : register(u0, space1);
-cbuffer PC : register(b0) { uint4 c0; uint4 c1; };
+cbuffer PC : register(b0) { uint4 c0; uint4 c1; float4 vp[4]; };
 float F(uint buf, uint i) { return asfloat(gBuf[NonUniformResourceIndex(buf)].Load(i * 4)); }
 [numthreads(64, 1, 1)]
 void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   const uint id = gid.x * 64 + tid.x;
   if (c1.x == 0) {
-    if (id < c0.w) gBuf[c0.z].Store(id * 4, 0);
+    if (id < c0.w * 3) gBuf[c0.z].Store(id * 4, 0);
     return;
   }
   const uint job = gid.y;
@@ -92,13 +94,19 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   const uint ccount = gBuf[c0.x].Load((jb + 1) * 4);
   const uint cbase = gBuf[c0.x].Load((jb + 2) * 4);
   const uint flags = gBuf[c0.x].Load((jb + 3) * 4);
-  if (id >= ccount) return;
+  uint cid = id;
+  if (c1.x == 2) {
+    uint queued;
+    queued = gBuf[c0.z].Load((c0.w + job) * 4);
+    if (id >= queued) return;
+    cid = gBuf[c0.y].Load((c1.y * 10 + cbase + id) * 4);
+  } else if (id >= ccount) return;
   const float px_scale = F(c0.x, jb + 4), max_px = F(c0.x, jb + 5), ws = F(c0.x, jb + 6);
   const float3 cam = float3(F(c0.x, jb + 8), F(c0.x, jb + 9), F(c0.x, jb + 10));
   const float4 m0 = float4(F(c0.x, jb + 12), F(c0.x, jb + 13), F(c0.x, jb + 14), F(c0.x, jb + 15));
   const float4 m1 = float4(F(c0.x, jb + 16), F(c0.x, jb + 17), F(c0.x, jb + 18), F(c0.x, jb + 19));
   const float4 m2 = float4(F(c0.x, jb + 20), F(c0.x, jb + 21), F(c0.x, jb + 22), F(c0.x, jb + 23));
-  const uint cb = id * 12;
+  const uint cb = cid * 12;
   const float3 c = float3(F(cslot, cb + 0), F(cslot, cb + 1), F(cslot, cb + 2));
   const float r = F(cslot, cb + 3);
   const float3 pc3 = float3(F(cslot, cb + 4), F(cslot, cb + 5), F(cslot, cb + 6));
@@ -108,33 +116,41 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   const float3 wc = float3(dot(m0, float4(c, 1.0)), dot(m1, float4(c, 1.0)), dot(m2, float4(c, 1.0)));
   const float wr = r * ws;
   const float own = err * ws / max(length(wc - cam) - wr, 1e-4) * px_scale;
-  if (own > max_px) return;
-  if (perr < 3.0e38) {
+  if (c1.x == 1 && own > max_px) return;
+  if (c1.x == 1 && perr < 3.0e38) {
     const float3 wp = float3(dot(m0, float4(pc3, 1.0)), dot(m1, float4(pc3, 1.0)), dot(m2, float4(pc3, 1.0)));
     const float parent = perr * ws / max(length(wp - cam) - pr * ws, 1e-4) * px_scale;
     if (parent <= max_px) return;
   }
-  if ((flags & 1) != 0) {
+  if (c1.x == 1 && (flags & 1) != 0) {
     for (uint k = 0; k < 6; ++k) {
       const uint pb = jb + 24 + k * 4;
       if (dot(float3(F(c0.x, pb), F(c0.x, pb + 1), F(c0.x, pb + 2)), wc) + F(c0.x, pb + 3) < -wr) return;
     }
   }
-  if ((flags & 1) != 0 && gBuf[c0.x].Load((jb + 51) * 4) != 0) {  // occluded by the depth pyramid (see shaders/cluster_cull.comp)
-    const uint poff = gBuf[c0.x].Load((jb + 48) * 4), pw = gBuf[c0.x].Load((jb + 49) * 4), ph = gBuf[c0.x].Load((jb + 50) * 4);
-    const uint plevels = gBuf[c0.x].Load((jb + 51) * 4);
+  const bool late = c1.x == 2;
+  if (late || ((flags & 1) != 0 && gBuf[c0.x].Load((jb + 51) * 4) != 0)) {  // occluded by the depth pyramid (see shaders/cluster_cull.comp)
     const uint pword = gBuf[c0.x].Load((jb + 68) * 4);
-    const uint pslot = pword == 0 ? c0.x : pword - 1;
-    const float bias = pword == 0 ? 0.0 : 2.0e-4;  // a pyramid from the previous frame gets some slack
+    const uint poff = late ? 0 : gBuf[c0.x].Load((jb + 48) * 4);
+    const uint pw = late ? (c1.w & 4095) : gBuf[c0.x].Load((jb + 49) * 4);
+    const uint ph = late ? ((c1.w >> 12) & 4095) : gBuf[c0.x].Load((jb + 50) * 4);
+    const uint plevels = late ? (c1.w >> 24) : gBuf[c0.x].Load((jb + 51) * 4);
+    const uint pslot = late ? c1.z : (pword == 0 ? c0.x : pword - 1);
+    float4 v0, v1, v2, v3;
+    if (late) { v0 = vp[0]; v1 = vp[1]; v2 = vp[2]; v3 = vp[3]; }
+    else {
+      v0 = float4(F(c0.x, jb + 52), F(c0.x, jb + 53), F(c0.x, jb + 54), F(c0.x, jb + 55));
+      v1 = float4(F(c0.x, jb + 56), F(c0.x, jb + 57), F(c0.x, jb + 58), F(c0.x, jb + 59));
+      v2 = float4(F(c0.x, jb + 60), F(c0.x, jb + 61), F(c0.x, jb + 62), F(c0.x, jb + 63));
+      v3 = float4(F(c0.x, jb + 64), F(c0.x, jb + 65), F(c0.x, jb + 66), F(c0.x, jb + 67));
+    }
     float2 lo = float2(1e30, 1e30), hi = float2(-1e30, -1e30);
     float zmin = 1e30;
     bool behind = false;
+    const float bias = (!late && pword == 0) ? 0.0 : 2.0e-4;  // a pyramid from another frame (or built at low resolution from this one) gets some slack
     [loop] for (uint k = 0; k < 8; ++k) {
       const float4 p = float4(wc + float3((k & 1) != 0 ? wr : -wr, (k & 2) != 0 ? wr : -wr, (k & 4) != 0 ? wr : -wr), 1.0);
-      const float4 cl = float4(dot(float4(F(c0.x, jb + 52), F(c0.x, jb + 53), F(c0.x, jb + 54), F(c0.x, jb + 55)), p),
-                               dot(float4(F(c0.x, jb + 56), F(c0.x, jb + 57), F(c0.x, jb + 58), F(c0.x, jb + 59)), p),
-                               dot(float4(F(c0.x, jb + 60), F(c0.x, jb + 61), F(c0.x, jb + 62), F(c0.x, jb + 63)), p),
-                               dot(float4(F(c0.x, jb + 64), F(c0.x, jb + 65), F(c0.x, jb + 66), F(c0.x, jb + 67)), p));
+      const float4 cl = float4(dot(v0, p), dot(v1, p), dot(v2, p), dot(v3, p));
       if (cl.w <= 1e-4) { behind = true; break; }
       const float2 sc = (cl.xy / cl.w * 0.5 + 0.5) * float2(pw, ph);
       lo = min(lo, sc); hi = max(hi, sc);
@@ -152,13 +168,20 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
           for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
             if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
-        if (hidden) return;
+        if (hidden) {
+          if (!late && (flags & 2) != 0) {   // only the old pyramid hides it: queue it for the second look
+            uint q;
+            gBuf[c0.z].InterlockedAdd((c0.w + job) * 4, 1, q);
+            gBuf[c0.y].Store((c1.y * 10 + cbase + q) * 4, cid);
+          }
+          return;
+        }
       }
     }
   }
   uint slot;
-  gBuf[c0.z].InterlockedAdd(job * 4, 1, slot);
-  const uint o = (cbase + slot) * 20;
+  gBuf[c0.z].InterlockedAdd((late ? c0.w * 2 + job : job) * 4, 1, slot);
+  const uint o = ((late ? c1.y : 0) + cbase + slot) * 20;
   gBuf[c0.y].Store(o + 0, count);
   gBuf[c0.y].Store(o + 4, 1);
   gBuf[c0.y].Store(o + 8, first);
@@ -1444,6 +1467,8 @@ void D3D12SceneRenderer::release_clusters() {
   cl_indirect_ = false;
   if (hiz_slot_ != ~0u) { be_->bindless_remove_buffer(hiz_slot_); hiz_slot_ = ~0u; }
   if (hiz_buf_.resource) { be_->destroy_device_buffer(hiz_buf_); hiz_buf_ = {}; }
+  if (hiz2_slot_ != ~0u) { be_->bindless_remove_buffer(hiz2_slot_); hiz2_slot_ = ~0u; }
+  if (hiz2_buf_.resource) { be_->destroy_device_buffer(hiz2_buf_); hiz2_buf_ = {}; }
   hiz_ready_ = false;
 }
 
@@ -1460,7 +1485,20 @@ static void hiz_dims(uint32_t width, uint32_t height, uint32_t* pw, uint32_t* ph
 std::vector<uint32_t> D3D12SceneRenderer::cluster_selected() {
   be_->wait_idle();
   std::vector<uint32_t> out(cl_job_count_, 0);
-  if (cl_readback_.ptr && cl_job_count_) std::memcpy(out.data(), cl_readback_.ptr, std::min<size_t>(cl_job_count_ * 4, cl_readback_.size));
+  if (cl_readback_.ptr && cl_job_count_ && cl_readback_.size >= size_t(cl_job_count_) * 12) {
+    const uint32_t* c = static_cast<const uint32_t*>(cl_readback_.ptr);
+    for (uint32_t j = 0; j < cl_job_count_; ++j) out[j] = c[j] + c[2 * cl_job_count_ + j];
+  }
+  return out;
+}
+
+std::vector<uint32_t> D3D12SceneRenderer::cluster_late() {
+  be_->wait_idle();
+  std::vector<uint32_t> out(cl_job_count_, 0);
+  if (cl_readback_.ptr && cl_job_count_ && cl_readback_.size >= size_t(cl_job_count_) * 12) {
+    const uint32_t* c = static_cast<const uint32_t*>(cl_readback_.ptr);
+    for (uint32_t j = 0; j < cl_job_count_; ++j) out[j] = c[2 * cl_job_count_ + j];
+  }
   return out;
 }
 
@@ -1774,6 +1812,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
+    bool two_phase = false;  // late re-test of the clusters only the old pyramid hid (SceneRenderOptions::hiz_two_phase)
     Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
     SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
@@ -1947,7 +1986,16 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       hiz_slot_ = be_->bindless_add_buffer(hiz_buf_.resource, hiz_buf_.size);
       hiz_w_ = hiz_pw; hiz_h_ = hiz_ph; hiz_levels_ = hiz_pl;
       hiz_ready_ = false;
+      if (hiz2_slot_ != ~0u) { be_->bindless_remove_buffer(hiz2_slot_); hiz2_slot_ = ~0u; }
+      if (hiz2_buf_.resource) { be_->destroy_device_buffer(hiz2_buf_); hiz2_buf_ = {}; }
     }
+    if (opt.gpu_hiz && hiz_pso_ && opt.hiz_two_phase && hiz_buf_.resource && !hiz2_buf_.resource && !st->cl_cmd_base.empty()) {
+      size_t words = 0;
+      for (uint32_t l = 0; l < hiz_pl; ++l) words += size_t(std::max(hiz_pw >> l, 1u)) * std::max(hiz_ph >> l, 1u);
+      hiz2_buf_ = make_uav_buffer(words * 4);
+      hiz2_slot_ = be_->bindless_add_buffer(hiz2_buf_.resource, hiz2_buf_.size);
+    }
+    st->two_phase = opt.gpu_hiz && opt.hiz_two_phase && hiz_pso_ && hiz2_buf_.resource && !st->cl_cmd_base.empty();
     if (opt.gpu_hiz && hiz_pso_ && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph && !st->cl_cmd_base.empty()) {
       for (uint32_t j = 0; j < st->cl_cmd_base.size(); ++j) {
         float* f = st->cl_data.data() + size_t(j) * 72;
@@ -1959,6 +2007,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = hiz_vp_.at(r, c);
         const uint32_t slot1 = hiz_slot_ + 1;
         std::memcpy(f + 68, &slot1, 4);
+        if (st->two_phase) { fl |= 2u; std::memcpy(f + 3, &fl, 4); }   // queue what only the old pyramid hides
       }
     } else if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
       OcclusionDepth od;
@@ -1978,7 +2027,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     }
     cl_job_count_ = uint32_t(st->cl_cmd_base.size());
     if (!st->cl_cmd_base.empty()) {
-      const size_t need_jobs = st->cl_data.size() * 4, need_cmds = size_t(st->cl_commands) * 20, need_counts = st->cl_cmd_base.size() * 4;
+      const size_t need_jobs = st->cl_data.size() * 4, need_cmds = size_t(st->cl_commands) * 44 /* commands | late commands | late list */, need_counts = st->cl_cmd_base.size() * 12 /* phase 1 | queued | phase 2 */;
       if (cl_jobs_.size < need_jobs || cl_cmds_.size < need_cmds || cl_counts_.size < need_counts) {
         be_->wait_idle();
         if (cl_indirect_) {  // bring the pair back to UAV before any of it is replaced
@@ -2014,7 +2063,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       }
       std::memcpy(up.ptr, st->cl_data.data(), jb);
       st->cl_upload = up.resource.Get();
-      if (cl_readback_on_ && cl_readback_.size < cl_job_count_ * 4) cl_readback_ = be_->create_host_buffer(std::max<size_t>(size_t(cl_job_count_) * 4, 4096));
+      if (cl_readback_on_ && cl_readback_.size < cl_job_count_ * 12) cl_readback_ = be_->create_host_buffer(std::max<size_t>(size_t(cl_job_count_) * 12, 4096));
     }
   }
   SceneRenderStats stats;
@@ -2040,12 +2089,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
   const bool want_soft = scene && (!st->particles.empty() || !st->particles.gpu.empty()) && st->particles.any_soft();  // soft particles read the pre-pass depth
-  const bool want_prepass = want_ssao || want_taa || want_soft;
+  const bool want_prepass = want_ssao || want_taa || want_soft || st->two_phase;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
   stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
-  if ((want_taa || want_soft) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if ((want_taa || want_soft || st->two_phase) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
@@ -2213,12 +2262,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    cl->ResourceBarrier(1, &back);
                  }
                  cl->SetPipelineState(cull_pso_.Get());
-                 const uint32_t clear_k[8] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 0, 0, 0, 0};
-                 d.bind_bindless_compute(clear_k, 8);
-                 cl->Dispatch((jobs + 63) / 64, 1, 1);
+                 const uint32_t clear_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 0, st->cl_commands};
+                 d.bind_bindless_compute(clear_k, 24);
+                 cl->Dispatch((jobs * 3 + 63) / 64, 1, 1);
                  uav_barrier();
-                 const uint32_t cull_k[8] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, 0, 0, 0};
-                 d.bind_bindless_compute(cull_k, 8);
+                 const uint32_t cull_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, st->cl_commands};
+                 d.bind_bindless_compute(cull_k, 24);
                  uint32_t widest = 1;
                  for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 72 + 1, 4); widest = std::max(widest, n); }
                  cl->Dispatch((widest + 63) / 64, jobs, 1);
@@ -2226,7 +2275,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, kUav, kInd), transition(cl_counts_.resource, kUav, kCnt)};
                  cl->ResourceBarrier(2, bars);
                  cl_indirect_ = true;
-                 if (cl_readback_on_ && cl_readback_.resource) cl->CopyBufferRegion(cl_readback_.resource, 0, cl_counts_.resource, 0, jobs * 4);
+                 if (cl_readback_on_ && cl_readback_.resource && !st->two_phase) cl->CopyBufferRegion(cl_readback_.resource, 0, cl_counts_.resource, 0, jobs * 12);   // (two-phase: after the second phase)
                });
   }
   auto draw_items = [this, st](D3D12Backend& d, ID3D12GraphicsCommandList* cl, const std::vector<DrawItem>& items, int blend, int mode, uint32_t tile,
@@ -2276,6 +2325,9 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         if (jit != st->cl_job_of.end()) {  // GPU-selected clusters
           cl->ExecuteIndirect(cl_sig_.Get(), sm.cluster_count, cl_cmds_.resource, uint64_t(st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
                               uint64_t(jit->second) * 4);
+          if (st->two_phase && mode == 0)   // the clusters the second phase rescued
+            cl->ExecuteIndirect(cl_sig_.Get(), sm.cluster_count, cl_cmds_.resource, uint64_t(st->cl_commands + st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
+                                uint64_t(2 * st->cl_cmd_base.size() + jit->second) * 4);
           continue;
         }
       }
@@ -2341,6 +2393,37 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     return pcs;
   };
 
+  // ---- GPU Hi-Z: reduce a depth image to a pyramid (in `buf_slot`'s buffer) ----
+  auto add_hiz_pass = [&](const char* name, ResourceHandle img, const uint32_t* buf_slot) {
+    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
+    g.add_pass(name, QueueType::Graphics, [=](PassBuilder& b) { b.read(img, Usage::ShaderRead); b.side_effect(); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 const auto di = d.image(img);
+                 const uint32_t dslot = d.bindless_add_image(di.resource, DXGI_FORMAT_R32_FLOAT);
+                 st->transient_slots.push_back(dslot);
+                 auto uav_barrier = [&] {
+                   D3D12_RESOURCE_BARRIER b{};
+                   b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                   cl->ResourceBarrier(1, &b);
+                 };
+                 uav_barrier();  // the previous frame's cull pass may still be reading the pyramid
+                 cl->SetPipelineState(hiz_pso_.Get());
+                 uint32_t off = 0, prev_off = 0;
+                 for (uint32_t l = 0; l < hl; ++l) {
+                   const uint32_t lw = std::max(hw >> l, 1u), lh = std::max(hh >> l, 1u);
+                   const uint32_t sw = l == 0 ? di.width : std::max(hw >> (l - 1), 1u), sh = l == 0 ? di.height : std::max(hh >> (l - 1), 1u);
+                   const uint32_t k[9] = {*buf_slot, dslot, l, off, prev_off, lw, lh, sw, sh};
+                   d.bind_bindless_compute(k, 9);
+                   cl->Dispatch((lw + 7) / 8, (lh + 7) / 8, 1);
+                   uav_barrier();
+                   prev_off = off;
+                   off += lw * lh;
+                 }
+               });
+  };
+
   // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
   if (want_prepass) {
     g.add_pass("ssao_depth", QueueType::Graphics, [=](PassBuilder& b) { b.write(ao_depth, Usage::ColorTarget); b.write(ao_z, Usage::DepthTarget); },
@@ -2362,6 +2445,36 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  uint32_t bound_mesh = kNone;
                  ID3D12PipelineState* bound_pso = nullptr;
                  draw_items(d, cl, st->dl.opaque, 0, 2, 0, &bound, &bound_mesh, &bound_pso, st->block);
+               });
+  }
+  if (st->two_phase && want_prepass && !st->cl_cmd_base.empty()) {
+    // phase 2: a pyramid from the pre-pass depth (everything the previous pyramid let through), then the queued clusters are tested again with this frame's matrix
+    add_hiz_pass("hiz_build_early", ao_z, &hiz2_slot_);
+    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
+    g.add_pass("cluster_cull_late", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kInd = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                                                 kCnt = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_COPY_SOURCE;
+                 const uint32_t jobs = uint32_t(st->cl_cmd_base.size());
+                 {  // the pre-pass drew the first phase's commands: back to UAV to append the second phase's
+                   D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, kInd, kUav), transition(cl_counts_.resource, kCnt, kUav)};
+                   cl->ResourceBarrier(2, bars);
+                 }
+                 cl->SetPipelineState(cull_pso_.Get());
+                 uint32_t k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 2, st->cl_commands, hiz2_slot_, hw | (hh << 12) | (hl << 24)};
+                 for (int r = 0; r < 4; ++r) for (int e = 0; e < 4; ++e) { const float v = st->dl.view_proj.at(r, e); std::memcpy(&k[8 + r * 4 + e], &v, 4); }
+                 d.bind_bindless_compute(k, 24);
+                 uint32_t widest = 1;
+                 for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 72 + 1, 4); widest = std::max(widest, n); }
+                 cl->Dispatch((widest + 63) / 64, jobs, 1);
+                 D3D12_RESOURCE_BARRIER ub{};
+                 ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                 cl->ResourceBarrier(1, &ub);
+                 D3D12_RESOURCE_BARRIER bars[2] = {transition(cl_cmds_.resource, kUav, kInd), transition(cl_counts_.resource, kUav, kCnt)};
+                 cl->ResourceBarrier(2, bars);
+                 if (cl_readback_on_ && cl_readback_.resource) cl->CopyBufferRegion(cl_readback_.resource, 0, cl_counts_.resource, 0, jobs * 12);
                });
   }
   if (want_ssao) {
@@ -2480,35 +2593,9 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                }
              });
 
-  // ---- GPU Hi-Z: reduce this frame's depth to the pyramid the next frame's cluster cull tests against ----
+  // ---- GPU Hi-Z for the next frame: this frame's depth ----
   if (scene && opt.gpu_hiz && opt.clusters && hiz_buf_.resource && hiz_pso_) {
-    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
-    g.add_pass("hiz_build", QueueType::Graphics, [=](PassBuilder& b) { b.read(depth, Usage::ShaderRead); b.side_effect(); },
-               [=, this](PassContext& c) {
-                 auto& d = static_cast<D3D12Backend&>(c.backend);
-                 ID3D12GraphicsCommandList* cl = d.cmd();
-                 const auto di = d.image(depth);
-                 const uint32_t dslot = d.bindless_add_image(di.resource, DXGI_FORMAT_R32_FLOAT);
-                 st->transient_slots.push_back(dslot);
-                 auto uav_barrier = [&] {
-                   D3D12_RESOURCE_BARRIER b{};
-                   b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                   cl->ResourceBarrier(1, &b);
-                 };
-                 uav_barrier();  // the previous frame's cull pass may still be reading the pyramid
-                 cl->SetPipelineState(hiz_pso_.Get());
-                 uint32_t off = 0, prev_off = 0;
-                 for (uint32_t l = 0; l < hl; ++l) {
-                   const uint32_t lw = std::max(hw >> l, 1u), lh = std::max(hh >> l, 1u);
-                   const uint32_t sw = l == 0 ? di.width : std::max(hw >> (l - 1), 1u), sh = l == 0 ? di.height : std::max(hh >> (l - 1), 1u);
-                   const uint32_t k[9] = {hiz_slot_, dslot, l, off, prev_off, lw, lh, sw, sh};
-                   d.bind_bindless_compute(k, 9);
-                   cl->Dispatch((lw + 7) / 8, (lh + 7) / 8, 1);
-                   uav_barrier();
-                   prev_off = off;
-                   off += lw * lh;
-                 }
-               });
+    add_hiz_pass("hiz_build", depth, &hiz_slot_);
     hiz_vp_ = st->dl.view_proj;  // what the depth is rendered with (jittered with TAA)
     hiz_ready_ = true;
   }
