@@ -51,7 +51,7 @@ These systems make their meshes from data they keep (heights, voxel cells, place
 When a streamed mesh changes size (a finer level arrives, a level is evicted) both scene renderers build the new vertex/index/cluster buffers first and then **retire** the old ones
 (`VulkanBackend::retire_device_buffer`, `D3D12Backend::retire_resource`): they are freed after the frames in flight have finished with them, the same rule the bindless slots follow. The
 rebuild no longer drains the whole GPU (`wait_idle` / `vkDeviceWaitIdle`). On Vulkan the buffers of one mesh are also uploaded in a single submission. What still blocks: the upload itself
-(a staging copy that the queue waits for) — making it asynchronous needs cross-queue synchronisation with the async compute passes and is left for later.
+(a staging copy that the queue waits for); `SceneRenderStats::mesh_uploads` / `mesh_upload_bytes` count what was uploaded since the previous frame (a steady frame reports 0, `ignis_run --stream` prints the total) — making it asynchronous needs cross-queue synchronisation with the async compute passes and is left for later.
 
 ## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
 

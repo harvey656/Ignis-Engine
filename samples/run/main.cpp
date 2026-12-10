@@ -350,6 +350,7 @@ int run(const Options& opt) {
   int frame = 0;
   const int total = headless ? std::max(opt.frames, 1) : opt.frames;
   SceneRenderStats stats;
+  uint64_t mesh_uploads = 0, mesh_upload_bytes = 0;  // GPU mesh (re)uploads over the run (streaming)
   const Entity cam{rt.context().camera.index, rt.context().camera.generation};
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
@@ -444,6 +445,8 @@ int run(const Options& opt) {
     ro.gpu_hiz = opt.gpu_hiz;
     ro.hiz_two_phase = opt.hiz_two_phase;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
+    mesh_uploads += stats.mesh_uploads;
+    mesh_upload_bytes += stats.mesh_upload_bytes;
     ++frame;
   }
   if (streamer) {
@@ -451,6 +454,7 @@ int run(const Options& opt) {
     std::printf("stream: %zu textures (%.1f MB resident of %u MB, %llu loads, %llu evictions), %zu meshes (%.1f MB resident, %llu loads, %llu evictions)\n", st.textures, double(st.texture_io.resident_bytes) / 1048576.0,
                 opt.stream_mb, (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.texture_io.evictions, st.meshes, double(st.mesh_io.resident_bytes) / 1048576.0,
                 (unsigned long long)st.mesh_io.loads_done, (unsigned long long)st.mesh_io.evictions);
+    std::printf("stream: %llu mesh uploads to the GPU (%.1f MB)\n", (unsigned long long)mesh_uploads, double(mesh_upload_bytes) / 1048576.0);
     streamer.reset();
     std::printf("stream: terrain %u chunk meshes (%.1f MB, %u given back), voxel %u chunk meshes, scatter %u cell meshes\n", unsigned(terrain_sys.stats().chunks), double(terrain_sys.stats().mesh_bytes) / 1048576.0,
                 unsigned(terrain_sys.stats().meshes_evicted), unsigned(voxel_sys.resident_chunks()), unsigned(scatter_sys.resident_cells()));

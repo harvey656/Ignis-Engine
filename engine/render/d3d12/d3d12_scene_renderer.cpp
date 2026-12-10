@@ -1547,6 +1547,8 @@ void D3D12SceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
   g.icount = m.indices.size(); g.ccount = m.clusters.size(); g.layout_rev = m.layout_revision;
   if (!m.vertices.empty() && !m.indices.empty()) {
     const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+    ++up_meshes_;
+    up_bytes_ += vb + ib + m.clusters.size() * sizeof(ClusterInfo) + m.skin.size() * sizeof(SkinVertex);
     g.vertices = upload_buffer(be, m.vertices.data(), vb, !m.morphs.empty());
     g.indices = upload_buffer(be, m.indices.data(), ib);
     g.vbv = {g.vertices->GetGPUVirtualAddress(), UINT(vb), UINT(sizeof(Vertex))};
@@ -2119,6 +2121,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   }
   SceneRenderStats stats;
   stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
+  stats.mesh_uploads = up_meshes_; stats.mesh_upload_bytes = up_bytes_;
+  up_meshes_ = 0; up_bytes_ = 0;
   stats.occluded = occluded;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());

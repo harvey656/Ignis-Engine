@@ -177,6 +177,8 @@ private:
   bool cl_readback_on_ = false;
   HostBuffer cl_readback_{};
   uint32_t cl_job_count_ = 0;
+  uint32_t up_meshes_ = 0;      // mesh uploads since the last frame's stats
+  uint64_t up_bytes_ = 0;
   void release_clusters();
   void release_gpu_set(GpuSet& s);
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)

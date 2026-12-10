@@ -176,7 +176,9 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
         ht->scale[0] = ht->scale[1] = ht->scale[2] = 2.f;
         propagate_transforms(sc.world);
         std::vector<uint8_t> i0, i1;
-        for (int i = 0; i < 3; ++i) h.frame(26.f, 0.f, true, 0.f, &i1, nullptr);
+        SceneRenderStats steady;
+        for (int i = 0; i < 3; ++i) steady = h.frame(26.f, 0.f, true, 0.f, &i1, nullptr);
+        CHECK(steady.mesh_uploads == 0 && steady.mesh_upload_bytes == 0);   // nothing is re-uploaded in a steady frame
         const std::vector<uint32_t> items = h.selected();
         h.gpu_hiz(false);
         h.frame(26.f, 0.f, true, 0.f, &i0, nullptr);

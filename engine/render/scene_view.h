@@ -164,6 +164,8 @@ struct SceneRenderStats {
   uint32_t particles = 0;      // particle instances drawn
   uint32_t occluded = 0;       // opaque draw items removed by SceneRenderOptions::occlusion
   uint32_t cluster_jobs = 0;   // clustered draws culled on the GPU (per view)
+  uint32_t mesh_uploads = 0;   // meshes (re)uploaded to the GPU since the previous frame (streaming, edits)
+  uint64_t mesh_upload_bytes = 0;  // their vertex + index + cluster + skin bytes
 };
 
 // ---- GPU data shared by both backends ------------------------------------------------------------------------------------

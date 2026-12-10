@@ -410,6 +410,8 @@ void VkSceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
   g.vcount = m.vertices.size(); g.icount = m.indices.size(); g.ccount = m.clusters.size(); g.layout_rev = m.layout_revision;
   if (!m.vertices.empty() && !m.indices.empty()) {
     const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
+    ++up_meshes_;
+    up_bytes_ += vb + ib + m.clusters.size() * sizeof(ClusterInfo) + m.skin.size() * sizeof(SkinVertex);
     g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
     g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     std::vector<UploadPart> parts{{g.vertices, m.vertices.data(), vb}, {g.indices, m.indices.data(), ib}};
@@ -1189,6 +1191,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   SceneRenderStats stats;
   stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
+  stats.mesh_uploads = up_meshes_; stats.mesh_upload_bytes = up_bytes_;
+  up_meshes_ = 0; up_bytes_ = 0;
   stats.occluded = occluded;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
