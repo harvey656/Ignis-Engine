@@ -36,6 +36,7 @@ int main() {
   check_streamed_render(fn);
   renderers.clear();   // (the next scene may reuse an address)
   check_streamed_mesh_render(fn);
+  check_streamed_cluster_render(fn);
   renderers.clear();
   std::puts("d3d12 stream ok");
   return 0;

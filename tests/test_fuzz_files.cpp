@@ -126,6 +126,25 @@ void fuzz_mesh_lod() {
   }
 }
 
+void fuzz_cluster_level() {
+  ClusterLevel l;
+  l.vertex_base = 4;
+  for (int i = 0; i < 6; ++i) { Vertex v{}; v.pos[0] = float(i); l.vertices.push_back(v); }
+  l.indices = {0, 1, 4, 4, 5, 9, 9, 8, 7};
+  for (int k = 0; k < 3; ++k) { ClusterLevel::Rec r; r.info = {}; r.info.first_index = uint32_t(k * 3); r.info.index_count = 3; r.submesh = uint32_t(k / 2); r.level = 1; l.clusters.push_back(r); }
+  Bytes good = l.serialize();
+  { ClusterLevel o; CHECK(o.deserialize(good)); CHECK(o.indices == l.indices); }
+  std::mt19937 rng(6);
+  for (int i = 0; i < kIter * 4; ++i) {
+    ClusterLevel o;
+    if (o.deserialize(mutate(good, rng))) {
+      CHECK(o.indices.size() % 3 == 0);
+      for (uint32_t ix : o.indices) CHECK(ix < o.vertex_base + o.vertices.size());
+      for (const auto& r : o.clusters) CHECK(size_t(r.info.first_index) + r.info.index_count <= o.indices.size());
+    }
+  }
+}
+
 // A source that fails some loads and jitters the timing.
 class FlakySource : public Source {
  public:
@@ -194,6 +213,7 @@ int main() {
   fuzz_voxel();
   fuzz_splat();
   fuzz_mesh_lod();
+  fuzz_cluster_level();
   stress_manager(0);
   stress_manager(1);
   stress_manager(4);

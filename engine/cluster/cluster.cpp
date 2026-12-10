@@ -388,6 +388,7 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
   }
   std::vector<uint32_t> indices;
   std::vector<ClusterInfo> infos;
+  std::vector<uint8_t> levels;
   for (SubMesh& sm : subs) {
     MeshData part;
     part.vertices = mesh->vertices;
@@ -413,6 +414,7 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
       ci.first_index = base + c.first_index;
       ci.index_count = c.index_count;
       infos.push_back(ci);
+      levels.push_back(uint8_t(std::min<uint32_t>(c.level, 255)));
     }
     sm.index_count = leaf;
     indices.insert(indices.end(), cm.indices.begin(), cm.indices.end());
@@ -420,6 +422,7 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
   mesh->indices = std::move(indices);
   mesh->submeshes = std::move(subs);
   mesh->clusters = std::move(infos);
+  mesh->cluster_level = std::move(levels);
   return true;
 }
 

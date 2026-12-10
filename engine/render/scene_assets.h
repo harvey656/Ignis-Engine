@@ -57,6 +57,7 @@ struct MeshData {
   std::vector<uint32_t> indices;  // triangle list, CCW front faces
   std::vector<SubMesh> submeshes;
   std::vector<ClusterInfo> clusters;  // see SubMesh::cluster_first; empty for ordinary meshes
+  std::vector<uint8_t> cluster_level; // CPU only, parallel to `clusters` (when filled): hierarchy level of each cluster, 0 = original triangles; clusterize() fills it
   // Morphing (CPU): with targets present, `vertices` is rewritten by update_morphs() from `base` (the unmorphed vertices) and the
   // weights of the entity's MorphWeights; every rewrite bumps `revision`, which makes the renderers upload the vertices again.
   std::vector<MorphTargetData> morphs;

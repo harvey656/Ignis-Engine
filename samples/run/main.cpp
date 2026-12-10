@@ -27,7 +27,7 @@
 //   --stream[=MB]                           resource streaming (docs/STREAMING.md): textures larger than 256 px start at a 64 px baseline and meshes of 4096+ triangles at their coarsest
 //                                           LOD, finer levels are loaded from a pack as the camera needs them (budget MB of streamed texture data, default 256); assets
 //                                           added while running are adopted too (terrain / voxel / scatter / water content is not streamed); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
-//                                           resident. Meshes made into clusters by --clusters are not streamed.
+//                                           resident. With --clusters the cluster hierarchy of big meshes streams too (far detail stays out of memory).
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>

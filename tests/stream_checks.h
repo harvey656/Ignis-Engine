@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "check.h"
+#include "cluster/cluster.h"
 #include "render/scene_view.h"
 #include "stream/stream.h"
 #include "stream/mesh_stream.h"
@@ -100,3 +101,42 @@ inline void check_streamed_mesh_render(const RenderFn& render) {
   render(r->world, r->assets, r->cam, &ref);   // the untouched sphere is LOD 0
   CHECK(ref == streamed);
 }
+
+// Clustered meshes: a clusterized sphere streamed to what the camera needs must render exactly like the same sphere with its whole hierarchy resident, near and far.
+inline void check_streamed_cluster_render(const RenderFn& render) {
+  using namespace ignis::stream;
+  auto make = [](float z) {
+    struct S { World world; SceneAssets assets; Entity cam; };
+    auto s = std::make_unique<S>();
+    s->assets.materials.push_back(MaterialData{});
+    s->assets.meshes.push_back(make_sphere_mesh(1.f, 80, 0));
+    CHECK(cluster::clusterize(&s->assets.meshes[0]));
+    s->world.create(Transform{}, MeshRenderer{0, kNoAsset});
+    s->cam = s->world.create(Transform{}, Camera{});
+    s->world.get<Transform>(s->cam)->position[2] = z;
+    propagate_transforms(s->world);
+    return s;
+  };
+  const float proj_scale = 240.f / (2.f * std::tan(0.5f * 1.0f));
+  for (float z : {3.f, 14.f, 60.f}) {
+    auto ref = make(z);
+    std::vector<uint8_t> want, got, coarse;
+    render(ref->world, ref->assets, ref->cam, &want);
+    auto s = make(z);
+    MemorySource src;
+    ManagerOptions o; o.workers = 0; o.max_requests_per_update = 16;
+    Manager m(&src, o);
+    MeshStreamer ms(&m);
+    CHECK(ms.add(s->assets, 0, 11, 4, &src));
+    const size_t base_clusters = s->assets.meshes[0].clusters.size();
+    CHECK(base_clusters < ref->assets.meshes[0].clusters.size());
+    render(s->world, s->assets, s->cam, &coarse);   // only the roots resident
+    for (uint64_t f = 1; f < 14; ++f) { DrawList dl = build_draw_list(s->world, s->assets, s->cam, 320.f / 240.f); ms.update(s->assets, dl, proj_scale, f); }
+    std::printf("clustered stream z=%.0f: resident level %u of %u, %zu of %zu clusters\n", z, ms.resident_level(0), ms.levels(0), s->assets.meshes[0].clusters.size(),
+                ref->assets.meshes[0].clusters.size());
+    render(s->world, s->assets, s->cam, &got);
+    CHECK(got == want);
+    if (z < 5.f) CHECK(coarse != want);   // the baseline alone is visibly coarser up close
+  }
+}
+

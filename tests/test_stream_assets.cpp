@@ -2,11 +2,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <tuple>
 
 #include "audio/engine.h"
 #include "check.h"
 #include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
+#include "cluster/cluster.h"
 #include "stream/mesh_stream.h"
 using namespace ignis;
 using namespace ignis::stream;
@@ -81,6 +84,122 @@ void test_mesh_streamer() {
   sk.skin.resize(sk.vertices.size());
   std::vector<MeshLod> l;
   CHECK(!build_mesh_lods(sk, 3, &l));
+}
+
+// Clustered meshes: the hierarchy streams in levels; at every residency the cut still covers the surface (no holes, no double cover), and fully resident it is the original data.
+static double surface_area(const MeshData& m, const std::vector<ClusterInfo>& cl) {
+  double a = 0;
+  for (const ClusterInfo& c : cl)
+    for (uint32_t t = 0; t + 2 < c.index_count; t += 3) {
+      const float* p0 = m.vertices[m.indices[c.first_index + t]].pos;
+      const float* p1 = m.vertices[m.indices[c.first_index + t + 1]].pos;
+      const float* p2 = m.vertices[m.indices[c.first_index + t + 2]].pos;
+      const double u[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]}, v[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+      const double cx = u[1] * v[2] - u[2] * v[1], cy = u[2] * v[0] - u[0] * v[2], cz = u[0] * v[1] - u[1] * v[0];
+      a += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+    }
+  return a;
+}
+static std::vector<ClusterInfo> cut_of(const MeshData& m, float e) {
+  std::vector<ClusterInfo> out;
+  for (const ClusterInfo& c : m.clusters) if (c.error <= e && c.parent_error > e) out.push_back(c);
+  return out;
+}
+
+void test_clustered_streaming() {
+  struct S { World world; SceneAssets assets; Entity cam; } s;
+  s.assets.materials.push_back(MaterialData{});
+  s.assets.meshes.push_back(make_sphere_mesh(1.f, 80, 0));
+  s.world.create(Transform{}, MeshRenderer{0, kNoAsset});
+  s.cam = s.world.create(Transform{}, Camera{});
+  CHECK(cluster::clusterize(&s.assets.meshes[0]));
+  const MeshData full = s.assets.meshes[0];
+  CHECK(full.cluster_level.size() == full.clusters.size());
+  const double full_area = surface_area(full, cut_of(full, 0.f));
+  MemorySource src;
+  ManagerOptions o; o.workers = 0; o.max_requests_per_update = 16;
+  auto pol = std::make_shared<BudgetPolicy>(); pol->idle_frames = 100; o.policy = pol;
+  Manager m(&src, o);
+  MeshStreamer ms(&m);
+  CHECK(ms.add(s.assets, 0, 9, 4, &src));
+  const uint32_t levels = ms.levels(0);
+  CHECK(levels >= 2);
+  MeshData& md = s.assets.meshes[0];
+  CHECK(ms.resident_level(0) == levels - 1);
+  CHECK(md.vertices.size() < full.vertices.size() / 2 && md.indices.size() < full.indices.size() / 2 && md.clusters.size() < full.clusters.size() / 2);
+  // at baseline the hierarchy is complete: any tolerance gives a cut that covers the surface once (up to the simplification's shrinkage)
+  for (float e : {0.f, 0.01f, 0.05f, 0.2f, 1.f, 100.f}) {
+    const double a = surface_area(md, cut_of(md, e));
+    CHECK(a > 0.6 * full_area && a < 1.02 * full_area);
+  }
+  // the fallback range (a renderer without the GPU cull) is one complete level
+  {
+    const SubMesh& sm = md.submeshes[0];
+    CHECK(sm.index_count > 0 && sm.first_index + sm.index_count <= md.indices.size());
+  }
+  const float proj_scale = 720.f / (2.f * std::tan(0.5f));
+  uint64_t f = 1;
+  auto list = [&](float z) { s.world.get<Transform>(s.cam)->position[2] = z; propagate_transforms(s.world); return build_draw_list(s.world, s.assets, s.cam, 16.f / 9.f); };
+  auto run = [&](float z, int n) { bool any = false; for (int i = 0; i < n; ++i) { DrawList dl = list(z); any |= ms.update(s.assets, dl, proj_scale, f++); } return any; };
+  // approaching: finer levels arrive, one by one, and the cut stays whole at every step
+  const uint32_t rev0 = md.revision;
+  const bool far_changed = run(3000.f, 4);
+  std::printf("clustered: %u levels, far: changed %d resident %u wanted %u\n", levels, int(far_changed), ms.resident_level(0), ms.wanted_level(0));
+  CHECK(!far_changed && ms.resident_level(0) == levels - 1);   // far away nothing finer is wanted
+  size_t last_clusters = md.clusters.size();
+  for (float z : {40.f, 12.f, 4.f, 2.5f}) {
+    run(z, 10);
+    const double a = surface_area(md, cut_of(md, 0.f));
+    CHECK(a > 0.6 * full_area);
+    CHECK(md.clusters.size() >= last_clusters);
+    last_clusters = md.clusters.size();
+    for (float e : {0.002f, 0.03f, 0.3f}) { const double ae = surface_area(md, cut_of(md, e)); CHECK(ae > 0.6 * full_area && ae < 1.02 * full_area); }
+  }
+  CHECK(ms.resident_level(0) == 0);
+  CHECK(md.revision > rev0);
+  std::printf("resident: v %zu/%zu i %zu/%zu c %zu/%zu\n", md.vertices.size(), full.vertices.size(), md.indices.size(), full.indices.size(), md.clusters.size(), full.clusters.size());
+  CHECK(md.vertices.size() <= full.vertices.size() && md.vertices.size() + 8 >= full.vertices.size() && md.indices.size() == full.indices.size() && md.clusters.size() == full.clusters.size());
+  CHECK(std::fabs(surface_area(md, cut_of(md, 0.f)) - full_area) < 1e-3 * full_area);
+  // the same hierarchy as before: every cluster of the original is there (identical bounds / errors / triangle counts)
+  {
+    auto key = [](const ClusterInfo& c) { return std::make_tuple(c.center[0], c.center[1], c.center[2], c.radius, c.error, c.parent_error, c.index_count); };
+    std::vector<decltype(key(full.clusters[0]))> a, b;
+    for (const auto& c : full.clusters) a.push_back(key(c));
+    for (const auto& c : md.clusters) b.push_back(key(c));
+    std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+    CHECK(a == b);
+  }
+  CHECK(md.submeshes[0].index_count == full.submeshes[0].index_count);   // fallback = the original triangles again
+  // far away again: the detail is given back
+  run(3000.f, 200);
+  CHECK(ms.resident_level(0) == levels - 1);
+  CHECK(md.clusters.size() == last_clusters || md.clusters.size() < full.clusters.size() / 2);
+  CHECK(md.vertices.size() < full.vertices.size() / 2);
+  CHECK(surface_area(md, cut_of(md, 0.f)) > 0.6 * full_area);
+  // payloads: round trip and corruption
+  {
+    std::vector<ClusterLevel> cls;
+    CHECK(build_cluster_levels(full, 4, &cls) && cls.size() == levels);
+    for (const ClusterLevel& c : cls) {
+      ClusterLevel back;
+      const std::vector<uint8_t> bytes = c.serialize();
+      CHECK(back.deserialize(bytes) && back.indices == c.indices && back.clusters.size() == c.clusters.size());
+      std::vector<uint8_t> bad = bytes;
+      bad.resize(bad.size() - 3);
+      CHECK(!ClusterLevel().deserialize(bad));
+    }
+    ClusterLevel ok;
+    std::vector<uint8_t> bytes = cls[0].serialize();
+    uint32_t huge = 0xffffffffu;
+    std::memcpy(bytes.data() + 12, &huge, 4);   // index count
+    CHECK(!ok.deserialize(bytes));
+  }
+  // refused: skinned, not clustered
+  MeshData sk = full;
+  sk.skin.resize(sk.vertices.size());
+  std::vector<ClusterLevel> none;
+  CHECK(!build_cluster_levels(sk, 3, &none));
+  CHECK(!build_cluster_levels(make_sphere_mesh(1.f, 32, 0), 3, &none));
 }
 
 void test_pack_roundtrip() {
@@ -225,6 +344,7 @@ void test_audio_scene_binding() {
 int main() {
   test_lods();
   test_mesh_streamer();
+  test_clustered_streaming();
   test_pack_roundtrip();
   test_audio();
   test_asset_streamer();
