@@ -1,5 +1,6 @@
 #include "vk_scene_renderer.h"
 
+#include "render/cluster_jobs.h"
 #include "render/occlusion.h"
 #include <algorithm>
 #include <cstring>
@@ -99,22 +100,6 @@ void upload_buffers(VulkanBackend& be, const std::vector<UploadPart>& parts) {
         vkCmdPipelineBarrier2(cb, &di);
       },
       [&be, st] { for (const Staging& x : st) vmaDestroyBuffer(be.context().vma, x.buffer, x.alloc); });
-}
-
-// A tile's pyramid describes the light as it looked when it was built: usable while the light still looks the same way (same kind, view axis within ~5 degrees)
-bool shadow_view_compatible(const Mat4& old_vp, bool old_persp, const Mat4& vp, bool persp) {
-  if (old_persp != persp) return false;
-  auto axis = [](const Mat4& m, float* d) {
-    float l = 0.f;
-    for (int c = 0; c < 3; ++c) { d[c] = m.at(2, c); l += d[c] * d[c]; }
-    l = std::sqrt(l);
-    if (l < 1e-12f) return false;
-    for (int c = 0; c < 3; ++c) d[c] /= l;
-    return true;
-  };
-  float a[3], b[3];
-  if (!axis(old_vp, a) || !axis(vp, b)) return false;
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] > 0.995f;
 }
 
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
@@ -477,8 +462,16 @@ void VkSceneRenderer::sync() {
       g.slot_clusters = ~0u;
       create_mesh_buffers(m, &g);
     } else if (g.vertices.buffer && !m.vertices.empty()) {  // CPU morphing: same buffer, new vertices (the upload waits for the GPU)
-      vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
-      upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
+      if (g.slot_dst == ~0u && g.vertices.size == m.vertices.size() * sizeof(Vertex)) {
+        // a fresh buffer instead of overwriting one that frames in flight may be reading; the old one is retired
+        BufferRef nv = be.create_device_buffer(g.vertices.size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
+        upload_buffer(be, nv, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
+        be.retire_device_buffer(g.vertices);
+        g.vertices = nv;
+      } else {
+        vkQueueWaitIdle(be.context().queue);  // frames in flight may still be reading the old vertices
+        upload_buffer(be, g.vertices, m.vertices.data(), m.vertices.size() * sizeof(Vertex));
+      }
     }
   }
   for (size_t i = 0; i < textures_.size() && i < assets_->textures.size(); ++i) {  // textures rewritten in place (TextureData::revision, e.g. a painted terrain): upload again
@@ -604,8 +597,7 @@ VkDescriptorSet VkSceneRenderer::upload_block(const std::vector<float>& data) {
   BlockBuf& b = blocks_[block_next_++ % kBlockRing];
   const size_t bytes = data.size() * sizeof(float);
   if (b.capacity < bytes) {
-    be_->wait_idle();
-    if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+    if (b.buffer) be_->retire_later([&ctx, buf = b.buffer, al = b.alloc] { vmaDestroyBuffer(ctx.vma, buf, al); });   // frames in flight may still read it
     size_t cap = std::max<size_t>(b.capacity * 2, 64 * 1024);
     while (cap < bytes) cap *= 2;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -657,8 +649,7 @@ VkBuffer VkSceneRenderer::upload_particles(const std::vector<ParticleInstance>& 
   ParticleBuf& b = particle_bufs_[particle_next_++ % 4];
   const size_t bytes = inst.size() * sizeof(ParticleInstance);
   if (b.capacity < bytes) {
-    be_->wait_idle();
-    if (b.buffer) vmaDestroyBuffer(ctx.vma, b.buffer, b.alloc);
+    if (b.buffer) be_->retire_later([&ctx, buf = b.buffer, al = b.alloc] { vmaDestroyBuffer(ctx.vma, buf, al); });
     size_t cap = std::max<size_t>(b.capacity * 2, 256 * 1024);
     while (cap < bytes) cap *= 2;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -909,9 +900,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     GpuUpload& up = gpu_upload_[gpu_upload_next_++ % 4];
     const size_t bytes = std::max<size_t>(total * sizeof(float), 4);
     if (up.capacity < bytes) {
-      be_->wait_idle();
       vk::Context& ctx = be_->context();
-      if (up.buffer) vmaDestroyBuffer(ctx.vma, up.buffer, up.alloc);
+      if (up.buffer) be_->retire_later([&ctx, buf = up.buffer, al = up.alloc] { vmaDestroyBuffer(ctx.vma, buf, al); });
       size_t cap = std::max<size_t>(up.capacity * 2, 256 * 1024);
       while (cap < bytes) cap *= 2;
       VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -926,9 +916,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       up.capacity = cap;
     }
     if (gpu_data_.size < bytes) {  // the device-side copy of the upload
-      be_->wait_idle();
       if (gpu_data_slot_ != ~0u) be_->bindless_remove_buffer(gpu_data_slot_);
-      if (gpu_data_.buffer) be_->destroy_device_buffer(gpu_data_);
+      if (gpu_data_.buffer) be_->retire_device_buffer(gpu_data_);
       size_t cap = std::max<size_t>(gpu_data_.size * 2, 256 * 1024);
       while (cap < bytes) cap *= 2;
       gpu_data_ = be_->create_device_buffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -1016,17 +1005,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     const float pxs = 0.5f * float(height) * st->dl.proj.at(1, 1);
     float planes[6][4];
     frustum_planes_normalized(st->dl.view_proj, planes);
-    auto fill_tile_job = [&](float* f, const ShadowHiz& sh) {   // occlusion by the tile's pyramid (flag 8: no frustum test, the CPU culled against the tile)
-      uint32_t fl;
-      std::memcpy(&fl, f + 3, 4);
-      fl |= 1u | 8u;
-      std::memcpy(f + 3, &fl, 4);
-      const uint32_t w[4] = {0, sh.w, sh.h, sh.levels};
-      std::memcpy(f + 48, w, sizeof w);
-      for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = sh.vp.at(r, c);
-      const uint32_t slot1 = sh.slot + 1;
-      std::memcpy(f + 68, &slot1, 4);
-    };
+    auto fill_tile_job = [&](float* f, const ShadowHiz& sh) { cluster_jobs::set_tile_pyramid(f, sh.w, sh.h, sh.levels, sh.vp, sh.slot); };
     auto add_job = [&](const DrawItem& it, bool frustum) {
       if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) return;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
@@ -1037,18 +1016,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       st->cl_job_of[&it] = job;
       st->cl_cmd_base.push_back(st->cl_commands);
       st->cl_commands += sm.cluster_count;
-      const size_t o = st->cl_data.size();
-      st->cl_data.resize(o + 72, 0.f);
-      float* f = st->cl_data.data() + o;
-      auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
-      u(0, gm.slot_clusters); u(1, sm.cluster_count); u(2, st->cl_cmd_base.back()); u(3, frustum ? 1u : 0u);
-      const Mat4& m = it.model;
-      float sc = 0.f;
-      for (int c = 0; c < 3; ++c) sc = std::max(sc, std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]));
-      f[4] = pxs; f[5] = opt.cluster_pixels; f[6] = sc;
-      for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
-      for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
-      for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+      cluster_jobs::append_job(&st->cl_data, gm.slot_clusters, sm.cluster_count, st->cl_cmd_base.back(), frustum ? cluster_jobs::kFlagFrustumOcclusion : 0u, it.model, pxs,
+                               opt.cluster_pixels, st->dl.camera_position, planes);
     };
     for (const DrawItem& it : st->dl.opaque) add_job(it, true);
     for (const DrawItem& it : st->dl.blend) add_job(it, true);
@@ -1073,7 +1042,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
           sh.w = pw; sh.h = ph; sh.levels = pl;
           sh.ready = false;
         }
-        sh_use[t] = sh.ready && shadow_view_compatible(sh.vp, sh.perspective, tile.view_proj, tile.perspective);
+        sh_use[t] = sh.ready && cluster_jobs::shadow_view_compatible(sh.vp, sh.perspective, tile.view_proj, tile.perspective);
       }
     }
     for (size_t t = 0; t < st->tile_casters.size(); ++t) {
@@ -1112,34 +1081,15 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         st->cl_job_of[&it] = job;
         st->cl_cmd_base.push_back(st->cl_commands);
         st->cl_commands += 1;
-        const size_t o = st->cl_data.size();
-        st->cl_data.resize(o + 72, 0.f);
-        float* f = st->cl_data.data() + o;
-        auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
-        u(0, cl_slot_jobs_); u(1, 1); u(2, st->cl_cmd_base.back()); u(3, 1u | 4u);
-        const Mat4& m = it.model;
-        float sc = 0.f;
-        for (int c = 0; c < 3; ++c) sc = std::max(sc, std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]));
-        f[4] = 0.5f * float(height) * st->dl.proj.at(1, 1); f[5] = opt.cluster_pixels; f[6] = sc;
-        for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
-        for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
-        for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+        float* f = cluster_jobs::append_job(&st->cl_data, cl_slot_jobs_, 1, st->cl_cmd_base.back(), cluster_jobs::kFlagFrustumOcclusion | cluster_jobs::kFlagItem, it.model,
+                                            pxs, opt.cluster_pixels, st->dl.camera_position, planes);
         if (ir.tile >= 0) fill_tile_job(f, hiz_sh_[size_t(ir.tile)]);
       }
       // their records follow the last job: bounding sphere, error 0 (always accepted), no parent, the submesh's index range and base vertex
       const uint32_t rec0 = uint32_t(st->cl_data.size());
       for (size_t k = 0; k < items.size(); ++k) {
         const SubMesh& sm = assets_->meshes[items[k].it->mesh].submeshes[items[k].it->submesh];
-        float rec[12] = {};
-        float r2 = 0.f;
-        for (int a = 0; a < 3; ++a) { rec[a] = 0.5f * (sm.bmin[a] + sm.bmax[a]); const float h = 0.5f * (sm.bmax[a] - sm.bmin[a]); r2 += h * h; }
-        rec[3] = std::sqrt(r2);
-        const int32_t bv = sm.base_vertex;
-        std::memcpy(rec + 4, &bv, 4);
-        rec[7] = 0.f; rec[8] = 0.f; rec[9] = 3.4e38f;
-        std::memcpy(rec + 10, &sm.first_index, 4);
-        std::memcpy(rec + 11, &sm.index_count, 4);
-        st->cl_data.insert(st->cl_data.end(), rec, rec + 12);
+        cluster_jobs::append_item_record(&st->cl_data, sm);
         const uint32_t off = rec0 + uint32_t(k) * 12;
         std::memcpy(st->cl_data.data() + (first_item_job + k) * 72 + 69, &off, 4);
       }
@@ -1201,9 +1151,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       vk::Context& ctx = be_->context();
       auto grow = [&](BufferRef* b, uint32_t* slot, size_t bytes, VkBufferUsageFlags usage) {
         if (b->size >= bytes) return;
-        be_->wait_idle();
         if (*slot != ~0u) be_->bindless_remove_buffer(*slot);
-        if (b->buffer) be_->destroy_device_buffer(*b);
+        if (b->buffer) be_->retire_device_buffer(*b);   // in-flight frames keep using the old one
         size_t cap = std::max<size_t>(b->size * 2, 64 * 1024);
         while (cap < bytes) cap *= 2;
         *b = be_->create_device_buffer(cap, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -1216,8 +1165,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
             VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
       GpuUpload& up = cl_upload_[cl_upload_next_++ % 4];
       if (up.capacity < jb) {
-        be_->wait_idle();
-        if (up.buffer) vmaDestroyBuffer(ctx.vma, up.buffer, up.alloc);
+        if (up.buffer) be_->retire_later([&ctx, buf = up.buffer, al = up.alloc] { vmaDestroyBuffer(ctx.vma, buf, al); });
         size_t cap = std::max<size_t>(up.capacity * 2, 64 * 1024);
         while (cap < jb) cap *= 2;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};

@@ -185,7 +185,7 @@ public:
   // (staging copies), never per frame. The caller owns resource states: leave copied-to resources in their final state.
   // Records and executes on the graphics queue WITHOUT waiting: later submissions (the frames) are ordered after it, so it only has to end with the transitions it needs.
   // `keep` (staging resources ...) stays alive until the GPU has passed it; it is released from the next frames' start, in wait_idle() or at shutdown.
-  void submit_async(const std::function<void(ID3D12GraphicsCommandList*)>& record, std::vector<ComPtr<ID3D12Resource>> keep);
+  void submit_async(const std::function<void(ID3D12GraphicsCommandList*)>& record, std::vector<ComPtr<ID3D12Resource>> keep = {});
   void submit_and_wait(const std::function<void(ID3D12GraphicsCommandList*)>& record);
 
   D3D12HostBuffer create_host_buffer(uint64_t size);  // READBACK heap; copy into it, then wait_idle() and read ptr
