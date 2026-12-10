@@ -9,7 +9,7 @@ namespace ignis {
 
 struct Window::Impl {
   SDL_Window* win = nullptr;
-  float mouse_dx = 0, mouse_dy = 0;
+  float mouse_dx = 0, mouse_dy = 0, wheel = 0;
   bool looking = false;
   bool quit_on_escape = true, auto_look = true, intercept_close = false, close_requested = false;
   std::function<void(const void*)> hook;
@@ -65,6 +65,7 @@ bool Window::pump() {
       impl_->mouse_dx += e.motion.xrel;
       impl_->mouse_dy += e.motion.yrel;
     }
+    if (e.type == SDL_EVENT_MOUSE_WHEEL) impl_->wheel += e.wheel.y;
     if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && impl_->looking) {
       impl_->looking = false;
       SDL_SetWindowRelativeMouseMode(impl_->win, false);
@@ -103,6 +104,23 @@ void Window::consume_mouse_delta(float& dx, float& dy) {
   dx = impl_->mouse_dx;
   dy = impl_->mouse_dy;
   impl_->mouse_dx = impl_->mouse_dy = 0;
+}
+
+Window::PointerState Window::consume_pointer() {
+  PointerState p;
+  float x = 0, y = 0;
+  const SDL_MouseButtonFlags b = SDL_GetMouseState(&x, &y);
+  int lw = 0, lh = 0, pw = 0, ph = 0;
+  SDL_GetWindowSize(impl_->win, &lw, &lh);
+  SDL_GetWindowSizeInPixels(impl_->win, &pw, &ph);
+  const float sx = lw > 0 ? float(pw) / float(lw) : 1.f, sy = lh > 0 ? float(ph) / float(lh) : 1.f;   // window coordinates -> drawable pixels (HiDPI)
+  p.x = x * sx;
+  p.y = y * sy;
+  p.buttons = ((b & SDL_BUTTON_LMASK) ? 1u : 0u) | ((b & SDL_BUTTON_RMASK) ? 2u : 0u) | ((b & SDL_BUTTON_MMASK) ? 4u : 0u);
+  p.inside = x >= 0 && y >= 0 && x < float(lw) && y < float(lh);
+  p.wheel = impl_->wheel;
+  impl_->wheel = 0;
+  return p;
 }
 
 void Window::set_event_hook(std::function<void(const void*)> hook) { impl_->hook = std::move(hook); }

@@ -381,7 +381,15 @@ int run(const Options& opt) {
       }
     }
     if (hs.ui) hs.ui->begin_frame();
-    rt.update(dt, in);
+    IgnisPointer ptr{};
+    ptr.viewport_w = app.be->width(); ptr.viewport_h = app.be->height();
+    if (window) {
+      const Window::PointerState ps = window->consume_pointer();
+      ptr.x = ps.x; ptr.y = ps.y; ptr.wheel = ps.wheel; ptr.buttons = ps.buttons;
+      ptr.inside = ps.inside && !(hs.ui && hs.ui->system.pointer_over_ui()) ? 1u : 0u;
+      if (hs.ui && hs.ui->system.wants_text_input()) ptr.buttons = 0;
+    }
+    rt.update(dt, in, &ptr);
 #ifdef IGNIS_WITH_ASSETS
     hs.anims.update(world, dt);
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);

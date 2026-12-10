@@ -41,6 +41,10 @@ public:
   bool key_down(Key k) const;
   void consume_mouse_delta(float& dx, float& dy);  // motion accumulated since the last call (only while looking)
   bool looking() const;                            // right button held
+  // The pointer in drawable pixels (top-left origin; the same space as pixel_size()), the buttons held now (bit 0 left, 1 right, 2 middle) and the wheel
+  // travel (notches, up positive) accumulated since the last call.
+  struct PointerState { float x = 0, y = 0, wheel = 0; uint32_t buttons = 0; bool inside = false; };
+  PointerState consume_pointer();
   void minimize();  // asks the window system to iconify / restore; a window manager may ignore it (pixel_size() reports what happened)
   void restore();
   void resize(uint32_t w, uint32_t h);              // request a new client size

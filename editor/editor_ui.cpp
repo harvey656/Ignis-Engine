@@ -459,13 +459,29 @@ IgnisInput EditorUi::script_input() const {
   return in;
 }
 
+// The pointer over the viewport for the script (viewport-relative pixels), only while the viewport is hovered and the camera is not being flown.
+IgnisPointer EditorUi::script_pointer() const {
+  IgnisPointer p{};
+  if (!ImGui::GetCurrentContext() || vp_size_.x < 1.f || vp_size_.y < 1.f) return p;
+  p.viewport_w = uint32_t(vp_size_.x);
+  p.viewport_h = uint32_t(vp_size_.y);
+  if (!vp_hovered_ || looking_) return p;
+  const ImVec2 m = ImGui::GetIO().MousePos;
+  p.x = m.x - vp_origin_.x;
+  p.y = m.y - vp_origin_.y;
+  p.inside = p.x >= 0 && p.y >= 0 && p.x < vp_size_.x && p.y < vp_size_.y ? 1u : 0u;
+  p.wheel = ImGui::GetIO().MouseWheel;
+  p.buttons = (ImGui::IsMouseDown(0) ? IGNIS_BUTTON_LEFT : 0u) | (ImGui::IsMouseDown(1) ? IGNIS_BUTTON_RIGHT : 0u) | (ImGui::IsMouseDown(2) ? IGNIS_BUTTON_MIDDLE : 0u);
+  return p;
+}
+
 void EditorUi::step_simulation() {
   if (!doc_.simulating()) {
     play_simulation();
     sim_paused_ = true;
   }
   if (sim_paused_ && sim_) {
-    sim_->step(script_input());
+    { const IgnisPointer ptr = script_pointer(); sim_->step(script_input(), &ptr); }
     ++sim_steps_;
   }
 }
@@ -483,7 +499,8 @@ void EditorUi::tick_simulation(float dt) {
   anim_->tick(dt);
   vfxp_->tick(dt);
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
-  sim_->tick(dt, script_input());
+  const IgnisPointer ptr = script_pointer();
+  sim_->tick(dt, script_input(), &ptr);
   ++sim_steps_;
   if (sim_->quit_requested()) stop_simulation();
 }

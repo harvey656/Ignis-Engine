@@ -40,7 +40,8 @@ public:
   // Loads `path` and calls its start. False (with *error) if it cannot be loaded or start returned nonzero.
   bool load(const std::string& path, std::string* error);
   // Calls update with the given frame data; with hot reload on it first checks the file (about every quarter second).
-  void update(float dt, const IgnisInput& input);
+  // `pointer` (optional; x, y, wheel, buttons, viewport size, inside): the runtime fills pressed / released from the previous update's buttons.
+  void update(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
   // Calls stop and unloads.
   void shutdown();
 
@@ -62,6 +63,7 @@ private:
   double since_poll_ = 0;
   bool hot_reload_ = true;
   uint32_t reloads_ = 0;
+  uint32_t prev_buttons_ = 0;
 };
 
 }  // namespace ignis

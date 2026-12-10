@@ -479,6 +479,84 @@ uint32_t host_terrain_raycast(void* user, const float origin[3], const float dir
   for (int i = 0; i < 3; ++i) { out->point[i] = hit.point[i]; out->normal[i] = hit.normal[i]; }
   return 1;
 }
+// ---- entity lookup and picking ----
+IgnisResult host_find_entity(void* user, const char* name, IgnisEntity* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !name || !out) return IGNIS_ERR_INVALID_ARG;
+  bool found = false;
+  cpp_world(hs.cworld).each<Name>([&](Entity e, Name& n) {
+    if (!found && std::strncmp(n.text, name, sizeof n.text) == 0 && std::strlen(name) < sizeof n.text) { *out = {e.index, e.generation}; found = true; }
+  });
+  return found ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+uint32_t host_find_entities(void* user, const char* prefix, IgnisEntity* out, uint32_t max) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !out || max == 0) return 0;
+  const size_t pl = prefix ? std::strlen(prefix) : 0;
+  uint32_t n = 0;
+  cpp_world(hs.cworld).each<Name>([&](Entity e, Name& nm) {
+    if (n < max && std::strncmp(nm.text, prefix ? prefix : "", pl) == 0) out[n++] = {e.index, e.generation};
+  });
+  return n;
+}
+uint32_t host_entity_name(void* user, IgnisEntity e, char* out, uint32_t capacity) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (capacity) out[0] = 0;
+  if (!hs.cworld || !out || capacity == 0) return 0;
+  World& w = cpp_world(hs.cworld);
+  const Entity ent{e.index, e.generation};
+  if (!w.alive(ent)) return 0;
+  const Name* n = w.get<Name>(ent);
+  if (!n) return 0;
+  const size_t len = strnlen(n->text, sizeof n->text);
+  const size_t copy = std::min<size_t>(len, capacity - 1);
+  std::memcpy(out, n->text, copy);
+  out[copy] = 0;
+  return uint32_t(len);
+}
+IgnisResult host_screen_ray(void* user, IgnisEntity camera, float x, float y, uint32_t vw, uint32_t vh, float origin[3], float dir[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !origin || !dir || vw == 0 || vh == 0) return IGNIS_ERR_INVALID_ARG;
+  World& w = cpp_world(hs.cworld);
+  const Entity ce{camera.index, camera.generation};
+  if (!w.alive(ce)) return IGNIS_ERR_INVALID_ARG;
+  const Camera* cam = w.get<Camera>(ce);
+  if (!cam) return IGNIS_ERR_INVALID_ARG;
+  Mat4 m;
+  if (const WorldMatrix* wm = w.get<WorldMatrix>(ce)) m = wm->m;
+  else if (const Transform* t = w.get<Transform>(ce)) m = compose(*t);
+  else return IGNIS_ERR_INVALID_ARG;
+  const float nx = 2.f * x / float(vw) - 1.f, ny = 1.f - 2.f * y / float(vh), aspect = float(vw) / float(vh);
+  float o[3] = {0, 0, 0}, d[3] = {0, 0, -1};   // camera space: looks down -Z, +Y up
+  if (cam->projection == uint32_t(Projection::Orthographic)) {
+    o[0] = nx * cam->ortho_height * 0.5f * aspect;
+    o[1] = ny * cam->ortho_height * 0.5f;
+  } else {
+    const float th = std::tan(cam->fov_y * 0.5f);
+    d[0] = nx * th * aspect;
+    d[1] = ny * th;
+  }
+  for (int r = 0; r < 3; ++r) {
+    origin[r] = m.m[r] * o[0] + m.m[4 + r] * o[1] + m.m[8 + r] * o[2] + m.m[12 + r];
+    dir[r] = m.m[r] * d[0] + m.m[4 + r] * d[1] + m.m[8 + r] * d[2];
+  }
+  const float l = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (!(l > 1e-12f)) return IGNIS_ERR_INVALID_ARG;
+  for (int r = 0; r < 3; ++r) dir[r] /= l;
+  return IGNIS_OK;
+}
+IgnisResult host_phys_angular_velocity(void* user, IgnisEntity e, float out[3]) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb || !out) return IGNIS_ERR_INVALID_ARG;
+  for (int i = 0; i < 3; ++i) out[i] = rb->angular_velocity[i];
+  return IGNIS_OK;
+}
+IgnisResult host_phys_set_angular_velocity(void* user, IgnisEntity e, const float w[3]) {
+  RigidBody* rb = host_body(user, e);
+  if (!rb || !w) return IGNIS_ERR_INVALID_ARG;
+  for (int i = 0; i < 3; ++i) rb->angular_velocity[i] = w[i];
+  return IGNIS_OK;
+}
 // ---- particle effects ----
 vfx::VfxSystem* host_vfx(void* user) { auto& hs = *static_cast<HostState*>(user); return hs.vfx ? &hs.vfx->system : nullptr; }
 Mat4 matrix_arg(const float* m) {
@@ -763,6 +841,12 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.ui_pointer_over = host_ui_pointer_over;
   host.terrain_height = host_terrain_height;
   host.terrain_raycast = host_terrain_raycast;
+  host.find_entity = host_find_entity;
+  host.find_entities = host_find_entities;
+  host.entity_name = host_entity_name;
+  host.screen_ray = host_screen_ray;
+  host.physics_angular_velocity = host_phys_angular_velocity;
+  host.physics_set_angular_velocity = host_phys_set_angular_velocity;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

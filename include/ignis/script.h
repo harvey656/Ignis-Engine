@@ -63,6 +63,17 @@ typedef struct IgnisInput {
   float mouse_dx, mouse_dy; /* pixels moved this frame while the right mouse button is held (else 0) */
 } IgnisInput;
 
+/* The pointer (mouse). Appended to the context: present only if `ctx->size` covers it (offsetof(IgnisScriptContext, pointer) + sizeof(IgnisPointer)). */
+enum { IGNIS_BUTTON_LEFT = 1, IGNIS_BUTTON_RIGHT = 2, IGNIS_BUTTON_MIDDLE = 4 };
+typedef struct IgnisPointer {
+  float x, y;                  /* pixels in the viewport, top-left origin */
+  float wheel;                 /* scroll notches this frame, up positive */
+  uint32_t buttons;            /* IGNIS_BUTTON_* held now */
+  uint32_t pressed, released;  /* went down / up since the previous update */
+  uint32_t viewport_w, viewport_h;  /* the size the host renders at (0 when unknown, e.g. headless) */
+  uint32_t inside;             /* 1 when the pointer is over the viewport (and not over the host's own UI) */
+} IgnisPointer;
+
 /* --- render settings: IgnisRenderSettings is declared in ignis.h (it also travels in scene files) ------------------ */
 
 /* --- host services ------------------------------------------------------------------------------------------------- */
@@ -230,6 +241,18 @@ typedef struct IgnisHost {
   uint32_t (*terrain_height)(void* user, float x, float z, float* out_y, float* out_normal);
   /* Nearest terrain surface along the ray (dir need not be unit length), up to max_distance; fills `out` like physics_raycast (entity = the terrain entity). 1 = hit. */
   uint32_t (*terrain_raycast)(void* user, const float origin[3], const float dir[3], float max_distance, IgnisRayHit* out);
+  /* Entity lookup and picking; members below exist only if `size` covers them (check against offsetof(IgnisHost, screen_ray) + sizeof(void*)). */
+  /* The first entity (in creation order) whose Name is exactly `name`. IGNIS_ERR_INVALID_ARG when there is none. */
+  IgnisResult (*find_entity)(void* user, const char* name, IgnisEntity* out);
+  /* Up to `max` entities whose Name starts with `prefix` (NULL or "" = every named entity), in creation order; returns how many were written. */
+  uint32_t (*find_entities)(void* user, const char* prefix, IgnisEntity* out, uint32_t max);
+  /* The entity's Name, NUL-terminated and truncated to `capacity`; returns its length (0 when it has none). */
+  uint32_t (*entity_name)(void* user, IgnisEntity e, char* out, uint32_t capacity);
+  /* The world-space ray through viewport pixel (x, y) of `camera` (an entity with Transform + Camera) for a viewport of vw x vh pixels: the pointer picks with
+   * IgnisPointer's x, y, viewport_w, viewport_h. dir is a unit vector. Feed it to physics_raycast / terrain_raycast. */
+  IgnisResult (*screen_ray)(void* user, IgnisEntity camera, float x, float y, uint32_t vw, uint32_t vh, float origin[3], float dir[3]);
+  IgnisResult (*physics_angular_velocity)(void* user, IgnisEntity e, float out[3]);              /* radians per second, world axes */
+  IgnisResult (*physics_set_angular_velocity)(void* user, IgnisEntity e, const float w[3]);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {
@@ -245,6 +268,7 @@ typedef struct IgnisScriptContext {
   uint64_t frame;
   IgnisInput input;
   IgnisRenderSettings render;
+  IgnisPointer pointer;       /* appended: present only if `size` covers it */
 } IgnisScriptContext;
 
 /* --- what a plugin exports ----------------------------------------------------------------------------------------- */

@@ -1,0 +1,14 @@
+[package]
+name = "picker"
+version = "0.1.0"
+edition = "2021"
+description = "Example Ignis script plugin: click a named crate to knock it about (pointer ray, name lookup, angular velocity)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ignis-rs = { path = "../../ignis-rs", features = ["plugin"] }
+
+[workspace]

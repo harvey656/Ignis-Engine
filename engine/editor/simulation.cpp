@@ -63,10 +63,10 @@ const ParticleFrame* Simulation::build_particles(const Mat4& view, float dt) {
   return &host_.vfx->frame;
 }
 
-void Simulation::tick(float dt, const IgnisInput& input) {
+void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* pointer) {
   dt = std::min(dt, 1.f / 20.f);
   last_dt_ = dt;
-  if (rt_) rt_->update(dt, input);
+  if (rt_) rt_->update(dt, input, pointer);
 #ifdef IGNIS_WITH_ASSETS
   host_.anims.update(doc_.world, dt);
   for (HostState::Model& m : host_.models) if (m.graph) m.graph->update(doc_.world, dt);
@@ -76,8 +76,8 @@ void Simulation::tick(float dt, const IgnisInput& input) {
   finish_tick();
 }
 
-void Simulation::step(const IgnisInput& input) {
-  tick(host_.physics.settings.fixed_dt, input);
+void Simulation::step(const IgnisInput& input, const IgnisPointer* pointer) {
+  tick(host_.physics.settings.fixed_dt, input, pointer);
 }
 
 void Simulation::set_wind(terrain::WindSystem* w) {

@@ -23,6 +23,30 @@ impl Input {
     pub fn pressed(&self, k: Key) -> bool { self.key_pressed[k as usize] != 0 }
 }
 
+/// Mouse buttons, mirrors `IGNIS_BUTTON_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] #[repr(u32)]
+pub enum Button { Left = 1, Right = 2, Middle = 4 }
+/// The pointer over the viewport, mirrors `IgnisPointer`. All zero when the host does not provide one.
+#[derive(Clone, Copy, Debug, Default)] #[repr(C)]
+pub struct Pointer {
+    /// Pixels in the viewport, top-left origin.
+    pub x: f32, pub y: f32,
+    /// Scroll notches this frame, up positive.
+    pub wheel: f32,
+    buttons: u32, pressed: u32, released: u32,
+    /// The size the host renders at (0 when unknown).
+    pub viewport_w: u32, pub viewport_h: u32,
+    inside: u32,
+}
+impl Pointer {
+    pub fn down(&self, b: Button) -> bool { self.buttons & b as u32 != 0 }
+    /// True only on the frame the button went down.
+    pub fn pressed(&self, b: Button) -> bool { self.pressed & b as u32 != 0 }
+    pub fn released(&self, b: Button) -> bool { self.released & b as u32 != 0 }
+    /// True when the pointer is over the viewport (and not over the host's own UI).
+    pub fn inside(&self) -> bool { self.inside != 0 }
+}
+
 /// Mirrors `IgnisMaterialDesc`.
 #[derive(Clone, Copy, Debug)] #[repr(C)]
 pub struct MaterialDesc { pub base_color: [f32; 4], pub metallic: f32, pub roughness: f32, pub emissive: [f32; 3] }
@@ -106,6 +130,13 @@ struct RawHost {
     // terrain ground queries: present only if `size` covers them
     terrain_height: Option<unsafe extern "C" fn(*mut c_void, f32, f32, *mut f32, *mut f32) -> u32>,
     terrain_raycast: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, f32, *mut RayHitRaw) -> u32>,
+    // entity lookup, picking, angular velocity: present only if `size` covers them
+    find_entity: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut ffi::IgnisEntity) -> i32>,
+    find_entities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut ffi::IgnisEntity, u32) -> u32>,
+    entity_name: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut c_char, u32) -> u32>,
+    screen_ray: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32, f32, u32, u32, *mut f32, *mut f32) -> i32>,
+    physics_angular_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut f32) -> i32>,
+    physics_set_angular_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
 }
 #[repr(C)] struct UiEventRaw { canvas: ffi::IgnisEntity, kind: u32, value: f32, index: i32, node: [c_char; 48], text: [c_char; 96] }
 /// What happened to a UI widget (mirrors the `IGNIS_UI_*` constants).
@@ -219,6 +250,7 @@ pub struct RayHit { pub entity: Entity, pub distance: f32, pub point: [f32; 3], 
 struct RawContext {
     abi_version: u32, size: u32, api: *const ffi::Api, host: *const RawHost, world: *mut c_void, core: ffi::IgnisCore, camera: ffi::IgnisEntity,
     time: f64, dt: f32, frame: u64, input: Input, render: RenderSettings,
+    pointer: Pointer,   // present only if `size` covers it
 }
 
 /// Everything a script sees each frame.
@@ -231,12 +263,14 @@ pub struct Context<'a> {
     pub dt: f32,
     pub frame: u64,
     pub input: Input,
+    /// The mouse over the viewport (all zero when the host has none).
+    pub pointer: Pointer,
     pub render: RenderSettings,
 }
 impl Context<'_> {
     fn host(&self) -> &RawHost { unsafe { &*self.raw.host } }
     fn has_animation_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, model_count) } }
-    fn has_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_add_body) } }
     /// Number of animation clips of the glTF files loaded so far (`load_gltf` registers one per clip, in file order).
     pub fn animation_count(&self) -> u32 {
         let h = self.host();
@@ -342,7 +376,56 @@ impl Context<'_> {
     fn has_audio_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, vfx_spawn) } }
     fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ui_events) } }
     fn has_ui_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, terrain_height) } }
-    fn has_terrain_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_terrain_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, find_entity) } }
+    fn has_query_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    // ---- entity lookup and picking ----
+    /// The first entity (in creation order) whose `Name` is exactly `name`.
+    pub fn find_entity(&self, name: &str) -> Option<Entity> {
+        let h = self.host();
+        let f = h.find_entity.filter(|_| self.has_query_api())?;
+        let c = CString::new(name).ok()?;
+        let mut e = ffi::IgnisEntity { index: 0, generation: 0 };
+        if unsafe { f(h.user, c.as_ptr(), &mut e) } == 0 { Some(e.into()) } else { None }
+    }
+    /// Up to `max` entities whose `Name` starts with `prefix` (empty = every named entity), in creation order.
+    pub fn find_entities(&self, prefix: &str, max: usize) -> Vec<Entity> {
+        let h = self.host();
+        let (Some(f), Ok(c)) = (h.find_entities.filter(|_| self.has_query_api()), CString::new(prefix)) else { return Vec::new() };
+        let mut out = vec![ffi::IgnisEntity { index: 0, generation: 0 }; max];
+        let n = unsafe { f(h.user, c.as_ptr(), out.as_mut_ptr(), max as u32) } as usize;
+        out.into_iter().take(n.min(max)).map(Entity::from).collect()
+    }
+    /// The entity's `Name` (`None` when it has none or is gone).
+    pub fn entity_name(&self, e: Entity) -> Option<String> {
+        let h = self.host();
+        let f = h.entity_name.filter(|_| self.has_query_api())?;
+        let mut buf = [0 as c_char; 64];
+        let len = unsafe { f(h.user, e.into(), buf.as_mut_ptr(), buf.len() as u32) };
+        if len == 0 { None } else { Some(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()) }
+    }
+    /// The world-space ray (origin, unit direction) through viewport pixel (x, y) of the `camera` entity for a `viewport` of that many pixels.
+    pub fn screen_ray(&self, camera: Entity, x: f32, y: f32, viewport: (u32, u32)) -> Option<([f32; 3], [f32; 3])> {
+        let h = self.host();
+        let f = h.screen_ray.filter(|_| self.has_query_api())?;
+        let (mut o, mut d) = ([0.0f32; 3], [0.0f32; 3]);
+        if unsafe { f(h.user, camera.into(), x, y, viewport.0, viewport.1, o.as_mut_ptr(), d.as_mut_ptr()) } == 0 { Some((o, d)) } else { None }
+    }
+    /// The ray under the pointer from the host's camera; `None` when the pointer is not over the viewport (or there is no viewport size).
+    pub fn pointer_ray(&self) -> Option<([f32; 3], [f32; 3])> {
+        let p = &self.pointer;
+        if !p.inside() || p.viewport_w == 0 || p.viewport_h == 0 { return None; }
+        self.screen_ray(self.camera, p.x, p.y, (p.viewport_w, p.viewport_h))
+    }
+    pub fn angular_velocity(&self, e: Entity) -> Option<[f32; 3]> {
+        let h = self.host();
+        let f = h.physics_angular_velocity.filter(|_| self.has_query_api())?;
+        let mut v = [0.0f32; 3];
+        if unsafe { f(h.user, e.into(), v.as_mut_ptr()) } == 0 { Some(v) } else { None }
+    }
+    pub fn set_angular_velocity(&mut self, e: Entity, w: [f32; 3]) -> Result<(), Error> {
+        let h = self.host();
+        match h.physics_set_angular_velocity { Some(f) if self.has_query_api() => check(unsafe { f(h.user, e.into(), w.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
     /// Registers a triangle mesh (positions, triangle index list) for collisions and returns its id. Meshes are for static geometry.
     pub fn add_mesh(&mut self, positions: &[[f32; 3]], indices: &[u32]) -> Result<u32, Error> {
         let h = self.host();
@@ -657,7 +740,9 @@ pub mod rt {
             world: World::borrow_raw(raw.world),
             core: Core { transform: ComponentId(c.transform), parent: ComponentId(c.parent), world_matrix: ComponentId(c.world_matrix),
                          camera: ComponentId(c.camera), mesh_renderer: ComponentId(c.mesh_renderer), name: ComponentId(c.name), light: ComponentId(c.light) },
-            camera: Entity(raw.camera), time: raw.time, dt: raw.dt, frame: raw.frame, input: raw.input, render: raw.render, raw,
+            camera: Entity(raw.camera), time: raw.time, dt: raw.dt, frame: raw.frame, input: raw.input,
+            pointer: if raw.size as usize >= std::mem::offset_of!(RawContext, pointer) + std::mem::size_of::<Pointer>() { raw.pointer } else { Pointer::default() },
+            render: raw.render, raw,
         };
         let r = f(&mut ctx);
         ctx.raw.render = ctx.render;

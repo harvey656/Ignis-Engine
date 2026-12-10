@@ -175,6 +175,7 @@ private:
   void designer_viewport(const ImVec2& origin, const ImVec2& size);
   void designer_ensure_fonts();
   IgnisInput script_input() const;
+  IgnisPointer script_pointer() const;
   void prefab_items(uint64_t uid);  // menu entries shared by the Prefab menu and the hierarchy context menu
   void viewport_panel();
   void draw_overlays(const Projector& pj, ImDrawList* dl);

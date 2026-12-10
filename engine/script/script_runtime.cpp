@@ -186,9 +186,13 @@ bool ScriptRuntime::try_reload() {
   return true;
 }
 
-void ScriptRuntime::update(float dt, const IgnisInput& input) {
+void ScriptRuntime::update(float dt, const IgnisInput& input, const IgnisPointer* pointer) {
   ctx_.dt = dt;
   ctx_.input = input;
+  ctx_.pointer = pointer ? *pointer : IgnisPointer{};
+  ctx_.pointer.pressed = ctx_.pointer.buttons & ~prev_buttons_;
+  ctx_.pointer.released = prev_buttons_ & ~ctx_.pointer.buttons;
+  prev_buttons_ = ctx_.pointer.buttons;
   ctx_.time += double(dt);
   if (hot_reload_ && !path_.empty()) {
     since_poll_ += double(dt);

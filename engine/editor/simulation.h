@@ -23,9 +23,9 @@ public:
   // materials, load glTF files and add physics bodies; all of that disappears (the entities) or stays harmlessly in the asset tables (the meshes) at Stop.
   bool start_script(const std::string& path, std::string* error);
   // Script update, animation, physics (fixed sub-steps of 1/120 s), transform propagation. dt is clamped to 1/20 s.
-  void tick(float dt, const IgnisInput& input);
+  void tick(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
   // Exactly one fixed physics step (the script runs once, too).
-  void step(const IgnisInput& input);
+  void step(const IgnisInput& input, const IgnisPointer* pointer = nullptr);
 
   PhysicsWorld& physics() { return host_.physics; }
   // The editor's terrain system, for the script's terrain_height / terrain_raycast queries (not owned).

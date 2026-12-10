@@ -97,6 +97,18 @@ Members `terrain_height` and `terrain_raycast` (present when `host->size` covers
 normal when a terrain covers (x, z); `terrain_raycast(origin, dir, max_distance, &hit)` fills an `IgnisRayHit` (entity = the terrain entity). They return 0 on hosts without a
 terrain system. Rust: `Context::terrain_height(x, z) -> Option<(f32, [f32; 3])>` and `terrain_raycast(origin, dir, max) -> Option<RayHit>`. See [docs/TERRAIN.md](TERRAIN.md).
 
+## Pointer, picking and entity lookup
+
+`IgnisScriptContext::pointer` (an `IgnisPointer`, present when `ctx->size` covers it) carries the mouse: `x`, `y` in viewport pixels (top-left origin), `wheel`, the `buttons` held (`IGNIS_BUTTON_LEFT/RIGHT/MIDDLE`), `pressed` / `released` since the previous update, the `viewport_w` / `viewport_h` the host renders at and `inside` (the pointer is over the viewport and not over a runtime UI widget). `ignis_run` fills it from the window; the editor's Simulate fills it while the viewport is hovered and the camera is not being flown; headless runs have the viewport size but no pointer.
+
+Host functions (appended to `IgnisHost`; check `host->size >= offsetof(IgnisHost, physics_set_angular_velocity) + sizeof(void*)`):
+
+* `find_entity(name)`: the first entity whose `Name` is exactly `name`; `find_entities(prefix, out, max)`: the entities whose name starts with `prefix` (creation order); `entity_name(e, out, capacity)`.
+* `screen_ray(camera, x, y, vw, vh, origin, dir)`: the world ray through a viewport pixel of a camera entity (perspective or orthographic, from its Transform / WorldMatrix). With the pointer's `x`, `y`, `viewport_w`, `viewport_h` it is mouse picking: feed the ray to `physics_raycast` / `terrain_raycast`.
+* `physics_angular_velocity` / `physics_set_angular_velocity` (radians per second, world axes).
+
+In Rust: `ctx.pointer` (`down` / `pressed` / `released` / `inside`, `wheel`, `x`, `y`), `ctx.pointer_ray()`, `ctx.screen_ray(..)`, `ctx.find_entity(..)`, `ctx.find_entities(..)`, `ctx.entity_name(..)`, `ctx.angular_velocity(..)`, `ctx.set_angular_velocity(..)`. `bindings/rust/examples/picker` clicks crates with the mouse (and, headless, at frames 30 and 60 in the middle of the view); `tests/test_script_queries.cpp` covers the host side.
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the
