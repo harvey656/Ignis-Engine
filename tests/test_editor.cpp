@@ -940,6 +940,70 @@ int main() {
     CHECK(!pv.active() && !ad.locked());
   }
 
+  // ---- materials: undoable edits, sessions, project round trip as overrides -----------------------------------------------------------
+  {
+    Document md;
+    std::string merr;
+    CHECK(md.import_gltf(std::string(IGNIS_SAMPLE_ASSETS) + "/checker_cubes.gltf", 0, &merr) != 0);
+    CHECK(md.assets.materials.size() >= 3);
+    const uint32_t mi = uint32_t(md.assets.materials.size() - 1);
+    const MaterialData original = md.assets.materials[mi];
+    md.clear_history();
+    CHECK(!md.dirty() && md.material_overrides() == 0);
+    MaterialLook look = look_of(md.assets.materials[mi]);
+    CHECK(!md.set_material_look(mi, look));                      // no change: nothing recorded
+    CHECK(!md.set_material_look(uint32_t(md.assets.materials.size()), look));   // bad index
+    look.base_color[0] = 0.25f; look.roughness = 0.1f; look.metallic = 2.f; look.emissive[1] = 3.f; look.alpha = 9; look.double_sided = 7;   // out-of-range values are clamped
+    CHECK(md.set_material_look(mi, look));
+    const MaterialData& mm = md.assets.materials[mi];
+    CHECK(mm.base_color[0] == 0.25f && mm.roughness == 0.1f && mm.metallic == 1.f && mm.emissive[1] == 3.f && mm.alpha == MaterialAlpha::Blend && mm.double_sided);
+    CHECK(md.dirty() && md.can_undo() && md.undo_label() == "Edit material " + std::to_string(mi) && md.material_overrides() == 1);
+    md.undo();
+    CHECK(md.assets.materials[mi].base_color[0] == original.base_color[0] && md.assets.materials[mi].roughness == original.roughness && md.assets.materials[mi].alpha == original.alpha &&
+          !md.assets.materials[mi].double_sided && md.material_overrides() == 0);
+    md.redo();
+    CHECK(md.assets.materials[mi].base_color[0] == 0.25f && md.material_overrides() == 1);
+    // a drag is one undo step
+    const size_t depth = md.undo_depth();
+    md.begin_edit("drag");
+    for (int i = 1; i <= 5; ++i) { look.roughness = 0.1f * float(i); md.set_material_look(mi, look); }
+    md.end_edit();
+    CHECK(md.undo_depth() == depth + 1 && md.assets.materials[mi].roughness == 0.5f);
+    md.undo();
+    CHECK(md.assets.materials[mi].roughness == 0.1f);            // back to before the drag, not to the first of its steps
+    look.roughness = 0.9f; look.alpha = 0; look.double_sided = 0;
+    CHECK(md.set_material_look(mi, look));
+    // round trip: saved as overrides of what the glTF says, loaded back over a fresh import
+    const std::string mproj = (tmp / "mat.ignis").string();
+    CHECK(md.save_project(mproj, &merr));
+    Document ml;
+    CHECK(ml.load_project(mproj, &merr));
+    CHECK(ml.assets.materials.size() == md.assets.materials.size() && !ml.dirty());
+    const MaterialData& lm = ml.assets.materials[mi];
+    CHECK(lm.base_color[0] == 0.25f && lm.roughness == 0.9f && lm.emissive[1] == 3.f && lm.metallic == 1.f && lm.alpha == MaterialAlpha::Opaque && !lm.double_sided);
+    CHECK(ml.material_overrides() == 1);
+    // an edit back to the original leaves no override in the file
+    MaterialLook orig = look_of(original);
+    CHECK(ml.set_material_look(mi, orig));
+    CHECK(ml.material_overrides() == 0);
+    CHECK(ml.save_project(mproj, &merr));
+    std::ifstream mf(mproj);
+    const std::string mtext((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+    CHECK(mtext.find("\"materials\"") == std::string::npos);
+    // an override that names a missing material is ignored with a warning
+    std::string bad = mtext;
+    bad.insert(bad.find("\"assets\""), "\"materials\": [{\"index\": 9999, \"roughness\": 0.5}, {\"index\": 1, \"roughness\": 0.33}],\n  ");
+    { std::ofstream o(mproj, std::ios::trunc); o << bad; }
+    Document mb;
+    CHECK(mb.load_project(mproj, &merr));
+    CHECK(mb.assets.materials[1].roughness == 0.33f && !mb.warnings().empty());
+    // locked while simulating
+    mb.begin_simulation();
+    MaterialLook sl = look_of(mb.assets.materials[1]); sl.roughness = 0.7f;
+    CHECK(!mb.set_material_look(1, sl) && mb.assets.materials[1].roughness == 0.33f);
+    mb.end_simulation();
+  }
+
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------
   Document k;
   Transform tcube; tcube.position[2] = -5;

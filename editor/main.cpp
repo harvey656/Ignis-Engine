@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -44,6 +44,7 @@ struct Options {
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
+  std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
   float vfx_scroll = -1.f;
   int vfx_emitter = 0;
@@ -72,6 +73,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--filter")) { const char* v = next(); if (!v) return false; o->filter = v; }
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
+    else if (!std::strcmp(argv[i], "--material-edit")) { const char* v = next(); if (!v) return false; o->material_edit = v; }
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
@@ -546,6 +548,17 @@ int run(const Options& opt) {
       pos = end + 1;
     }
     doc.select_only(picked);
+  }
+  if (!opt.material_edit.empty()) {
+    int mi = 0; float r = 1, g = 1, b = 1, rough = 0.5f;
+    if (std::sscanf(opt.material_edit.c_str(), "%d,%f,%f,%f,%f", &mi, &r, &g, &b, &rough) != 5) { std::fprintf(stderr, "--material-edit INDEX,R,G,B,ROUGHNESS\n"); return 1; }
+    const uint32_t idx = mi < 0 ? uint32_t(doc.assets.materials.size() - 1) : uint32_t(mi);
+    if (idx >= doc.assets.materials.size()) { std::fprintf(stderr, "--material-edit: no material %u\n", idx); return 1; }
+    MaterialLook look = look_of(doc.assets.materials[idx]);
+    look.base_color[0] = r; look.base_color[1] = g; look.base_color[2] = b; look.roughness = rough;
+    doc.set_material_look(idx, look);
+    std::printf("material-edit: material %u base=(%.2f,%.2f,%.2f) roughness=%.2f overrides=%zu dirty=%d\n", idx, r, g, b, rough, doc.material_overrides(), doc.dirty() ? 1 : 0);
+    ui.focus_panel("Materials");
   }
   if (opt.prefab_demo) {  // a lamp prefab with three instances, one of them with overrides; the overridden light is selected
     Document& d = doc;

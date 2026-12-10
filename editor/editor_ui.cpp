@@ -603,6 +603,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Inspector", right);
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Meshes", bottom);
+    ImGui::DockBuilderDockWindow("Materials", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
     ImGui::DockBuilderDockWindow("Animation", bottom);
     ImGui::DockBuilderDockWindow("Audio", bottom);
@@ -617,6 +618,7 @@ void EditorUi::frame(const FrameInput& in) {
   inspector_panel();
   assets_panel();
   meshes_panel();
+  material_panel();
   console_panel();
   animation_panel();
   audio_panel();

@@ -604,7 +604,7 @@ endif()
 # ---- Editor ---------------------------------------------------------------------------------------
 if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR IGNIS_D3D12))
   include(cmake/IgnisEditorDeps.cmake)
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/terrain_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/terrain_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -673,6 +673,9 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_morph_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_morph_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/morph_sheet.gltf --select animated --animate 0,0.5,0:1.0 --validation)
         set_tests_properties(editor_morph_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        add_test(NAME editor_material_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_material_${api}.png
+                 --size 1280x800 --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select checker_cubes --material-edit -1,0.9,0.1,0.1,0.2 --frames 8 --validation)
+        set_tests_properties(editor_material_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "material-edit: material [0-9]+ base=\\(0.90,0.10,0.10\\) roughness=0.20 overrides=1 dirty=1")
         add_test(NAME editor_simulate_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_simulate_${api}.png
                  --physics-demo --simulate 150 --validation)
         set_tests_properties(editor_simulate_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

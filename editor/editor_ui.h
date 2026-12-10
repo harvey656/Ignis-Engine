@@ -182,6 +182,9 @@ private:
   void draw_gizmo(const ImVec2& origin, const ImVec2& size);
   void assets_panel();
   void terrain_panel();
+  void material_panel();
+  uint32_t selected_material() const;
+  uint32_t material_sel_ = 0;
   void terrain_viewport(ImDrawList* dl, const ViewSpec& v);
   Entity selected_terrain() const;
   bool brush_target(const float origin[3], const float dir[3], float* local_x, float* local_z, float* radius_local, terrain::TerrainHit* hit_out = nullptr);

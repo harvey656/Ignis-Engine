@@ -306,6 +306,13 @@ void Document::apply(const Op& op) {
       if (e.valid() && world.has_raw(e, op.comp)) world.remove_raw(e, op.comp);
       break;
     }
+    case Op::Kind::Material: {
+      if (op.uid >= assets.materials.size() || op.after.size() != sizeof(MaterialLook)) break;
+      MaterialLook l;
+      std::memcpy(&l, op.after.data(), sizeof l);
+      apply_look(l, &assets.materials[size_t(op.uid)]);
+      break;
+    }
   }
 }
 
@@ -317,6 +324,7 @@ void Document::revert(const Op& op) {
     case Op::Kind::Set: inv.after = op.before; break;
     case Op::Kind::Add: inv.kind = Op::Kind::Remove; break;
     case Op::Kind::Remove: inv.kind = Op::Kind::Add; inv.after = op.before; break;
+    case Op::Kind::Material: inv.after = op.before; break;
   }
   apply(inv);
 }
@@ -339,6 +347,12 @@ void Document::record_done(Transaction tx) {
     return;
   }
   for (Op& op : tx.ops) {
+    if (op.kind == Op::Kind::Material) {   // repeated edits of one material in a session (a slider drag) collapse into one
+      bool merged = false;
+      for (Op& prev : session_.ops)
+        if (prev.kind == Op::Kind::Material && prev.uid == op.uid) { prev.after = op.after; merged = true; break; }
+      if (merged) continue;
+    }
     if (op.kind == Op::Kind::Set) {
       bool merged = false;
       for (size_t i = session_.ops.size(); i-- > 0;) {
@@ -951,7 +965,56 @@ void Document::clear_environment_map() {
   env_dirty_ = true;
 }
 
+bool MaterialLook::operator==(const MaterialLook& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
+MaterialLook look_of(const MaterialData& m) {
+  MaterialLook l;
+  std::memset(&l, 0, sizeof l);
+  for (int i = 0; i < 4; ++i) l.base_color[i] = m.base_color[i];
+  for (int i = 0; i < 3; ++i) l.emissive[i] = m.emissive[i];
+  l.metallic = m.metallic; l.roughness = m.roughness; l.normal_scale = m.normal_scale; l.occlusion_strength = m.occlusion_strength; l.alpha_cutoff = m.alpha_cutoff;
+  l.alpha = uint32_t(m.alpha); l.unlit = m.unlit ? 1u : 0u; l.double_sided = m.double_sided ? 1u : 0u;
+  return l;
+}
+void apply_look(const MaterialLook& l, MaterialData* m) {
+  for (int i = 0; i < 4; ++i) m->base_color[i] = l.base_color[i];
+  for (int i = 0; i < 3; ++i) m->emissive[i] = l.emissive[i];
+  m->metallic = l.metallic; m->roughness = l.roughness; m->normal_scale = l.normal_scale; m->occlusion_strength = l.occlusion_strength; m->alpha_cutoff = l.alpha_cutoff;
+  m->alpha = l.alpha > 2 ? MaterialAlpha::Opaque : MaterialAlpha(l.alpha);
+  m->unlit = l.unlit != 0; m->double_sided = l.double_sided != 0;
+}
+
+bool Document::set_material_look(uint32_t index, const MaterialLook& look) {
+  if (sim_active_ || index >= assets.materials.size()) return false;
+  const MaterialLook before = look_of(assets.materials[index]);
+  MaterialLook after = look;
+  after.alpha = std::min(after.alpha, 2u);
+  after.unlit = after.unlit ? 1u : 0u; after.double_sided = after.double_sided ? 1u : 0u;
+  for (float& c : after.base_color) c = std::clamp(c, 0.f, 1.f);
+  after.metallic = std::clamp(after.metallic, 0.f, 1.f); after.roughness = std::clamp(after.roughness, 0.f, 1.f);
+  for (float& c : after.emissive) c = std::max(c, 0.f);
+  if (before == after) return false;
+  material_baseline_.emplace(index, before);   // the first edit remembers what the files said
+  Transaction tx;
+  tx.label = "Edit material " + std::to_string(index);
+  Op op;
+  op.kind = Op::Kind::Material;
+  op.uid = index;
+  op.before.resize(sizeof before); std::memcpy(op.before.data(), &before, sizeof before);
+  op.after.resize(sizeof after); std::memcpy(op.after.data(), &after, sizeof after);
+  tx.ops.push_back(std::move(op));
+  exec(std::move(tx));
+  return true;
+}
+
+size_t Document::material_overrides() const {
+  size_t n = 0;
+  for (const auto& [index, base] : material_baseline_)
+    if (index < assets.materials.size() && !(look_of(assets.materials[index]) == base)) ++n;
+  return n;
+}
+
 void Document::new_project() {
+  material_baseline_.clear();
   sim_active_ = false;
   sim_preview_ = false;
   sim_ = SimState{};
@@ -1011,6 +1074,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
     return false;
   };
   SceneAssets staged_assets;
+  std::map<uint32_t, MaterialLook> staged_material_baseline;
   std::vector<std::string> staged_names, staged_warnings;
   Environment staged_env;
   std::shared_ptr<EnvironmentMap> staged_map;
@@ -1052,6 +1116,27 @@ bool Document::load_project(const std::string& path, std::string* error) {
         append_gltf(staged_assets, ga, &staged_warnings);
         for (size_t i = 0; i < ga.meshes.size(); ++i) staged_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
         staged_imported.push_back({ap.string(), base});
+      }
+    }
+    if (const json::Value* mv = doc.find("materials"); mv && mv->is_array()) {
+      for (const json::Value& o : mv->as_array()) {
+        const json::Value* iv = o.is_object() ? o.find("index") : nullptr;
+        if (!iv || !iv->is_number() || iv->as_number() < 0 || size_t(iv->as_number()) >= staged_assets.materials.size()) { staged_warnings.push_back("a material override refers to a material that does not exist and was ignored"); continue; }
+        const uint32_t idx = uint32_t(iv->as_number());
+        MaterialLook l = look_of(staged_assets.materials[idx]);
+        staged_material_baseline.emplace(idx, l);
+        auto num = [&](const char* k, float* out) { if (const json::Value* v = o.find(k); v && v->is_number()) *out = float(v->as_number()); };
+        auto arr = [&](const char* k, float* out, size_t n) {
+          const json::Value* v = o.find(k);
+          if (!v || !v->is_array() || v->as_array().size() != n) return;
+          for (size_t i = 0; i < n; ++i) if (v->as_array()[i].is_number()) out[i] = float(v->as_array()[i].as_number());
+        };
+        arr("base_color", l.base_color, 4); arr("emissive", l.emissive, 3);
+        num("metallic", &l.metallic); num("roughness", &l.roughness); num("normal_scale", &l.normal_scale); num("occlusion_strength", &l.occlusion_strength); num("alpha_cutoff", &l.alpha_cutoff);
+        if (const json::Value* v = o.find("alpha"); v && v->is_number()) l.alpha = uint32_t(std::clamp(v->as_number(), 0.0, 2.0));
+        if (const json::Value* v = o.find("unlit"); v && v->is_bool()) l.unlit = v->as_bool() ? 1u : 0u;
+        if (const json::Value* v = o.find("double_sided"); v && v->is_bool()) l.double_sided = v->as_bool() ? 1u : 0u;
+        apply_look(l, &staged_assets.materials[idx]);
       }
     }
     if (const json::Value* sv = doc.find("script"); sv && sv->is_string() && !sv->as_string().empty()) {
@@ -1112,6 +1197,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   }
   for (Entity e : olds) world.destroy(e);
   assets = std::move(staged_assets);
+  material_baseline_ = std::move(staged_material_baseline);
   mesh_names = std::move(staged_names);
   imported_ = std::move(staged_imported);
   warnings_ = std::move(staged_warnings);
@@ -1158,6 +1244,26 @@ bool Document::save_project(const std::string& path, std::string* error) {
       arr.push(std::move(o));
     }
     doc.set("assets", std::move(arr));
+    {
+      json::Value mats = json::Value::array();
+      for (const auto& [index, base] : material_baseline_) {
+        if (index >= assets.materials.size()) continue;
+        const MaterialLook cur = look_of(assets.materials[index]);
+        if (cur == base) continue;
+        json::Value o = json::Value::object();
+        o.set("index", double(index));
+        json::Value bc = json::Value::array(), em = json::Value::array();
+        for (int i = 0; i < 4; ++i) bc.push(double(cur.base_color[i]));
+        for (int i = 0; i < 3; ++i) em.push(double(cur.emissive[i]));
+        o.set("base_color", std::move(bc));
+        o.set("emissive", std::move(em));
+        o.set("metallic", double(cur.metallic)); o.set("roughness", double(cur.roughness));
+        o.set("normal_scale", double(cur.normal_scale)); o.set("occlusion_strength", double(cur.occlusion_strength)); o.set("alpha_cutoff", double(cur.alpha_cutoff));
+        o.set("alpha", double(cur.alpha)); o.set("unlit", cur.unlit != 0); o.set("double_sided", cur.double_sided != 0);
+        mats.push(std::move(o));
+      }
+      if (!mats.as_array().empty()) doc.set("materials", std::move(mats));
+    }
     {
       auto vec3 = [](const float* v) {
         json::Value a = json::Value::array();

@@ -62,6 +62,17 @@ voxel edits like it is for terrain. `--voxel-demo [--voxel-save p.ignis]` runs s
 `ignis_editor --headless-ui out.png --terrain-demo [--terrain-save p.ignis]` runs two scripted strokes (raise, paint) and optionally saves, reopens and checks the heights;
 the `editor_terrain_*` ctests use it.
 
+## Materials
+
+The **Materials** panel (bottom tabs) lists every material of the project (the built-ins and what imported glTF files bring) and edits the selected one: base colour, metallic, roughness,
+emissive, normal scale / occlusion strength (when the material has those maps), alpha mode (opaque / mask / blend) with the mask cutoff, unlit and double sided. *Use selection's material*
+jumps to the material the selected mesh entity is drawn with. Textures are listed, not edited. Every edit is undoable (a slider drag is one step) and the renderer picks it up the same frame.
+
+Edits are saved in the project as `"materials"` overrides (`index` plus the changed look): a material whose values equal what the files say leaves no entry, so re-exporting a glTF still
+flows through for everything you did not touch. Material indices are positions in the project's asset table (built-ins first, then each imported file in order), so keep the import order when
+editing the project by hand; an override that names a missing material is ignored with a warning. Edits are refused while simulating.
+`ignis_editor --headless-ui out.png --import FILE.gltf --material-edit INDEX,R,G,B,ROUGHNESS` (index -1 = the last material) makes one edit before the first frame (the `editor_material_*` ctest).
+
 ## Animation preview
 
 The **Animation** panel (docked next to Console) previews the clips of imported glTF models and poses morph weights. It is a preview only: nothing

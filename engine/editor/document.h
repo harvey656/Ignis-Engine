@@ -75,8 +75,20 @@ struct EntitySnapshot {
   std::vector<ComponentBlob> comps;
 };
 
+// The editable look of a material (the factors and flags; textures are not edited). Plain bytes, so an undo step stores it as before / after.
+struct MaterialLook {
+  float base_color[4] = {1, 1, 1, 1};
+  float emissive[3] = {0, 0, 0};
+  float metallic = 0.f, roughness = 0.8f, normal_scale = 1.f, occlusion_strength = 1.f, alpha_cutoff = 0.5f;
+  uint32_t alpha = 0;   // MaterialAlpha: 0 opaque, 1 mask, 2 blend
+  uint32_t unlit = 0, double_sided = 0;
+  bool operator==(const MaterialLook& o) const;
+};
+MaterialLook look_of(const MaterialData& m);
+void apply_look(const MaterialLook& l, MaterialData* m);
+
 struct Op {
-  enum class Kind { Create, Destroy, Set, Add, Remove } kind = Kind::Set;
+  enum class Kind { Create, Destroy, Set, Add, Remove, Material } kind = Kind::Set;   // Material: `uid` is the material index, before / after a MaterialLook
   std::vector<EntitySnapshot> snaps;  // Create / Destroy
   uint64_t uid = 0;                   // Set / Add / Remove
   ComponentId comp = kInvalidComponent;
@@ -205,6 +217,9 @@ public:
   void set_name(uint64_t uid, const std::string& name);
   // Whole-component write from live bytes (Entity fields hold live handles). No-op (false) if nothing changed.
   bool set_component(uint64_t uid, ComponentId comp, const void* live_bytes);
+  // Material editing (undoable, saved in the project as overrides of what the imported files / built-ins say). The renderers read the factors every frame, so no sync is needed.
+  bool set_material_look(uint32_t index, const MaterialLook& look);   // false for a bad index or no change
+  size_t material_overrides() const;                                   // materials that differ from what loading produced
   bool add_component(uint64_t uid, ComponentId comp);  // zeroed, except Entity fields which become invalid
   bool remove_component(uint64_t uid, ComponentId comp);
   // Group the edits made between begin_edit and end_edit into one undo step (e.g. while dragging a slider).
@@ -298,6 +313,7 @@ private:
   bool session_active_ = false;
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
   bool env_dirty_ = false;
+  std::map<uint32_t, MaterialLook> material_baseline_;   // material index -> its look before the first edit (what the files say)
   uint64_t world_epoch_ = 0;
   std::shared_ptr<EnvironmentMap> env_map_;
   std::string env_map_path_;
