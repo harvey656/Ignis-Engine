@@ -42,6 +42,9 @@ jobs:
           cargo build --release --manifest-path bindings/rust/examples/picker/Cargo.toml
           build/ignis_run --api vulkan --script bindings/rust/examples/picker/target/release/libpicker.so --headless picker.png --frames 90 --validation | tee picker.log
           grep -q "kicked crate_" picker.log
+          cargo build --release --manifest-path bindings/rust/examples/beacons/Cargo.toml
+          build/ignis_run --api vulkan --scene samples/assets/game_scene.json --script bindings/rust/examples/beacons/target/release/libbeacons.so --headless beacons.png --frames 360 --validation | tee beacons.log
+          grep -q "all beacons collected" beacons.log
           cargo build --release --manifest-path bindings/rust/examples/rain/Cargo.toml
           build/ignis_run --api vulkan --gltf samples/assets/valley.gltf --collide --script bindings/rust/examples/rain/target/release/librain.so --headless rain.png --frames 150 --validation
           cargo build --release --manifest-path bindings/rust/examples/sparks/Cargo.toml

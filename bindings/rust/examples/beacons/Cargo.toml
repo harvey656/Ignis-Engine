@@ -1,0 +1,14 @@
+[package]
+name = "beacons"
+version = "0.1.0"
+edition = "2021"
+description = "Example Ignis game: Beacon Hunt, a walk across a procedural valley collecting beacons (terrain, water, wind, scatter, UI, audio, VFX, physics, IK, post-processing)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ignis-rs = { path = "../../ignis-rs", features = ["plugin"] }
+
+[workspace]

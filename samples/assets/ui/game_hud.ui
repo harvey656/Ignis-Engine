@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "theme": { "preset": "dark", "accent": "#f0b429" },
+  "root": {
+    "type": "panel", "name": "hud", "layout": "column", "spacing": 6, "padding": 14,
+    "anchor_min": [0, 0], "anchor_max": [0, 0], "width": 300, "height": "fit", "offset": [20, 20],
+    "color": [0.05, 0.06, 0.09, 0.8], "radius": 12, "border": 2, "border_color": "#f0b429",
+    "children": [
+      { "type": "label", "text": "Beacon Hunt", "bold": true, "text_size": 30 },
+      { "type": "label", "name": "score", "text": "Beacons 0 / 0", "text_size": 22 },
+      { "type": "slider", "name": "progress", "value": 0.0 },
+      { "type": "label", "name": "timer", "text": "Time 90", "text_color": "#9aa6c4" },
+      { "type": "label", "name": "msg", "text": "WASD move, arrows or right-drag look, E pulse", "text_color": "#9aa6c4", "text_size": 14 }
+    ]
+  }
+}

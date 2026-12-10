@@ -145,6 +145,23 @@ Host functions (appended to `IgnisHost`; check `host->size >= offsetof(IgnisHost
 
 In Rust: `ctx.pointer` (`down` / `pressed` / `released` / `inside`, `wheel`, `x`, `y`), `ctx.pointer_ray()`, `ctx.screen_ray(..)`, `ctx.find_entity(..)`, `ctx.find_entities(..)`, `ctx.entity_name(..)`, `ctx.angular_velocity(..)`, `ctx.set_angular_velocity(..)`. `bindings/rust/examples/picker` clicks crates with the mouse (and, headless, at frames 30 and 60 in the middle of the view); `tests/test_script_queries.cpp` covers the host side.
 
+### Sample game: Beacon Hunt
+
+`bindings/rust/examples/beacons` + `samples/assets/game_scene.json` + `samples/assets/ui/game_hud.ui` is a small playable level that uses most of the engine at once:
+procedural terrain with water, wind and scatter (conifers, trees, rocks); the player walks on `terrain_height` and cannot wade into the water; beacons are
+glowing meshes with campfire effects (`spawn_effect`) that you collect for a sound (`play_sound`) and a burst of leaves (`burst_effect`); a UI canvas is the HUD
+(`set_ui_text` / `set_ui_value`); crates are dynamic bodies and **E** sends a pulse that shoves everything inside a sphere (`overlap_sphere`); a scarecrow's head follows
+you through a look-at constraint (`ik_look_at` / `ik_set_target`); and the post-processing settings pulse the exposure on a pickup and close the vignette while draining
+the colour as the 90 second clock runs out (`ctx.post`). Build and run from the repository root:
+
+```bash
+cargo build --release --manifest-path bindings/rust/examples/beacons/Cargo.toml
+build/ignis_run --scene samples/assets/game_scene.json --script bindings/rust/examples/beacons/target/release/libbeacons.so
+```
+
+WASD walks (Shift runs), arrow keys or the mouse with the right button held look around, R restarts. With no key pressed for a few frames an autopilot plays, so
+`--headless out.png --frames 360` finishes the level and logs `all beacons collected` (CI checks for that line).
+
 ## Rust
 
 `bindings/rust/ignis-rs` with the `plugin` feature links nothing from the engine and routes every call through the
