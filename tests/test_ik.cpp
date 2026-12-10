@@ -1,4 +1,5 @@
 // Inverse kinematics: the two-bone solver (reach, clamp, pole, weight, parented / rotated chains), look-at, and the IkSystem's bookkeeping.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
