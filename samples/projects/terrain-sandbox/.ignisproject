@@ -1,0 +1,9 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "Terrain Sandbox",
+  "description": "Procedural terrain with water, wind and scatter. Open it in the editor to sculpt and paint; no scripting needed.",
+  "engine": "0.0.1",
+  "main_scene": "scenes/main.json",
+  "thumbnail": "thumbnail.png"
+}

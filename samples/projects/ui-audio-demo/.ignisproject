@@ -1,0 +1,9 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "UI and Audio Demo",
+  "description": "A screen menu and a world-space panel (UI canvases) with spatial audio, impact sounds and a reverb zone, driven by a Rust script.",
+  "engine": "0.0.1",
+  "main_scene": "scenes/main.json",
+  "script": "script/target/release/{lib:ui_menu}"
+}

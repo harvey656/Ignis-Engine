@@ -1,0 +1,10 @@
+{
+  "format": "ignis-sound", "version": 1,
+  "clips": ["thump_a.wav", "thump_b.wav", "thump_c.wav"],
+  "select": "shuffle",
+  "volume": [0.8, 1.0],
+  "pitch": [0.92, 1.08],
+  "bus": "sfx",
+  "attenuation": { "model": "inverse", "min_distance": 2, "max_distance": 40 },
+  "reverb_send": 1
+}

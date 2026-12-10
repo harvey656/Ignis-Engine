@@ -1,0 +1,9 @@
+{
+  "format": "ignis-sound", "version": 1,
+  "clip": "drone.wav",
+  "loop": true,
+  "bus": "ambient",
+  "volume": 0.8,
+  "attenuation": { "model": "inverse", "min_distance": 3, "max_distance": 30 },
+  "reverb_send": 0.5
+}

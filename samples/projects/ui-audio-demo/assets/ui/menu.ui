@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "theme": { "preset": "dark", "accent": "#3a7bf5" },
+  "root": {
+    "type": "panel", "name": "menu", "layout": "column", "spacing": 10, "padding": 16,
+    "anchor_min": [0, 0], "anchor_max": [0, 0], "width": 300, "height": "fit", "offset": [24, 24],
+    "color": [0.08, 0.1, 0.16, 0.92], "radius": 10, "border": 1, "border_color": "#38405a",
+    "children": [
+      { "type": "label", "name": "title", "text": "Ignis", "bold": true, "text_size": 28 },
+      { "type": "label", "text": "Game menu", "text_color": "#8d99b8" },
+      { "type": "button", "name": "play", "text": "Play" },
+      { "type": "button", "name": "quit", "text": "Quit" },
+      { "type": "toggle", "name": "music", "text": "Music", "checked": true },
+      { "type": "slider", "name": "volume", "value": 0.6 },
+      { "type": "text_field", "name": "player", "placeholder": "Player name", "max_chars": 16 },
+      { "type": "list", "name": "levels", "height": 96, "items": ["Meadow", "Caves", "Citadel"], "selected": 0 }
+    ]
+  }
+}

@@ -68,6 +68,7 @@
 #include "stream/audio_stream.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
+#include "scene/project_manifest.h"
 #include "scene_app.h"
 #include "script/script_host.h"
 #include "script/script_runtime.h"
@@ -85,7 +86,7 @@ using namespace ignis;
 namespace {
 
 struct Options {
-  std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer, ui_font, ui_font_bold;
+  std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer, ui_font, ui_font_bold, project, exe_dir;
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
@@ -207,10 +208,16 @@ int run(const Options& opt) {
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
     std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
+    // the default font: an installed engine keeps its assets next to the executable (assets/fonts), a build tree uses the source tree's samples
+    std::string font_dir;
+    if (!opt.exe_dir.empty() && std::filesystem::exists(opt.exe_dir + "/assets/fonts/DejaVuSans.ttf")) font_dir = opt.exe_dir + "/assets/fonts";
 #ifdef IGNIS_SAMPLE_ASSETS
-    if (ui_font.empty()) ui_font = std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans.ttf";
-    if (ui_bold.empty() && opt.ui_font.empty()) ui_bold = std::string(IGNIS_SAMPLE_ASSETS) + "/fonts/DejaVuSans-Bold.ttf";
+    if (font_dir.empty()) font_dir = std::string(IGNIS_SAMPLE_ASSETS) + "/fonts";
 #endif
+    if (!font_dir.empty()) {
+      if (ui_font.empty()) ui_font = font_dir + "/DejaVuSans.ttf";
+      if (ui_bold.empty() && opt.ui_font.empty()) ui_bold = font_dir + "/DejaVuSans-Bold.ttf";
+    }
     std::shared_ptr<ui::Font> regular = ui_font.empty() ? nullptr : ui::Font::from_file(ui_font, &err);
     std::shared_ptr<ui::Font> bold = ui_bold.empty() ? nullptr : ui::Font::from_file(ui_bold, &err);
     if (regular) host_enable_ui(hs, regular, bold ? bold : regular);
@@ -523,8 +530,16 @@ int run(const Options& opt) {
 
 int main(int argc, char** argv) {
   Options opt;
+  {
+    std::error_code ec;
+    const auto exe = std::filesystem::absolute(argv[0], ec);
+    if (!ec) opt.exe_dir = exe.parent_path().string();
+  }
+  for (int i = 1; i < argc; ++i)
+    if (!std::strcmp(argv[i], "--version")) { std::printf("ignis_run %s\n", IGNIS_VERSION); return 0; }
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--api") && i + 1 < argc) opt.api = argv[++i];
+    else if (!std::strcmp(argv[i], "--project") && i + 1 < argc) opt.project = argv[++i];
     else if (!std::strcmp(argv[i], "--script") && i + 1 < argc) opt.script = argv[++i];
     else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) opt.scene = argv[++i];
     else if (!std::strcmp(argv[i], "--gltf") && i + 1 < argc) opt.gltf = argv[++i];
@@ -572,6 +587,25 @@ int main(int argc, char** argv) {
     else if (!std::strncmp(argv[i], "--stream-radius=", 16)) opt.stream_radius = std::max(float(std::atof(argv[i] + 16)), 1.f);
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
+  }
+  if (!opt.project.empty()) {   // a project: its folder becomes the working directory (every path in it is relative), its manifest supplies the scene and the script
+    ProjectManifest pm;
+    std::string perr;
+    std::error_code ec;
+    const auto manifest = std::filesystem::absolute(opt.project, ec);
+    if (ec || !load_project_manifest(manifest.string(), &pm, &perr)) { std::fprintf(stderr, "cannot open project %s: %s\n", opt.project.c_str(), perr.c_str()); return 1; }
+    int pv[3], ev[3];
+    if (parse_version(pm.engine, pv) && parse_version(IGNIS_VERSION, ev) && (pv[0] != ev[0] || pv[1] != ev[1]))
+      std::fprintf(stderr, "warning: project %s was made for Ignis %s, this is %s\n", pm.name.c_str(), pm.engine.c_str(), IGNIS_VERSION);
+    std::filesystem::current_path(manifest.parent_path(), ec);
+    if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
+    if (opt.scene.empty()) opt.scene = pm.main_scene;
+    if (opt.script.empty() && !pm.script.empty()) {
+      const std::string plugin = expand_script_path(pm.script);
+      if (std::filesystem::exists(plugin)) opt.script = plugin;
+      else std::fprintf(stderr, "note: the project's script %s is not built yet (cargo build --release in its folder); running without it\n", plugin.c_str());
+    }
+    std::printf("project: %s (Ignis %s)\n", pm.name.c_str(), pm.engine.c_str());
   }
 #if defined(IGNIS_WITH_VULKAN_BACKEND)
   if (opt.api.empty() || opt.api == "vulkan") return run<VulkanApp>(opt);

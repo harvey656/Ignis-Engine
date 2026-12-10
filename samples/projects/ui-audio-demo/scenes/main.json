@@ -1,0 +1,157 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "entities": [
+  {
+   "components": {
+    "UiCanvas": {
+     "asset": "assets/ui/menu.ui",
+     "ref_height": 540
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      1.5,
+      0.9,
+      3.0
+     ]
+    },
+    "UiCanvas": {
+     "asset": "assets/ui/hud.ui",
+     "world_space": 1,
+     "width": 360,
+     "height": 300,
+     "pixels_per_meter": 240,
+     "quality": 2
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      0,
+      -0.5,
+      0
+     ],
+     "scale": [
+      40,
+      1,
+      40
+     ]
+    },
+    "Collider": {
+     "shape": 0,
+     "size": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      -3,
+      4,
+      0
+     ]
+    },
+    "Collider": {
+     "shape": 1,
+     "size": [
+      0.5,
+      0,
+      0
+     ]
+    },
+    "RigidBody": {
+     "type": 1,
+     "mass": 1,
+     "restitution": 0.55
+    },
+    "ImpactSound": {
+     "sound": "assets/audio/impact.sound",
+     "min_impulse": 0.5,
+     "max_impulse": 8
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      3,
+      6,
+      -2
+     ]
+    },
+    "Collider": {
+     "shape": 1,
+     "size": [
+      0.5,
+      0,
+      0
+     ]
+    },
+    "RigidBody": {
+     "type": 1,
+     "mass": 1,
+     "restitution": 0.55
+    },
+    "ImpactSound": {
+     "sound": "assets/audio/impact.sound",
+     "min_impulse": 0.5,
+     "max_impulse": 8
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      0,
+      1,
+      -6
+     ]
+    },
+    "AudioSource": {
+     "sound": "assets/audio/drone.sound",
+     "play_on_start": 1
+    }
+   }
+  },
+  {
+   "components": {
+    "Transform": {
+     "position": [
+      0,
+      3,
+      0
+     ]
+    },
+    "ReverbZone": {
+     "shape": 0,
+     "size": [
+      30,
+      30,
+      30
+     ],
+     "decay_s": 2.8,
+     "send": 0.35,
+     "wet_db": -2,
+     "damping": 0.4,
+     "predelay_ms": 15
+    }
+   }
+  }
+ ],
+ "render": {
+  "shadows": true
+ }
+}

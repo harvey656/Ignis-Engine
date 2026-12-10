@@ -1,0 +1,12 @@
+{
+  "format": "ignis-vfx", "version": 1, "duration": 6, "loop": true, "prewarm": true, "seed": 3,
+  "emitters": [
+    { "name": "leaves", "max_particles": 200, "rate": 24,
+      "shape": { "type": "box", "size": [1.5, 0.2, 1.5] },
+      "lifetime": [3.5, 5.0], "speed": [0.2, 0.6], "size": [0.06, 0.1], "rotation": [0, 360], "angular_velocity": [-180, 180],
+      "color": [0.45, 0.6, 0.2, 1], "gravity": [0, -0.6, 0], "drag": 1.4, "wind": 1,
+      "turbulence": { "strength": 0.5, "frequency": 0.9, "octaves": 2 },
+      "color_over_life": [[0, 1, 1, 1, 0], [0.1, 1, 1, 1, 1], [0.85, 1, 0.85, 0.6, 1], [1, 0.8, 0.5, 0.3, 0]],
+      "render": { "mode": "billboard", "blend": "alpha" } }
+  ]
+}

@@ -32,6 +32,9 @@
 #include "platform/audio_device.h"
 #include "platform/window.h"
 #include "png_write.h"
+#include "scene/project_manifest.h"
+#include <filesystem>
+#include <system_error>
 
 using namespace ignis;
 using namespace ignis::editor;
@@ -955,10 +958,28 @@ int run(const Options& opt) {
 
 int main(int argc, char** argv) {
   Options opt;
+  for (int i = 1; i < argc; ++i)
+    if (!std::strcmp(argv[i], "--version")) { std::printf("ignis_editor %s\n", IGNIS_VERSION); return 0; }
   if (!parse_args(argc, argv, &opt)) {
-    std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]\n"
+    std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis|FILE.ignisproject] [--version] [--validation]\n"
                          "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");
     return 1;
+  }
+  // --project FOLDER/NAME.ignisproject: work inside the project folder (all its paths are relative); the manifest names the editor project and the script plugin
+  if (opt.project.size() > 12 && opt.project.compare(opt.project.size() - 12, 12, ".ignisproject") == 0) {
+    ProjectManifest pm;
+    std::string perr;
+    std::error_code ec;
+    const auto manifest = std::filesystem::absolute(opt.project, ec);
+    if (ec || !load_project_manifest(manifest.string(), &pm, &perr)) { std::fprintf(stderr, "cannot open project %s: %s\n", opt.project.c_str(), perr.c_str()); return 1; }
+    int pv[3], ev[3];
+    if (parse_version(pm.engine, pv) && parse_version(IGNIS_VERSION, ev) && (pv[0] != ev[0] || pv[1] != ev[1]))
+      std::fprintf(stderr, "warning: project %s was made for Ignis %s, this is %s\n", pm.name.c_str(), pm.engine.c_str(), IGNIS_VERSION);
+    std::filesystem::current_path(manifest.parent_path(), ec);
+    if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
+    const std::string ep = pm.editor_project.empty() ? "project.ignis" : pm.editor_project;
+    opt.project = std::filesystem::exists(ep) ? ep : std::string();   // none yet: start a new project
+    if (opt.script.empty() && !pm.script.empty() && std::filesystem::exists(expand_script_path(pm.script))) opt.script = expand_script_path(pm.script);
   }
 #ifdef IGNIS_WITH_VULKAN_BACKEND
   if (opt.api.empty() || opt.api == "vulkan") return run<VulkanHost>(opt);

@@ -1,0 +1,13 @@
+[package]
+name = "ui_menu"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# {{IGNIS_RS_PATH}} is replaced with the installed engine's bindings folder when the project is created
+ignis-rs = { path = "{{IGNIS_RS_PATH}}", features = ["plugin"] }
+
+[workspace]
