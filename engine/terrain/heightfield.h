@@ -8,9 +8,12 @@
 // height_at() interpolates on exactly those triangles, so it equals the rendered surface and the physics surface, not just something close to it.
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace ignis::terrain {
+
+class HeightPager;   // height_tiles.h
 
 struct HeightHit {
   float t = 0;          // distance along the (normalised) ray
@@ -25,14 +28,14 @@ class Heightfield {
   // `width` x `height` samples (each >= 2), `cell` metres apart, all at `fill`.
   Heightfield(uint32_t width, uint32_t height, float cell, float fill = 0.f);
 
-  bool valid() const { return width_ >= 2 && height_ >= 2 && cell_ > 0.f && heights.size() == size_t(width_) * height_; }
+  bool valid() const { return width_ >= 2 && height_ >= 2 && cell_ > 0.f && (pager_ || heights.size() == size_t(width_) * height_); }
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
   float cell() const { return cell_; }
   float extent_x() const { return float(width_ - 1) * cell_; }
   float extent_z() const { return float(height_ - 1) * cell_; }
 
-  std::vector<float> heights;  // row-major; edit freely, then call touch()
+  std::vector<float> heights;  // row-major; edit freely, then call touch(). Empty while a pager is attached (see below)
   uint32_t revision = 0;       // bump (touch) after editing so caches (meshes, colliders) know to rebuild
   void touch() { ++revision; }
 
@@ -54,7 +57,14 @@ class Heightfield {
   // not with the grid size.
   bool raycast(const float o[3], const float d[3], float max_distance, HeightHit* hit) const;
 
+ // Paged mode (height_tiles.h): the grid lives in a tile file; `heights` stays empty and every read goes through the pager (resident tile = exact, otherwise the coarse
+ // grid). Read-only: set() does nothing and brushes refuse a paged terrain. The size comes from the file.
+ void attach_pager(std::shared_ptr<HeightPager> pager);
+ bool paged() const { return pager_ != nullptr; }
+ HeightPager* pager() const { return pager_.get(); }
+
  private:
+  std::shared_ptr<HeightPager> pager_;
   uint32_t width_ = 0, height_ = 0;
   float cell_ = 1.f;
 };

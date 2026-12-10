@@ -44,6 +44,7 @@ struct TerrainStats {
   uint32_t meshes_evicted = 0;    // total chunk meshes given back by the residency limits
   uint64_t mesh_bytes = 0;        // chunk mesh data resident now (CPU copy = what the renderers hold)
   uint32_t lod_counts[16] = {};   // chunks currently shown at each level
+  uint32_t tiles_resident = 0, tiles_total = 0;   // paged terrains (Terrain::height_tiles): heightfield tiles in memory / in the files
 };
 
 struct TerrainHit {
@@ -86,6 +87,10 @@ class TerrainSystem {
   // exceeds `budget_bytes`, and any not shown for `idle_updates` update() calls (0 = no idle rule). They are rebuilt from the heights when a chunk needs them again.
   // Both 0 = keep everything (the default). update() returns true when it gave meshes back.
   void set_mesh_residency(uint64_t budget_bytes, uint32_t idle_updates = 0) { mesh_budget_ = budget_bytes; mesh_idle_ = idle_updates; }
+
+  // Paged terrains (Terrain::height_tiles): tiles of the heightfield within `radius` world units of the camera are loaded (on a worker thread) and the chunk meshes /
+  // albedo over them refreshed as they arrive; at most `max_tiles` stay in memory (0 = no limit), least recently used first. Defaults: 512 units, no limit.
+  void set_tile_residency(float radius, uint32_t max_tiles) { tile_radius_ = radius; tile_budget_ = max_tiles; }
 
   TerrainStats stats() const { return stats_; }
   // Forget everything (chunk entities are left to the world); use when the world is cleared.
@@ -130,6 +135,9 @@ class TerrainSystem {
   std::string base_dir_;
   uint64_t mesh_budget_ = 0, tick_ = 0;
   uint32_t mesh_idle_ = 0;
+  float tile_radius_ = 512.f;
+  uint32_t tile_budget_ = 0;
+  void page_tiles(Instance&, const float cp[3], float scale);
   int32_t take_slot(SceneAssets&, Instance&, MeshData&&);
   bool evict_meshes(SceneAssets&, Instance&);
   void sync_physics(World&, Instance&, PhysicsWorld*, bool want);

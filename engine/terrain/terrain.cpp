@@ -1,5 +1,7 @@
 #include "terrain/terrain.h"
 
+#include "terrain/height_tiles.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -19,6 +21,12 @@ float smoothstep(float a, float b, float x) {
 
 void TerrainData::splat_at(float x, float z, float w[kTerrainLayers]) const {
   w[0] = 1.f; w[1] = w[2] = w[3] = 0.f;
+  if (hf.paged()) {   // no dense splat map: the rules, evaluated on the surface
+    float n[3];
+    hf.normal_at(x, z, n);
+    rule_weights(rules, std::acos(std::clamp(n[1], -1.f, 1.f)) * (180.f / 3.14159265f), hf.height_at(x, z), w);
+    return;
+  }
   if (!hf.valid() || splat.size() != size_t(hf.width()) * hf.height() * 4) return;
   const float gx = std::clamp(x / hf.cell(), 0.f, float(hf.width() - 1)), gz = std::clamp(z / hf.cell(), 0.f, float(hf.height() - 1));
   const uint32_t i = std::min(uint32_t(gx), hf.width() - 2), j = std::min(uint32_t(gz), hf.height() - 2);
@@ -34,6 +42,17 @@ void TerrainData::splat_at(float x, float z, float w[kTerrainLayers]) const {
   else { w[0] = 1.f; w[1] = w[2] = w[3] = 0.f; }
 }
 
+void rule_weights(const Terrain& t, float slope, float h, float w[kTerrainLayers]) {
+  const float wr = smoothstep(t.rock_start, t.rock_full, slope);
+  const float ws = 1.f - smoothstep(t.sand_height, t.sand_height + std::max(t.sand_blend, 0.001f), h);
+  const float wn = smoothstep(t.snow_height - std::max(t.snow_blend, 0.001f), t.snow_height, h);
+  w[0] = 1.f; w[1] = w[2] = w[3] = 0.f;
+  auto mix_to = [&](int layer, float a) { for (int c = 0; c < 4; ++c) w[c] = w[c] * (1.f - a) + (c == layer ? a : 0.f); };
+  mix_to(2, ws);
+  mix_to(3, wn);
+  mix_to(1, wr);
+}
+
 void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region) {
   const Heightfield& hf = data->hf;
   const size_t want = size_t(hf.width()) * hf.height() * 4;
@@ -46,14 +65,8 @@ void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region
       hf.vertex_normal(i, j, n);
       const float slope = std::acos(std::clamp(n[1], -1.f, 1.f)) * (180.f / 3.14159265f);
       const float h = hf.at(i, j);
-      const float wr = smoothstep(t.rock_start, t.rock_full, slope);
-      const float ws = 1.f - smoothstep(t.sand_height, t.sand_height + std::max(t.sand_blend, 0.001f), h);
-      const float wn = smoothstep(t.snow_height - std::max(t.snow_blend, 0.001f), t.snow_height, h);
-      float w[4] = {1.f, 0.f, 0.f, 0.f};
-      auto mix_to = [&](int layer, float a) { for (int c = 0; c < 4; ++c) w[c] = w[c] * (1.f - a) + (c == layer ? a : 0.f); };
-      mix_to(2, ws);
-      mix_to(3, wn);
-      mix_to(1, wr);
+      float w[4];
+      rule_weights(t, slope, h, w);
       uint8_t* out = &data->splat[(size_t(j) * hf.width() + i) * 4];
       int sum = 0, best = 0;
       for (int c = 0; c < 4; ++c) { out[c] = uint8_t(std::lround(w[c] * 255.f)); sum += out[c]; if (w[c] > w[best]) best = c; }
@@ -64,6 +77,14 @@ void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region
 
 bool build_terrain_data(const Terrain& t, TerrainData* out, std::string* err) {
   *out = TerrainData{};
+  if (t.height_tiles[0]) {   // paged: the grid, its size and cell come from the tile file; nothing dense is built
+    std::shared_ptr<HeightPager> pager = HeightPager::open(t.height_tiles, err);
+    if (!pager) return false;
+    out->hf.attach_pager(pager);
+    out->rules = t;
+    ++out->splat_revision;
+    return true;
+  }
   if (t.samples_x < 2 || t.samples_z < 2 || t.samples_x > 8193 || t.samples_z > 8193) { if (err) *err = "samples_x / samples_z must be 2..8193"; return false; }
   if (!(t.cell > 0.f)) { if (err) *err = "cell must be > 0"; return false; }
   if (t.heightmap[0]) {
@@ -361,6 +382,20 @@ TextureData make_detail_texture(uint32_t size) {
 }
 
 TextureData make_splat_texture(const TerrainData& data) {
+  if (data.paged()) {   // one texel per 1/512 of the terrain, from the rules (the coarse grid until tiles arrive)
+    constexpr uint32_t n = 512;
+    std::vector<uint8_t> px(size_t(n) * n * 4);
+    for (uint32_t ty = 0; ty < n; ++ty)
+      for (uint32_t tx = 0; tx < n; ++tx) {
+        float w[kTerrainLayers];
+        data.splat_at((float(tx) + 0.5f) / float(n) * data.hf.extent_x(), (float(ty) + 0.5f) / float(n) * data.hf.extent_z(), w);
+        uint8_t* o = &px[(size_t(ty) * n + tx) * 4];
+        int sum = 0, best = 0;
+        for (int c = 0; c < 4; ++c) { o[c] = uint8_t(std::lround(w[c] * 255.f)); sum += o[c]; if (w[c] > w[best]) best = c; }
+        o[best] = uint8_t(std::clamp(int(o[best]) + (255 - sum), 0, 255));
+      }
+    return make_texture(px.data(), n, n, false);
+  }
   return make_texture(data.splat.data(), data.hf.width(), data.hf.height(), false);
 }
 }  // namespace ignis::terrain

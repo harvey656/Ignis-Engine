@@ -276,6 +276,7 @@ int run(const Options& opt) {
     streamer = std::make_unique<stream::AssetStreamer>(so);
     // generated content: chunk meshes beyond the budget are given back (the data they are made from stays), voxel chunks / scatter cells far from the camera are not meshed at all
     terrain_sys.set_mesh_residency(uint64_t(std::max(opt.stream_mb / 4u, 16u)) << 20, 0);
+    terrain_sys.set_tile_residency(opt.stream_radius, 64);
     voxel_sys.set_residency(opt.stream_radius);
     scatter_sys.set_residency(opt.stream_radius);
     streamer->exclude = [&world](const SceneAssets& as, std::vector<char>* skip_mesh, std::vector<char>* skip_tex) {
@@ -468,8 +469,8 @@ int run(const Options& opt) {
                 double(mesh_upload_bytes) / 1048576.0, sync_ms_total, sync_ms_max, st.texture_io.load_ms + st.mesh_io.load_ms, std::max(st.texture_io.max_load_ms, st.mesh_io.max_load_ms),
                 (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.mesh_io.loads_done);
     streamer.reset();
-    std::printf("stream: terrain %u chunk meshes (%.1f MB, %u given back), voxel %u chunk meshes, scatter %u cell meshes\n", unsigned(terrain_sys.stats().chunks), double(terrain_sys.stats().mesh_bytes) / 1048576.0,
-                unsigned(terrain_sys.stats().meshes_evicted), unsigned(voxel_sys.resident_chunks()), unsigned(scatter_sys.resident_cells()));
+    std::printf("stream: terrain %u chunk meshes (%.1f MB, %u given back), tiles %u of %u resident, voxel %u chunk meshes, scatter %u cell meshes\n", unsigned(terrain_sys.stats().chunks), double(terrain_sys.stats().mesh_bytes) / 1048576.0,
+                unsigned(terrain_sys.stats().meshes_evicted), unsigned(terrain_sys.stats().tiles_resident), unsigned(terrain_sys.stats().tiles_total), unsigned(voxel_sys.resident_chunks()), unsigned(scatter_sys.resident_cells()));
   }
   if (audio_stream) {
     const stream::StreamStats as = audio_mgr->stats();

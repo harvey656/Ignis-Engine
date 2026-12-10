@@ -20,6 +20,9 @@ namespace ignis::terrain {
 struct Terrain {
   char heightmap[128] = {};          // path of a raw 16-bit little-endian height file (samples_x * samples_z); empty = procedural noise
   char splatmap[128] = {};           // path of a raw RGBA8 splat file (samples_x * samples_z * 4: layer weights); empty = generated from the slope / height rules
+  char height_tiles[128] = {};       // path of an IHTL tile file (height_tiles.h): the terrain is paged - only tiles near the camera are in memory, the rest comes from a coarse grid.
+                                     // Size / cell come from the file (samples_x / z / cell are ignored), the splat weights follow the height / slope rules, the terrain is read-only
+                                     // (no brushes, no collider); see docs/STREAMING.md. Empty = dense heights from `heightmap` / noise.
   uint32_t samples_x = 257, samples_z = 257;
   float cell = 2.f;                  // metres between samples
   float height_scale = 120.f;        // heightmap file: 0..65535 maps to [height_base, height_base + height_scale]
@@ -75,6 +78,8 @@ struct DirtyRect {
 // Everything a built terrain holds besides GPU assets.
 struct TerrainData {
   Heightfield hf;
+  Terrain rules;   // paged terrains: the parameters the splat weights are computed from on the fly (no dense splat map)
+  bool paged() const { return hf.paged(); }
   // RGBA8 layer weights (r = layer 0 .. a = layer 3, summing to 255), one texel per height sample.
   std::vector<uint8_t> splat;
   uint32_t splat_revision = 0;
@@ -86,6 +91,8 @@ struct TerrainData {
 
 // Loads the heightmap file / generates the noise heights and the rule-based splat map. Empty heightfield (and `*err`) on failure.
 bool build_terrain_data(const Terrain& t, TerrainData* out, std::string* err);
+// The rule-based layer weights for a surface point of slope `slope_deg` degrees at height `h` (sum 1).
+void rule_weights(const Terrain& t, float slope_deg, float h, float w[kTerrainLayers]);
 // Fills `data.splat` from slope / height rules of `t`.
 void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region = nullptr);  // region: only those samples (the rest keep their weights)
 // Writes the heights as a raw 16-bit file and the splat map as a raw RGBA8 file (either path may be empty to skip it). `*lo` / `*hi` receive the height range the

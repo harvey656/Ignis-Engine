@@ -1,0 +1,73 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "render": {
+  "shadows": 1,
+  "draw_background": 1
+ },
+ "entities": [
+  {
+   "components": {
+    "Name": {
+     "text": "sun"
+    },
+    "Transform": {
+     "rotation": [
+      -0.25508,
+      -0.33001,
+      -0.09311,
+      0.90408
+     ]
+    },
+    "Light": {
+     "type": 0,
+     "color": [
+      1.0,
+      0.95,
+      0.85
+     ],
+     "intensity": 3.2,
+     "cast_shadows": 1
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "terrain"
+    },
+    "Transform": {
+     "position": [
+      0,
+      0,
+      0
+     ]
+    },
+    "Terrain": {
+     "height_tiles": "paged_terrain.iht",
+     "cell": 1.5,
+     "chunk_cells": 32,
+     "max_lod": 4,
+     "texture_size": 1024,
+     "snow_height": 78,
+     "sand_height": 8
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "wind"
+    },
+    "Transform": {},
+    "Wind": {
+     "direction": 25,
+     "speed": 9,
+     "gust_strength": 0.6,
+     "turbulence": 0.3,
+     "grid_cell": 6
+    }
+   }
+  }
+ ]
+}

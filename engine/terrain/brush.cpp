@@ -39,7 +39,7 @@ BrushResult apply_brush(TerrainData* data, const Brush& b, float x, float z, flo
   BrushResult out;
   Heightfield& hf = data->hf;
   DirtyRect r = brush_rect(hf, b, x, z);
-  if (r.empty() || !(dt > 0.f)) return out;
+  if (hf.paged() || r.empty() || !(dt > 0.f)) return out;   // paged terrain is read-only
   if (history && history->in_stroke()) history->capture(*data, r);
   const float cell = hf.cell();
   auto weight_at = [&](uint32_t i, uint32_t j) {

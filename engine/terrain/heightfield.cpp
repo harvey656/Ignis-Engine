@@ -1,5 +1,7 @@
 #include "terrain/heightfield.h"
 
+#include "terrain/height_tiles.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -45,14 +47,28 @@ bool ray_triangle(const float o[3], const float d[3], const float a[3], const fl
 Heightfield::Heightfield(uint32_t width, uint32_t height, float cell, float fill)
     : heights(size_t(width) * height, fill), width_(width), height_(height), cell_(cell) {}
 
+void Heightfield::attach_pager(std::shared_ptr<HeightPager> pager) {
+  pager_ = std::move(pager);
+  heights.clear();
+  heights.shrink_to_fit();
+  if (pager_) {
+    width_ = pager_->info().width;
+    height_ = pager_->info().height;
+    cell_ = pager_->info().cell;
+  }
+  ++revision;
+}
+
 float Heightfield::at(uint32_t i, uint32_t j) const {
   if (!valid()) return 0.f;
   i = std::min(i, width_ - 1);
   j = std::min(j, height_ - 1);
+  if (pager_) return pager_->sample(i, j);
   return heights[size_t(j) * width_ + i];
 }
 
 void Heightfield::set(uint32_t i, uint32_t j, float h) {
+  if (pager_) return;
   if (i < width_ && j < height_ && valid()) heights[size_t(j) * width_ + i] = h;
 }
 
@@ -105,7 +121,7 @@ void Heightfield::range(uint32_t i0, uint32_t j0, uint32_t i1, uint32_t j1, floa
     j1 = std::min(j1, height_ - 1);
     for (uint32_t j = j0; j <= j1; ++j)
       for (uint32_t i = i0; i <= i1; ++i) {
-        const float h = heights[size_t(j) * width_ + i];
+        const float h = at(i, j);
         mn = std::min(mn, h);
         mx = std::max(mx, h);
       }

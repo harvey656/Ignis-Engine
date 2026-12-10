@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include "cluster/cluster.h"
+#include "terrain/height_tiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,7 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
   c.terrain = schema.add<Terrain>(world, "Terrain",
                                   {{"heightmap", FieldType::String, uint32_t(offsetof(Terrain, heightmap)), uint32_t(sizeof(Terrain::heightmap))},
                                    {"splatmap", FieldType::String, uint32_t(offsetof(Terrain, splatmap)), uint32_t(sizeof(Terrain::splatmap))},
+                                   {"height_tiles", FieldType::String, uint32_t(offsetof(Terrain, height_tiles)), uint32_t(sizeof(Terrain::height_tiles))},
                                    F(samples_x, U32), F(samples_z, U32), F(cell, F32), F(height_scale, F32), F(height_base, F32),
                                    F(seed, U32), F(frequency, F32), F(octaves, U32), F(lacunarity, F32), F(gain, F32), F(amplitude, F32), F(offset, F32), F(ridged, U32),
                                    F(chunk_cells, U32), F(max_lod, U32), F(lod_error_px, F32), F(clustered, U32), F(cluster_pixels, F32),
@@ -101,11 +103,12 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   if (!keep_data) {
     in.edited = false;
     in.dirty_h = in.dirty_s = DirtyRect{};
-    in.splat_painted = params.splatmap[0] != 0;
+    in.splat_painted = params.splatmap[0] != 0 || params.height_tiles[0] != 0;   // a paged terrain has no dense splat map to regenerate
     std::string err;
     Terrain resolved = params;
     std::snprintf(resolved.heightmap, sizeof resolved.heightmap, "%s", resolve(params.heightmap).c_str());
     std::snprintf(resolved.splatmap, sizeof resolved.splatmap, "%s", resolve(params.splatmap).c_str());
+    std::snprintf(resolved.height_tiles, sizeof resolved.height_tiles, "%s", resolve(params.height_tiles).c_str());
     if (!build_terrain_data(resolved, &in.data, &err)) {
       std::fprintf(stderr, "terrain: %s\n", err.c_str());
       in.failed = true;
@@ -178,6 +181,7 @@ void TerrainSystem::rebake(SceneAssets& assets, Instance& in, bool* appended) {
 
 void TerrainSystem::sync_physics(World& world, Instance& in, PhysicsWorld* physics, bool want) {
   if (!physics) return;
+  if (in.data.paged()) want = false;   // heights stream in and out: no collider
   if (!want) {
     if (in.physics_id != ~0u) { if (world.has<Collider>(in.entity)) world.remove<Collider>(in.entity); in.physics_id = ~0u; }
     return;
@@ -370,7 +374,7 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
     bake_albedo_region(in.params, in.data, &assets.textures[in.texture], in.dirty_s.i0, in.dirty_s.j0, in.dirty_s.i1, in.dirty_s.j1);
     *appended = true;
   }
-  if (!in.dirty_s.empty() && in.splat_tex != kNoAsset && in.splat_tex < assets.textures.size()) {  // the shader's detail weights follow the paint
+  if (!in.dirty_s.empty() && !in.data.paged() && in.splat_tex != kNoAsset && in.splat_tex < assets.textures.size()) {  // the shader's detail weights follow the paint
     const uint32_t rev = assets.textures[in.splat_tex].revision + 1;
     assets.textures[in.splat_tex] = make_splat_texture(in.data);
     assets.textures[in.splat_tex].revision = rev;
@@ -379,6 +383,36 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
   in.dirty_h = in.dirty_s = DirtyRect{};
   in.built_hf_revision = hf.revision;
   in.built_splat_revision = in.data.splat_revision;
+}
+
+// Paged terrain: ask for the tiles within tile_radius_ of the camera (terrain-local position `cp`, `scale` = world units per local unit), take in what arrived. The
+// meshes and albedo over arrived tiles are refreshed through the ordinary dirty-rectangle path. Evicted tiles are not refreshed: meshes already built keep their detail
+// until they are rebuilt.
+void TerrainSystem::page_tiles(Instance& in, const float cp[3], float scale) {
+  HeightPager* pager = in.data.hf.pager();
+  if (!pager) return;
+  const HeightTileInfo& I = pager->info();
+  pager->set_budget(tile_budget_);
+  const float r = tile_radius_ / std::max(scale, 1e-6f), cell = I.cell;
+  for (uint32_t tz = 0; tz < I.tiles_z; ++tz)
+    for (uint32_t tx = 0; tx < I.tiles_x; ++tx) {
+      uint32_t i0, j0, i1, j1;
+      pager->tile_samples(tx, tz, &i0, &j0, &i1, &j1);
+      const float dx = std::max({float(i0) * cell - cp[0], 0.f, cp[0] - float(i1) * cell});
+      const float dz = std::max({float(j0) * cell - cp[2], 0.f, cp[2] - float(j1) * cell});
+      if (dx * dx + dz * dz > r * r) continue;
+      if (pager->tile_resident(tx, tz)) pager->touch(tx, tz); else pager->request(tx, tz);
+    }
+  const HeightPager::Update up = pager->poll();
+  for (uint32_t t : up.arrived) {
+    uint32_t i0, j0, i1, j1;
+    pager->tile_samples(t % I.tiles_x, t / I.tiles_x, &i0, &j0, &i1, &j1);
+    in.dirty_h.add(i0, j0);
+    in.dirty_h.add(i1, j1);
+  }
+  if (!up.arrived.empty()) in.data.hf.touch();
+  stats_.tiles_resident += pager->stats().resident;
+  stats_.tiles_total += I.tiles_x * I.tiles_z;
 }
 
 void TerrainSystem::detach(World& world, SceneAssets& assets) {
@@ -466,7 +500,7 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
     else ++it;
   }
 
-  stats_.terrains = 0; stats_.chunks = 0; stats_.mesh_bytes = 0;
+  stats_.terrains = 0; stats_.chunks = 0; stats_.mesh_bytes = 0; stats_.tiles_resident = stats_.tiles_total = 0;
   std::memset(stats_.lod_counts, 0, sizeof stats_.lod_counts);
   for (Entity e : live) {
     Terrain* tp = world.get<Terrain>(e);
@@ -516,6 +550,7 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
                          inv.m[2] * view.position[0] + inv.m[6] * view.position[1] + inv.m[10] * view.position[2] + inv.m[14]};
     const float k = view.viewport_height / (2.f * std::tan(std::max(view.fov_y, 0.01f) * 0.5f));
     const float tau = std::max(in.params.lod_error_px, 0.1f);
+    if (in.data.paged()) page_tiles(in, cp, s);
 
     for (size_t ci = 0; ci < in.chunks.size(); ++ci) {
       const ChunkInfo& info = in.infos[ci];

@@ -89,6 +89,8 @@ rule-based splat weights unless the splat map was painted or loaded from a file.
 `height_base` / `height_scale` set from the range written. `TerrainSystem::detach` takes the chunk entities and the assets the system appended away (keeping the data), for
 code that must append to the asset lists itself.
 
+**Paged terrain.** `height_tiles` (an `.iht` file made by `ignis_height_tiles`) streams the heightfield from disk in tiles instead of holding it dense: read-only, no collider, splat weights from the rules. See [Paged heightfields](STREAMING.md#paged-heightfields-terrainheight_tilesh).
+
 In the editor: [docs/EDITOR.md](EDITOR.md#terrain).
 
 ## Script access
