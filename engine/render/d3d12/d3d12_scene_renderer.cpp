@@ -1150,7 +1150,40 @@ float4 PostTonePS(FOut i) : SV_Target {
     for (uint k = 0; k < 4; ++k) b += gTextures[NonUniformResourceIndex(c[(1 + k) >> 2][(1 + k) & 3])].SampleLevel(sClamp, i.uv, 0.0).rgb;
     col += b * (0.25 * prm(0));
   }
-  return float4(acesTone(col), 1.0);
+  float exposure = prm(1), contrast = prm(2), saturation = prm(3), vignette = prm(4);
+  if (exposure != 1.0) col *= exposure;
+  col = acesTone(col);
+  if (saturation != 1.0) { float l = dot(col, float3(0.2126, 0.7152, 0.0722)); col = max(lerp(float3(l, l, l), col, saturation), 0.0); }
+  if (contrast != 1.0) col = clamp(0.18 * pow(col / 0.18, float3(contrast, contrast, contrast)), 0.0, 1.0);
+  if (vignette > 0.0) { float2 d = (i.uv - 0.5) * 1.4142; col *= 1.0 - vignette * smoothstep(0.35, 1.2, length(d)); }
+  return float4(col, 1.0);
+}
+float DofCoc(int2 q, int2 sz) {
+  float z = gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(clamp(q, int2(0, 0), sz - 1), 0)).r;
+  float n = prm(2), f = prm(3);
+  float l = z >= 1.0 ? f : n * f / (f - z * (f - n));
+  float d = abs(l - prm(4)) - prm(5);
+  return prm(6) * clamp(d / (0.5 * prm(4) + 1.0), 0.0, 1.0);
+}
+float4 DofPS(FOut i) : SV_Target {
+  int2 sz = int2(int(prm(0)), int(prm(1)));
+  int2 px = int2(i.pos.xy);
+  float c0 = DofCoc(px, sz);
+  float3 sum = gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(px, 0)).rgb;
+  if (c0 < 0.5) return float4(sum, 1.0);
+  float wsum = 1.0;
+  sum = gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, i.uv, 0.0).rgb;
+  for (int k = 0; k < 32; ++k) {
+    float r = sqrt((float(k) + 0.5) / 32.0) * c0;
+    float a = float(k) * 2.39996323;
+    float2 off = float2(cos(a), sin(a)) * r;
+    int2 q = clamp(px + int2(round(off)), int2(0, 0), sz - 1);
+    float cs = DofCoc(q, sz);
+    float w = clamp(cs - r + 1.0, 0.0, 1.0);
+    sum += w * gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, (float2(q) + 0.5) / float2(sz), 0.0).rgb;
+    wsum += w;
+  }
+  return float4(sum / wsum, 1.0);
 }
 )";
 
@@ -1414,6 +1447,8 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     blur_pso_ = make_post_pso(be, L"post_blur", tone_vs_.Get(), bps.Get(), DXGI_FORMAT_R32_FLOAT);
     auto tps = D3D12Backend::compile_hlsl(kMeshHlsl, "TaaPS", "ps_5_1");
     taa_pso_ = make_post_pso(be, L"post_taa", tone_vs_.Get(), tps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    auto dps = D3D12Backend::compile_hlsl(kMeshHlsl, "DofPS", "ps_5_1");
+    dof_pso_ = make_post_pso(be, L"post_dof", tone_vs_.Get(), dps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
   }
   tonemap_pso(D3D12Backend::kBackbufferFormat);
@@ -2182,12 +2217,15 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
   const bool want_soft = scene && (!st->particles.empty() || !st->particles.gpu.empty()) && st->particles.any_soft();  // soft particles read the pre-pass depth
-  const bool want_prepass = want_ssao || want_taa || want_soft || st->two_phase;
+  const bool want_dof = scene && opt.dof && opt.dof_blur > 0.f && !st->dl.opaque.empty();
+  const bool want_prepass = want_ssao || want_taa || want_soft || want_dof || st->two_phase;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
   stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
-  if ((want_taa || want_soft || st->two_phase) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if ((want_taa || want_soft || want_dof || st->two_phase) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if (want_dof) stats.post_passes += 1;
+  stats.dof = want_dof;
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
   ResourceHandle sh_color{}, sh_depth{};
@@ -2736,7 +2774,30 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  d.cmd()->CopyResource(d.image(taa_hist).resource, d.image(taa_out).resource);
                });
   }
-  const ResourceHandle lit = want_taa ? taa_out : hdr;
+  const ResourceHandle taa_lit = want_taa ? taa_out : hdr;
+  // ---- depth of field: blur by the circle of confusion of the pre-pass depth ----
+  ResourceHandle dof_out{};
+  if (want_dof) {
+    dof_out = g.create_image("dof", {width, height, Format::RGBA16_FLOAT});
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
+    g.add_pass("dof", QueueType::Graphics, [=](PassBuilder& b) { b.read(taa_lit, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(dof_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, taa_lit);
+                 pcs.tex[1] = sampled(d, ao_depth);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = znear;
+                 pcs.p[3] = zfar;
+                 pcs.p[4] = opt.dof_focus;
+                 pcs.p[5] = opt.dof_range;
+                 pcs.p[6] = opt.dof_blur;
+                 run_post(d, dof_pso_.Get(), d.image(dof_out), pcs);
+               });
+  }
+  const ResourceHandle lit = want_dof ? dof_out : taa_lit;
 
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
@@ -2771,6 +2832,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(d, bloom_img[i]);
                  pcs.p[0] = opt.bloom_intensity;
                }
+               pcs.p[1] = opt.exposure; pcs.p[2] = opt.contrast; pcs.p[3] = opt.saturation; pcs.p[4] = opt.vignette;
                D3D12ImageRef target = d.image(bb);
                run_post(d, tonemap_pso(target.format), target, pcs);
                for (uint32_t slot : st->transient_slots) d.bindless_remove_image(slot);

@@ -208,7 +208,7 @@ private:
   void release_history();
   // post-processing (fullscreen passes use layout_: bindless textures + scene block + 96 bytes of PostConstants)
   VkPipeline taa_pipeline_ = VK_NULL_HANDLE;
-  VkPipeline prepass_pipeline_ = VK_NULL_HANDLE, ssao_pipeline_ = VK_NULL_HANDLE, blur_pipeline_ = VK_NULL_HANDLE, bloom_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline prepass_pipeline_ = VK_NULL_HANDLE, ssao_pipeline_ = VK_NULL_HANDLE, blur_pipeline_ = VK_NULL_HANDLE, bloom_pipeline_ = VK_NULL_HANDLE, dof_pipeline_ = VK_NULL_HANDLE;
   VkShaderModule tone_vs_ = VK_NULL_HANDLE, tone_fs_ = VK_NULL_HANDLE;
   std::map<VkFormat, VkPipeline> tone_pipes_;
   VkFormat hdr_format_ = VK_FORMAT_R16G16B16A16_SFLOAT;

@@ -23,8 +23,16 @@ A scene file may carry the render settings (`ctx.render` / `IgnisRenderSettings`
   "render": { "shadows": true, "shadow_softness": 1.5, "ssao": true, "ssao_radius": 0.6, "ssao_strength": 1,
               "bloom": true, "bloom_threshold": 1, "bloom_intensity": 0.35, "taa": false, "taa_blend": 0.1,
               "sky_top": [0.1, 0.15, 0.4], "sky_horizon": [0.75, 0.8, 0.9], "ground": [0.25, 0.25, 0.27],
-              "env_intensity": 1, "implicit_sun": true, "draw_background": false } }
+              "env_intensity": 1, "implicit_sun": true, "draw_background": false,
+              "exposure": 1, "contrast": 1, "saturation": 1, "vignette": 0,
+              "dof": false, "dof_focus": 10, "dof_range": 2, "dof_blur": 8 } }
 ```
+
+The last row is post-processing (`IgnisPostSettings`, `ctx->post`, Rust `ctx.post`; appended to the context, so check `size` covers it; saved only when
+not at the defaults): `exposure` scales the light before tone mapping, `saturation`, `contrast` (about mid grey) and `vignette` (0..1) grade the result, and
+`dof` turns on depth of field: pixels within `dof_range` metres of `dof_focus` stay sharp, the blur grows with distance from that band up to `dof_blur`
+pixels (the sky counts as infinitely far; opaque geometry only). The defaults leave the image bit-identical. The editor's View > Rendering menu has the same
+controls. (The C scene-file functions `ignis_scene_*_file_ex` carry only `IgnisRenderSettings`; the post keys are applied by `ignis_run` and the editor.)
 
 Every key is optional (a missing key keeps the current value); unknown keys, wrong types and out-of-range values are errors and nothing is loaded. `ignis_run --scene` applies the block before the script starts (the script may still change `ctx.render`). From C: `ignis_scene_save_file_ex(world, path, &settings)` writes the block and `ignis_scene_load_file_ex(world, path, &count, &settings, &found)` applies it on top of `settings`; from Rust: `ctx.save_scene(path)` / `ctx.load_scene(path)` (or `World::save_file_with_render` / `load_file_with_render`). The plain `scene_*` functions neither write nor read the block.
 

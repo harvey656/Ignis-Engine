@@ -131,6 +131,22 @@ int main() {
     CHECK(back.ssao == 1 && back.bloom == 1 && back.shadows == 0 && back.draw_background == 1);
     CHECK(back.bloom_intensity == 0.35f && back.shadow_softness == 1.5f && back.taa_blend == 0.07f);
     CHECK(back.sky_top[0] == 0.1f && back.sky_top[2] == 0.3f && back.ground[0] == RenderSettings{}.ground[0]);
+    // post-processing keys travel in the same block (and only appear when they differ from the defaults)
+    CHECK(rtext.find("exposure") == std::string::npos && rtext.find("dof") == std::string::npos);
+    {
+      RenderSettings pr;
+      pr.post.exposure = 1.5f; pr.post.saturation = 0.25f; pr.post.vignette = 0.4f; pr.post.dof = 1; pr.post.dof_focus = 12.f; pr.post.dof_blur = 6.f;
+      SaveOptions po; po.render = &pr;
+      RenderSettings pb;
+      bool pf = false;
+      CHECK(scene_from_string(rw, rs, scene_to_string(a, sa, 2, po), &pb, &pf).size() == 3 && pf);
+      CHECK(pb.post.exposure == 1.5f && pb.post.saturation == 0.25f && pb.post.vignette == 0.4f && pb.post.dof == 1 && pb.post.dof_focus == 12.f && pb.post.dof_blur == 6.f);
+      CHECK(pb.post.contrast == 1.f && pb.post.dof_range == 2.f);
+      RenderSettings bad;
+      bool threw = false;
+      try { scene_from_string(rw, rs, R"({"version":1,"entities":[],"render":{"vignette":2}})", &bad, &pf); } catch (const SceneError&) { threw = true; }
+      CHECK(threw && bad.post.vignette == 0.f);
+    }
     // a file with no block leaves the caller's settings alone; a partial block only touches what it names
     RenderSettings keep; keep.bloom = 1;
     CHECK(scene_from_string(rw, rs, scene_to_string(a, sa), &keep, &found).size() == 3 && !found && keep.bloom == 1);

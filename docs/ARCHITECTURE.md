@@ -251,6 +251,12 @@ plumbing; transient images get bindless slots for the frame and are freed after 
   in `DrawConstants::aux`.
 * **Bloom** (`options.bloom`): 4 RGBA16F levels (1/2 .. 1/16), each a 13-tap downsample; level 0 applies a soft-knee threshold.
   The tone-map pass adds the average of the four levels (scaled by `bloom_intensity`) before ACES.
+* **Tone controls** (`exposure`, `contrast`, `saturation`, `vignette`): applied in the tone-map pass, each only when it differs from 1 / 0 so the default
+  image is unchanged: exposure multiplies the linear HDR (after bloom), then ACES, then saturation (mix with luminance), contrast (`0.18 * (c / 0.18)^k`)
+  and a radial vignette.
+* **Depth of field** (`options.dof`, `dof_focus` / `dof_range` / `dof_blur`): one `dof` pass between TAA and bloom reading the pre-pass depth. The circle of
+  confusion grows linearly from the edge of the sharp band (`|z - focus| - range`) to `dof_blur` pixels; each pixel gathers 32 golden-angle taps over its
+  CoC, a tap counting only if its own CoC reaches that far (so a sharp foreground does not smear into a blurred background). Opaque geometry only.
 
 * **TAA** (`options.taa`): the projection gets a Halton(2,3) sub-pixel offset (8 phases; shadows and culling are unaffected). The
   depth pre-pass writes an RGBA32F target: r = clip depth, gb = **motion vector**, the uv-space offset from the pixel to where the
@@ -280,7 +286,7 @@ plumbing; transient images get bindless slots for the frame and are freed after 
   `load_animation_graph` reads the JSON form (see SCRIPTING.md). Not covered: blend trees, layers/masks, root motion.
 
 The graph per frame is `shadow` (optional) -> `ssao_depth` / `ssao` / `ssao_blur` (optional) -> `forward` (RGBA16F colour + D32
-depth) -> `taa_resolve` / `taa_store` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
+depth) -> `taa_resolve` / `taa_store` (optional) -> `dof` (optional) -> `bloom_down` x4 (optional) -> `tonemap` (ACES + bloom) into the target.
 Clip space is Y-up on both APIs (the Vulkan viewport has negative height), front faces are CCW, depth is [0,1] with LESS.
 
 Deliberate limits: one shadowing light per type, no screen-space contact shadows (PCSS covers the penumbra); AO is applied to ambient light only, not direct light; the environment is a single equirect map (no cubemaps, no box-projected probes); vertex colours, UV set 1,

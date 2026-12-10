@@ -248,6 +248,8 @@ struct VulkanHost {
         ro.bloom_intensity = rs.bloom_intensity;
         ro.taa = rs.taa;
         ro.taa_blend = rs.taa_blend;
+        ro.exposure = rs.exposure; ro.contrast = rs.contrast; ro.saturation = rs.saturation; ro.vignette = rs.vignette;
+        ro.dof = rs.dof; ro.dof_focus = rs.dof_focus; ro.dof_range = rs.dof_range; ro.dof_blur = rs.dof_blur;
       }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
@@ -430,6 +432,8 @@ struct D3D12Host {
         ro.bloom_intensity = rs.bloom_intensity;
         ro.taa = rs.taa;
         ro.taa_blend = rs.taa_blend;
+        ro.exposure = rs.exposure; ro.contrast = rs.contrast; ro.saturation = rs.saturation; ro.vignette = rs.vignette;
+        ro.dof = rs.dof; ro.dof_focus = rs.dof_focus; ro.dof_range = rs.dof_range; ro.dof_blur = rs.dof_blur;
       }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);

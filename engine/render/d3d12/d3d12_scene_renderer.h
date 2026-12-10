@@ -98,7 +98,7 @@ private:
   ComPtr<ID3D12Resource> white_;
   ComPtr<ID3D12PipelineState> pso_[2][2];  // [blend][double_sided]
   ComPtr<ID3D12PipelineState> skin_pso_[2][2], shadow_skin_pso_, prepass_skin_pso_;  // skinning vertex stage + second vertex stream
-  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_, prepass_pso_, taa_pso_, ssao_pso_, blur_pso_, bloom_pso_;
+  ComPtr<ID3D12PipelineState> shadow_pso_, sky_pso_, prepass_pso_, taa_pso_, ssao_pso_, blur_pso_, bloom_pso_, dof_pso_;
   // HDR environment map currently on the GPU (cached by EnvironmentMap::id)
   uint64_t env_id_ = 0;
   ComPtr<ID3D12Resource> env_tex_;

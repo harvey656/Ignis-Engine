@@ -136,6 +136,9 @@ ScriptRuntime::ScriptRuntime(IgnisWorld* world, const IgnisHost& host) : host_(h
   r.env_intensity = 1.f;
   r.implicit_sun = 1;
   r.draw_background = 0;
+  IgnisPostSettings& po = ctx_.post;
+  po.exposure = 1.f; po.contrast = 1.f; po.saturation = 1.f; po.vignette = 0.f;
+  po.dof = 0; po.dof_focus = 10.f; po.dof_range = 2.f; po.dof_blur = 8.f;
 
   IgnisTransform t{};
   t.position[1] = 2.f; t.position[2] = 6.f;

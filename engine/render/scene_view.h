@@ -123,6 +123,12 @@ struct SceneRenderOptions {
   // Bloom: bright pixels (HDR luminance above `threshold`) bleed light; `intensity` scales what is added back before tone mapping.
   bool bloom = false;
   float bloom_threshold = 1.f, bloom_intensity = 0.35f;
+  // Tone mapping controls (defaults change nothing): exposure scales the light before the ACES curve, contrast / saturation grade after it, vignette darkens the corners (0..1).
+  float exposure = 1.f, contrast = 1.f, saturation = 1.f, vignette = 0.f;
+  // Depth of field: a gather blur of the HDR image driven by the depth pre-pass. Pixels within `dof_range` metres of `dof_focus` stay sharp; the blur grows with the
+  // distance from that band up to `dof_blur` pixels (the sky counts as infinitely far). Opaque geometry only: transparent surfaces keep the depth behind them.
+  bool dof = false;
+  float dof_focus = 10.f, dof_range = 2.f, dof_blur = 8.f;
   // Temporal anti-aliasing: sub-pixel jitter + history resolve with neighbourhood clamping. The depth pre-pass writes per-pixel
   // motion vectors (camera and object motion, from each entity's previous world matrix), so moving objects keep their detail.
   // Not tracked: skinned/animated vertices, and objects that change mesh or were not drawn on the previous frame (no history).
@@ -166,6 +172,7 @@ struct SceneRenderStats {
   bool ssao = false;           // a depth pre-pass + ambient occlusion passes ran
   bool bloom = false;          // bloom downsample passes ran
   bool taa = false;            // the temporal resolve ran
+  bool dof = false;            // the depth-of-field pass ran
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
   uint32_t particles = 0;      // particle instances drawn
   uint32_t occluded = 0;       // opaque draw items removed by SceneRenderOptions::occlusion

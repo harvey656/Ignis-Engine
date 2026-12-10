@@ -265,6 +265,7 @@ struct RawContext {
     abi_version: u32, size: u32, api: *const ffi::Api, host: *const RawHost, world: *mut c_void, core: ffi::IgnisCore, camera: ffi::IgnisEntity,
     time: f64, dt: f32, frame: u64, input: Input, render: RenderSettings,
     pointer: Pointer,   // present only if `size` covers it
+    post: PostSettings, // present only if `size` covers it
 }
 
 /// Everything a script sees each frame.
@@ -280,6 +281,8 @@ pub struct Context<'a> {
     /// The mouse over the viewport (all zero when the host has none).
     pub pointer: Pointer,
     pub render: RenderSettings,
+    /// Post-processing (exposure, grading, vignette, depth of field); changes apply to the next frame. Ignored by hosts that predate it.
+    pub post: PostSettings,
 }
 impl Context<'_> {
     fn host(&self) -> &RawHost { unsafe { &*self.raw.host } }
@@ -815,10 +818,12 @@ pub mod rt {
                          camera: ComponentId(c.camera), mesh_renderer: ComponentId(c.mesh_renderer), name: ComponentId(c.name), light: ComponentId(c.light) },
             camera: Entity(raw.camera), time: raw.time, dt: raw.dt, frame: raw.frame, input: raw.input,
             pointer: if raw.size as usize >= std::mem::offset_of!(RawContext, pointer) + std::mem::size_of::<Pointer>() { raw.pointer } else { Pointer::default() },
+            post: if raw.size as usize >= std::mem::offset_of!(RawContext, post) + std::mem::size_of::<PostSettings>() { raw.post } else { PostSettings::default() },
             render: raw.render, raw,
         };
         let r = f(&mut ctx);
         ctx.raw.render = ctx.render;
+        if ctx.raw.size as usize >= std::mem::offset_of!(RawContext, post) + std::mem::size_of::<PostSettings>() { ctx.raw.post = ctx.post; }
         r
     }
 }

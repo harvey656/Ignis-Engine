@@ -214,6 +214,30 @@ pub struct RenderSettings {
     pub implicit_sun: u32, pub draw_background: u32,
 }
 
+/// Mirrors `IgnisPostSettings`: tone-mapping controls and depth of field (`Context::post`). The defaults change nothing.
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(C)]
+pub struct PostSettings {
+    /// Linear scale before tone mapping (1 = none).
+    pub exposure: f32,
+    /// 1 = none; above 1 steeper around mid grey.
+    pub contrast: f32,
+    /// 1 = none; 0 = greyscale.
+    pub saturation: f32,
+    /// 0 = none; 1 = corners fade to black.
+    pub vignette: f32,
+    /// Depth of field on (1) or off (0).
+    pub dof: u32,
+    /// Focus distance in metres.
+    pub dof_focus: f32,
+    /// Metres around the focus that stay sharp.
+    pub dof_range: f32,
+    /// Blur radius in pixels at full defocus.
+    pub dof_blur: f32,
+}
+impl Default for PostSettings {
+    fn default() -> Self { PostSettings { exposure: 1.0, contrast: 1.0, saturation: 1.0, vignette: 0.0, dof: 0, dof_focus: 10.0, dof_range: 2.0, dof_blur: 8.0 } }
+}
+
 #[cfg(feature = "plugin")]
 mod script;
 #[cfg(feature = "plugin")]

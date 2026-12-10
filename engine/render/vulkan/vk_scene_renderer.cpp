@@ -28,6 +28,7 @@
 #include "prepass.vert.spv.h"
 #include "ssao.frag.spv.h"
 #include "taa.frag.spv.h"
+#include "dof.frag.spv.h"
 #include "ssao_blur.frag.spv.h"
 #include "bloom.frag.spv.h"
 
@@ -832,6 +833,8 @@ void VkSceneRenderer::make_pipelines() {
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   taa_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_taa_frag, sizeof(spv_taa_frag)), layout_, hdr_format_,
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  dof_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_dof_frag, sizeof(spv_dof_frag)), layout_, hdr_format_,
+                                VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tonemap_pipeline(be.backbuffer_format_hint());
@@ -1234,12 +1237,15 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const bool want_bloom = opt.bloom;
   const bool want_taa = scene && opt.taa;
   const bool want_soft = scene && (!st->particles.empty() || !st->particles.gpu.empty()) && st->particles.any_soft();  // soft particles read the pre-pass depth
-  const bool want_prepass = want_ssao || want_taa || want_soft || st->two_phase;
+  const bool want_dof = scene && opt.dof && opt.dof_blur > 0.f && !st->dl.opaque.empty();
+  const bool want_prepass = want_ssao || want_taa || want_soft || want_dof || st->two_phase;
   stats.taa = want_taa;
   stats.ssao = want_ssao;
   stats.bloom = want_bloom;
   stats.post_passes = (want_ssao ? 3u : 0u) + (want_bloom ? uint32_t(kBloomLevels) : 0u) + (want_taa ? 2u : 0u);
-  if ((want_taa || want_soft || st->two_phase) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if ((want_taa || want_soft || want_dof || st->two_phase) && !want_ssao) stats.post_passes += 1;  // depth pre-pass only
+  if (want_dof) stats.post_passes += 1;
+  stats.dof = want_dof;
 
   auto hdr = g.create_image("hdr", {width, height, Format::RGBA16_FLOAT});
   auto depth = g.create_image("depth", {width, height, Format::D32_FLOAT});
@@ -1856,7 +1862,30 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  vkCmdCopyImage(vkb.cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
                });
   }
-  const ResourceHandle lit = want_taa ? taa_out : hdr;
+  const ResourceHandle taa_lit = want_taa ? taa_out : hdr;
+  // ---- depth of field: blur by the circle of confusion of the pre-pass depth ----
+  ResourceHandle dof_out{};
+  if (want_dof) {
+    dof_out = g.create_image("dof", {width, height, Format::RGBA16_FLOAT});
+    float znear = 0.1f, zfar = 100.f;
+    projection_near_far(view.proj, &znear, &zfar);
+    g.add_pass("dof", QueueType::Graphics, [=](PassBuilder& b) { b.read(taa_lit, Usage::ShaderRead); b.read(ao_depth, Usage::ShaderRead); b.write(dof_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, taa_lit, vkb.linear_sampler());
+                 pcs.tex[1] = sampled(vkb, ao_depth, nearest_);
+                 pcs.p[0] = float(width);
+                 pcs.p[1] = float(height);
+                 pcs.p[2] = znear;
+                 pcs.p[3] = zfar;
+                 pcs.p[4] = opt.dof_focus;
+                 pcs.p[5] = opt.dof_range;
+                 pcs.p[6] = opt.dof_blur;
+                 run_post(vkb, dof_pipeline_, vkb.image(dof_out), pcs);
+               });
+  }
+  const ResourceHandle lit = want_dof ? dof_out : taa_lit;
 
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
@@ -1891,6 +1920,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  for (int i = 0; i < kBloomLevels; ++i) pcs.tex[1 + i] = sampled(vkb, bloom_img[i], vkb.linear_sampler());
                  pcs.p[0] = opt.bloom_intensity;
                }
+               pcs.p[1] = opt.exposure; pcs.p[2] = opt.contrast; pcs.p[3] = opt.saturation; pcs.p[4] = opt.vignette;
                ImageRef tgt = vkb.image(target);
                run_post(vkb, tonemap_pipeline(tgt.format), tgt, pcs);
                for (uint32_t slot : st->transient_slots) vkb.bindless_remove_image(slot);

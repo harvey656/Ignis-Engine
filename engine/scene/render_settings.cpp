@@ -52,6 +52,18 @@ json::Value render_settings_to_json(const RenderSettings& r) {
   o.set("env_intensity", json::Value(fl(r.env_intensity)));
   o.set("implicit_sun", json::Value(r.implicit_sun != 0));
   o.set("draw_background", json::Value(r.draw_background != 0));
+  const PostSettings d;   // post keys are written only when they differ from the defaults, so older scenes round-trip unchanged
+  const PostSettings& p = r.post;
+  if (p.exposure != d.exposure) o.set("exposure", json::Value(fl(p.exposure)));
+  if (p.contrast != d.contrast) o.set("contrast", json::Value(fl(p.contrast)));
+  if (p.saturation != d.saturation) o.set("saturation", json::Value(fl(p.saturation)));
+  if (p.vignette != d.vignette) o.set("vignette", json::Value(fl(p.vignette)));
+  if (p.dof) {
+    o.set("dof", json::Value(true));
+    o.set("dof_focus", json::Value(fl(p.dof_focus)));
+    o.set("dof_range", json::Value(fl(p.dof_range)));
+    o.set("dof_blur", json::Value(fl(p.dof_blur)));
+  }
   return o;
 }
 
@@ -90,6 +102,14 @@ void render_settings_from_json(const json::Value& v, RenderSettings& r) {
     else if (k == "env_intensity") f32(out.env_intensity, 0, 1e3);
     else if (k == "implicit_sun") out.implicit_sun = flag(val, k);
     else if (k == "draw_background") out.draw_background = flag(val, k);
+    else if (k == "exposure") f32(out.post.exposure, 0, 1e3);
+    else if (k == "contrast") f32(out.post.contrast, 0, 10);
+    else if (k == "saturation") f32(out.post.saturation, 0, 10);
+    else if (k == "vignette") f32(out.post.vignette, 0, 1);
+    else if (k == "dof") out.post.dof = flag(val, k);
+    else if (k == "dof_focus") f32(out.post.dof_focus, 1e-2, 1e5);
+    else if (k == "dof_range") f32(out.post.dof_range, 0, 1e5);
+    else if (k == "dof_blur") f32(out.post.dof_blur, 0, 64);
     else throw SceneError("scene: render: unknown setting '" + k + "'");
   }
   r = out;

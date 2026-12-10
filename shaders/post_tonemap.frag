@@ -1,6 +1,6 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
-// Tone mapping + bloom composite. Constants: tex[0] HDR scene, tex[1..4] bloom levels (~0 = none), p0 bloom intensity.
+// Tone mapping + bloom composite. Constants: tex[0] HDR scene, tex[1..4] bloom levels (~0 = none), p0 bloom intensity, p1 exposure, p2 contrast, p3 saturation, p4 vignette.
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 layout(push_constant) uniform PC { uint u[24]; } pc;
 layout(location = 0) in vec2 vUV;
@@ -14,5 +14,11 @@ void main() {
     for (uint i = 1u; i <= 4u; ++i) b += texture(textures[nonuniformEXT(pc.u[i])], vUV).rgb;
     col += b * (0.25 * uintBitsToFloat(pc.u[8]));
   }
-  outColor = vec4(aces(col), 1.0);
+  float exposure = uintBitsToFloat(pc.u[9]), contrast = uintBitsToFloat(pc.u[10]), saturation = uintBitsToFloat(pc.u[11]), vignette = uintBitsToFloat(pc.u[12]);
+  if (exposure != 1.0) col *= exposure;
+  col = aces(col);
+  if (saturation != 1.0) { float l = dot(col, vec3(0.2126, 0.7152, 0.0722)); col = max(mix(vec3(l), col, saturation), 0.0); }
+  if (contrast != 1.0) col = clamp(0.18 * pow(col / 0.18, vec3(contrast)), 0.0, 1.0);   // about mid grey (linear)
+  if (vignette > 0.0) { vec2 d = (vUV - 0.5) * 1.4142; col *= 1.0 - vignette * smoothstep(0.35, 1.2, length(d)); }
+  outColor = vec4(col, 1.0);
 }

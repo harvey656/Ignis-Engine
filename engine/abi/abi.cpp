@@ -175,14 +175,14 @@ IgnisResult ignis_scene_load_file(IgnisWorld* w, const char* path, size_t* count
   });
 }
 
-static_assert(sizeof(IgnisRenderSettings) == sizeof(ignis::RenderSettings) && std::is_trivially_copyable_v<ignis::RenderSettings>);
+static_assert(sizeof(IgnisRenderSettings) == ignis::kRenderSettingsAbiSize && std::is_trivially_copyable_v<ignis::RenderSettings>);
 
 IgnisResult ignis_scene_save_file_ex(IgnisWorld* w, const char* path, const IgnisRenderSettings* render) {
   if (!w || !path) return IGNIS_ERR_INVALID_ARG;
   return guarded([&] {
     ignis::RenderSettings rs;
     ignis::SaveOptions o = save_options(w);
-    if (render) { std::memcpy(static_cast<void*>(&rs), render, sizeof rs); o.render = &rs; }
+    if (render) { std::memcpy(static_cast<void*>(&rs), render, sizeof *render); o.render = &rs; }
     if (!ignis::save_scene_file(w->w, w->schema, path, o)) throw ignis::SceneError(std::string("scene: cannot write ") + path);
     return IGNIS_OK;
   });
@@ -192,10 +192,10 @@ IgnisResult ignis_scene_load_file_ex(IgnisWorld* w, const char* path, size_t* co
   if (!w || !path) return IGNIS_ERR_INVALID_ARG;
   return guarded([&] {
     ignis::RenderSettings rs;
-    if (render) std::memcpy(static_cast<void*>(&rs), render, sizeof rs);
+    if (render) std::memcpy(static_cast<void*>(&rs), render, sizeof *render);
     bool found = false;
     auto ents = ignis::load_scene_file(w->w, w->schema, path, render ? &rs : nullptr, &found);
-    if (render && found) std::memcpy(render, &rs, sizeof rs);
+    if (render && found) std::memcpy(render, &rs, sizeof *render);
     if (render_found) *render_found = found ? 1 : 0;
     if (count) *count = ents.size();
     return IGNIS_OK;

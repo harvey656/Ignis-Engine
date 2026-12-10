@@ -211,6 +211,9 @@ public:
     float bloom_threshold = 1.f, bloom_intensity = 0.25f;
     bool taa = false;
     float taa_blend = 0.1f;
+    float exposure = 1.f, contrast = 1.f, saturation = 1.f, vignette = 0.f;
+    bool dof = false;
+    float dof_focus = 10.f, dof_range = 2.f, dof_blur = 8.f;
   };
   const RenderSettings& render_settings() const { return render_; }
 private:

@@ -296,6 +296,7 @@ typedef struct IgnisScriptContext {
   IgnisInput input;
   IgnisRenderSettings render;
   IgnisPointer pointer;       /* appended: present only if `size` covers it */
+  IgnisPostSettings post;     /* appended: present only if `size` covers it; the host reads it every frame like `render` */
 } IgnisScriptContext;
 
 /* --- what a plugin exports ----------------------------------------------------------------------------------------- */

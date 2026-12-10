@@ -103,6 +103,18 @@ IGNIS_API IgnisResult ignis_scene_save_file(IgnisWorld*, const char* path);
 IGNIS_API IgnisResult ignis_scene_load_file(IgnisWorld*, const char* path, size_t* count);
 /* --- render settings: the host reads them every frame (scripts may change them at will); a scene file can carry them in
  * its top-level "render" block (docs/SCRIPTING.md) ------------------------------------------------------------- */
+/* Post-processing, applied when the frame is tone mapped (defaults leave the image unchanged). A scene file carries these keys in its "render" block too. */
+typedef struct IgnisPostSettings {
+  float exposure;             /* linear scale before tone mapping (1 = none; 2 = one stop brighter) */
+  float contrast;             /* 1 = none; > 1 steeper around mid grey */
+  float saturation;           /* 1 = none; 0 = greyscale */
+  float vignette;             /* 0 = none; 1 = corners fade to black */
+  uint32_t dof;               /* depth of field on/off */
+  float dof_focus;            /* focus distance in metres */
+  float dof_range;            /* metres around the focus that stay sharp */
+  float dof_blur;             /* blur radius in pixels at full defocus */
+} IgnisPostSettings;
+
 typedef struct IgnisRenderSettings {
   uint32_t shadows;           /* 0/1 */
   float shadow_softness;      /* 0 = fixed PCF; > 0 = soft shadows (PCSS) */

@@ -217,6 +217,83 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     world.destroy(glow_e);
     propagate_transforms(world);
   }
+  // ---- tone controls: exposure, saturation, contrast and vignette change the graded image; the defaults change nothing ----
+  {
+    SceneRenderOptions base;
+    base.shadows = false;
+    SceneRenderStats st0, st1;
+    auto def = frame(cam_level, base, &st0);
+    auto rgb = [&](const std::vector<uint8_t>& px, int x, int y, int ch) { return float(px[(size_t(y) * kW + size_t(x)) * 4 + size_t(ch)]); };
+    auto spread = [&](const std::vector<uint8_t>& px, int x, int y) {
+      const float r = rgb(px, x, y, 0), g = rgb(px, x, y, 1), b = rgb(px, x, y, 2);
+      return std::max({r, g, b}) - std::min({r, g, b});
+    };
+    auto lum = [&](const std::vector<uint8_t>& px, int x, int y) { return rgb(px, x, y, 0) + rgb(px, x, y, 1) + rgb(px, x, y, 2); };
+    const float floor_def = pixel_at(def, cam_level, 3.f, 0.f, 3.f);
+    SceneRenderOptions dark = base, bright = base;
+    dark.exposure = 0.5f;
+    bright.exposure = 2.f;
+    auto d = frame(cam_level, dark, &st1), br = frame(cam_level, bright, &st1);
+    const float floor_dark = pixel_at(d, cam_level, 3.f, 0.f, 3.f), floor_bright = pixel_at(br, cam_level, 3.f, 0.f, 3.f);
+    std::printf("tone: floor exposure 0.5/1/2 = %.0f/%.0f/%.0f\n", floor_dark, floor_def, floor_bright);
+    CHECK(floor_dark < 0.92f * floor_def && floor_bright > 1.04f * floor_def);   // the ACES curve compresses a bright floor
+    SceneRenderOptions grey = base;
+    grey.saturation = 0.f;
+    auto gr = frame(cam_level, grey, &st1);
+    const float sky_spread_def = spread(def, 60, 40), sky_spread_grey = spread(gr, 60, 40);
+    std::printf("tone: sky colour spread %.0f -> %.0f with saturation 0\n", sky_spread_def, sky_spread_grey);
+    CHECK(sky_spread_def > 12 && sky_spread_grey <= 1.5f);
+    SceneRenderOptions hard = base;
+    hard.contrast = 1.6f;
+    auto ct = frame(cam_level, hard, &st1);
+    const float span_def = std::fabs(lum(def, 60, 40) - lum(def, kW / 2, 135)), span_ct = std::fabs(lum(ct, 60, 40) - lum(ct, kW / 2, 135));
+    std::printf("tone: sky/box contrast %.0f -> %.0f with contrast 1.6\n", span_def, span_ct);
+    CHECK(span_ct > span_def + 6);
+    SceneRenderOptions vig = base;
+    vig.vignette = 1.f;
+    auto vg = frame(cam_level, vig, &st1);
+    std::printf("tone: corner %.0f -> %.0f, centre %.0f -> %.0f with vignette 1\n", lum(def, 3, 3), lum(vg, 3, 3), lum(def, kW / 2, kH / 2), lum(vg, kW / 2, kH / 2));
+    CHECK(lum(vg, 3, 3) < 0.5f * lum(def, 3, 3) + 1.f && lum(vg, kW / 2, kH / 2) > 0.95f * lum(def, kW / 2, kH / 2));
+    // explicit defaults are the same image as not setting anything
+    SceneRenderOptions same = base;
+    same.exposure = same.contrast = same.saturation = 1.f;
+    same.vignette = 0.f;
+    CHECK(frame(cam_level, same, &st1) == def);
+  }
+
+  // ---- depth of field: a defocused silhouette softens, one inside the focus band stays sharp ----
+  {
+    SceneRenderOptions off;
+    off.shadows = false;
+    SceneRenderOptions blurred = off, sharp = off;
+    blurred.dof = true; blurred.dof_focus = 0.6f; blurred.dof_range = 0.f; blurred.dof_blur = 8.f;   // the box (8 m away) and the sky are both far out of focus
+    sharp.dof = true; sharp.dof_focus = 8.f; sharp.dof_range = 4.f; sharp.dof_blur = 8.f;            // the box is inside the band
+    SceneRenderStats sb, ss, sf;
+    auto a = frame(cam_level, blurred, &sb, "dof");
+    auto b = frame(cam_level, sharp, &ss);
+    auto c = frame(cam_level, off, &sf);
+    auto lum = [&](const std::vector<uint8_t>& px, int x, int y) {
+      const uint8_t* q = &px[(size_t(y) * kW + size_t(x)) * 4];
+      return float(q[0]) + float(q[1]) + float(q[2]);
+    };
+    auto soft_edge_pixels = [&](const std::vector<uint8_t>& px) {
+      const int y = 135;
+      const float sky = lum(px, kW / 2 - 40, y), box = lum(px, kW / 2, y), span = std::fabs(box - sky);
+      int n = 0;
+      for (int x = kW / 2 - 30; x <= kW / 2 + 30; ++x) {
+        const float v = lum(px, x, y), t = std::fabs(v - sky) / std::max(span, 1.f);
+        if (t > 0.06f && t < 0.94f) ++n;
+      }
+      return n;
+    };
+    const int na = soft_edge_pixels(a), nb = soft_edge_pixels(b), nc = soft_edge_pixels(c);
+    std::printf("dof: intermediate edge pixels defocused %d, in focus %d, off %d, passes %u\n", na, nb, nc, sb.post_passes);
+    CHECK(sb.dof && ss.dof && !sf.dof && sb.post_passes >= 1);
+    CHECK(nc == 0 && nb == 0);
+    CHECK(na >= 4);
+    // the in-focus image equals the plain one
+    CHECK(std::fabs(pixel_at(b, cam_level, 3.f, 0.f, 3.f) - pixel_at(c, cam_level, 3.f, 0.f, 3.f)) < 3.f);
+  }
   // ---- temporal AA: edges that are hard without it become intermediate once the jittered frames accumulate ----
   {
     SceneRenderOptions off;

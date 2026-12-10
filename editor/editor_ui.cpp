@@ -859,6 +859,16 @@ void EditorUi::main_menu() {
         ImGui::SliderFloat("Bloom threshold", &render_.bloom_threshold, 0.f, 4.f, "%.2f");
         ImGui::SliderFloat("Bloom intensity", &render_.bloom_intensity, 0.f, 2.f, "%.2f");
       }
+      ImGui::SliderFloat("Exposure", &render_.exposure, 0.1f, 4.f, "%.2f");
+      ImGui::SliderFloat("Contrast", &render_.contrast, 0.5f, 2.f, "%.2f");
+      ImGui::SliderFloat("Saturation", &render_.saturation, 0.f, 2.f, "%.2f");
+      ImGui::SliderFloat("Vignette", &render_.vignette, 0.f, 1.f, "%.2f");
+      ImGui::Checkbox("Depth of field", &render_.dof);
+      if (render_.dof) {
+        ImGui::SliderFloat("Focus distance", &render_.dof_focus, 0.5f, 100.f, "%.1f m", ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Sharp range", &render_.dof_range, 0.f, 50.f, "%.1f m");
+        ImGui::SliderFloat("Blur radius", &render_.dof_blur, 0.f, 24.f, "%.0f px");
+      }
       ImGui::Checkbox("Temporal anti-aliasing", &render_.taa);
       if (render_.taa) ImGui::SliderFloat("TAA blend", &render_.taa_blend, 0.02f, 0.5f, "%.2f");
       ImGui::EndMenu();

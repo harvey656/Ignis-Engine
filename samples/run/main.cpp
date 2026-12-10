@@ -118,7 +118,7 @@ IgnisInput read_input(const Window& w, const IgnisInput& prev, float dx, float d
   return in;
 }
 
-SceneRenderOptions to_options(const IgnisRenderSettings& r) {
+SceneRenderOptions to_options(const IgnisRenderSettings& r, const IgnisPostSettings& p) {
   SceneRenderOptions o;
   o.shadows = r.shadows != 0;
   o.shadow_softness = r.shadow_softness;
@@ -138,6 +138,8 @@ SceneRenderOptions to_options(const IgnisRenderSettings& r) {
   o.env.intensity = r.env_intensity;
   o.env.implicit_sun = r.implicit_sun != 0;
   o.env.draw_background = r.draw_background != 0;
+  o.exposure = p.exposure; o.contrast = p.contrast; o.saturation = p.saturation; o.vignette = p.vignette;
+  o.dof = p.dof != 0; o.dof_focus = p.dof_focus; o.dof_range = p.dof_range; o.dof_blur = p.dof_blur;
   return o;
 }
 
@@ -223,9 +225,11 @@ int run(const Options& opt) {
   if (!opt.scene.empty()) {
     try {
       RenderSettings rs;
-      std::memcpy(static_cast<void*>(&rs), &rt.context().render, sizeof rs);
+      std::memcpy(static_cast<void*>(&rs), &rt.context().render, sizeof rt.context().render);
+      std::memcpy(static_cast<void*>(&rs.post), &rt.context().post, sizeof rs.post);
       load_scene_file(world, cpp_schema(cworld), opt.scene, &rs);
-      std::memcpy(&rt.context().render, &rs, sizeof rs);  // a scene's "render" block overrides the defaults; scripts may still change them
+      std::memcpy(&rt.context().render, &rs, sizeof rt.context().render);
+      std::memcpy(static_cast<void*>(&rt.context().post), &rs.post, sizeof rs.post);  // a scene's "render" block overrides the defaults; scripts may still change them
     } catch (const std::exception& e) {
       std::fprintf(stderr, "cannot load %s: %s\n", opt.scene.c_str(), e.what());
       return 1;
@@ -453,7 +457,7 @@ int run(const Options& opt) {
       hs.ui->system.build(app.be->width(), app.be->height(), have_cam ? &view : nullptr, have_cam ? &proj : nullptr);
     }
     if (headless && frame == total - 1) app.request_readback();
-    SceneRenderOptions ro = to_options(rt.context().render);
+    SceneRenderOptions ro = to_options(rt.context().render, rt.context().post);
     ro.clear_color[0] = 0.045f; ro.clear_color[1] = 0.05f; ro.clear_color[2] = 0.06f;
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
