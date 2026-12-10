@@ -101,6 +101,22 @@ void upload_buffers(VulkanBackend& be, const std::vector<UploadPart>& parts) {
       [&be, st] { for (const Staging& x : st) vmaDestroyBuffer(be.context().vma, x.buffer, x.alloc); });
 }
 
+// A tile's pyramid describes the light as it looked when it was built: usable while the light still looks the same way (same kind, view axis within ~5 degrees)
+bool shadow_view_compatible(const Mat4& old_vp, bool old_persp, const Mat4& vp, bool persp) {
+  if (old_persp != persp) return false;
+  auto axis = [](const Mat4& m, float* d) {
+    float l = 0.f;
+    for (int c = 0; c < 3; ++c) { d[c] = m.at(2, c); l += d[c] * d[c]; }
+    l = std::sqrt(l);
+    if (l < 1e-12f) return false;
+    for (int c = 0; c < 3; ++c) d[c] /= l;
+    return true;
+  };
+  float a[3], b[3];
+  if (!axis(old_vp, a) || !axis(vp, b)) return false;
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] > 0.995f;
+}
+
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
                          VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull, VkCompareOp depth_op = VK_COMPARE_OP_LESS,
                          bool depth_write = true, bool skinned = false, const VkPipelineVertexInputStateCreateInfo* vin_override = nullptr, int blend_kind = 0) {
@@ -325,6 +341,11 @@ void VkSceneRenderer::release_clusters() {
   if (hiz_buf_.buffer) { be_->destroy_device_buffer(hiz_buf_); hiz_buf_ = {}; }
   if (hiz2_slot_ != ~0u) { be_->bindless_remove_buffer(hiz2_slot_); hiz2_slot_ = ~0u; }
   if (hiz2_buf_.buffer) { be_->destroy_device_buffer(hiz2_buf_); hiz2_buf_ = {}; }
+  for (ShadowHiz& sh : hiz_sh_) {
+    if (sh.slot != ~0u) be_->bindless_remove_buffer(sh.slot);
+    if (sh.buf.buffer) be_->destroy_device_buffer(sh.buf);
+  }
+  hiz_sh_.clear();
   hiz_ready_ = false;
 }
 
@@ -740,7 +761,7 @@ void VkSceneRenderer::make_pipelines() {
     ci.layout = cull_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &cull_pipeline_));
     be.defer_destroy([p = cull_pipeline_, l = cull_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
-    VkPushConstantRange hpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 9 * 4};  // GPU Hi-Z build (shaders/hiz_build.comp)
+    VkPushConstantRange hpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 11 * 4};  // GPU Hi-Z build (shaders/hiz_build.comp)
     VkPipelineLayoutCreateInfo hlc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     hlc.setLayoutCount = 1;
     hlc.pSetLayouts = &bl;
@@ -995,6 +1016,17 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     const float pxs = 0.5f * float(height) * st->dl.proj.at(1, 1);
     float planes[6][4];
     frustum_planes_normalized(st->dl.view_proj, planes);
+    auto fill_tile_job = [&](float* f, const ShadowHiz& sh) {   // occlusion by the tile's pyramid (flag 8: no frustum test, the CPU culled against the tile)
+      uint32_t fl;
+      std::memcpy(&fl, f + 3, 4);
+      fl |= 1u | 8u;
+      std::memcpy(f + 3, &fl, 4);
+      const uint32_t w[4] = {0, sh.w, sh.h, sh.levels};
+      std::memcpy(f + 48, w, sizeof w);
+      for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = sh.vp.at(r, c);
+      const uint32_t slot1 = sh.slot + 1;
+      std::memcpy(f + 68, &slot1, 4);
+    };
     auto add_job = [&](const DrawItem& it, bool frustum) {
       if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) return;
       const SubMesh& sm = assets_->meshes[it.mesh].submeshes[it.submesh];
@@ -1020,24 +1052,62 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     };
     for (const DrawItem& it : st->dl.opaque) add_job(it, true);
     for (const DrawItem& it : st->dl.blend) add_job(it, true);
-    for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add_job(it, false);
+    // Shadow tiles: a pyramid per tile from last frame's shadow atlas (see the hiz_build_shadow pass), valid while the light looks the same way
+    std::vector<uint8_t> sh_use(st->tile_casters.size(), 0);
+    const bool sh_hiz = opt.gpu_hiz && opt.shadows && cull_pipeline_ != VK_NULL_HANDLE && hiz_pipeline_ != VK_NULL_HANDLE && !st->shadow.tiles.empty() &&
+                        st->tile_casters.size() == st->shadow.tiles.size();
+    if (sh_hiz) {
+      if (hiz_sh_.size() < st->shadow.tiles.size()) hiz_sh_.resize(st->shadow.tiles.size());
+      for (size_t t = 0; t < st->shadow.tiles.size(); ++t) {
+        ShadowHiz& sh = hiz_sh_[t];
+        const ShadowTile& tile = st->shadow.tiles[t];
+        uint32_t pw = 0, ph = 0, pl = 0;
+        hiz_dims(tile.rect[2], tile.rect[2], &pw, &ph, &pl);
+        if (sh.w != pw || sh.h != ph || !sh.buf.buffer) {
+          if (sh.slot != ~0u) be_->bindless_remove_buffer(sh.slot);
+          if (sh.buf.buffer) be_->retire_device_buffer(sh.buf);
+          size_t words = 0;
+          for (uint32_t l = 0; l < pl; ++l) words += size_t(std::max(pw >> l, 1u)) * std::max(ph >> l, 1u);
+          sh.buf = be_->create_device_buffer(words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+          sh.slot = be_->bindless_add_buffer(sh.buf.buffer);
+          sh.w = pw; sh.h = ph; sh.levels = pl;
+          sh.ready = false;
+        }
+        sh_use[t] = sh.ready && shadow_view_compatible(sh.vp, sh.perspective, tile.view_proj, tile.perspective);
+      }
+    }
+    for (size_t t = 0; t < st->tile_casters.size(); ++t) {
+      const uint32_t j0 = uint32_t(st->cl_cmd_base.size());
+      for (const DrawItem& it : st->tile_casters[t]) add_job(it, false);
+      if (sh_use[t]) for (uint32_t j = j0; j < st->cl_cmd_base.size(); ++j) fill_tile_job(st->cl_data.data() + size_t(j) * 72, hiz_sh_[t]);
+    }
     // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (hiz_build.comp writes it at the end of this frame's passes)
     hiz_dims(width, height, &hiz_pw, &hiz_ph, &hiz_pl);
-    // Item jobs: plain (non-clustered) opaque submeshes get one job with one synthetic cluster so the same shader occlusion-tests them as a whole
-    if (opt.gpu_hiz && cull_pipeline_ != VK_NULL_HANDLE && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph) {
-      std::vector<const DrawItem*> items;
-      for (const DrawItem& it : st->dl.opaque) {
-        if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) continue;
+    // Item jobs: plain (non-clustered) opaque and blended submeshes of the main view, and the casters of every shadow tile that has a pyramid, get one job with one synthetic
+    // cluster so the same shader occlusion-tests them as a whole
+    const bool main_items = opt.gpu_hiz && cull_pipeline_ != VK_NULL_HANDLE && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph;
+    bool any_tile = false;
+    for (uint8_t u : sh_use) any_tile = any_tile || u;
+    if (main_items || any_tile) {
+      struct ItemRef { const DrawItem* it; int tile; };
+      std::vector<ItemRef> items;
+      auto eligible = [&](const DrawItem& it) {
+        if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) return false;
         const MeshData& md = assets_->meshes[it.mesh];
         const SubMesh& sm = md.submeshes[it.submesh];
-        if (sm.cluster_count || sm.index_count == 0 || sm.skinned || !md.morphs.empty() || meshes_[it.mesh].vertices.buffer == VK_NULL_HANDLE) continue;
-        items.push_back(&it);
+        return !(sm.cluster_count || sm.index_count == 0 || sm.skinned || !md.morphs.empty() || meshes_[it.mesh].vertices.buffer == VK_NULL_HANDLE);
+      };
+      if (main_items) {
+        for (const DrawItem& it : st->dl.opaque) if (eligible(it)) items.push_back({&it, -1});
+        for (const DrawItem& it : st->dl.blend) if (eligible(it)) items.push_back({&it, -1});
       }
+      for (size_t t = 0; t < st->tile_casters.size(); ++t)
+        if (sh_use[t]) for (const DrawItem& it : st->tile_casters[t]) if (eligible(it)) items.push_back({&it, int(t)});
       st->first_item_job = uint32_t(st->cl_cmd_base.size());
       st->item_jobs = uint32_t(items.size());
       const size_t first_item_job = st->cl_cmd_base.size();
-      for (const DrawItem* ip : items) {
-        const DrawItem& it = *ip;
+      for (const ItemRef& ir : items) {
+        const DrawItem& it = *ir.it;
         const uint32_t job = uint32_t(st->cl_cmd_base.size());
         st->cl_job_of[&it] = job;
         st->cl_cmd_base.push_back(st->cl_commands);
@@ -1054,11 +1124,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
         for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
         for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+        if (ir.tile >= 0) fill_tile_job(f, hiz_sh_[size_t(ir.tile)]);
       }
       // their records follow the last job: bounding sphere, error 0 (always accepted), no parent, the submesh's index range and base vertex
       const uint32_t rec0 = uint32_t(st->cl_data.size());
       for (size_t k = 0; k < items.size(); ++k) {
-        const SubMesh& sm = assets_->meshes[items[k]->mesh].submeshes[items[k]->submesh];
+        const SubMesh& sm = assets_->meshes[items[k].it->mesh].submeshes[items[k].it->submesh];
         float rec[12] = {};
         float r2 = 0.f;
         for (int a = 0; a < 3; ++a) { rec[a] = 0.5f * (sm.bmin[a] + sm.bmax[a]); const float h = 0.5f * (sm.bmax[a] - sm.bmin[a]); r2 += h * h; }
@@ -1101,7 +1172,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         float* f = st->cl_data.data() + size_t(j) * 72;
         uint32_t fl;
         std::memcpy(&fl, f + 3, 4);
-        if (!(fl & 1u)) continue;
+        if (!(fl & 1u) || (fl & 8u)) continue;
         const uint32_t w[4] = {0, hiz_w_, hiz_h_, hiz_levels_};
         std::memcpy(f + 48, w, sizeof w);
         for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = hiz_vp_.at(r, c);
@@ -1118,7 +1189,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
           float* f = st->cl_data.data() + size_t(j) * 72;
           uint32_t fl;
           std::memcpy(&fl, f + 3, 4);
-          if (!(fl & 1u)) continue;
+          if (!(fl & 1u) || (fl & 8u)) continue;
           const uint32_t w[4] = {poff, od.width, od.height, od.levels};
           std::memcpy(f + 48, w, sizeof w);
           for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = od.view_proj.at(r, c);
@@ -1527,8 +1598,9 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   };
 
   // ---- GPU Hi-Z: reduce a depth image to a pyramid (in `buf_slot`'s buffer) ----
-  auto add_hiz_pass = [&](const char* name, ResourceHandle img, const uint32_t* buf_slot) {
-    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
+  // One or more pyramids from regions of one image (the depth image; the shadow atlas, one region per tile)
+  struct HizTarget { uint32_t slot, w, h, levels, x, y, rw, rh; };  // rw = 0: the whole image
+  auto add_hiz_pass = [&](const char* name, ResourceHandle img, std::vector<HizTarget> targets) {
     g.add_pass(name, QueueType::Graphics, [=](PassBuilder& b) { b.read(img, Usage::ShaderRead); b.side_effect(); },
                [=, this](PassContext& c) {
                  auto& vkb = static_cast<VulkanBackend&>(c.backend);
@@ -1549,21 +1621,42 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  // the previous frame's cull pass may still be reading the pyramid
                  barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-                 uint32_t off = 0, prev_off = 0;
-                 for (uint32_t l = 0; l < hl; ++l) {
-                   const uint32_t lw = std::max(hw >> l, 1u), lh = std::max(hh >> l, 1u);
-                   const uint32_t sw = l == 0 ? di.width : std::max(hw >> (l - 1), 1u), sh = l == 0 ? di.height : std::max(hh >> (l - 1), 1u);
-                   const uint32_t pc[9] = {*buf_slot, dslot, l, off, prev_off, lw, lh, sw, sh};
-                   vkCmdPushConstants(cb, hiz_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
-                   vkCmdDispatch(cb, (lw + 7) / 8, (lh + 7) / 8, 1);
-                   barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-                   prev_off = off;
-                   off += lw * lh;
+                 for (const HizTarget& t : targets) {
+                   uint32_t off = 0, prev_off = 0;
+                   for (uint32_t l = 0; l < t.levels; ++l) {
+                     const uint32_t lw = std::max(t.w >> l, 1u), lh = std::max(t.h >> l, 1u);
+                     const uint32_t sw = l == 0 ? (t.rw ? t.rw : di.width) : std::max(t.w >> (l - 1), 1u), sh = l == 0 ? (t.rw ? t.rh : di.height) : std::max(t.h >> (l - 1), 1u);
+                     const uint32_t pc[11] = {t.slot, dslot, l, off, prev_off, lw, lh, sw, sh, t.x, t.y};
+                     vkCmdPushConstants(cb, hiz_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+                     vkCmdDispatch(cb, (lw + 7) / 8, (lh + 7) / 8, 1);
+                     barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+                     prev_off = off;
+                     off += lw * lh;
+                   }
                  }
                  barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                          VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
                });
   };
+
+  // ---- shadow tiles: pyramids of this frame's shadow depth for the next frame's caster culling ----
+  if (use_shadow && opt.gpu_hiz && opt.shadows && hiz_pipeline_ != VK_NULL_HANDLE && cull_pipeline_ != VK_NULL_HANDLE && hiz_sh_.size() >= st->shadow.tiles.size() &&
+      st->tile_casters.size() == st->shadow.tiles.size()) {
+    std::vector<HizTarget> targets;
+    for (size_t t = 0; t < st->shadow.tiles.size(); ++t) {
+      ShadowHiz& sh = hiz_sh_[t];
+      const ShadowTile& tile = st->shadow.tiles[t];
+      if (!sh.buf.buffer) continue;
+      targets.push_back({sh.slot, sh.w, sh.h, sh.levels, tile.rect[0], tile.rect[1], tile.rect[2], tile.rect[2]});
+      sh.vp = tile.view_proj;
+      sh.perspective = tile.perspective != 0.f;
+      sh.ready = true;
+    }
+    for (size_t t = st->shadow.tiles.size(); t < hiz_sh_.size(); ++t) hiz_sh_[t].ready = false;   // the light is gone
+    if (!targets.empty()) add_hiz_pass("hiz_build_shadow", sh_color, targets);
+  } else {
+    for (ShadowHiz& sh : hiz_sh_) sh.ready = false;
+  }
 
   // ---- ambient occlusion: depth pre-pass -> SSAO -> depth-aware blur (read by the forward pass) ----
   if (want_prepass) {
@@ -1602,7 +1695,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   if (st->two_phase && want_prepass && !st->cl_cmd_base.empty()) {
     // phase 2: a pyramid from the pre-pass depth (everything the previous pyramid let through), then the queued clusters are tested again with this frame's matrix
-    add_hiz_pass("hiz_build_early", ao_z, &hiz2_slot_);
+    add_hiz_pass("hiz_build_early", ao_z, {{hiz2_slot_, hiz_w_, hiz_h_, hiz_levels_, 0, 0, 0, 0}});
     const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
     g.add_pass("cluster_cull_late", QueueType::Graphics, [](PassBuilder& b) { b.side_effect(); },
                [=, this](PassContext& c) {
@@ -1762,7 +1855,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
 
   // ---- GPU Hi-Z for the next frame: this frame's depth ----
   if (scene && opt.gpu_hiz && opt.clusters && hiz_buf_.buffer && hiz_pipeline_ != VK_NULL_HANDLE) {
-    add_hiz_pass("hiz_build", depth, &hiz_slot_);
+    add_hiz_pass("hiz_build", depth, {{hiz_slot_, hiz_w_, hiz_h_, hiz_levels_, 0, 0, 0, 0}});
     hiz_vp_ = st->dl.view_proj;  // what the depth is rendered with (jittered with TAA)
     hiz_ready_ = true;
   }

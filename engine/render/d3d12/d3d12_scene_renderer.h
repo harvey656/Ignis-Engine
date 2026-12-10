@@ -166,6 +166,14 @@ private:
   uint32_t hiz_slot_ = ~0u, hiz_w_ = 0, hiz_h_ = 0, hiz_levels_ = 0;
   Mat4 hiz_vp_{};          // view-projection the pyramid's depth was rendered with
   bool hiz_ready_ = false; // a pyramid of hiz_w_ x hiz_h_ was recorded by an earlier frame
+  // one pyramid per shadow tile (built from the shadow atlas, tested by the casters of the same tile in the next frame)
+  struct ShadowHiz {
+    D3D12BufferRef buf;
+    uint32_t slot = ~0u, w = 0, h = 0, levels = 0;
+    Mat4 vp{};
+    bool perspective = false, ready = false;
+  };
+  std::vector<ShadowHiz> hiz_sh_;
   bool cl_readback_on_ = false;
   D3D12HostBuffer cl_readback_{};
   uint32_t cl_job_count_ = 0;

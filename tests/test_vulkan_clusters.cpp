@@ -22,9 +22,10 @@ int main() {
   VkSceneRenderer renderer(*be, scene.assets);
   CHECK(renderer.gpu_clusters());
   renderer.set_cluster_readback(true);
-  bool gpu_hiz = false, two_phase = false;
+  bool gpu_hiz = false, two_phase = false, shadows = false;
   ClusterHarness h;
   h.gpu_hiz = [&](bool on) { gpu_hiz = on; };
+  h.shadows = [&](bool on) { shadows = on; };
   h.hiz_two_phase = [&](bool on) { two_phase = on; };
   h.late = [&] { return renderer.cluster_late(); };
   h.frame = [&](float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ) {
@@ -34,7 +35,7 @@ int main() {
     SceneRenderOptions opt;
     opt.clusters = clusters;
     opt.cluster_pixels = px;
-    opt.shadows = false;
+    opt.shadows = shadows;
     opt.occlusion = occ;
     opt.gpu_hiz = gpu_hiz;
     opt.hiz_two_phase = two_phase;

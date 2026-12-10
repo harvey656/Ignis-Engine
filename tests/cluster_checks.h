@@ -39,7 +39,7 @@ inline MeshData cluster_test_sphere(int lon, int lat, float radius) {
 struct ClusterTestScene {
   World world;
   SceneAssets assets;
-  Entity camera, wall, hidden;  // hidden: a plain box that the wall of the occlusion check covers
+  Entity camera, wall, hidden, hidden_blend, sun;  // hidden: a plain box that the wall of the occlusion check covers
   cluster::ClusterMesh ref;  // the CPU hierarchy of the same sphere
   size_t full_tris = 0;
   ClusterTestScene() {
@@ -52,15 +52,22 @@ struct ClusterTestScene {
     MaterialData mat;
     mat.base_color[0] = 0.9f; mat.base_color[1] = 0.5f; mat.base_color[2] = 0.2f;
     mat.unlit = true;
-    assets.materials = {mat};
+    MaterialData blend = mat;
+    blend.alpha = MaterialAlpha::Blend;
+    blend.base_color[3] = 0.5f;
+    MaterialData lit = mat;   // unlit materials cast no shadows: the wall and the boxes use this one
+    lit.unlit = false;
+    assets.materials = {mat, blend, lit};
     assets.meshes.push_back(sphere);
     assets.meshes.push_back(make_box_mesh(0.5f, 0.5f, 0.5f, 0));  // 1: a unit box, the occluder of the occlusion check
     camera = world.create(Transform{}, Camera{});
     world.create(Transform{}, MeshRenderer{0, kNoAsset});
     Transform wt;
     wt.position[0] = 1e5f;  // parked far outside the view
-    wall = world.create(wt, MeshRenderer{1, kNoAsset});
-    hidden = world.create(wt, MeshRenderer{1, kNoAsset});
+    wall = world.create(wt, MeshRenderer{1, 2});
+    hidden = world.create(wt, MeshRenderer{1, 2});
+    hidden_blend = world.create(wt, MeshRenderer{1, 1});   // material 1: blended
+    sun = world.create(Transform{}, Light{});               // travels along -z like the camera looks (the scene's materials are unlit: no visible effect)
   }
 };
 
@@ -69,6 +76,7 @@ struct ClusterHarness {
   std::function<SceneRenderStats(float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ)> frame;
   std::function<void(bool)> hiz_two_phase;          // SceneRenderOptions::hiz_two_phase for the following frames (optional; needs gpu_hiz)
   std::function<std::vector<uint32_t>()> late;      // per job of the last frame: clusters the second Hi-Z phase rescued (optional)
+  std::function<void(bool)> shadows;                // SceneRenderOptions::shadows for the following frames (optional)
   std::function<void(bool)> gpu_hiz;                // switches SceneRenderOptions::gpu_hiz for the following frames (optional)
   std::function<std::vector<uint32_t>()> selected;  // per cull job of the last frame: clusters chosen
 };
@@ -188,6 +196,58 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
         std::printf("whole items: %u item jobs, %u drawn; picture %s\n", jobs > 0 ? jobs - 1 : 0u, drawn, i0 == i1 ? "identical" : "DIFFERS");
         CHECK(jobs == 3 && drawn == 1);   // the sphere's job, then the wall (drawn) and the box (hidden)
         CHECK(i0 == i1);
+        ht->position[0] = 1e5f;
+        propagate_transforms(sc.world);
+      }
+      // blended items are occluded as well (they do not occlude anything themselves: no depth write)
+      {
+        Transform* bt = sc.world.get<Transform>(sc.hidden_blend);
+        Transform* ht = sc.world.get<Transform>(sc.hidden);
+        bt->position[0] = -8.f; bt->position[1] = 0.f; bt->position[2] = 3.f;
+        bt->scale[0] = bt->scale[1] = bt->scale[2] = 2.f;
+        ht->position[0] = -10.f; ht->position[1] = 0.f; ht->position[2] = 5.f;
+        ht->scale[0] = ht->scale[1] = ht->scale[2] = 2.f;
+        propagate_transforms(sc.world);
+        std::vector<uint8_t> b0, b1;
+        for (int i = 0; i < 3; ++i) h.frame(26.f, 0.f, true, 0.f, &b1, nullptr);
+        const std::vector<uint32_t> jobs = h.selected();
+        h.gpu_hiz(false);
+        h.frame(26.f, 0.f, true, 0.f, &b0, nullptr);
+        h.gpu_hiz(true);
+        uint32_t zeros = 0;
+        for (size_t k = 1; k < jobs.size(); ++k) zeros += jobs[k] == 0;
+        std::printf("blended: %zu jobs, %u hidden; picture %s\n", jobs.size(), zeros, b0 == b1 ? "identical" : "DIFFERS");
+        CHECK(jobs.size() == 4 && zeros == 2);   // sphere, wall, opaque box (hidden), blended box (hidden)
+        CHECK(b0 == b1);
+        ht->position[0] = 1e5f; bt->position[0] = 1e5f;
+        propagate_transforms(sc.world);
+      }
+      // shadow casters: the sun looks along -z, so from the light the same box hides behind the same wall; the casters of each shadow cascade are tested against that cascade's
+      // pyramid from the previous frame
+      if (h.shadows) {
+        Transform* ht = sc.world.get<Transform>(sc.hidden);
+        ht->position[0] = -10.f; ht->position[1] = 0.f; ht->position[2] = 5.f;
+        ht->scale[0] = ht->scale[1] = ht->scale[2] = 2.f;
+        propagate_transforms(sc.world);
+        auto zeros_of = [&](bool shadows) {
+          h.shadows(shadows);
+          std::vector<uint8_t> img;
+          for (int i = 0; i < 4; ++i) h.frame(26.f, 0.f, true, 0.f, &img, nullptr);
+          const std::vector<uint32_t> jobs = h.selected();
+          uint32_t z = 0;
+          for (uint32_t c : jobs) z += c == 0;
+          return std::make_pair(z, jobs.size());
+        };
+        const auto off = zeros_of(false), on = zeros_of(true);
+        std::printf("shadow casters: %u of %zu jobs empty without shadows, %u of %zu with\n", off.first, off.second, on.first, on.second);
+        CHECK(on.second > off.second && on.first > off.first);   // caster jobs exist and the hidden box was dropped from at least one cascade
+        std::vector<uint8_t> a, b;
+        h.frame(26.f, 0.f, true, 0.f, &a, nullptr);
+        h.gpu_hiz(false);
+        h.frame(26.f, 0.f, true, 0.f, &b, nullptr);
+        h.gpu_hiz(true);
+        CHECK(a == b);
+        h.shadows(false);
         ht->position[0] = 1e5f;
         propagate_transforms(sc.world);
       }

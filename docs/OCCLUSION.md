@@ -64,6 +64,17 @@ base vertex. The same shader frustum- and Hi-Z-tests it (and queues it for phase
 hidden behind another one costs no vertex work. Without history (first frame, resize) items are drawn directly as before. Items are only added for `gpu_hiz`, which needs `clusters` (the GPU culling path).
 Test: a box behind the wall of the occlusion check is one of the item jobs and ends up with 0 draws, the wall draws, the picture equals the one without `gpu_hiz`.
 
+### Blended items and shadow casters
+
+*Blended* main-view submeshes are tested like opaque ones (a clustered one as clusters, a plain one as an item job); they write no depth, so they occlude nothing.
+
+*Shadow casters* are tested per shadow tile. After the shadow pass a `hiz_build_shadow` pass builds one pyramid per tile from that tile's rectangle of the shadow atlas (which stores clip
+depth, the same convention as the camera's), with the tile's view-projection kept next to it. Next frame the tile's caster jobs (clustered ones and plain item jobs; job flag bit 3 =
+"no frustum test", the CPU already culled them against the tile) test their bounds against that pyramid with the stored matrix: a caster hidden from the light by other casters adds no
+shadow. A tile's pyramid is used only while the light still looks the same way (same kind, view axis within ~5 degrees, same tile size); otherwise its casters draw as before for a frame.
+Needs `gpu_hiz` and `shadows`. Tests (`tests/cluster_checks.h`): a blended box and a plain box behind the wall are dropped (main view: 2 of 4 jobs empty); with a sun along the view
+direction the same box is dropped from the shadow cascades (4 of 9 jobs empty instead of 1 of 3) and the picture is unchanged.
+
 ## What can occlude
 
 Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at most `max_tris_per_occluder` triangles; at least `min_occluder_pixels` on screen; nearest first until

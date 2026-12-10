@@ -12,7 +12,8 @@ layout(push_constant) uniform PC {
   uint level, dst_offset;     // level to build; word offset of that level in the pyramid
   uint src_offset;            // word offset of level - 1 (level > 0)
   uint dst_w, dst_h;          // size of this level
-  uint src_w, src_h;          // size of the source: the depth image (level 0) or the previous level
+  uint src_w, src_h;          // size of the source: the depth image region (level 0) or the previous level
+  uint src_x, src_y;          // level 0: top-left of that region in the depth image (a shadow tile inside the atlas)
 } pc;
 
 void main() {
@@ -24,7 +25,7 @@ void main() {
     const uint y0 = t.y * pc.src_h / pc.dst_h, y1 = min(((t.y + 1u) * pc.src_h + pc.dst_h - 1u) / pc.dst_h, pc.src_h);
     for (uint y = y0; y < max(y1, y0 + 1u); ++y)
       for (uint x = x0; x < max(x1, x0 + 1u); ++x)
-        m = max(m, texelFetch(textures[nonuniformEXT(pc.depth)], ivec2(int(x), int(pc.src_h - 1u - y)), 0).r);
+        m = max(m, texelFetch(textures[nonuniformEXT(pc.depth)], ivec2(int(pc.src_x + x), int(pc.src_y + pc.src_h - 1u - y)), 0).r);
   } else {
     for (uint k = 0u; k < 4u; ++k) {
       const uvec2 s = min(t * 2u + uvec2(k & 1u, k >> 1u), uvec2(pc.src_w - 1u, pc.src_h - 1u));
