@@ -34,6 +34,8 @@ The wanted mip of a texture is the finest over all draw items that use it: texel
 
 `AudioStreamer` decides which sounds are held decoded in memory. Level 0 is the decoded PCM (decoded on a worker thread by `AudioFileSource`), the baseline is the engine's disk-streamed clip, so every registered sound is always playable. Call `demand(id, priority)` (or `demand_in_range(id, distance, max_distance)`) for sounds that may play soon, `update(frame)` once per frame, and play `clip(id)`: the decoded clip when resident, else the streaming one. Voices keep the clip they started with, so eviction never cuts a sound.
 
+`bind(&bank, &audio_system)` wires it into the audio scene: the `SoundBank` takes its clips from the streamer (`SoundBank::clip_provider`; sounds marked `"stream": "always"` stay on disk), and the `AudioSystem` reports the clips of every `AudioSource` (`AudioSystem::clip_demand`, about four times a second per source, with the distance to the listener and the hearing range), so sounds within range are decoded before they first play. `ignis_run --stream` does this.
+
 ## Other resources
 
 Anything else with levels: `mgr.add()` a `ResourceDesc` (bytes per level and baseline), call `demand()` from your own heuristic, and apply `poll()` events.
@@ -44,7 +46,7 @@ Puts a whole `SceneAssets` under streaming, including assets added later. `adopt
 
 ## ignis_run
 
-`--stream[=MB]` runs an `AssetStreamer` over the scene: textures over 256 px (64 px baseline, packed into temporary pack files) and meshes of 4096+ triangles (from memory), including assets added while running; the terrain / voxel / scatter / water content is excluded. A closing line reports what is resident. Headless runs load inside `update()` so they are repeatable. `samples/assets/stream_sample.gltf` (made by `tools/make_stream_sample.py`) has a 1024 px texture and dense spheres for it. Meshes converted by `--clusters` are not streamed, and the scene's audio is not part of the flag (use `AudioStreamer`).
+`--stream[=MB]` runs an `AssetStreamer` over the scene: textures over 256 px (64 px baseline, packed into temporary pack files) and meshes of 4096+ triangles (from memory), including assets added while running; the terrain / voxel / scatter / water content is excluded. A closing line reports what is resident. Headless runs load inside `update()` so they are repeatable. `samples/assets/stream_sample.gltf` (made by `tools/make_stream_sample.py`) has a 1024 px texture and dense spheres for it. Meshes converted by `--clusters` are not streamed, and the scene's sounds are streamed through `AudioStreamer` (a closing `stream: audio` line reports it).
 
 ## Limits
 

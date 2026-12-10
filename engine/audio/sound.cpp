@@ -197,6 +197,16 @@ size_t SoundBank::pick(Entry& e) {
   }
 }
 
+bool SoundBank::clip_paths(const std::string& path, std::vector<std::string>* out, float* max_distance) {
+  out->clear();
+  Entry* e = find(path, nullptr);
+  if (!e) return false;
+  for (const std::string& c : e->def->clips)
+    out->push_back(!e->dir.empty() && std::filesystem::path(c).is_relative() ? (std::filesystem::path(e->dir) / c).generic_string() : c);
+  if (max_distance) *max_distance = e->def->max_distance;
+  return true;
+}
+
 bool SoundBank::prepare(const std::string& path, PlayParams* out, const PlayOverrides& ov, std::string* err) {
   Entry* e = find(path, err);
   if (!e) return false;
@@ -205,7 +215,7 @@ bool SoundBank::prepare(const std::string& path, PlayParams* out, const PlayOver
   e->last = int(idx);
   std::string clip_path = d.clips[idx];
   if (!e->dir.empty() && std::filesystem::path(clip_path).is_relative()) clip_path = (std::filesystem::path(e->dir) / clip_path).generic_string();
-  auto clip = engine_.load_clip(clip_path, err, d.stream);
+  auto clip = clip_provider ? clip_provider(clip_path, d.stream, err) : engine_.load_clip(clip_path, err, d.stream);
   if (!clip) return false;
   PlayParams p;
   p.clip = std::move(clip);

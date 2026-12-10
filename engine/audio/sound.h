@@ -11,6 +11,7 @@
 //     "doppler": 1, "spread": 0, "air_absorption": 1, "reverb_send": 1, "fade_in": 0 }
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -63,6 +64,11 @@ public:
   std::shared_ptr<const SoundDef> get(const std::string& path, std::string* err = nullptr);
   // Registers a sound under a name without a file (code-defined sounds, tests). Clip paths are used as given.
   void add(const std::string& name, const SoundDef& def);
+  // Where clips come from (default: Engine::load_clip). A streaming system can hand out decoded or disk-streamed clips here (stream/audio_stream.h). `path` is the resolved clip path.
+  using ClipProvider = std::function<std::shared_ptr<Clip>(const std::string& path, StreamMode mode, std::string* err)>;
+  ClipProvider clip_provider;
+  // The resolved clip paths of a sound and its default max distance (0 / false when unreadable): for systems that want to know what a sound may play.
+  bool clip_paths(const std::string& path, std::vector<std::string>* out, float* max_distance);
   void reload();  // drops the cache so edited .sound files are read again (shuffle / sequence state restarts)
 
   // Rolls variation, volume and pitch and fills `out` (clip loaded through the engine). Position / velocity are left to the caller.

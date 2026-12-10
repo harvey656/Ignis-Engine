@@ -184,6 +184,20 @@ void AudioSystem::update(float dt) {
     std::memcpy(st.pos, pos, sizeof pos);
     st.seen_pos = true;
 
+    if (clip_demand && a.sound[0]) {
+      st.demand_timer += dt;
+      if (st.demand_timer >= 0.25f) {
+        st.demand_timer = 0.f;
+        std::vector<std::string> clips;
+        float range = 0.f;
+        if (bank_.clip_paths(a.sound, &clips, &range)) {
+          if (a.max_distance > 0.f) range = a.max_distance;
+          const float d[3] = {pos[0] - l.pos[0], pos[1] - l.pos[1], pos[2] - l.pos[2]};
+          const float dist = a.flat ? 0.f : len3(d);
+          for (const std::string& c : clips) clip_demand(c, dist, range * 1.25f + 2.f);   // a little ahead of the hearing range
+        }
+      }
+    }
     if (st.voice && !engine_.is_playing(st.voice)) st.voice = 0;
     if (a.stop) {
       a.stop = 0;

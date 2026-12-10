@@ -14,7 +14,9 @@
 #include <string>
 #include <unordered_map>
 
+#include "audio/audio_scene.h"
 #include "audio/engine.h"
+#include "audio/sound.h"
 #include "stream/stream.h"
 
 namespace ignis::stream {
@@ -44,6 +46,14 @@ class AudioStreamer {
   std::shared_ptr<audio::Clip> clip(ResourceId id) const;
   bool resident(ResourceId id) const;
 
+  // Hooks the streamer into the audio scene: the bank gets its clips from here (disk-streamed until decoded; clips the sound asks to stream always stay on disk), and the system
+  // reports the clips of every AudioSource so the ones within hearing range are decoded ahead of the first play. Clips register themselves by path on first sight.
+  // The streamer must outlive the bank / system hooks (call unbind() or destroy them first).
+  void bind(audio::SoundBank* bank, audio::AudioSystem* system);
+  void unbind();
+  // The id a clip path is registered under (registering it); 0 = the file cannot be opened.
+  ResourceId id_for(const std::string& path, std::string* err = nullptr);
+
  private:
   struct Entry {
     std::shared_ptr<audio::Clip> streaming, decoded;
@@ -52,6 +62,10 @@ class AudioStreamer {
   audio::Engine* engine_;
   AudioFileSource* source_;
   std::unordered_map<ResourceId, Entry> clips_;
+  std::unordered_map<std::string, ResourceId> ids_;   // clip path -> id (0 = failed)
+  ResourceId next_id_ = 1;
+  audio::SoundBank* bank_ = nullptr;
+  audio::AudioSystem* system_ = nullptr;
 };
 
 }  // namespace ignis::stream

@@ -87,9 +87,12 @@ public:
   const std::string& last_error() const { return error_; }  // the most recent play failure (missing file, unknown bus, ...)
   VoiceId voice_of(Entity e) const;
   AudioSystemConfig cfg;
+  // Called about four times a second per source with each clip the source's sound may play, the distance from the listener (0 for flat sources) and the range the sound can be
+  // heard at: lets a streaming system load what is about to be needed (stream/audio_stream.h).
+  std::function<void(const std::string& clip_path, float distance, float range)> clip_demand;
 
 private:
-  struct State { VoiceId voice = 0; float reverb_send = 1.f; Entity entity; float pos[3] = {}; bool seen_pos = false; bool started = false, looping = false; float occlusion = 0.f, target = 0.f, timer = 0.f; float send = -1.f; };
+  struct State { VoiceId voice = 0; float reverb_send = 1.f; Entity entity; float pos[3] = {}; bool seen_pos = false; bool started = false, looping = false; float occlusion = 0.f, target = 0.f, timer = 0.f; float send = -1.f; float demand_timer = 1e9f; };
   void update_zones(const Listener& l, float dt);
   Engine& engine_;
   SoundBank& bank_;

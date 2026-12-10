@@ -175,6 +175,51 @@ void test_asset_streamer() {
   as.update(a, dl, 500.f, 2);
   CHECK(as.stats().textures == 0 && as.stats().meshes == 0);
 }
+void test_audio_scene_binding() {
+  const std::string near_clip = std::string(IGNIS_SAMPLE_ASSETS) + "/audio/mono22k.wav", far_clip = std::string(IGNIS_SAMPLE_ASSETS) + "/audio/tone.wav";
+  World w;
+  SceneSchema schema;
+  audio::register_audio_components(w, schema);
+  audio::EngineConfig ec; ec.stream_thread = false;
+  audio::Engine eng(ec);
+  audio::SoundBank bank(eng, 7);
+  audio::AudioSystem sys(eng, bank, w);
+  AudioFileSource src;
+  ManagerOptions mo; mo.workers = 0;
+  Manager mgr(&src, mo);
+  AudioStreamer as(&mgr, &eng, &src);
+  as.bind(&bank, &sys);
+  Transform lt;
+  w.create(lt, audio::AudioListener{});
+  auto source = [&](const std::string& clip, float x, bool play) {
+    Transform t; t.position[0] = x;
+    audio::AudioSource a;
+    std::snprintf(a.sound, sizeof a.sound, "%s", clip.c_str());
+    a.play_on_start = play ? 1 : 0;
+    a.max_distance = 20.f;
+    return w.create(t, a);
+  };
+  source(near_clip, 3.f, false);     // in range, not playing yet: gets decoded ahead of time
+  source(far_clip, 400.f, false);    // out of range: stays on disk
+  uint64_t f = 1;
+  for (int i = 0; i < 60; ++i) { propagate_transforms(w); sys.update(1.f / 60.f); as.update(f++); }
+  const ResourceId near_id = as.id_for(near_clip), far_id = as.id_for(far_clip);
+  CHECK(near_id && far_id && near_id != far_id);
+  CHECK(as.resident(near_id) && !as.resident(far_id));
+  // the bank hands out the decoded clip now, the streaming one for the other
+  audio::PlayParams p;
+  CHECK(bank.prepare(near_clip, &p) && !p.clip->streaming && p.clip->fmt.frames > 0);
+  CHECK(bank.prepare(far_clip, &p) && p.clip->streaming);
+  // a sound that asks for streaming (music) is never decoded
+  audio::SoundDef music; music.clips = {far_clip}; music.stream = audio::StreamMode::Always;
+  bank.add("music", music);
+  CHECK(bank.prepare("music", &p) && p.clip->streaming);
+  // a missing file is reported by the engine, as without the streamer
+  std::string err;
+  CHECK(!bank.prepare(near_clip + ".missing", &p, {}, &err) && !err.empty());
+  as.unbind();
+  CHECK(!bank.clip_provider && !sys.clip_demand);
+}
 }  // namespace
 
 int main() {
@@ -183,6 +228,7 @@ int main() {
   test_pack_roundtrip();
   test_audio();
   test_asset_streamer();
+  test_audio_scene_binding();
   std::printf("stream assets ok\n");
   return 0;
 }

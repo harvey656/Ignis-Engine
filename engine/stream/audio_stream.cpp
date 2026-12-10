@@ -48,6 +48,37 @@ bool AudioStreamer::add(ResourceId id, const std::string& path, std::string* err
   return true;
 }
 
+ResourceId AudioStreamer::id_for(const std::string& path, std::string* err) {
+  auto it = ids_.find(path);
+  if (it != ids_.end()) return it->second;
+  const ResourceId id = next_id_++;
+  const bool ok = add(id, path, err);
+  ids_[path] = ok ? id : 0;
+  return ok ? id : 0;
+}
+
+void AudioStreamer::bind(audio::SoundBank* bank, audio::AudioSystem* system) {
+  bank_ = bank;
+  system_ = system;
+  if (bank) bank->clip_provider = [this](const std::string& path, audio::StreamMode mode, std::string* err) -> std::shared_ptr<audio::Clip> {
+    if (mode == audio::StreamMode::Always) return engine_->load_clip(path, err, mode);   // music and the like: the asset says it lives on disk
+    const ResourceId id = id_for(path, err);
+    if (!id) return engine_->load_clip(path, err, mode);                                 // unreadable: let the engine report it
+    mgr_->demand(id, 0, 1.f);                                                            // about to play: decode it now
+    return clip(id);
+  };
+  if (system) system->clip_demand = [this](const std::string& path, float distance, float range) {
+    if (const ResourceId id = id_for(path)) demand_in_range(id, distance, range);
+  };
+}
+
+void AudioStreamer::unbind() {
+  if (bank_) bank_->clip_provider = nullptr;
+  if (system_) system_->clip_demand = nullptr;
+  bank_ = nullptr;
+  system_ = nullptr;
+}
+
 bool AudioStreamer::update(uint64_t frame) {
   mgr_->update(frame);
   bool changed = false;

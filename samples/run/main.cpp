@@ -25,7 +25,7 @@
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream[=MB]                           resource streaming (docs/STREAMING.md): textures larger than 256 px start at a 64 px baseline and meshes of 4096+ triangles at their coarsest
 //                                           LOD, finer levels are loaded from a pack as the camera needs them (budget MB of streamed texture data, default 256); assets
-//                                           added while running are adopted too (terrain / voxel / scatter / water content is not streamed). A closing line reports what is
+//                                           added while running are adopted too (terrain / voxel / scatter / water content is not streamed); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
 //                                           resident. Meshes made into clusters by --clusters are not streamed.
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
@@ -60,6 +60,7 @@
 #include "terrain/wind.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
+#include "stream/audio_stream.h"
 #include "physics/physics.h"
 #include "scene/transform.h"
 #include "scene_app.h"
@@ -285,6 +286,19 @@ int run(const Options& opt) {
     const auto st = streamer->stats();
     std::printf("stream: %zu textures, %zu meshes under streaming\n", st.textures, st.meshes);
   }
+  // audio: sounds within hearing range are decoded ahead of time, the rest plays from disk (stream/audio_stream.h)
+  std::unique_ptr<stream::AudioFileSource> audio_src;
+  std::unique_ptr<stream::Manager> audio_mgr;
+  std::unique_ptr<stream::AudioStreamer> audio_stream;
+  if (opt.stream && hs.audio) {
+    stream::ManagerOptions amo;
+    amo.workers = headless ? 0 : 1;
+    amo.budget_bytes = 64ull << 20;
+    audio_src = std::make_unique<stream::AudioFileSource>();
+    audio_mgr = std::make_unique<stream::Manager>(audio_src.get(), amo);
+    audio_stream = std::make_unique<stream::AudioStreamer>(audio_mgr.get(), &hs.audio->engine, audio_src.get());
+    audio_stream->bind(&hs.audio->bank, &hs.audio->system);
+  }
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
 #ifdef IGNIS_WITH_ASSETS
@@ -374,6 +388,7 @@ int run(const Options& opt) {
     }
     ignis_propagate_transforms(cworld);
     hs.audio->update(dt);
+    if (audio_stream) audio_stream->update(uint64_t(frame) + 1);
     hs.vfx->update(dt);
     if (const auto* cw = world.get<WorldMatrix>(cam)) hs.vfx->build(view_matrix(*cw), &assets, dt);
     bool streamed = false;
@@ -424,6 +439,12 @@ int run(const Options& opt) {
                 opt.stream_mb, (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.texture_io.evictions, st.meshes, double(st.mesh_io.resident_bytes) / 1048576.0,
                 (unsigned long long)st.mesh_io.loads_done, (unsigned long long)st.mesh_io.evictions);
     streamer.reset();
+  }
+  if (audio_stream) {
+    const stream::StreamStats as = audio_mgr->stats();
+    std::printf("stream: audio %u clips (%.1f MB decoded of 64 MB, %llu loads, %llu evictions)\n", as.resources, double(as.resident_bytes) / 1048576.0, (unsigned long long)as.loads_done, (unsigned long long)as.evictions);
+    audio_stream->unbind();
+    audio_stream.reset(); audio_mgr.reset(); audio_src.reset();
   }
   rt.shutdown();
   audio_device.reset();
