@@ -11,6 +11,7 @@
 #include "particle.frag.spv.h"
 #include "particle_sim.comp.spv.h"
 #include "cluster_cull.comp.spv.h"
+#include "hiz_build.comp.spv.h"
 #include "particle.vert.spv.h"
 #include "mesh.vert.spv.h"
 #include "mesh_skin.vert.spv.h"
@@ -298,11 +299,24 @@ void VkSceneRenderer::release_env() {
   env_id_ = 0;
 }
 
+// Size of the GPU pyramid's level 0 (powers of two, so every level halves exactly) and its level count.
+static void hiz_dims(uint32_t width, uint32_t height, uint32_t* pw, uint32_t* ph, uint32_t* levels) {
+  auto half_pow2 = [](uint32_t n) { uint32_t p = 1; while (p < n) p <<= 1; return std::clamp(p / 2, 16u, 512u); };
+  *pw = half_pow2(width);
+  *ph = half_pow2(height);
+  uint32_t l = 1;
+  for (uint32_t m = std::max(*pw, *ph); m > 1; m >>= 1) ++l;
+  *levels = l;
+}
+
 void VkSceneRenderer::release_clusters() {
   for (uint32_t* slot : {&cl_slot_jobs_, &cl_slot_cmds_, &cl_slot_counts_})
     if (*slot != ~0u) { be_->bindless_remove_buffer(*slot); *slot = ~0u; }
   for (BufferRef* b : {&cl_jobs_, &cl_cmds_, &cl_counts_})
     if (b->buffer) { be_->destroy_device_buffer(*b); *b = {}; }
+  if (hiz_slot_ != ~0u) { be_->bindless_remove_buffer(hiz_slot_); hiz_slot_ = ~0u; }
+  if (hiz_buf_.buffer) { be_->destroy_device_buffer(hiz_buf_); hiz_buf_ = {}; }
+  hiz_ready_ = false;
 }
 
 std::vector<uint32_t> VkSceneRenderer::cluster_selected() {
@@ -699,6 +713,19 @@ void VkSceneRenderer::make_pipelines() {
     ci.layout = cull_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &cull_pipeline_));
     be.defer_destroy([p = cull_pipeline_, l = cull_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+    VkPushConstantRange hpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 9 * 4};  // GPU Hi-Z build (shaders/hiz_build.comp)
+    VkPipelineLayoutCreateInfo hlc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    hlc.setLayoutCount = 1;
+    hlc.pSetLayouts = &bl;
+    hlc.pushConstantRangeCount = 1;
+    hlc.pPushConstantRanges = &hpc;
+    IGNIS_VK(vkCreatePipelineLayout(dev, &hlc, nullptr, &hiz_layout_));
+    VkShaderModule hs = be.create_shader_module(spv_hiz_build_comp, sizeof(spv_hiz_build_comp));
+    VkComputePipelineCreateInfo hci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    hci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, hs, "main", nullptr};
+    hci.layout = hiz_layout_;
+    IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &hci, nullptr, &hiz_pipeline_));
+    be.defer_destroy([p = hiz_pipeline_, l = hiz_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
   }
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl)
@@ -794,6 +821,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     uint32_t shadow_slot = ~0u;
     uint32_t env_slot = ~0u;
     uint32_t ao_slot = ~0u;
+    bool hiz_use = false;                // the cluster jobs test against the GPU pyramid
     Mat4 unjit_vp, prev_vp;  // TAA: this and the previous frame's view-projection without jitter
     SkinPalette palette;     // joint matrices of the skins in use
     std::vector<uint32_t> transient_slots;  // bindless slots added this frame; freed together once the last pass has recorded
@@ -899,6 +927,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   Mat4 unjit_vp{};
   uint32_t occluded = 0;
+  uint32_t hiz_pw = 0, hiz_ph = 0, hiz_pl = 0;
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -963,7 +992,35 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     for (const DrawItem& it : st->dl.opaque) add_job(it, true);
     for (const DrawItem& it : st->dl.blend) add_job(it, true);
     for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add_job(it, false);
-    if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
+    // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (hiz_build.comp writes it at the end of this frame's passes)
+    hiz_dims(width, height, &hiz_pw, &hiz_ph, &hiz_pl);
+    if (opt.gpu_hiz && opt.clusters && cull_pipeline_ != VK_NULL_HANDLE && !st->cl_cmd_base.empty()) {
+      if (hiz_w_ != hiz_pw || hiz_h_ != hiz_ph || !hiz_buf_.buffer) {
+        be_->wait_idle();
+        if (hiz_slot_ != ~0u) be_->bindless_remove_buffer(hiz_slot_);
+        if (hiz_buf_.buffer) be_->destroy_device_buffer(hiz_buf_);
+        size_t words = 0;
+        for (uint32_t l = 0; l < hiz_pl; ++l) words += size_t(std::max(hiz_pw >> l, 1u)) * std::max(hiz_ph >> l, 1u);
+        hiz_buf_ = be_->create_device_buffer(words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        hiz_slot_ = be_->bindless_add_buffer(hiz_buf_.buffer);
+        hiz_w_ = hiz_pw; hiz_h_ = hiz_ph; hiz_levels_ = hiz_pl;
+        hiz_ready_ = false;
+      }
+    }
+    if (opt.gpu_hiz && opt.clusters && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph && !st->cl_cmd_base.empty()) {
+      st->hiz_use = true;
+      for (uint32_t j = 0; j < st->cl_cmd_base.size(); ++j) {
+        float* f = st->cl_data.data() + size_t(j) * 72;
+        uint32_t fl;
+        std::memcpy(&fl, f + 3, 4);
+        if (!(fl & 1u)) continue;
+        const uint32_t w[4] = {0, hiz_w_, hiz_h_, hiz_levels_};
+        std::memcpy(f + 48, w, sizeof w);
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = hiz_vp_.at(r, c);
+        const uint32_t slot1 = hiz_slot_ + 1;
+        std::memcpy(f + 68, &slot1, 4);
+      }
+    } else if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
       OcclusionDepth od;
       if (opt.occlusion->depth_pyramid(&od) && od.levels > 0) {
         const uint32_t jobs_n = uint32_t(st->cl_cmd_base.size()), poff = uint32_t(st->cl_data.size());
@@ -1525,6 +1582,47 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                }
                vkCmdEndRendering(cb);
              });
+
+  // ---- GPU Hi-Z: reduce this frame's depth to the pyramid the next frame's cluster cull tests against ----
+  if (scene && opt.gpu_hiz && opt.clusters && hiz_buf_.buffer && hiz_pipeline_ != VK_NULL_HANDLE) {
+    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
+    g.add_pass("hiz_build", QueueType::Graphics, [=](PassBuilder& b) { b.read(depth, Usage::ShaderRead); b.side_effect(); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 VkCommandBuffer cb = vkb.cmd();
+                 const ImageRef di = vkb.image(depth);
+                 const uint32_t dslot = sampled(vkb, depth, nearest_);
+                 VkDescriptorSet set = vkb.bindless_set();
+                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_);
+                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_layout_, 0, 1, &set, 0, nullptr);
+                 auto barrier = [&](VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+                   VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                   mb.srcStageMask = src; mb.srcAccessMask = sa; mb.dstStageMask = dst; mb.dstAccessMask = da;
+                   VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                   dep.memoryBarrierCount = 1;
+                   dep.pMemoryBarriers = &mb;
+                   vkCmdPipelineBarrier2(cb, &dep);
+                 };
+                 // the previous frame's cull pass may still be reading the pyramid
+                 barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                 uint32_t off = 0, prev_off = 0;
+                 for (uint32_t l = 0; l < hl; ++l) {
+                   const uint32_t lw = std::max(hw >> l, 1u), lh = std::max(hh >> l, 1u);
+                   const uint32_t sw = l == 0 ? di.width : std::max(hw >> (l - 1), 1u), sh = l == 0 ? di.height : std::max(hh >> (l - 1), 1u);
+                   const uint32_t pc[9] = {hiz_slot_, dslot, l, off, prev_off, lw, lh, sw, sh};
+                   vkCmdPushConstants(cb, hiz_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+                   vkCmdDispatch(cb, (lw + 7) / 8, (lh + 7) / 8, 1);
+                   barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+                   prev_off = off;
+                   off += lw * lh;
+                 }
+                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+               });
+    hiz_vp_ = st->dl.view_proj;  // what the depth is rendered with (jittered with TAA)
+    hiz_ready_ = true;
+  }
 
   // ---- temporal AA: resolve against the history, then copy the result back into it ----
   if (want_taa) {

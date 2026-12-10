@@ -775,6 +775,7 @@ void D3D12Backend::realize(const RenderGraph& g, const CompiledGraph& plan) {
       d.Width = ri.image.width;
       d.Height = ri.image.height;
       d.Format = to_dxgi(ri.image.format);
+      if (ri.image.format == Format::D32_FLOAT && has(Usage::ShaderRead)) d.Format = DXGI_FORMAT_R32_TYPELESS;  // depth that shaders also sample (views: D32 / R32_FLOAT)
       d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
       if (has(Usage::ColorTarget)) d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
       if (has(Usage::DepthTarget)) d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -838,7 +839,7 @@ void D3D12Backend::realize(const RenderGraph& g, const CompiledGraph& plan) {
         D3D12_CLEAR_VALUE cv{};
         const D3D12_CLEAR_VALUE* pcv = nullptr;
         if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) { cv.Format = d.Format; pcv = &cv; }
-        else if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) { cv.Format = d.Format; cv.DepthStencil = {1.0f, 0}; pcv = &cv; }
+        else if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) { cv.Format = to_dxgi(ri.image.format); cv.DepthStencil = {1.0f, 0}; pcv = &cv; }
         Res& out = res_[r];
         IGNIS_DX(device_->CreatePlacedResource(heap.Get(), 0, &d, D3D12_RESOURCE_STATE_COMMON, pcv, IID_PPV_ARGS(&out.res)));
         out.aliased = grp.size() > 1;
@@ -848,14 +849,17 @@ void D3D12Backend::realize(const RenderGraph& g, const CompiledGraph& plan) {
         out.rt_or_ds = (d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
         state_[out.res.Get()] = D3D12_RESOURCE_STATE_COMMON;
         if (ri.is_image) {
-          out.image = {out.res.Get(), {}, {}, d.Format, ri.image.width, ri.image.height};
+          out.image = {out.res.Get(), {}, {}, to_dxgi(ri.image.format), ri.image.width, ri.image.height};
           if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
             out.image.rtv = alloc_rtv();
             device_->CreateRenderTargetView(out.res.Get(), nullptr, out.image.rtv);
           }
           if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
             out.image.dsv = alloc_dsv();
-            device_->CreateDepthStencilView(out.res.Get(), nullptr, out.image.dsv);
+            D3D12_DEPTH_STENCIL_VIEW_DESC dvd{};
+            dvd.Format = to_dxgi(ri.image.format);
+            dvd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            device_->CreateDepthStencilView(out.res.Get(), &dvd, out.image.dsv);
           }
         }
       }

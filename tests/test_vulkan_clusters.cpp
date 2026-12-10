@@ -22,7 +22,9 @@ int main() {
   VkSceneRenderer renderer(*be, scene.assets);
   CHECK(renderer.gpu_clusters());
   renderer.set_cluster_readback(true);
+  bool gpu_hiz = false;
   ClusterHarness h;
+  h.gpu_hiz = [&](bool on) { gpu_hiz = on; };
   h.frame = [&](float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ) {
     Transform* t = scene.world.get<Transform>(scene.camera);
     t->position[0] = x; t->position[2] = z;
@@ -32,6 +34,7 @@ int main() {
     opt.cluster_pixels = px;
     opt.shadows = false;
     opt.occlusion = occ;
+    opt.gpu_hiz = gpu_hiz;
     CHECK(be->acquire());
     be->request_readback();
     SceneRenderStats st = renderer.render(*be, scene.world, scene.camera, opt);

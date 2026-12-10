@@ -43,7 +43,7 @@ SceneRenderOptions ro;  ro.clusters = true;  ro.cluster_pixels = 1.f;   // error
 ## Limits (current)
 
 * Clustered meshes are static, unskinned and not morphed; materials are per submesh (a cluster never spans two).
-* No streaming and no occlusion culling (the hierarchy lives entirely in GPU memory; the frustum test is per cluster, occluded clusters are still drawn).
+* No streaming and no occlusion culling (the hierarchy lives entirely in GPU memory; the frustum test is per cluster, occluded clusters are drawn unless occlusion culling is on: see docs/OCCLUSION.md).
 * Seam vertices (the same position under several indices, e.g. sphere poles, uv seams) are never moved, which limits how far dense, heavily split meshes reduce.
 
 ## Tests

@@ -163,7 +163,7 @@ if(IGNIS_VULKAN)
   endif()
 
   set(IGNIS_SHADER_HEADERS)
-  foreach(sh triangle.vert triangle.frag fullscreen.vert tonemap.frag post_tonemap.frag prepass.vert prepass.frag taa.frag ssao.frag ssao_blur.frag bloom.frag ops.comp bindless.comp morph.comp cluster_cull.comp particle_sim.comp particles.comp points.vert points.frag mesh.vert mesh.frag particle.vert particle.frag shadow.vert shadow.frag sky.vert sky.frag ui.vert ui.frag)
+  foreach(sh triangle.vert triangle.frag fullscreen.vert tonemap.frag post_tonemap.frag prepass.vert prepass.frag taa.frag ssao.frag ssao_blur.frag bloom.frag ops.comp bindless.comp morph.comp cluster_cull.comp hiz_build.comp particle_sim.comp particles.comp points.vert points.frag mesh.vert mesh.frag particle.vert particle.frag shadow.vert shadow.frag sky.vert sky.frag ui.vert ui.frag)
     ignis_compile_shader(IGNIS_SHADER_HEADERS shaders/${sh})
   endforeach()
   foreach(sh mesh shadow prepass)

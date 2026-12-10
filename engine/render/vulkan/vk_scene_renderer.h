@@ -164,6 +164,13 @@ private:
   uint32_t cl_upload_next_ = 0;
   BufferRef cl_jobs_, cl_cmds_, cl_counts_;
   uint32_t cl_slot_jobs_ = ~0u, cl_slot_cmds_ = ~0u, cl_slot_counts_ = ~0u;
+  // GPU Hi-Z (shaders/hiz_build.comp): the pyramid of the previous frame's depth, in a bindless buffer the cull pass reads
+  VkPipeline hiz_pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout hiz_layout_ = VK_NULL_HANDLE;
+  BufferRef hiz_buf_;
+  uint32_t hiz_slot_ = ~0u, hiz_w_ = 0, hiz_h_ = 0, hiz_levels_ = 0;
+  Mat4 hiz_vp_{};          // view-projection the pyramid's depth was rendered with
+  bool hiz_ready_ = false; // a pyramid of hiz_w_ x hiz_h_ was recorded by an earlier frame
   bool cl_readback_on_ = false;
   HostBuffer cl_readback_{};
   uint32_t cl_job_count_ = 0;

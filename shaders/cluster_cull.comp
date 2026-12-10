@@ -6,7 +6,7 @@
 // job's counter (counts[job]) is read by vkCmdDrawIndexedIndirectCount.
 //   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests) | [1] px scale, max pixels, world scale, 0 |
 //   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards) |
-//   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] unused
+//   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] x: bindless slot + 1 of the buffer holding the pyramid (0 = the jobs buffer itself)
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 1) buffer Buf { uint d[]; } bufs[];
 layout(push_constant) uniform PC {
@@ -59,9 +59,11 @@ void main() {
   if ((flags & 1u) != 0u && bufs[nonuniformEXT(pc.jobs)].d[jb + 51u] != 0u) {  // occluded by the depth pyramid?
     const uint poff = bufs[nonuniformEXT(pc.jobs)].d[jb + 48u], pw = bufs[nonuniformEXT(pc.jobs)].d[jb + 49u], ph = bufs[nonuniformEXT(pc.jobs)].d[jb + 50u];
     const uint plevels = bufs[nonuniformEXT(pc.jobs)].d[jb + 51u];
+    const uint pslot = bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] == 0u ? pc.jobs : bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] - 1u;
     vec2 lo = vec2(1e30), hi = vec2(-1e30);
     float zmin = 1e30;
     bool behind = false;
+    const float bias = bufs[nonuniformEXT(pc.jobs)].d[jb + 68u] == 0u ? 0.0 : 2.0e-4;  // a pyramid from the previous frame gets some slack
     for (uint k = 0u; k < 8u; ++k) {
       const vec4 p = vec4(wc + vec3((k & 1u) != 0u ? wr : -wr, (k & 2u) != 0u ? wr : -wr, (k & 4u) != 0u ? wr : -wr), 1.0);
       const vec4 cl = vec4(dot(vec4(F(pc.jobs, jb + 52u), F(pc.jobs, jb + 53u), F(pc.jobs, jb + 54u), F(pc.jobs, jb + 55u)), p),
@@ -84,7 +86,7 @@ void main() {
         bool hidden = true;
         for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
           for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
-            if (!(F(pc.jobs, lofs + uint(y) * lw + uint(x)) < zmin)) { hidden = false; break; }
+            if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
         if (hidden) return;
       }
     }

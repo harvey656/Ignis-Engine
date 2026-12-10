@@ -157,6 +157,12 @@ private:
   D3D12BufferRef cl_jobs_, cl_cmds_, cl_counts_;
   uint32_t cl_slot_jobs_ = ~0u, cl_slot_cmds_ = ~0u, cl_slot_counts_ = ~0u;
   bool cl_indirect_ = false;  // cl_cmds_ / cl_counts_ are in the indirect-argument state (drawn last frame), not UAV
+  // GPU Hi-Z (kHizBuildHlsl): the pyramid of the previous frame's depth, in a bindless buffer the cull pass reads
+  ComPtr<ID3D12PipelineState> hiz_pso_;
+  D3D12BufferRef hiz_buf_;
+  uint32_t hiz_slot_ = ~0u, hiz_w_ = 0, hiz_h_ = 0, hiz_levels_ = 0;
+  Mat4 hiz_vp_{};          // view-projection the pyramid's depth was rendered with
+  bool hiz_ready_ = false; // a pyramid of hiz_w_ x hiz_h_ was recorded by an earlier frame
   bool cl_readback_on_ = false;
   D3D12HostBuffer cl_readback_{};
   uint32_t cl_job_count_ = 0;

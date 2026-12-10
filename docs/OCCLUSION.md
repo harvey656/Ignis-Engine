@@ -33,6 +33,20 @@ Whole-item tests cannot hide parts of big meshes (terrain chunks, scatter cells)
 (docs/CLUSTERS.md) also tests each cluster's bounding box against it in `cluster_cull.comp` (HLSL twin on D3D12) before appending its draw. The pyramid is uploaded with the job
 data, so this costs one extra buffer region and no extra pass. Shadow views are not occlusion culled (hidden objects still cast into the visible area).
 
+## GPU-built Hi-Z (`SceneRenderOptions::gpu_hiz`)
+
+No CPU rasteriser needed: at the end of each frame a compute pass (`shaders/hiz_build.comp`, HLSL twin `kHizBuildHlsl`) reduces the frame's depth buffer to a max-depth pyramid
+(power-of-two level 0 of at most 512x512, each level the max of 2x2; level 0 takes the max over its footprint in the depth image) in a persistent GPU buffer. The next frame's
+cluster cull pass tests every cluster of every main-view job against it, using the view-projection the depth was rendered with (jittered with TAA), so all opaque geometry occludes,
+not just the big meshes the CPU picks. Differences from `SoftwareOcclusion`:
+
+* One frame late: something that was hidden last frame and is uncovered by this frame's motion is drawn from the next frame on. The test is slackened by 2e-4 of depth to absorb
+  rounding; at a camera cut the first frame has no history and draws everything.
+* Clusters only (clustered meshes); whole-item culling still comes from `occlusion` if you set one. When `gpu_hiz` is on and a pyramid exists it replaces the CPU pyramid for the cluster test.
+* Needs `clusters` and the GPU cluster pass; on D3D12 the depth image is created typeless so it can be sampled.
+
+`ignis_run --clusters --gpu-hiz` turns it on.
+
 ## What can occlude
 
 Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at most `max_tris_per_occluder` triangles; at least `min_occluder_pixels` on screen; nearest first until
@@ -46,4 +60,4 @@ them with `is_occluder`. Terrain chunks are exact (full-resolution chunk meshes)
 ## Tests
 
 `test_occlusion`: wall hiding boxes, camera inside a box, 40 random scenes checked against a brute-force 1280x720 z-buffer (nothing culled may have visible samples), pipeline and function
-cullers. `test_vulkan_clusters` / `test_d3d12_clusters`: with a wall over half of a clustered sphere the GPU drops the hidden clusters and the picture is byte-identical.
+cullers. `test_vulkan_clusters` / `test_d3d12_clusters` (also with `gpu_hiz`: no history = same count, then fewer clusters, picture identical, still identical after a camera move): with a wall over half of a clustered sphere the GPU drops the hidden clusters and the picture is byte-identical.

@@ -45,6 +45,33 @@ void MorphCS(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
+// GPU Hi-Z build: HLSL twin of shaders/hiz_build.comp. Root constants: c0 = pyramid slot (bindless buffer), depth slot (bindless texture), level, dst word offset;
+// c1 = src word offset, dst width, dst height, src width; c2 = src height.
+const char* kHizBuildHlsl = R"(
+Texture2D<float4> gTextures[4096] : register(t0, space0);
+RWByteAddressBuffer gBuf[4096] : register(u0, space1);
+cbuffer PC : register(b0) { uint4 c0; uint4 c1; uint c2; };
+[numthreads(8, 8, 1)]
+void HizBuildCS(uint3 t : SV_DispatchThreadID) {
+  const uint dst_w = c1.y, dst_h = c1.z, src_w = c1.w, src_h = c2;
+  if (t.x >= dst_w || t.y >= dst_h) return;
+  float m = 0.0;
+  if (c0.z == 0) {
+    const uint x0 = t.x * src_w / dst_w, x1 = min(((t.x + 1) * src_w + dst_w - 1) / dst_w, src_w);
+    const uint y0 = t.y * src_h / dst_h, y1 = min(((t.y + 1) * src_h + dst_h - 1) / dst_h, src_h);
+    for (uint y = y0; y < max(y1, y0 + 1); ++y)
+      for (uint x = x0; x < max(x1, x0 + 1); ++x)
+        m = max(m, gTextures[NonUniformResourceIndex(c0.y)].Load(int3(int(x), int(src_h - 1 - y), 0)).r);
+  } else {
+    for (uint k = 0; k < 4; ++k) {
+      const uint2 s = min(t.xy * 2 + uint2(k & 1, k >> 1), uint2(src_w - 1, src_h - 1));
+      m = max(m, asfloat(gBuf[NonUniformResourceIndex(c0.x)].Load((c1.x + s.y * src_w + s.x) * 4)));
+    }
+  }
+  gBuf[NonUniformResourceIndex(c0.x)].Store((c0.w + t.y * dst_w + t.x) * 4, asuint(m));
+}
+)";
+
 // GPU cluster selection: HLSL twin of shaders/cluster_cull.comp (read that for the job layout: 72 words per job). Root constants: c0 = jobs, cmds, counts (bindless buffer slots),
 // job count; c1.x = mode (0: zero the counters, one thread per job; 1: select, one thread per cluster, group y = job).
 const char* kClusterCullHlsl = R"(
@@ -96,6 +123,9 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   if ((flags & 1) != 0 && gBuf[c0.x].Load((jb + 51) * 4) != 0) {  // occluded by the depth pyramid (see shaders/cluster_cull.comp)
     const uint poff = gBuf[c0.x].Load((jb + 48) * 4), pw = gBuf[c0.x].Load((jb + 49) * 4), ph = gBuf[c0.x].Load((jb + 50) * 4);
     const uint plevels = gBuf[c0.x].Load((jb + 51) * 4);
+    const uint pword = gBuf[c0.x].Load((jb + 68) * 4);
+    const uint pslot = pword == 0 ? c0.x : pword - 1;
+    const float bias = pword == 0 ? 0.0 : 2.0e-4;  // a pyramid from the previous frame gets some slack
     float2 lo = float2(1e30, 1e30), hi = float2(-1e30, -1e30);
     float zmin = 1e30;
     bool behind = false;
@@ -121,7 +151,7 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         bool hidden = true;
         for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
           for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
-            if (!(F(c0.x, lofs + uint(y) * lw + uint(x)) < zmin)) { hidden = false; break; }
+            if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
         if (hidden) return;
       }
     }
@@ -1336,6 +1366,16 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     cl_sig_.Reset();
     std::fprintf(stderr, "cluster culling unavailable (%s); clustered meshes draw at full detail\n", e.what());
   }
+  try {  // GPU Hi-Z pyramid (SceneRenderOptions::gpu_hiz); without it the option does nothing
+    auto hs = D3D12Backend::compile_hlsl(kHizBuildHlsl, "HizBuildCS", "cs_5_1");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC hd{};
+    hd.pRootSignature = be.bindless_root_signature();
+    hd.CS = {hs->GetBufferPointer(), hs->GetBufferSize()};
+    hiz_pso_ = be.create_compute_pso(L"hiz_build", hd);
+  } catch (const std::exception& e) {
+    hiz_pso_.Reset();
+    std::fprintf(stderr, "GPU Hi-Z unavailable (%s)\n", e.what());
+  }
   {
     auto pvs = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassVS", "vs_5_1");
     auto pps = D3D12Backend::compile_hlsl(kMeshHlsl, "PrepassPS", "ps_5_1");
@@ -1402,6 +1442,19 @@ void D3D12SceneRenderer::release_clusters() {
   for (D3D12BufferRef* b : {&cl_jobs_, &cl_cmds_, &cl_counts_})
     if (b->resource) { be_->destroy_device_buffer(*b); *b = {}; }
   cl_indirect_ = false;
+  if (hiz_slot_ != ~0u) { be_->bindless_remove_buffer(hiz_slot_); hiz_slot_ = ~0u; }
+  if (hiz_buf_.resource) { be_->destroy_device_buffer(hiz_buf_); hiz_buf_ = {}; }
+  hiz_ready_ = false;
+}
+
+// Size of the GPU pyramid's level 0 (powers of two, so every level halves exactly) and its level count.
+static void hiz_dims(uint32_t width, uint32_t height, uint32_t* pw, uint32_t* ph, uint32_t* levels) {
+  auto half_pow2 = [](uint32_t n) { uint32_t p = 1; while (p < n) p <<= 1; return std::clamp(p / 2, 16u, 512u); };
+  *pw = half_pow2(width);
+  *ph = half_pow2(height);
+  uint32_t l = 1;
+  for (uint32_t m = std::max(*pw, *ph); m > 1; m >>= 1) ++l;
+  *levels = l;
 }
 
 std::vector<uint32_t> D3D12SceneRenderer::cluster_selected() {
@@ -1881,7 +1934,33 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     for (const DrawItem& it : st->dl.opaque) add(it, true);
     for (const DrawItem& it : st->dl.blend) add(it, true);
     for (const auto& tc : st->tile_casters) for (const DrawItem& it : tc) add(it, false);
-    if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
+    // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (kHizBuildHlsl writes it at the end of this frame's passes)
+    uint32_t hiz_pw = 0, hiz_ph = 0, hiz_pl = 0;
+    hiz_dims(width, height, &hiz_pw, &hiz_ph, &hiz_pl);
+    if (opt.gpu_hiz && hiz_pso_ && !st->cl_cmd_base.empty() && (hiz_w_ != hiz_pw || hiz_h_ != hiz_ph || !hiz_buf_.resource)) {
+      be_->wait_idle();
+      if (hiz_slot_ != ~0u) be_->bindless_remove_buffer(hiz_slot_);
+      if (hiz_buf_.resource) be_->destroy_device_buffer(hiz_buf_);
+      size_t words = 0;
+      for (uint32_t l = 0; l < hiz_pl; ++l) words += size_t(std::max(hiz_pw >> l, 1u)) * std::max(hiz_ph >> l, 1u);
+      hiz_buf_ = make_uav_buffer(words * 4);
+      hiz_slot_ = be_->bindless_add_buffer(hiz_buf_.resource, hiz_buf_.size);
+      hiz_w_ = hiz_pw; hiz_h_ = hiz_ph; hiz_levels_ = hiz_pl;
+      hiz_ready_ = false;
+    }
+    if (opt.gpu_hiz && hiz_pso_ && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph && !st->cl_cmd_base.empty()) {
+      for (uint32_t j = 0; j < st->cl_cmd_base.size(); ++j) {
+        float* f = st->cl_data.data() + size_t(j) * 72;
+        uint32_t fl;
+        std::memcpy(&fl, f + 3, 4);
+        if (!(fl & 1u)) continue;
+        const uint32_t w[4] = {0, hiz_w_, hiz_h_, hiz_levels_};
+        std::memcpy(f + 48, w, sizeof w);
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) f[52 + r * 4 + c] = hiz_vp_.at(r, c);
+        const uint32_t slot1 = hiz_slot_ + 1;
+        std::memcpy(f + 68, &slot1, 4);
+      }
+    } else if (opt.occlusion && !st->cl_cmd_base.empty()) {  // the occluders' depth pyramid, appended to the jobs: main-view jobs test their clusters against it
       OcclusionDepth od;
       if (opt.occlusion->depth_pyramid(&od) && od.levels > 0) {
         const uint32_t jobs_n = uint32_t(st->cl_cmd_base.size()), poff = uint32_t(st->cl_data.size());
@@ -2400,6 +2479,39 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  }
                }
              });
+
+  // ---- GPU Hi-Z: reduce this frame's depth to the pyramid the next frame's cluster cull tests against ----
+  if (scene && opt.gpu_hiz && opt.clusters && hiz_buf_.resource && hiz_pso_) {
+    const uint32_t hw = hiz_w_, hh = hiz_h_, hl = hiz_levels_;
+    g.add_pass("hiz_build", QueueType::Graphics, [=](PassBuilder& b) { b.read(depth, Usage::ShaderRead); b.side_effect(); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ID3D12GraphicsCommandList* cl = d.cmd();
+                 const auto di = d.image(depth);
+                 const uint32_t dslot = d.bindless_add_image(di.resource, DXGI_FORMAT_R32_FLOAT);
+                 st->transient_slots.push_back(dslot);
+                 auto uav_barrier = [&] {
+                   D3D12_RESOURCE_BARRIER b{};
+                   b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                   cl->ResourceBarrier(1, &b);
+                 };
+                 uav_barrier();  // the previous frame's cull pass may still be reading the pyramid
+                 cl->SetPipelineState(hiz_pso_.Get());
+                 uint32_t off = 0, prev_off = 0;
+                 for (uint32_t l = 0; l < hl; ++l) {
+                   const uint32_t lw = std::max(hw >> l, 1u), lh = std::max(hh >> l, 1u);
+                   const uint32_t sw = l == 0 ? di.width : std::max(hw >> (l - 1), 1u), sh = l == 0 ? di.height : std::max(hh >> (l - 1), 1u);
+                   const uint32_t k[9] = {hiz_slot_, dslot, l, off, prev_off, lw, lh, sw, sh};
+                   d.bind_bindless_compute(k, 9);
+                   cl->Dispatch((lw + 7) / 8, (lh + 7) / 8, 1);
+                   uav_barrier();
+                   prev_off = off;
+                   off += lw * lh;
+                 }
+               });
+    hiz_vp_ = st->dl.view_proj;  // what the depth is rendered with (jittered with TAA)
+    hiz_ready_ = true;
+  }
 
   // ---- temporal AA: resolve against the history, then copy the result back into it ----
   if (want_taa) {

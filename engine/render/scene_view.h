@@ -138,6 +138,10 @@ struct SceneRenderOptions {
   float cluster_pixels = 1.f;
   // Occlusion culling (render/occlusion.h): called on the opaque draw list after frustum culling, may remove hidden items. Not owned; null = none.
   class OcclusionCuller* occlusion = nullptr;
+  // GPU-built Hi-Z: each frame's depth buffer is reduced to a max-depth pyramid on the GPU (compute), and the next frame's cluster cull pass tests every cluster against it
+  // (clustered meshes only; needs `clusters`). Costs no CPU rasterisation and sees every opaque draw, but is one frame late: something that was hidden last frame and is
+  // uncovered by this frame's motion shows up one frame later. Takes the place of the CPU pyramid of `occlusion` for the cluster test (whole-item culling still uses it).
+  bool gpu_hiz = false;
 };
 
 struct SceneRenderStats {

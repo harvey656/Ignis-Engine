@@ -22,6 +22,7 @@
 //   --cam X,Y,Z [--look X,Y,Z]              place the camera (and aim it at --look, default the origin) before the script runs; also in headless mode
 //   --clusters[=PX]                         GPU-driven cluster rendering (docs/CLUSTERS.md): meshes of 2048+ triangles are split into clusters with a simplification
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
+//   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream[=MB]                           resource streaming (docs/STREAMING.md): textures larger than 256 px start at a 64 px baseline and meshes of 4096+ triangles at their coarsest
 //                                           LOD, finer levels are loaded from a pack as the camera needs them (budget MB of streamed texture data, default 256); assets
@@ -88,7 +89,7 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
-  bool clusters = false, occlusion = false, stream = false;
+  bool clusters = false, occlusion = false, gpu_hiz = false, stream = false;
   uint32_t stream_mb = 256;
   float cluster_pixels = 1.f;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
@@ -430,6 +431,7 @@ int run(const Options& opt) {
     ro.wind = wind_sys.frame();
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
     if (opt.occlusion) ro.occlusion = &occlusion;
+    ro.gpu_hiz = opt.gpu_hiz;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     ++frame;
   }
@@ -512,6 +514,7 @@ int main(int argc, char** argv) {
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
+    else if (!std::strcmp(argv[i], "--gpu-hiz")) opt.gpu_hiz = true;
     else if (!std::strncmp(argv[i], "--stream", 8) && (argv[i][8] == 0 || argv[i][8] == '=')) {
       opt.stream = true;
       if (argv[i][8] == '=') opt.stream_mb = uint32_t(std::max(std::atoi(argv[i] + 9), 1));

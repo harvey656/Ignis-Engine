@@ -66,6 +66,7 @@ struct ClusterTestScene {
 struct ClusterHarness {
   // renders one frame with the camera at (x, 0, z) (320 x 240, no shadows) and returns the stats + the picture
   std::function<SceneRenderStats(float z, float x, bool clusters, float px, std::vector<uint8_t>* img, OcclusionCuller* occ)> frame;
+  std::function<void(bool)> gpu_hiz;                // switches SceneRenderOptions::gpu_hiz for the following frames (optional)
   std::function<std::vector<uint32_t>()> selected;  // per cull job of the last frame: clusters chosen
 };
 
@@ -151,6 +152,28 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
     std::printf("occlusion: %u -> %u clusters (%u occluders)\n", a.empty() ? 0u : a[0], b.empty() ? 0u : b[0], occ.stats().occluders);
     CHECK(!a.empty() && !b.empty() && b[0] < a[0] && occ.stats().occluders >= 1);
     CHECK(with == without);  // exactly the same picture
+    // the same with the pyramid built on the GPU: the first frame has no history, the next ones drop the hidden clusters; still the same picture
+    if (h.gpu_hiz) {
+      h.gpu_hiz(true);
+      std::vector<uint8_t> g0, g1, g2;
+      h.frame(26.f, 0.f, true, 0.f, &g0, nullptr);
+      const std::vector<uint32_t> c0 = h.selected();
+      h.frame(26.f, 0.f, true, 0.f, &g1, nullptr);
+      const std::vector<uint32_t> c1 = h.selected();
+      h.frame(26.f, 0.f, true, 0.f, &g2, nullptr);
+      const std::vector<uint32_t> c2 = h.selected();
+      std::printf("gpu hi-z: %u (no history) -> %u -> %u clusters (cpu pyramid %u)\n", c0.empty() ? 0u : c0[0], c1.empty() ? 0u : c1[0], c2.empty() ? 0u : c2[0], b.empty() ? 0u : b[0]);
+      CHECK(!c0.empty() && c0[0] == a[0]);
+      CHECK(!c1.empty() && c1[0] < a[0] && c1[0] > 0 && c2[0] == c1[0]);
+      CHECK(g0 == without && g1 == without && g2 == without);
+      // the camera moves: nothing visible may disappear (the pyramid is a frame old, so compare against a frame without it)
+      std::vector<uint8_t> m1, m2;
+      h.frame(24.f, 1.f, true, 0.f, &m1, nullptr);
+      h.gpu_hiz(false);
+      h.frame(24.f, 1.f, true, 0.f, &m2, nullptr);
+      std::printf("gpu hi-z after a camera move: %s\n", m1 == m2 ? "identical" : "differs");
+      CHECK(m1 == m2);
+    }
     wt->position[0] = 1e5f;
     propagate_transforms(sc.world);
   }
