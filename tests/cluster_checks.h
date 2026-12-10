@@ -39,7 +39,7 @@ inline MeshData cluster_test_sphere(int lon, int lat, float radius) {
 struct ClusterTestScene {
   World world;
   SceneAssets assets;
-  Entity camera, wall;
+  Entity camera, wall, hidden;  // hidden: a plain box that the wall of the occlusion check covers
   cluster::ClusterMesh ref;  // the CPU hierarchy of the same sphere
   size_t full_tris = 0;
   ClusterTestScene() {
@@ -60,6 +60,7 @@ struct ClusterTestScene {
     Transform wt;
     wt.position[0] = 1e5f;  // parked far outside the view
     wall = world.create(wt, MeshRenderer{1, kNoAsset});
+    hidden = world.create(wt, MeshRenderer{1, kNoAsset});
   }
 };
 
@@ -168,6 +169,26 @@ inline void check_gpu_clusters(ClusterTestScene& sc, ClusterHarness& h) {
       CHECK(!c0.empty() && c0[0] == a[0]);
       CHECK(!c1.empty() && c1[0] < a[0] && c1[0] > 0 && c2[0] == c1[0]);
       CHECK(g0 == without && g1 == without && g2 == without);
+      // whole items: the plain box behind the wall is one job with one synthetic cluster; the GPU drops it, the (visible) wall stays, the picture does not change
+      {
+        Transform* ht = sc.world.get<Transform>(sc.hidden);
+        ht->position[0] = -10.f; ht->position[1] = 0.f; ht->position[2] = 5.f;
+        ht->scale[0] = ht->scale[1] = ht->scale[2] = 2.f;
+        propagate_transforms(sc.world);
+        std::vector<uint8_t> i0, i1;
+        for (int i = 0; i < 3; ++i) h.frame(26.f, 0.f, true, 0.f, &i1, nullptr);
+        const std::vector<uint32_t> items = h.selected();
+        h.gpu_hiz(false);
+        h.frame(26.f, 0.f, true, 0.f, &i0, nullptr);
+        h.gpu_hiz(true);
+        uint32_t drawn = 0, jobs = uint32_t(items.size());
+        for (size_t k = 1; k < items.size(); ++k) drawn += items[k];
+        std::printf("whole items: %u item jobs, %u drawn; picture %s\n", jobs > 0 ? jobs - 1 : 0u, drawn, i0 == i1 ? "identical" : "DIFFERS");
+        CHECK(jobs == 3 && drawn == 1);   // the sphere's job, then the wall (drawn) and the box (hidden)
+        CHECK(i0 == i1);
+        ht->position[0] = 1e5f;
+        propagate_transforms(sc.world);
+      }
       // the camera moves: nothing visible may disappear (the pyramid is a frame old, so compare against a frame without it)
       std::vector<uint8_t> m1, m2;
       h.frame(24.f, 1.f, true, 0.f, &m1, nullptr);

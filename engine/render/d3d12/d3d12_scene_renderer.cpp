@@ -106,7 +106,7 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   const float4 m0 = float4(F(c0.x, jb + 12), F(c0.x, jb + 13), F(c0.x, jb + 14), F(c0.x, jb + 15));
   const float4 m1 = float4(F(c0.x, jb + 16), F(c0.x, jb + 17), F(c0.x, jb + 18), F(c0.x, jb + 19));
   const float4 m2 = float4(F(c0.x, jb + 20), F(c0.x, jb + 21), F(c0.x, jb + 22), F(c0.x, jb + 23));
-  const uint cb = cid * 12;
+  const uint cb = cid * 12 + gBuf[c0.x].Load((jb + 69) * 4);   // item jobs keep their one record inside the jobs buffer
   const float3 c = float3(F(cslot, cb + 0), F(cslot, cb + 1), F(cslot, cb + 2));
   const float r = F(cslot, cb + 3);
   const float3 pc3 = float3(F(cslot, cb + 4), F(cslot, cb + 5), F(cslot, cb + 6));
@@ -185,7 +185,7 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
   gBuf[c0.y].Store(o + 0, count);
   gBuf[c0.y].Store(o + 4, 1);
   gBuf[c0.y].Store(o + 8, first);
-  gBuf[c0.y].Store(o + 12, 0);
+  gBuf[c0.y].Store(o + 12, (flags & 4) != 0 ? gBuf[NonUniformResourceIndex(cslot)].Load((cb + 4) * 4) : 0);   // item job: base vertex rides in parent_center.x
   gBuf[c0.y].Store(o + 16, 0);
 }
 )";
@@ -1834,6 +1834,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     std::vector<float> cl_data;          // 72 floats per job, then the depth pyramid (see shaders/cluster_cull.comp)
     std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
     uint32_t cl_commands = 0;
+    uint32_t first_item_job = 0, item_jobs = 0;   // whole-item occlusion jobs (non-clustered submeshes), the last jobs
     ID3D12Resource* cl_upload = nullptr;
   };
   auto st = std::make_shared<FrameState>();
@@ -1976,6 +1977,55 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (kHizBuildHlsl writes it at the end of this frame's passes)
     uint32_t hiz_pw = 0, hiz_ph = 0, hiz_pl = 0;
     hiz_dims(width, height, &hiz_pw, &hiz_ph, &hiz_pl);
+    // Item jobs: plain (non-clustered) opaque submeshes get one job with one synthetic cluster so the same shader occlusion-tests them as a whole
+    if (opt.gpu_hiz && cull_pso_ && hiz_pso_ && hiz_ready_ && hiz_w_ == hiz_pw && hiz_h_ == hiz_ph) {
+      std::vector<const DrawItem*> items;
+      for (const DrawItem& it : st->dl.opaque) {
+        if (it.mesh >= meshes_.size() || it.mesh >= assets_->meshes.size() || it.submesh >= assets_->meshes[it.mesh].submeshes.size()) continue;
+        const MeshData& md = assets_->meshes[it.mesh];
+        const SubMesh& sm = md.submeshes[it.submesh];
+        if (sm.cluster_count || sm.index_count == 0 || sm.skinned || !md.morphs.empty() || !meshes_[it.mesh].vertices) continue;
+        items.push_back(&it);
+      }
+      st->first_item_job = uint32_t(st->cl_cmd_base.size());
+      st->item_jobs = uint32_t(items.size());
+      for (const DrawItem* ip : items) {
+        const DrawItem& it = *ip;
+        const uint32_t job = uint32_t(st->cl_cmd_base.size());
+        st->cl_job_of[&it] = job;
+        st->cl_cmd_base.push_back(st->cl_commands);
+        st->cl_commands += 1;
+        const size_t o = st->cl_data.size();
+        st->cl_data.resize(o + 72, 0.f);
+        float* f = st->cl_data.data() + o;
+        auto u = [&](size_t i, uint32_t v) { std::memcpy(f + i, &v, 4); };
+        u(0, cl_slot_jobs_); u(1, 1); u(2, st->cl_cmd_base.back()); u(3, 1u | 4u);
+        const Mat4& m = it.model;
+        float sc = 0.f;
+        for (int c = 0; c < 3; ++c) sc = std::max(sc, std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]));
+        f[4] = pxs; f[5] = opt.cluster_pixels; f[6] = sc;
+        for (int a = 0; a < 3; ++a) f[8 + a] = st->dl.camera_position[a];
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) f[12 + r * 4 + c] = m.m[c * 4 + r];
+        for (int k = 0; k < 6; ++k) for (int c = 0; c < 4; ++c) f[24 + k * 4 + c] = planes[k][c];
+      }
+      // their records follow the last job: bounding sphere, error 0 (always accepted), no parent, the submesh's index range and base vertex
+      const uint32_t rec0 = uint32_t(st->cl_data.size());
+      for (size_t k = 0; k < items.size(); ++k) {
+        const SubMesh& sm = assets_->meshes[items[k]->mesh].submeshes[items[k]->submesh];
+        float rec[12] = {};
+        float r2 = 0.f;
+        for (int a = 0; a < 3; ++a) { rec[a] = 0.5f * (sm.bmin[a] + sm.bmax[a]); const float h = 0.5f * (sm.bmax[a] - sm.bmin[a]); r2 += h * h; }
+        rec[3] = std::sqrt(r2);
+        const int32_t bv = sm.base_vertex;
+        std::memcpy(rec + 4, &bv, 4);
+        rec[7] = 0.f; rec[8] = 0.f; rec[9] = 3.4e38f;
+        std::memcpy(rec + 10, &sm.first_index, 4);
+        std::memcpy(rec + 11, &sm.index_count, 4);
+        st->cl_data.insert(st->cl_data.end(), rec, rec + 12);
+        const uint32_t off = rec0 + uint32_t(k) * 12;
+        std::memcpy(st->cl_data.data() + (st->first_item_job + k) * 72 + 69, &off, 4);
+      }
+    }
     if (opt.gpu_hiz && hiz_pso_ && !st->cl_cmd_base.empty() && (hiz_w_ != hiz_pw || hiz_h_ != hiz_ph || !hiz_buf_.resource)) {
       be_->wait_idle();
       if (hiz_slot_ != ~0u) be_->bindless_remove_buffer(hiz_slot_);
@@ -2061,6 +2111,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         up.resource = make_upload(be_->device(), cap, &up.ptr);
         up.capacity = cap;
       }
+      for (uint32_t k = 0; k < st->item_jobs; ++k) std::memcpy(st->cl_data.data() + size_t(st->first_item_job + k) * 72, &cl_slot_jobs_, 4);   // item jobs read their record from the jobs buffer
       std::memcpy(up.ptr, st->cl_data.data(), jb);
       st->cl_upload = up.resource.Get();
       if (cl_readback_on_ && cl_readback_.size < cl_job_count_ * 12) cl_readback_ = be_->create_host_buffer(std::max<size_t>(size_t(cl_job_count_) * 12, 4096));
@@ -2320,13 +2371,14 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         cl->IASetIndexBuffer(&gm.ibv);
         *bound_mesh = it.mesh;
       }
-      if (sm.cluster_count) {
+      if (sm.cluster_count || st->item_jobs) {
         auto jit = st->cl_job_of.find(&it);
-        if (jit != st->cl_job_of.end()) {  // GPU-selected clusters
-          cl->ExecuteIndirect(cl_sig_.Get(), sm.cluster_count, cl_cmds_.resource, uint64_t(st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
+        if (jit != st->cl_job_of.end()) {  // GPU-selected clusters (or the one command of an item job)
+          const uint32_t maxn = sm.cluster_count ? sm.cluster_count : 1u;
+          cl->ExecuteIndirect(cl_sig_.Get(), maxn, cl_cmds_.resource, uint64_t(st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
                               uint64_t(jit->second) * 4);
           if (st->two_phase && mode == 0)   // the clusters the second phase rescued
-            cl->ExecuteIndirect(cl_sig_.Get(), sm.cluster_count, cl_cmds_.resource, uint64_t(st->cl_commands + st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
+            cl->ExecuteIndirect(cl_sig_.Get(), maxn, cl_cmds_.resource, uint64_t(st->cl_commands + st->cl_cmd_base[jit->second]) * 20, cl_counts_.resource,
                                 uint64_t(2 * st->cl_cmd_base.size() + jit->second) * 4);
           continue;
         }

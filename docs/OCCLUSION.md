@@ -56,6 +56,14 @@ tests the queued clusters again against it with this frame's view-projection; th
 soft particles use, so it is shared when they are on), one more pyramid build and one small dispatch. The pre-pass lacks the rescued clusters, so SSAO / TAA see them as background for that frame.
 `SceneRenderStats` / the test hooks `cluster_selected()` (both phases) and `cluster_late()` (phase 2 only) show the split.
 
+### Whole items (plain meshes)
+
+With `gpu_hiz` and a pyramid from a previous frame, every opaque main-view submesh that is *not* clustered (and is not skinned or morphed) also becomes a cull job — an *item job* (flag bit 2): one
+synthetic cluster (the submesh's bounding sphere, error 0, no parent) stored in the jobs buffer behind the last job (job word 69 = its offset), one command carrying the submesh's index range and
+base vertex. The same shader frustum- and Hi-Z-tests it (and queues it for phase 2 when `hiz_two_phase` is on); the draw is a one-command `DrawIndexedIndirectCount`/`ExecuteIndirect`, so a plain mesh
+hidden behind another one costs no vertex work. Without history (first frame, resize) items are drawn directly as before. Items are only added for `gpu_hiz`, which needs `clusters` (the GPU culling path).
+Test: a box behind the wall of the occlusion check is one of the item jobs and ends up with 0 draws, the wall draws, the picture equals the one without `gpu_hiz`.
+
 ## What can occlude
 
 Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at most `max_tris_per_occluder` triangles; at least `min_occluder_pixels` on screen; nearest first until

@@ -8,9 +8,11 @@
 // that test in a late list (words 10N + base + i of the command buffer, counter counts[jobs + job]); mode 2 runs after this frame's depth pre-pass built a fresh pyramid: it
 // re-tests the queued clusters against it with this frame's matrix (push constants) and appends the survivors to the second command region (command N + base + i, counter
 // counts[2 jobs + job]). N = n_cmds = commands per region. The command buffer holds [commands | late commands | late list], the counter buffer [phase 1 | queued | phase 2].
-//   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests, bit 1: queue occluded clusters for phase 2) | [1] px scale, max pixels, world scale, 0 |
+//   job (72 words = 18 float4): [0] cluster slot, cluster count, command base, flags (bit 0: frustum + occlusion tests, bit 1: queue occluded clusters for phase 2, bit 2: item job) | [1] px scale, max pixels, world scale, 0 |
 //   [2] camera xyz (world) | [3..5] rows of the 3x4 model matrix | [6..11] frustum planes (world, normalised, pointing inwards) |
-//   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] x: bindless slot + 1 of the buffer holding the pyramid (0 = the jobs buffer itself)
+//   [12] occlusion: depth pyramid offset (words, inside the jobs buffer), width, height, levels (0 = off) | [13..16] rows of the pyramid's view-projection | [17] x: bindless slot + 1 of the buffer holding the pyramid (0 = the jobs buffer itself), y: word offset of the job's cluster records inside `cslot`
+// Item jobs (SceneRenderOptions::gpu_hiz): a plain, non-clustered submesh is one job with one synthetic cluster (its bounding sphere, error 0, no parent) stored in the jobs buffer
+// (cslot = the jobs buffer, word 69 = offset); it is frustum + occlusion tested like a cluster and its single command carries the submesh's base vertex.
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 1) buffer Buf { uint d[]; } bufs[];
 layout(push_constant) uniform PC {
@@ -40,7 +42,7 @@ void main() {
   vec4 m1 = vec4(F(pc.jobs, jb + 16u), F(pc.jobs, jb + 17u), F(pc.jobs, jb + 18u), F(pc.jobs, jb + 19u));
   vec4 m2 = vec4(F(pc.jobs, jb + 20u), F(pc.jobs, jb + 21u), F(pc.jobs, jb + 22u), F(pc.jobs, jb + 23u));
 
-  const uint cb = id * 12u;
+  const uint cb = id * 12u + bufs[nonuniformEXT(pc.jobs)].d[jb + 69u];   // item jobs keep their one record inside the jobs buffer (word 69 = its offset)
   const vec3 c = vec3(F(cslot, cb + 0u), F(cslot, cb + 1u), F(cslot, cb + 2u));
   const float r = F(cslot, cb + 3u);
   const vec3 pc3 = vec3(F(cslot, cb + 4u), F(cslot, cb + 5u), F(cslot, cb + 6u));
@@ -120,6 +122,6 @@ void main() {
   bufs[nonuniformEXT(pc.cmds)].d[o + 0u] = count;
   bufs[nonuniformEXT(pc.cmds)].d[o + 1u] = 1u;
   bufs[nonuniformEXT(pc.cmds)].d[o + 2u] = first;
-  bufs[nonuniformEXT(pc.cmds)].d[o + 3u] = 0u;
+  bufs[nonuniformEXT(pc.cmds)].d[o + 3u] = (flags & 4u) != 0u ? bufs[nonuniformEXT(cslot)].d[cb + 4u] : 0u;   // item job: the submesh's base vertex rides in parent_center.x
   bufs[nonuniformEXT(pc.cmds)].d[o + 4u] = 0u;
 }
