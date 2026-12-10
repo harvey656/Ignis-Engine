@@ -129,6 +129,14 @@ typedef struct IgnisJointDesc {
 } IgnisJointDesc;
 #define IGNIS_NO_ENTITY 0xFFFFFFFFu
 
+typedef struct IgnisIkTwoBone {
+  IgnisEntity root, mid, end;   /* a chain root -> ... -> mid -> ... -> end (mid descends from root, end from mid) */
+  float target[3];              /* where `end` should go, world space */
+  float pole[3];                /* world-space point the mid joint bends toward (used when use_pole != 0) */
+  uint32_t use_pole;
+  float weight;                 /* 0..1, how much of the solve is applied */
+} IgnisIkTwoBone;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -263,6 +271,15 @@ typedef struct IgnisHost {
    * entities to `out` (the root first) and returns how many were created, 0 on failure (see the host log). The editor's cube, sphere and plane meshes map to the host's
    * primitives; meshes of imported glTF files, which a prefab names, are cleared (kNoAsset) -- give such entities a mesh yourself afterwards. Components the world does not know are skipped. */
   uint32_t (*spawn_prefab)(void* user, const char* path, const IgnisTransform* root, IgnisEntity* out, uint32_t max);
+  /* Inverse kinematics; members below exist only if `size` covers them (check against offsetof(IgnisHost, ik_remove) + sizeof(void*)).
+   * Constraints live in the host and are solved every frame after animation, in the order they were added, so they win over the animated pose: set the target every frame.
+   * Handles are non-zero; 0 = failure. ik_add_two_bone: a two-bone chain (arm, leg) reaching `target`, bend steered by the pole point. ik_add_look_at: turns `joint` so
+   * its local `forward_axis` (NULL = -Z) points at `target`, by at most `max_angle` radians (<= 0 = unlimited). ik_set_target moves a constraint's target (and the pole, if
+   * non-NULL; a negative `weight` leaves the weight unchanged). Constraints whose entities are destroyed drop out on their own. */
+  uint32_t (*ik_add_two_bone)(void* user, const IgnisIkTwoBone* chain);
+  uint32_t (*ik_add_look_at)(void* user, IgnisEntity joint, const float target[3], const float* forward_axis, float weight, float max_angle);
+  IgnisResult (*ik_set_target)(void* user, uint32_t handle, const float target[3], const float* pole, float weight);
+  IgnisResult (*ik_remove)(void* user, uint32_t handle);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

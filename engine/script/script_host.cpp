@@ -583,6 +583,38 @@ uint32_t host_spawn_prefab(void* user, const char* path, const IgnisTransform* r
   for (Entity e : made) { if (out && n < max) out[n] = {e.index, e.generation}; if (n < max || !out) ++n; }
   return n;
 }
+// ---- inverse kinematics ----
+Entity ik_entity(IgnisEntity e) { Entity r; r.index = e.index; r.generation = e.generation; return r; }
+uint32_t host_ik_add_two_bone(void* user, const IgnisIkTwoBone* c) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!c) return 0;
+  TwoBoneIk ik;
+  ik.root = ik_entity(c->root); ik.mid = ik_entity(c->mid); ik.end = ik_entity(c->end);
+  for (int i = 0; i < 3; ++i) { ik.target[i] = c->target[i]; ik.pole[i] = c->pole[i]; }
+  ik.use_pole = c->use_pole != 0;
+  ik.weight = c->weight;
+  World& w = cpp_world(hs.cworld);
+  if (!w.alive(ik.root) || !w.alive(ik.mid) || !w.alive(ik.end)) return 0;
+  return hs.ik.add(ik);
+}
+uint32_t host_ik_add_look_at(void* user, IgnisEntity joint, const float target[3], const float* axis, float weight, float max_angle) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!target || !cpp_world(hs.cworld).alive(ik_entity(joint))) return 0;
+  LookAtIk ik;
+  ik.joint = ik_entity(joint);
+  for (int i = 0; i < 3; ++i) ik.target[i] = target[i];
+  if (axis) for (int i = 0; i < 3; ++i) ik.axis[i] = axis[i];
+  ik.weight = weight; ik.max_angle = max_angle;
+  return hs.ik.add(ik);
+}
+IgnisResult host_ik_set_target(void* user, uint32_t handle, const float target[3], const float* pole, float weight) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!target) return IGNIS_ERR_INVALID_ARG;
+  return hs.ik.set_target(handle, target, pole, weight) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+IgnisResult host_ik_remove(void* user, uint32_t handle) {
+  return static_cast<HostState*>(user)->ik.remove(handle) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
 // ---- overlap queries ----
 uint32_t write_overlaps(const std::vector<Entity>& found, IgnisEntity* out, uint32_t max) {
   uint32_t n = 0;
@@ -903,6 +935,10 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.physics_overlap_sphere = host_phys_overlap_sphere;
   host.physics_overlap_box = host_phys_overlap_box;
   host.spawn_prefab = host_spawn_prefab;
+  host.ik_add_two_bone = host_ik_add_two_bone;
+  host.ik_add_look_at = host_ik_add_look_at;
+  host.ik_set_target = host_ik_set_target;
+  host.ik_remove = host_ik_remove;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

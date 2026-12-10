@@ -291,6 +291,120 @@ int main() {
     CHECK(rejects(R"({"states":[{"name":"a","clip":5}]})"));
     CHECK(rejects(R"({"states":[{"name":"a","clip":0}],"default":"zzz"})"));
   }
+  // ---- blend trees ----
+  {
+    // ramp(L, D): node 0 translates x from 0 to L over D seconds; const(v): x stays v for 1 s
+    auto ramp = [](const char* name, float L, float D) {
+      auto c = std::make_shared<gltf::Animation>();
+      c->name = name; c->duration = D;
+      gltf::AnimSampler sm; sm.comps = 3; sm.times = {0.f, D}; sm.values = {0, 0, 0, L, 0, 0};
+      c->samplers.push_back(sm);
+      c->channels.push_back({0, gltf::AnimPath::Translation, 0});
+      return std::shared_ptr<const gltf::Animation>(c);
+    };
+    auto fixed = [](const char* name, float x) {
+      auto c = std::make_shared<gltf::Animation>();
+      c->name = name; c->duration = 1.f;
+      gltf::AnimSampler sm; sm.comps = 3; sm.times = {0.f, 1.f}; sm.values = {x, 0, 0, x, 0, 0};
+      c->samplers.push_back(sm);
+      c->channels.push_back({0, gltf::AnimPath::Translation, 0});
+      return std::shared_ptr<const gltf::Animation>(c);
+    };
+    // weights
+    {
+      std::vector<BlendPoint> pts = {{0, {0.f, 0.f}}, {1, {1.f, 0.f}}, {2, {4.f, 0.f}}};
+      auto w1 = [&](float x) { const float v[2] = {x, 0.f}; return blend_tree_weights(1, pts, v); };
+      auto sum = [](const std::vector<float>& w) { float s = 0; for (float f : w) s += f; return s; };
+      CHECK(near(w1(0.f)[0], 1.f) && near(w1(-3.f)[0], 1.f) && near(w1(9.f)[2], 1.f));            // clamped at the ends
+      CHECK(near(w1(0.5f)[0], 0.5f) && near(w1(0.5f)[1], 0.5f) && near(w1(0.5f)[2], 0.f));
+      CHECK(near(w1(1.f)[1], 1.f) && near(w1(2.5f)[1], 0.5f) && near(w1(2.5f)[2], 0.5f) && near(sum(w1(3.f)), 1.f));
+      std::vector<BlendPoint> unsorted = {{2, {4.f, 0.f}}, {0, {0.f, 0.f}}, {1, {1.f, 0.f}}};
+      const float v[2] = {0.5f, 0.f};
+      const std::vector<float> wu = blend_tree_weights(1, unsorted, v);
+      CHECK(near(wu[1], 0.5f) && near(wu[2], 0.5f) && near(wu[0], 0.f));
+      std::vector<BlendPoint> p2 = {{0, {0.f, 1.f}}, {1, {-1.f, 0.f}}, {2, {1.f, 0.f}}, {3, {0.f, -1.f}}};
+      const float a[2] = {0.f, 1.f}, b[2] = {0.f, 0.f}, c[2] = {0.3f, 0.6f};
+      CHECK(near(blend_tree_weights(2, p2, a)[0], 1.f));                                            // on a point
+      const std::vector<float> wb = blend_tree_weights(2, p2, b);
+      CHECK(near(wb[0], 0.25f) && near(wb[1], 0.25f) && near(wb[2], 0.25f) && near(wb[3], 0.25f));  // the centre: all equal
+      const std::vector<float> wc = blend_tree_weights(2, p2, c);
+      CHECK(near(sum(wc), 1.f) && wc[0] > wc[2] && wc[2] > wc[1] && wc[3] < wc[2]);                 // nearer points count more
+      CHECK(blend_tree_weights(1, {}, a).empty());
+    }
+    World w;
+    Entity n0 = w.create(Transform{});
+    Rig rig;
+    rig.nodes = {n0};
+    rig.rest.assign(1, Transform{});
+    // 1D tree over speed: constant x 0 (idle), 10 (walk), 30 (run)
+    AnimationController c(rig, {fixed("idle", 0.f), fixed("walk", 10.f), fixed("run", 30.f)});
+    CHECK(c.add_blend_state("move", 1, "speed", "", {{0, {0.f, 0.f}}, {1, {1.f, 0.f}}, {2, {3.f, 0.f}}}) == 0);
+    CHECK(c.add_blend_state("bad", 1, "speed", "", {}) == -1 && c.add_blend_state("bad", 1, "speed", "", {{7, {0.f, 0.f}}}) == -1 && c.add_blend_state("bad", 3, "s", "", {{0, {0.f, 0.f}}}) == -1);
+    c.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 0.f));
+    c.set_float("speed", 0.5f);
+    c.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 5.f));
+    c.set_float("speed", 2.f);
+    c.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 20.f));
+    c.set_float("speed", 99.f);
+    c.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 30.f));
+
+    // phase lock: a 1 s clip and a 2 s clip share a phase, so at speed 0.5 (equal weights) the state lasts 1.5 s and the blend of two ramps tracks the phase
+    AnimationController pl(rig, {ramp("short", 10.f, 1.f), ramp("long", 20.f, 2.f)});
+    pl.add_blend_state("m", 1, "s", "", {{0, {0.f, 0.f}}, {1, {1.f, 0.f}}});
+    pl.set_float("s", 0.5f);
+    pl.update(w, 0.f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 0.f));
+    pl.update(w, 0.75f);                       // half of the 1.5 s duration: phase 0.5 -> (5 + 10) / 2
+    CHECK(near(w.get<Transform>(n0)->position[0], 7.5f) && near(pl.state_time(), 0.75f));
+    pl.set_float("s", 1.f);                    // only the long clip now: the phase must not jump when the averaged length changes
+    pl.update(w, 0.f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 10.f));   // phase 0.5 of the 20 m / 2 s ramp
+    pl.update(w, 1.0f);                        // 1 s of a 2 s clip: phase 1.0 wraps to 0
+    CHECK(near(w.get<Transform>(n0)->position[0], 0.f, 1e-3f) || near(w.get<Transform>(n0)->position[0], 20.f, 1e-3f));
+
+    // 2D tree + transitions in and out of a blend state
+    AnimationController d2(rig, {fixed("a", 1.f), fixed("b", 2.f), fixed("c", 3.f), fixed("other", 100.f)});
+    d2.add_blend_state("walk", 2, "x", "z", {{0, {0.f, 1.f}}, {1, {-1.f, 0.f}}, {2, {1.f, 0.f}}});
+    d2.add_state("other", 3);
+    AnimTransition t;
+    t.from = 0; t.to = 1; t.duration = 0.5f;
+    t.conditions.push_back({"go", CondOp::IsTrue, 0.f});
+    d2.add_transition(t);
+    d2.set_float("z", 1.f);
+    d2.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 1.f));
+    d2.set_float("go", 1.f);
+    d2.update(w, 0.1f);                        // fade starts
+    d2.update(w, 0.25f);                       // halfway: (1 + 100) / 2
+    CHECK(near(w.get<Transform>(n0)->position[0], 50.5f));
+    d2.update(w, 0.3f);
+    CHECK(d2.current_state() == 1 && near(w.get<Transform>(n0)->position[0], 100.f));
+
+    // JSON
+    AnimationController jg(rig, {fixed("idle", 0.f), fixed("walk", 10.f), fixed("run", 30.f)});
+    load_animation_graph(jg, R"({"parameters":{"speed":2},"states":[
+      {"name":"move","blend":{"param":"speed","points":[{"clip":"idle","at":0},{"clip":"walk","at":1},{"clip":2,"at":3}]},"speed":1.5},
+      {"name":"free","blend":{"params":["x","z"],"points":[{"clip":0,"at":[0,0]},{"clip":1,"at":[1,0]}]},"loop":false}],"default":"move"})");
+    CHECK(jg.state_count() == 2 && jg.state(0).blend_dims == 1 && jg.state(0).blend.size() == 3 && jg.state(0).speed == 1.5f && jg.state(1).blend_dims == 2 && !jg.state(1).loop);
+    jg.update(w, 0.1f);
+    CHECK(near(w.get<Transform>(n0)->position[0], 20.f));
+    auto rejects = [&](const char* text) {
+      AnimationController b(rig, {fixed("idle", 0.f), fixed("walk", 10.f)});
+      try { load_animation_graph(b, text); } catch (const std::runtime_error&) { return true; }
+      return false;
+    };
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"points":[{"clip":0,"at":0}]}}]})"));                                    // no parameter
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"param":"p","points":[]}}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"param":"p","points":[{"clip":"nope","at":0}]}}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"param":"p","points":[{"clip":0}]}}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"params":["x","y"],"points":[{"clip":0,"at":1}]}}]})"));                // 2D needs [x, y]
+    CHECK(rejects(R"({"states":[{"name":"a","blend":{"params":[1,2],"points":[{"clip":0,"at":[0,0]}]}}]})"));
+    CHECK(rejects(R"({"states":[{"name":"a","blend":"x"}]})"));
+  }
   std::puts("animation ok");
   return 0;
 }

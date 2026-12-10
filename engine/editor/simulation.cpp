@@ -71,6 +71,7 @@ void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* poi
   host_.anims.update(doc_.world, dt);
   for (HostState::Model& m : host_.models) if (m.graph) m.graph->update(doc_.world, dt);
 #endif
+  host_.ik.apply(doc_.world);
   host_.physics.update(doc_.world, dt);
   ++ticks_;
   finish_tick();

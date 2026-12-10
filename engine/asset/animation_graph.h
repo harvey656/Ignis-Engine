@@ -52,12 +52,26 @@ struct AnimCondition {
   float value = 0.f;  // comparison operand for the numeric ops
 };
 
+// A blend tree: the state plays several clips at once, weighted by one or two parameters. Their playback is phase-locked (all clips run through their own length in the
+// same time: the state's duration is the weight-averaged clip duration), so walking and running legs stay in step while the speed parameter slides.
+struct BlendPoint {
+  int clip = -1;
+  float pos[2] = {0.f, 0.f};   // where in parameter space the clip is at full weight
+};
 struct AnimState {
   std::string name;
-  int clip = -1;      // index into the controller's clip list
+  int clip = -1;      // index into the controller's clip list (-1 for a blend tree)
   bool loop = true;
   float speed = 1.f;
+  // Blend tree (blend_dims 1 or 2): the parameters that position the sample, and the clips. 1D: linear between the two neighbouring points (clamped outside the range).
+  // 2D: inverse-distance weights (exactly one clip at a point's position).
+  int blend_dims = 0;
+  std::string blend_param[2];
+  std::vector<BlendPoint> blend;
 };
+
+// The weights a blend tree gives its points at parameter value(s) `x` (x[1] ignored for 1D). Weights are >= 0 and sum to 1 (empty for no points).
+std::vector<float> blend_tree_weights(int dims, const std::vector<BlendPoint>& points, const float x[2]);
 
 struct AnimTransition {
   int from = -1;         // state index; -1 = from any state
@@ -74,6 +88,8 @@ class AnimationController {
 
   // ---- definition ----
   int add_state(const std::string& name, int clip, bool loop = true, float speed = 1.f);  // returns the state index
+  // A blend-tree state (see BlendPoint): `dims` 1 or 2 with the parameter names; returns the state index, or -1 for no points / bad clip indices.
+  int add_blend_state(const std::string& name, int dims, const std::string& param_x, const std::string& param_y, std::vector<BlendPoint> points, bool loop = true, float speed = 1.f);
   void add_transition(AnimTransition t);
   int state_index(const std::string& name) const;   // -1 if unknown
   int clip_index(const std::string& name) const;    // by clip name, -1 if unknown
@@ -95,7 +111,7 @@ class AnimationController {
   int current_state() const { return current_; }          // -1 before start()
   int next_state() const { return next_; }                // the state being faded to, or -1
   float fade_progress() const { return next_ < 0 ? 0.f : (fade_len_ > 0.f ? fade_t_ / fade_len_ : 1.f); }
-  float state_time() const { return cur_time_; }          // seconds in the current state (looping states wrap)
+  float state_time() const { return current_ >= 0 && states_[size_t(current_)].blend_dims > 0 ? cur_time_ * duration_of(current_) : cur_time_; }   // seconds in the current state (looping states wrap)
   bool enabled = true;                       // false: update() does nothing
 
   // Advances time, evaluates transitions, blends and writes the pose into the rig's entities.
@@ -108,6 +124,7 @@ class AnimationController {
   void consume_triggers(const AnimTransition& t);
   void advance(int state, float* time, float* elapsed, float dt) const;
   float duration_of(int state) const;
+  float start_time_of(int state) const;
 
   Rig rig_;
   std::vector<std::shared_ptr<const gltf::Animation>> clips_;
@@ -125,6 +142,8 @@ class AnimationController {
 //     "states": [ {"name": "idle", "clip": "Idle" | 0, "loop": true, "speed": 1.0}, ... ],
 //     "default": "idle",
 //     "transitions": [ {"from": "idle" | "*", "to": "run", "duration": 0.25, "exit_time": 0.9,
+//   A state may be a blend tree instead of a single clip:  {"name": "move", "blend": {"param": "speed", "points": [{"clip": "idle", "at": 0}, {"clip": "walk", "at": 1.5}, {"clip": "run", "at": 4}]}}
+//   or 2D: {"blend": {"params": ["x", "z"], "points": [{"clip": "fwd", "at": [0, 1]}, {"clip": "left", "at": [-1, 0]}, ...]}}.
 //                       "conditions": [ {"param": "speed", "greater": 0.1}, {"param": "jump", "trigger": true},
 //                                       {"param": "grounded", "is": true} ]} ] }
 // Numeric condition keys: greater, greater_equal, less, less_equal, equal, not_equal. Clips are named by the glTF animation name or

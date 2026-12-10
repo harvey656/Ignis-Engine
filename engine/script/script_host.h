@@ -13,6 +13,7 @@
 #include "vfx/vfx_scene.h"
 #include "ignis/script.h"
 #include "physics/physics.h"
+#include "scene/ik.h"
 #include "render/scene_assets.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/animation.h"
@@ -68,6 +69,7 @@ struct HostState {
 #endif
   IgnisWorld* cworld = nullptr;
   PhysicsWorld physics;
+  IkSystem ik;   // constraints added through the script ABI, solved after animation
   bool quit = false;
   uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};
   bool collide_gltf = false;

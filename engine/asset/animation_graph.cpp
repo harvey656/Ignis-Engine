@@ -109,6 +109,52 @@ int AnimationController::add_state(const std::string& name, int clip, bool loop,
   return int(states_.size()) - 1;
 }
 
+std::vector<float> blend_tree_weights(int dims, const std::vector<BlendPoint>& pts, const float x[2]) {
+  std::vector<float> w(pts.size(), 0.f);
+  if (pts.empty()) return w;
+  if (pts.size() == 1) { w[0] = 1.f; return w; }
+  if (dims <= 1) {
+    // the two points around x along the parameter axis (points need not be sorted)
+    int lo = -1, hi = -1;
+    for (size_t i = 0; i < pts.size(); ++i) {
+      if (pts[i].pos[0] <= x[0] && (lo < 0 || pts[i].pos[0] > pts[size_t(lo)].pos[0])) lo = int(i);
+      if (pts[i].pos[0] >= x[0] && (hi < 0 || pts[i].pos[0] < pts[size_t(hi)].pos[0])) hi = int(i);
+    }
+    if (lo < 0) { w[size_t(hi)] = 1.f; return w; }       // below every point
+    if (hi < 0) { w[size_t(lo)] = 1.f; return w; }       // above every point
+    const float a = pts[size_t(lo)].pos[0], b = pts[size_t(hi)].pos[0];
+    if (lo == hi || b - a < 1e-9f) { w[size_t(lo)] = 1.f; return w; }
+    const float t = (x[0] - a) / (b - a);
+    w[size_t(lo)] = 1.f - t;
+    w[size_t(hi)] = t;
+    return w;
+  }
+  float sum = 0.f;
+  for (size_t i = 0; i < pts.size(); ++i) {
+    const float dx = x[0] - pts[i].pos[0], dy = x[1] - pts[i].pos[1], d2 = dx * dx + dy * dy;
+    if (d2 < 1e-10f) { std::fill(w.begin(), w.end(), 0.f); w[i] = 1.f; return w; }   // on a point: only that clip
+    w[i] = 1.f / (d2 * d2);   // inverse distance to the fourth power: points far away barely count
+    sum += w[i];
+  }
+  for (float& v : w) v /= sum;
+  return w;
+}
+
+int AnimationController::add_blend_state(const std::string& name, int dims, const std::string& px, const std::string& py, std::vector<BlendPoint> points, bool loop, float speed) {
+  if (points.empty() || dims < 1 || dims > 2) return -1;
+  for (const BlendPoint& p : points) if (p.clip < 0 || size_t(p.clip) >= clips_.size()) return -1;
+  AnimState s;
+  s.name = name;
+  s.loop = loop;
+  s.speed = speed;
+  s.blend_dims = dims;
+  s.blend_param[0] = px;
+  s.blend_param[1] = py;
+  s.blend = std::move(points);
+  states_.push_back(std::move(s));
+  return int(states_.size()) - 1;
+}
+
 void AnimationController::add_transition(AnimTransition t) {
   if (t.to < 0 || size_t(t.to) >= states_.size() || t.from >= int(states_.size())) throw std::runtime_error("animation transition: bad state index");
   transitions_.push_back(std::move(t));
@@ -133,14 +179,31 @@ float AnimationController::get_float(const std::string& name) const {
 
 float AnimationController::duration_of(int state) const {
   if (state < 0 || size_t(state) >= states_.size()) return 0.f;
-  const int c = states_[size_t(state)].clip;
+  const AnimState& st = states_[size_t(state)];
+  if (st.blend_dims > 0) {   // the weight-averaged clip length, so phase-locked clips of different lengths stay in step
+    const float x[2] = {get_float(st.blend_param[0]), st.blend_dims > 1 ? get_float(st.blend_param[1]) : 0.f};
+    const std::vector<float> w = blend_tree_weights(st.blend_dims, st.blend, x);
+    float d = 0.f;
+    for (size_t i = 0; i < w.size(); ++i) d += w[i] * clips_[size_t(st.blend[i].clip)]->duration;
+    return d;
+  }
+  const int c = st.clip;
   return c >= 0 && size_t(c) < clips_.size() ? clips_[size_t(c)]->duration : 0.f;
 }
+
+float AnimationController::start_time_of(int state) const { return states_[size_t(state)].blend_dims > 0 ? 1.f : duration_of(state); }   // where a backwards state begins
 
 void AnimationController::advance(int state, float* time, float* elapsed, float dt) const {
   const AnimState& s = states_[size_t(state)];
   const float d = duration_of(state), step = dt * s.speed;
   *elapsed += std::fabs(step);
+  if (s.blend_dims > 0) {   // a blend tree keeps its time as a phase in [0, 1], so a changing parameter (and with it the averaged length) cannot make the legs jump
+    if (d <= 0.f) { *time = 0.f; return; }
+    *time += step / d;
+    if (s.loop) { *time = std::fmod(*time, 1.f); if (*time < 0.f) *time += 1.f; }
+    else *time = std::min(std::max(*time, 0.f), 1.f);
+    return;
+  }
   *time += step;
   if (d <= 0.f) { *time = 0.f; return; }
   if (s.loop) { *time = std::fmod(*time, d); if (*time < 0.f) *time += d; }
@@ -151,7 +214,7 @@ void AnimationController::start(int state) {
   if (state < 0 || size_t(state) >= states_.size()) return;
   current_ = state;
   next_ = -1;
-  cur_time_ = states_[size_t(state)].speed < 0.f ? duration_of(state) : 0.f;
+  cur_time_ = states_[size_t(state)].speed < 0.f ? start_time_of(state) : 0.f;
   cur_elapsed_ = 0.f;
   fade_t_ = fade_len_ = 0.f;
 }
@@ -166,7 +229,7 @@ bool AnimationController::crossfade(int state, float duration) {
   }
   if (state == current_) { next_ = -1; return true; }
   next_ = state;
-  next_time_ = states_[size_t(state)].speed < 0.f ? duration_of(state) : 0.f;
+  next_time_ = states_[size_t(state)].speed < 0.f ? start_time_of(state) : 0.f;
   next_elapsed_ = 0.f;
   fade_t_ = 0.f;
   fade_len_ = duration;
@@ -236,6 +299,15 @@ void AnimationController::update(World& world, float dt) {
 void AnimationController::evaluate(PoseBlender* out) const {
   if (current_ < 0) return;
   auto add_state_pose = [&](int state, float time, float weight) {
+    const AnimState& st = states_[size_t(state)];
+    if (st.blend_dims > 0) {
+      const float x[2] = {get_float(st.blend_param[0]), st.blend_dims > 1 ? get_float(st.blend_param[1]) : 0.f};
+      const std::vector<float> w = blend_tree_weights(st.blend_dims, st.blend, x);
+      const float phase = time;
+      for (size_t i = 0; i < w.size(); ++i)
+        if (w[i] > 0.f) { const gltf::Animation& c = *clips_[size_t(st.blend[i].clip)]; out->add(c, phase * c.duration, weight * w[i]); }
+      return;
+    }
     const int c = states_[size_t(state)].clip;
     if (c >= 0 && size_t(c) < clips_.size()) out->add(*clips_[size_t(c)], time, weight);
   };
@@ -270,8 +342,46 @@ void load_animation_graph(AnimationController& ctl, const std::string& text) {
     const json::Value* name = opt(sv, "name");
     if (!name || !name->is_string() || name->as_string().empty()) bad("every state needs a 'name'");
     if (ctl.state_index(name->as_string()) >= 0) bad("duplicate state '" + name->as_string() + "'");
+    if (const json::Value* bl = opt(sv, "blend")) {
+      const std::string sname = name->as_string();
+      if (!bl->is_object()) bad("state '" + sname + "': 'blend' must be an object");
+      int dims = 1;
+      std::string px, py;
+      if (const json::Value* p = opt(*bl, "param")) { if (!p->is_string()) bad("state '" + sname + "': blend 'param' must be a name"); px = p->as_string(); }
+      else if (const json::Value* ps = opt(*bl, "params")) {
+        if (!ps->is_array() || ps->as_array().size() < 1 || ps->as_array().size() > 2 || !ps->as_array()[0].is_string() || (ps->as_array().size() == 2 && !ps->as_array()[1].is_string()))
+          bad("state '" + sname + "': blend 'params' must be one or two names");
+        px = ps->as_array()[0].as_string();
+        if (ps->as_array().size() == 2) { dims = 2; py = ps->as_array()[1].as_string(); }
+      } else bad("state '" + sname + "': blend needs 'param' or 'params'");
+      const json::Value* pts = opt(*bl, "points");
+      if (!pts || !pts->is_array() || pts->as_array().empty()) bad("state '" + sname + "': blend 'points' must be a non-empty array");
+      std::vector<BlendPoint> points;
+      for (const json::Value& pv : pts->as_array()) {
+        if (!pv.is_object()) bad("state '" + sname + "': a blend point must be an object");
+        const json::Value* pc = opt(pv, "clip");
+        const json::Value* at = opt(pv, "at");
+        if (!pc || !at) bad("state '" + sname + "': every blend point needs 'clip' and 'at'");
+        BlendPoint bp;
+        if (pc->is_string()) { bp.clip = ctl.clip_index(pc->as_string()); if (bp.clip < 0) bad("state '" + sname + "': no clip named '" + pc->as_string() + "'"); }
+        else if (pc->is_number()) { bp.clip = int(pc->as_number()); if (bp.clip < 0 || size_t(bp.clip) >= ctl.clip_count()) bad("state '" + sname + "': clip index out of range"); }
+        else bad("state '" + sname + "': blend point 'clip' must be a name or an index");
+        if (dims == 1) bp.pos[0] = num(*at, "blend point 'at'");
+        else {
+          if (!at->is_array() || at->as_array().size() != 2) bad("state '" + sname + "': a 2D blend point's 'at' must be [x, y]");
+          bp.pos[0] = num(at->as_array()[0], "blend point 'at'");
+          bp.pos[1] = num(at->as_array()[1], "blend point 'at'");
+        }
+        points.push_back(bp);
+      }
+      const json::Value* lp = opt(sv, "loop");
+      if (lp && !lp->is_bool()) bad("state 'loop' must be true or false");
+      const json::Value* sp = opt(sv, "speed");
+      if (ctl.add_blend_state(sname, dims, px, py, std::move(points), lp ? lp->as_bool() : true, sp ? num(*sp, "state 'speed'") : 1.f) < 0) bad("state '" + sname + "': bad blend tree");
+      continue;
+    }
     const json::Value* clip = opt(sv, "clip");
-    if (!clip) bad("state '" + name->as_string() + "' needs a 'clip'");
+    if (!clip) bad("state '" + name->as_string() + "' needs a 'clip' or a 'blend'");
     int ci = -1;
     if (clip->is_string()) {
       ci = ctl.clip_index(clip->as_string());

@@ -1057,6 +1057,33 @@ int main() {
     const std::string bad = (tmp / "bad.prefab").string();
     { std::ofstream o(bad); o << "{\"format\":\"ignis-prefab\",\"entities\":[{\"pid\":1},{\"pid\":2,\"parent\":9}]}"; }
     CHECK(host.spawn_prefab(host.user, bad.c_str(), &at, out, 8) == 0 && rw.entity_count() == before);   // nothing left behind
+    // ---- inverse kinematics through the host ABI ----
+    CHECK(host.size >= offsetof(IgnisHost, ik_remove) + sizeof(void*));
+    {
+      const Entity ra = rw.create(Transform{});
+      Transform bt; bt.position[0] = 1.f;
+      const Entity rb = rw.create(bt, Parent{ra});
+      const Entity rc = rw.create(bt, Parent{rb});
+      propagate_transforms(rw);
+      IgnisIkTwoBone chain{};
+      chain.root = {ra.index, ra.generation}; chain.mid = {rb.index, rb.generation}; chain.end = {rc.index, rc.generation};
+      chain.target[0] = 1.f; chain.target[1] = 1.f; chain.weight = 1.f;
+      const uint32_t h = host.ik_add_two_bone(host.user, &chain);
+      CHECK(h != 0);
+      hs.ik.apply(rw);
+      const WorldMatrix* wm = rw.get<WorldMatrix>(rc);
+      CHECK(near(wm->m.m[12], 1.f, 5e-3f) && near(wm->m.m[13], 1.f, 5e-3f));
+      const float moved[3] = {0.f, 1.5f, 0.f};
+      CHECK(host.ik_set_target(host.user, h, moved, nullptr, -1.f) == IGNIS_OK && host.ik_set_target(host.user, 999, moved, nullptr, -1.f) != IGNIS_OK);
+      hs.ik.apply(rw);
+      CHECK(near(rw.get<WorldMatrix>(rc)->m.m[13], 1.5f, 5e-3f));
+      const float look[3] = {0.f, 0.f, -5.f};
+      CHECK(host.ik_add_look_at(host.user, {ra.index, ra.generation}, look, nullptr, 1.f, 0.f) != 0);
+      CHECK(host.ik_add_look_at(host.user, {9999, 1}, look, nullptr, 1.f, 0.f) == 0);   // dead entity
+      CHECK(host.ik_remove(host.user, h) == IGNIS_OK && host.ik_remove(host.user, h) != IGNIS_OK);
+      chain.root = {9999, 1};
+      CHECK(host.ik_add_two_bone(host.user, &chain) == 0);
+    }
     ignis_world_destroy(cw);
   }
 

@@ -394,6 +394,7 @@ int run(const Options& opt) {
     hs.anims.update(world, dt);
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
+    hs.ik.apply(world);   // constraints from scripts win over the animated pose
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;

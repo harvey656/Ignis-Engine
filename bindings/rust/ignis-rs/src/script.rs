@@ -142,7 +142,16 @@ struct RawHost {
     physics_overlap_box: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32, u32, *mut ffi::IgnisEntity, u32) -> u32>,
     // prefabs: present only if `size` covers it
     spawn_prefab: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const Transform, *mut ffi::IgnisEntity, u32) -> u32>,
+    // inverse kinematics: present only if `size` covers them
+    ik_add_two_bone: Option<unsafe extern "C" fn(*mut c_void, *const IkTwoBoneRaw) -> u32>,
+    ik_add_look_at: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, *const f32, f32, f32) -> u32>,
+    ik_set_target: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32, *const f32, f32) -> i32>,
+    ik_remove: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
 }
+#[repr(C)] struct IkTwoBoneRaw { root: ffi::IgnisEntity, mid: ffi::IgnisEntity, end: ffi::IgnisEntity, target: [f32; 3], pole: [f32; 3], use_pole: u32, weight: f32 }
+/// Handle of an inverse-kinematics constraint made by [`Context::ik_two_bone`] / [`Context::ik_look_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IkHandle(pub u32);
 #[repr(C)] struct UiEventRaw { canvas: ffi::IgnisEntity, kind: u32, value: f32, index: i32, node: [c_char; 48], text: [c_char; 96] }
 /// What happened to a UI widget (mirrors the `IGNIS_UI_*` constants).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,7 +393,37 @@ impl Context<'_> {
     fn has_terrain_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, find_entity) } }
     fn has_query_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_overlap_sphere) } }
     fn has_overlap_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, spawn_prefab) } }
-    fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ik_add_two_bone) } }
+    fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// A two-bone inverse-kinematics constraint (arm / leg): after animation every frame, `end` is brought to the world-space `target` by rotating `root` and `mid`
+    /// (`mid` must descend from `root`, `end` from `mid`). `pole` is a world point the `mid` joint bends toward. `weight` is 0..1. The constraint is solved after the
+    /// animated pose is written, so call [`Context::ik_set_target`] every frame to keep it moving. `None` if the host has no IK or an entity is dead.
+    pub fn ik_two_bone(&mut self, root: Entity, mid: Entity, end: Entity, target: [f32; 3], pole: Option<[f32; 3]>, weight: f32) -> Option<IkHandle> {
+        let h = self.host();
+        let f = h.ik_add_two_bone.filter(|_| self.has_ik_api())?;
+        let c = IkTwoBoneRaw { root: root.into(), mid: mid.into(), end: end.into(), target, pole: pole.unwrap_or([0.0; 3]), use_pole: pole.is_some() as u32, weight };
+        match unsafe { f(h.user, &c) } { 0 => None, id => Some(IkHandle(id)) }
+    }
+    /// A look-at constraint: turns `joint` so its local `axis` (`None` = -Z, the camera forward) points at `target`, by at most `max_angle` radians (0 = unlimited).
+    pub fn ik_look_at(&mut self, joint: Entity, target: [f32; 3], axis: Option<[f32; 3]>, weight: f32, max_angle: f32) -> Option<IkHandle> {
+        let h = self.host();
+        let f = h.ik_add_look_at.filter(|_| self.has_ik_api())?;
+        let a = axis.as_ref().map(|a| a.as_ptr()).unwrap_or(std::ptr::null());
+        match unsafe { f(h.user, joint.into(), target.as_ptr(), a, weight, max_angle) } { 0 => None, id => Some(IkHandle(id)) }
+    }
+    /// Moves a constraint's target (and its pole, if given); `weight` of `None` keeps the weight. False if the handle is unknown.
+    pub fn ik_set_target(&mut self, handle: IkHandle, target: [f32; 3], pole: Option<[f32; 3]>, weight: Option<f32>) -> bool {
+        let h = self.host();
+        let Some(f) = h.ik_set_target.filter(|_| self.has_ik_api()) else { return false };
+        let p = pole.as_ref().map(|p| p.as_ptr()).unwrap_or(std::ptr::null());
+        unsafe { f(h.user, handle.0, target.as_ptr(), p, weight.unwrap_or(-1.0)) == 0 }
+    }
+    /// Removes a constraint (the pose it left is replaced by the animation next frame).
+    pub fn ik_remove(&mut self, handle: IkHandle) -> bool {
+        let h = self.host();
+        let Some(f) = h.ik_remove.filter(|_| self.has_ik_api()) else { return false };
+        unsafe { f(h.user, handle.0) == 0 }
+    }
     /// Spawns a prefab file (`*.prefab`, made by the editor) with its root at `root` (`None` = identity). Returns the created entities, the root first; empty on failure (the
     /// host logs why). Built-in cube / sphere / plane meshes map to the host's primitives; meshes of imported glTF files come out cleared, so give those entities a mesh yourself.
     pub fn spawn_prefab(&mut self, path: &str, root: Option<Transform>, max: usize) -> Vec<Entity> {

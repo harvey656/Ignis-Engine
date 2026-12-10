@@ -79,6 +79,31 @@ does the same without a script. Format:
 `less_equal`, `equal`, `not_equal` (a number), `is` (bool) or `trigger: true`; `exit_time` (fraction of the clip) delays a transition until
 the source clip has played that far. A bad file is rejected with an error message. `samples/assets/wave_column.graph.json` is an example.
 
+**Blend trees.** A state may name several clips instead of one and mix them by one or two parameters (walk <-> run by speed, a strafe
+disc by direction). Replace `"clip"` with `"blend"`:
+
+```json
+{"name": "locomotion", "loop": true,
+ "blend": {"param": "speed", "points": [{"clip": "idle", "at": 0}, {"clip": "walk", "at": 1.5}, {"clip": "run", "at": 4}]}}
+{"name": "strafe",
+ "blend": {"params": ["x", "y"], "points": [{"clip": "fwd", "at": [0, 1]}, {"clip": "back", "at": [0, -1]}, {"clip": "left", "at": [-1, 0]}, {"clip": "right", "at": [1, 0]}]}}
+```
+
+One parameter: linear between the two neighbouring points (clamped beyond the ends, points may be in any order). Two parameters:
+inverse-distance weights (exactly the clip on a point). The clips play phase-locked (one normalised time, so footfalls stay in step) and the
+state's duration is the weighted average of the clips', so `exit_time` and looping work as for single clips. Blend states mix with
+other states and crossfades like any other.
+
+### Inverse kinematics
+
+Constraints are solved after animation each frame (so they win over the animated pose) in the order they were added; `ik_add_two_bone` (arm /
+leg: `root`, `mid`, `end` entities, world `target`, optional `pole` point the elbow/knee bends toward, `weight` 0..1) and `ik_add_look_at`
+(turn a joint so its local `forward_axis`, default -Z, points at a target, with an optional `max_angle`) return a handle; `ik_set_target(handle,
+target, pole, weight)` (call it every frame, a negative weight keeps the old one) and `ik_remove`. Members exist only if `size` covers
+`offsetof(IgnisHost, ik_remove)`. Constraints on destroyed entities drop out. Bone lengths come from the joints' local positions, and a
+target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root, mid, end, target, pole, weight)`, `ik_look_at`,
+`ik_set_target`, `ik_remove`. The solvers are also usable directly from C++ (`engine/scene/ik.h`: `solve_two_bone_ik`, `solve_look_at_ik`, `IkSystem`).
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,
