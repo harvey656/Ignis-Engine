@@ -1,5 +1,7 @@
 #include "terrain/voxel.h"
 
+#include "terrain/residency.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -473,12 +475,19 @@ bool VoxelSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physic
       if (in.dirty[c]) { in.dirty[c] = 0; in.cdirty[c] = 1; in.stale[c] = 1; }   // geometry changed: the collider and the render mesh are both out of date
     // which chunks are wanted: all, or those near the camera (volume-local distance to the chunk's box)
     const bool limited = radius_ > 0.f && has_cam_;
-    float lc[3] = {0, 0, 0}, lr = 0.f;
+    float lc[3] = {0, 0, 0}, lr = 0.f, ld[3] = {0, 0, 0};
+    const bool directional = limited && has_view_;
     if (limited) {
       const Mat4 wm = world_matrix_of(world, e);
       const Mat4 inv = affine_inverse(wm);
       xform_point(inv, cam_, lc);
       lr = radius_ / std::max(scale_of(wm), 1e-6f);
+      if (directional) {   // the view direction in the volume's space (only its sign against a plane matters)
+        const float tip[3] = {cam_[0] + view_[0], cam_[1] + view_[1], cam_[2] + view_[2]};
+        float lt[3];
+        xform_point(inv, tip, lt);
+        for (int a = 0; a < 3; ++a) ld[a] = lt[a] - lc[a];
+      }
     }
     const uint32_t cs = std::clamp(in.params.chunk, 4u, 64u);
     const float ext = float(cs) * in.vol.voxel;
@@ -490,8 +499,10 @@ bool VoxelSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physic
           const float lo[3] = {float(vc->cx) * ext, float(vc->cy) * ext, float(vc->cz) * ext};
           float d2 = 0.f;
           for (int a = 0; a < 3; ++a) { const float v = lc[a], dd = v < lo[a] ? lo[a] - v : (v > lo[a] + ext ? v - lo[a] - ext : 0.f); d2 += dd * dd; }
-          near = d2 <= lr * lr;
-          far = d2 > lr * lr * hysteresis_ * hysteresis_;
+          const float hi[3] = {lo[0] + ext, lo[1] + ext, lo[2] + ext};
+          const float rr = directional && box_behind(lo, hi, lc, ld) ? lr * behind_scale_ : lr;   // content behind the camera is given back sooner
+          near = d2 <= rr * rr;
+          far = d2 > rr * rr * hysteresis_ * hysteresis_;
         }
       }
       if (in.stale[c] && near) { remesh(world, assets, in, c); in.stale[c] = 0; appended = true; }

@@ -38,6 +38,8 @@ Which stream level is wanted comes from the pixel error the cull tolerates: per 
 
 ## Generated world content (terrain, voxel, scatter)
 
+
+**View direction.** `VoxelSystem::set_view_direction` / `ScatterSystem::set_view_direction` (`ignis_run --stream` calls them every frame): chunks / cells entirely behind the camera plane use `behind_scale` (default 0.5) of the radius, so a camera looking one way keeps fewer meshes alive; turning round re-meshes what comes back (like walking into it), so very fast turns can show pop-in at the edge of the smaller radius.
 These systems make their meshes from data they keep (heights, voxel cells, placed instances), so they need no `Source`: their streaming is *residency*, giving meshes back and baking them again when the camera returns. All three are off by default and emptied slots are reused, so asset lists do not grow; a given-back mesh has its CPU data emptied and its `revision` / `layout_revision` bumped, which makes the renderers free the buffers on `sync()` (the update functions return true).
 
 * `TerrainSystem::set_mesh_residency(budget_bytes, idle_updates)`: chunk meshes are built per level of detail and used to be kept for good. With a budget, meshes no chunk shows now go oldest-first while the resident chunk mesh data exceeds it; `idle_updates` also drops any not shown for that many `update()` calls. `stats().mesh_bytes` / `meshes_evicted` report it.

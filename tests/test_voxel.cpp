@@ -1,5 +1,6 @@
 // Voxel volume: cells, digging, ray walk, face-culled meshing, and the ECS system (build, edit, re-mesh, detach).
 #include <cmath>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -138,6 +139,21 @@ int main() {
       const size_t near_n = count_meshed();
       CHECK(near_n >= 1 && near_n < all && sys.resident_chunks() == near_n);
       CHECK(assets.meshes.size() == meshes_before);   // slots reused
+      // looking along an axis: neighbouring chunks entirely behind the camera plane are given back at a fraction of the radius (and come back when the view turns round)
+      {
+        sys.set_residency(30.f);   // wide enough that neighbouring chunks are meshed too
+        sys.update(world, assets);
+        const size_t wide = count_meshed();
+        size_t fewest = wide;
+        const std::array<std::array<float, 3>, 4> dirs = {{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}}};
+        for (const auto& dir : dirs) {
+          sys.set_view_direction(dir.data(), 0.05f);
+          sys.update(world, assets);
+          fewest = std::min(fewest, count_meshed());
+        }
+        std::printf("voxel view-direction residency: %zu chunks without, fewest %zu looking along an axis\n", wide, fewest);
+        CHECK(wide >= 2 && fewest < wide);
+      }
       sys.set_residency(0.f);
       const bool up = sys.update(world, assets);
       std::printf("voxel residency: all %zu, after %zu (update %d)\n", all, count_meshed(), int(up));

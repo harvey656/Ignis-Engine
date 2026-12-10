@@ -71,6 +71,8 @@ class ScatterSystem {
   // again on return. 0 = every cell baked (the default).
   void set_residency(float radius, float hysteresis = 1.25f) { radius_ = radius; hysteresis_ = std::max(hysteresis, 1.f); }
   void set_camera(const float p[3]) { cam_[0] = p[0]; cam_[1] = p[1]; cam_[2] = p[2]; has_cam_ = true; }
+  // Optional: the direction the camera looks (world space). Cells entirely behind the camera (horizontally) use `behind_scale` * radius instead of the full radius.
+  void set_view_direction(const float d[3], float behind_scale = 0.5f) { view_[0] = d[0]; view_[1] = d[1]; view_[2] = d[2]; has_view_ = true; behind_scale_ = std::clamp(behind_scale, 0.05f, 1.f); }
   uint32_t resident_cells() const;   // cell meshes alive now (all scatters)
   // Density mask (Scatter::use_mask): relative `Scatter::mask` paths resolve against this directory.
   void set_base_dir(const std::string& d) { base_dir_ = d; }
@@ -117,6 +119,8 @@ class ScatterSystem {
   std::string base_dir_;
   float radius_ = 0.f, hysteresis_ = 1.25f, cam_[3] = {0, 0, 0};
   bool has_cam_ = false;
+  float view_[3] = {0, 0, -1}, behind_scale_ = 0.5f;
+  bool has_view_ = false;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
 };
 

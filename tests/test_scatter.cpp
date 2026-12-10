@@ -183,6 +183,21 @@ int main() {
     for (size_t i = slots_before; i < assets.meshes.size(); ++i) if (assets.meshes[i].vertices.empty()) ++emptied;
     CHECK(emptied == (assets.meshes.size() - slots_before) - near_b);
     CHECK(!s3sys.update(world, assets, &ts, 0.02f));  // camera still: nothing changes
+    {  // cells entirely behind the camera are given back at a fraction of the radius
+      s3sys.set_camera(cam_a);
+      s3sys.set_residency(40.f);
+      s3sys.update(world, assets, &ts, 0.02f);
+      const uint32_t wide = s3sys.resident_cells();
+      uint32_t fewest = wide;
+      const float dirs[4][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+      for (const auto& d : dirs) {
+        s3sys.set_view_direction(d, 0.05f);
+        s3sys.update(world, assets, &ts, 0.02f);
+        fewest = std::min(fewest, s3sys.resident_cells());
+      }
+      std::printf("scatter view-direction residency: %u cells without, fewest %u looking along an axis\n", wide, fewest);
+      CHECK(wide >= 2 && fewest < wide);
+    }
     s3sys.set_residency(0.f);
     CHECK(s3sys.update(world, assets, &ts, 0.02f) && s3sys.resident_cells() == cells3);
     world.destroy(s3);

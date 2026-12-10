@@ -394,6 +394,11 @@ int run(const Options& opt) {
       tv.viewport_height = float(app.be->height());
       voxel_sys.set_camera(tv.position);
       scatter_sys.set_camera(tv.position);
+      if (const auto* cw = world.get<WorldMatrix>(cam)) {   // content behind the camera is given back at half the radius
+        const float fwd[3] = {-cw->m.m[8], -cw->m.m[9], -cw->m.m[10]};
+        voxel_sys.set_view_direction(fwd);
+        scatter_sys.set_view_direction(fwd);
+      }
       voxel_sys.update(world, assets, &hs.physics);
       terrain_sys.update(world, assets, tv, &hs.physics);
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);

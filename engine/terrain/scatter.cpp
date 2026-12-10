@@ -1,5 +1,7 @@
 #include "terrain/scatter.h"
 
+#include "terrain/residency.h"
+
 #include "cluster/cluster.h"
 
 #include <algorithm>
@@ -291,12 +293,17 @@ bool ScatterSystem::update(World& world, SceneAssets& assets, const TerrainSyste
       for (int r = 0; r < 3; ++r) lc[r] = inv.m[r] * cam_[0] + inv.m[4 + r] * cam_[1] + inv.m[8 + r] * cam_[2] + inv.m[12 + r];
       const float sc = std::max(std::sqrt(wm.m[0] * wm.m[0] + wm.m[1] * wm.m[1] + wm.m[2] * wm.m[2]), 1e-6f);
       const float lr = radius_ / sc;
+      float ld[3] = {0, 0, 0};
+      if (has_view_)   // the view direction in the scatter's space (rotation / scale only matter for the sign)
+        for (int r = 0; r < 3; ++r) ld[r] = inv.m[r] * view_[0] + inv.m[4 + r] * view_[1] + inv.m[8 + r] * view_[2];
       for (size_t c = 0; c < in.cells.size(); ++c) {
         const float* b = &in.bounds[c * 4];
         const float dx = lc[0] < b[0] ? b[0] - lc[0] : (lc[0] > b[2] ? lc[0] - b[2] : 0.f), dz = lc[2] < b[1] ? b[1] - lc[2] : (lc[2] > b[3] ? lc[2] - b[3] : 0.f);
         const float d2 = dx * dx + dz * dz;
-        if (in.meshes[c] == ~0u && d2 <= lr * lr) { bake_cell(world, assets, in, c); changed |= in.meshes[c] != ~0u; }
-        else if (in.meshes[c] != ~0u && d2 > lr * lr * hysteresis_ * hysteresis_) { free_cell(world, assets, in, c); changed = true; }
+        const float lo[3] = {b[0], lc[1], b[1]}, hi[3] = {b[2], lc[1], b[3]};
+        const float rr = has_view_ && box_behind(lo, hi, lc, ld) ? lr * behind_scale_ : lr;   // cells behind the camera are given back sooner
+        if (in.meshes[c] == ~0u && d2 <= rr * rr) { bake_cell(world, assets, in, c); changed |= in.meshes[c] != ~0u; }
+        else if (in.meshes[c] != ~0u && d2 > rr * rr * hysteresis_ * hysteresis_) { free_cell(world, assets, in, c); changed = true; }
       }
     } else if (radius_ <= 0.f && in.built && in.spots.size() == in.cells.size()) {   // limit lifted: everything back
       for (size_t c = 0; c < in.cells.size(); ++c)

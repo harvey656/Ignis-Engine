@@ -98,6 +98,9 @@ class VoxelSystem {
   // returns. Colliders do not depend on it: they are built from the volume directly, so far chunks stay solid. 0 = every chunk meshed (the default).
   void set_residency(float radius, float hysteresis = 1.25f) { radius_ = radius; hysteresis_ = std::max(hysteresis, 1.f); }
   void set_camera(const float p[3]) { cam_[0] = p[0]; cam_[1] = p[1]; cam_[2] = p[2]; has_cam_ = true; }
+  // Optional: the direction the camera looks (world space, any length). Chunks entirely behind the camera plane then use `behind_scale` * radius (default 0.5) instead of the full radius,
+  // so a camera looking one way keeps fewer meshes alive. Turning around re-meshes what comes back into view (like moving into it).
+  void set_view_direction(const float d[3], float behind_scale = 0.5f) { view_[0] = d[0]; view_[1] = d[1]; view_[2] = d[2]; has_view_ = true; behind_scale_ = std::clamp(behind_scale, 0.05f, 1.f); }
   uint32_t resident_chunks() const;   // chunk meshes alive now (all volumes)
   const VoxelVolume* data(Entity volume) const;
   VoxelVolume* data(Entity volume);
@@ -146,6 +149,8 @@ class VoxelSystem {
   const Instance* find(Entity e) const;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
   std::string base_dir_;
+  float view_[3] = {0, 0, -1}, behind_scale_ = 0.5f;
+  bool has_view_ = false;
   float radius_ = 0.f, hysteresis_ = 1.25f, cam_[3] = {0, 0, 0};
   bool has_cam_ = false;
 };
