@@ -1,0 +1,9 @@
+[package]
+name = "ignis-launcher"
+version = "0.0.1"
+edition = "2021"
+description = "The Ignis launcher"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ignis-launcher-core = { path = "../core" }

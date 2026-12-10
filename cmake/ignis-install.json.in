@@ -1,0 +1,10 @@
+{
+  "format": "ignis-install",
+  "version": 1,
+  "engine": "@PROJECT_VERSION@",
+  "platform": "@IGNIS_PLATFORM@",
+  "editor": "ignis_editor@CMAKE_EXECUTABLE_SUFFIX@",
+  "runner": "ignis_run@CMAKE_EXECUTABLE_SUFFIX@",
+  "rust_bindings": "bindings/ignis-rs",
+  "sample_projects": "projects/samples"
+}

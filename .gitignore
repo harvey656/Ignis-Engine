@@ -4,3 +4,6 @@ Cargo.lock
 .cache/
 compile_commands.json
 build*/
+
+# the launcher is an application: keep its lock file
+!launcher/Cargo.lock

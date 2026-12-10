@@ -1,0 +1,72 @@
+name: release
+# Pushing a tag vX.Y.Z builds the engine archives for Windows and Linux, writes ignis-manifest.json (sizes and SHA-256 of each archive, read by the launcher) and
+# publishes a GitHub release with all of them. Run by hand (workflow_dispatch) it builds and uploads the archives as workflow artifacts only.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools libvulkan-dev \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev libxtst-dev \
+            libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev libudev-dev libegl-dev libgl-dev
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=$(build/ignis_run --version | awk '{print $2}')
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the engine version $v"; exit 1; }
+      - run: cpack --config build/CPackConfig.cmake -G TGZ -B dist
+      - name: Smoke test the unpacked archive
+        run: |
+          mkdir unpacked && tar -xzf dist/ignis-*-linux-x64.tar.gz -C unpacked
+          unpacked/ignis_run --version
+          cat unpacked/ignis-install.json
+      - uses: actions/upload-artifact@v4
+        with: { name: engine-linux, path: "dist/*.tar.gz" }
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON
+      - run: cmake --build build --config Release
+      - name: Package
+        shell: bash
+        run: |
+          cpack --config build/CPackConfig.cmake -C Release -G ZIP -B dist
+          ls -l dist
+      - name: Smoke test the unpacked archive
+        shell: bash
+        run: |
+          mkdir unpacked && cd unpacked && 7z x ../dist/ignis-*-windows-x64.zip > /dev/null
+          ./ignis_run.exe --version
+          cat ignis-install.json
+      - uses: actions/upload-artifact@v4
+        with: { name: engine-windows, path: "dist/*.zip" }
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Manifest
+        run: |
+          ls -l dist
+          python3 tools/release/make_manifest.py --version "${GITHUB_REF_NAME#v}" --dir dist
+          cat dist/ignis-manifest.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "Ignis ${GITHUB_REF_NAME#v}" --generate-notes
