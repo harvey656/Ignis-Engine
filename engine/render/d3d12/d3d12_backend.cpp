@@ -369,11 +369,38 @@ void D3D12Backend::submit_and_wait(const std::function<void(ID3D12GraphicsComman
   wait_idle();
 }
 
+void D3D12Backend::submit_async(const std::function<void(ID3D12GraphicsCommandList*)>& record, std::vector<ComPtr<ID3D12Resource>> keep) {
+  AsyncSubmit a;
+  IGNIS_DX(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a.alloc)));
+  IGNIS_DX(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a.alloc.Get(), nullptr, IID_PPV_ARGS(&a.list)));
+  record(a.list.Get());
+  IGNIS_DX(a.list->Close());
+  ID3D12CommandList* lists[] = {a.list.Get()};
+  queue_[0]->ExecuteCommandLists(1, lists);
+  IGNIS_DX(queue_[0]->Signal(fence_[0].Get(), ++fence_value_[0]));
+  a.fence_value = fence_value_[0];
+  a.keep = std::move(keep);
+  async_.push_back(std::move(a));
+}
+
+void D3D12Backend::reclaim_async() {
+  const uint64_t done = fence_[0]->GetCompletedValue();
+  for (size_t i = 0; i < async_.size();) {
+    if (async_[i].fence_value <= done) {
+      async_[i] = std::move(async_.back());
+      async_.pop_back();
+    } else {
+      ++i;
+    }
+  }
+}
+
 void D3D12Backend::wait_idle() {
   for (uint32_t q = 0; q < 2; ++q) {
     IGNIS_DX(queue_[q]->Signal(fence_[q].Get(), ++fence_value_[q]));
     wait_fence(fence_[q].Get(), fence_value_[q]);
   }
+  reclaim_async();
 }
 
 uint32_t D3D12Backend::validation_messages() {
@@ -636,6 +663,7 @@ ID3D12RootSignature* D3D12Backend::bindless_root_signature() {
 }
 
 void D3D12Backend::bindless_retire() {
+  reclaim_async();
   for (size_t i = 0; i < retired_bufs_.size();) {
     if (stats_.frames >= retired_bufs_[i].retire_frame) {
       retired_bufs_[i] = std::move(retired_bufs_.back());

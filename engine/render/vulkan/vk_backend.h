@@ -98,6 +98,10 @@ public:
   // bindless_remove_buffer). Use it when content is replaced while rendering (streaming); the caller must not touch the buffer afterwards.
   void retire_device_buffer(BufferRef b);
   // Runs `fn` once the frames in flight that may still use what it frees have retired (or at shutdown). For images, views and other objects the backend does not own.
+  // Records `record` into a one-time command buffer and submits it on the graphics queue WITHOUT waiting: later submissions on the queue (the frames) are ordered after it, so
+  // it only has to end with the barriers that make its writes visible. `cleanup` (staging buffers ...) runs once the GPU has finished it, from the next frames' start (or at shutdown).
+  void submit_async(const std::function<void(VkCommandBuffer)>& record, std::function<void()> cleanup);
+  size_t pending_uploads() const { return async_.size(); }
   void retire_later(std::function<void()> fn) { retired_fns_.push_back({std::move(fn), uint64_t(stats_.frames) + kFramesInFlight}); }
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute. Like
   // bind_backbuffer, call it every frame after acquire(); the buffer must be in the graph's declared `initial` state.
@@ -230,6 +234,9 @@ private:
   std::vector<RetiredBuffer> retired_buffers_;
   struct RetiredFn { std::function<void()> fn; uint64_t retire_frame; };
   std::vector<RetiredFn> retired_fns_;
+  struct AsyncSubmit { VkFence fence; VkCommandPool pool; std::function<void()> cleanup; };
+  std::vector<AsyncSubmit> async_;
+  void reclaim_async(bool wait);
   std::vector<VkBuffer> device_buffers_;
   std::vector<VmaAllocation> device_allocs_;
   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;

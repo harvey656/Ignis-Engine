@@ -50,8 +50,11 @@ These systems make their meshes from data they keep (heights, voxel cells, place
 
 When a streamed mesh changes size (a finer level arrives, a level is evicted) both scene renderers build the new vertex/index/cluster buffers first and then **retire** the old ones
 (`VulkanBackend::retire_device_buffer`, `D3D12Backend::retire_resource`): they are freed after the frames in flight have finished with them, the same rule the bindless slots follow. The
-rebuild no longer drains the whole GPU (`wait_idle` / `vkDeviceWaitIdle`). A texture rewritten in place (streamed mips, painted terrain) gets a new image and the old one is retired the same way (`VulkanBackend::retire_later`, `D3D12Backend::retire_resource`). On Vulkan the buffers of one mesh are also uploaded in a single submission. What still blocks: the upload itself
-(a staging copy that the queue waits for); `SceneRenderStats::mesh_uploads` / `mesh_upload_bytes` count what was uploaded since the previous frame (a steady frame reports 0, `ignis_run --stream` prints the total) — making it asynchronous needs cross-queue synchronisation with the async compute passes and is left for later.
+rebuild no longer drains the whole GPU (`wait_idle` / `vkDeviceWaitIdle`). A texture rewritten in place (streamed mips, painted terrain) gets a new image and the old one is retired the same way (`VulkanBackend::retire_later`, `D3D12Backend::retire_resource`). Uploads are asynchronous: mesh buffers and textures are copied by a one-time command buffer submitted on the graphics queue *without waiting* (`VulkanBackend::submit_async`,
+`D3D12Backend::submit_async`). Frames submitted afterwards are ordered after the copy by the queue, so the copy only ends with the barrier / state transition the resource needs; the
+staging buffers are released once the copy's fence has passed (checked at the start of each frame, in `wait_idle()` and at shutdown). Valid because the scene renderers use only the
+graphics queue; a pass on the async compute queue reading freshly uploaded data would need a semaphore. On Vulkan the buffers of one mesh go in a single submission. What still waits:
+the CPU-morph in-place vertex rewrite (it overwrites data frames may be reading) and growth of the culling / particle buffers (`wait_idle`).
 
 ## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
 

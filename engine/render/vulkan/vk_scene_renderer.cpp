@@ -56,50 +56,23 @@ Staging make_staging(VmaAllocator vma, const void* data, size_t size) {
   return s;
 }
 
-// Records into a one-time command buffer on the graphics queue and waits for completion (load-time only).
-template <class F>
-void submit_once(VulkanBackend& be, F&& record) {
-  vk::Context& ctx = be.context();
-  VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-  pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-  pi.queueFamilyIndex = ctx.family;
-  VkCommandPool pool;
-  IGNIS_VK(vkCreateCommandPool(ctx.device, &pi, nullptr, &pool));
-  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-  ai.commandPool = pool;
-  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  ai.commandBufferCount = 1;
-  VkCommandBuffer cb;
-  IGNIS_VK(vkAllocateCommandBuffers(ctx.device, &ai, &cb));
-  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  IGNIS_VK(vkBeginCommandBuffer(cb, &bi));
-  record(cb);
-  IGNIS_VK(vkEndCommandBuffer(cb));
-  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  si.commandBufferCount = 1;
-  si.pCommandBuffers = &cb;
-  IGNIS_VK(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE));
-  IGNIS_VK(vkQueueWaitIdle(ctx.queue));
-  vkDestroyCommandPool(ctx.device, pool, nullptr);
-}
-
 void upload_buffer(VulkanBackend& be, BufferRef dst, const void* data, size_t size) {
   Staging st = make_staging(be.context().vma, data, size);
-  submit_once(be, [&](VkCommandBuffer cb) {
-    VkBufferCopy c{0, 0, size};
-    vkCmdCopyBuffer(cb, st.buffer, dst.buffer, 1, &c);
-    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1;
-    di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(cb, &di);
-  });
-  vmaDestroyBuffer(be.context().vma, st.buffer, st.alloc);
+  be.submit_async(
+      [&](VkCommandBuffer cb) {
+        VkBufferCopy c{0, 0, size};
+        vkCmdCopyBuffer(cb, st.buffer, dst.buffer, 1, &c);
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cb, &di);
+      },
+      [&be, st] { vmaDestroyBuffer(be.context().vma, st.buffer, st.alloc); });
 }
 
 struct UploadPart { BufferRef dst; const void* data; size_t size; };
@@ -109,22 +82,23 @@ void upload_buffers(VulkanBackend& be, const std::vector<UploadPart>& parts) {
   std::vector<Staging> st;
   st.reserve(parts.size());
   for (const UploadPart& p : parts) st.push_back(make_staging(be.context().vma, p.data, p.size));
-  submit_once(be, [&](VkCommandBuffer cb) {
-    for (size_t i = 0; i < parts.size(); ++i) {
-      VkBufferCopy c{0, 0, parts[i].size};
-      vkCmdCopyBuffer(cb, st[i].buffer, parts[i].dst.buffer, 1, &c);
-    }
-    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1;
-    di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(cb, &di);
-  });
-  for (Staging& x : st) vmaDestroyBuffer(be.context().vma, x.buffer, x.alloc);
+  be.submit_async(
+      [&](VkCommandBuffer cb) {
+        for (size_t i = 0; i < parts.size(); ++i) {
+          VkBufferCopy c{0, 0, parts[i].size};
+          vkCmdCopyBuffer(cb, st[i].buffer, parts[i].dst.buffer, 1, &c);
+        }
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cb, &di);
+      },
+      [&be, st] { for (const Staging& x : st) vmaDestroyBuffer(be.context().vma, x.buffer, x.alloc); });
 }
 
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
@@ -565,7 +539,7 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t
     all.insert(all.end(), t.mips[m].begin(), t.mips[m].end());
   }
   Staging st = make_staging(ctx.vma, all.data(), all.size());
-  submit_once(be, [&](VkCommandBuffer cb) {
+  be.submit_async([&](VkCommandBuffer cb) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.image = g.image;
     b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
@@ -587,8 +561,7 @@ VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     vkCmdPipelineBarrier2(cb, &di);
-  });
-  vmaDestroyBuffer(ctx.vma, st.buffer, st.alloc);
+  }, [&be, st] { vmaDestroyBuffer(be.context().vma, st.buffer, st.alloc); });
 
   VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vi.image = g.image;

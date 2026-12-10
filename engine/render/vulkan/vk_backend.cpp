@@ -267,6 +267,7 @@ void VulkanBackend::shutdown() {
   }
   if (bindless_pool_) vkDestroyDescriptorPool(dev, bindless_pool_, nullptr);
   if (bindless_layout_) vkDestroyDescriptorSetLayout(dev, bindless_layout_, nullptr);
+  reclaim_async(true);
   for (RetiredFn& r : retired_fns_) r.fn();
   retired_fns_.clear();
   for (const RetiredBuffer& r : retired_buffers_) vmaDestroyBuffer(ctx_->vma, r.buffer, r.alloc);
@@ -420,6 +421,48 @@ void VulkanBackend::destroy_device_buffer(BufferRef b) {
   throw std::runtime_error("destroy_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
 }
 
+void VulkanBackend::submit_async(const std::function<void(VkCommandBuffer)>& record, std::function<void()> cleanup) {
+  VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+  pi.queueFamilyIndex = ctx_->family;
+  VkCommandPool pool;
+  IGNIS_VK(vkCreateCommandPool(ctx_->device, &pi, nullptr, &pool));
+  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = pool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VkCommandBuffer cb;
+  IGNIS_VK(vkAllocateCommandBuffers(ctx_->device, &ai, &cb));
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  IGNIS_VK(vkBeginCommandBuffer(cb, &bi));
+  record(cb);
+  IGNIS_VK(vkEndCommandBuffer(cb));
+  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkFence fence;
+  IGNIS_VK(vkCreateFence(ctx_->device, &fi, nullptr, &fence));
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cb;
+  IGNIS_VK(vkQueueSubmit(ctx_->queue, 1, &si, fence));
+  async_.push_back({fence, pool, std::move(cleanup)});
+}
+
+void VulkanBackend::reclaim_async(bool wait) {
+  for (size_t i = 0; i < async_.size();) {
+    AsyncSubmit& a = async_[i];
+    if (wait) IGNIS_VK(vkWaitForFences(ctx_->device, 1, &a.fence, VK_TRUE, UINT64_MAX));
+    if (vkGetFenceStatus(ctx_->device, a.fence) == VK_SUCCESS) {
+      if (a.cleanup) a.cleanup();
+      vkDestroyFence(ctx_->device, a.fence, nullptr);
+      vkDestroyCommandPool(ctx_->device, a.pool, nullptr);
+      async_.erase(async_.begin() + long(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
 void VulkanBackend::retire_device_buffer(BufferRef b) {
   for (size_t i = 0; i < device_buffers_.size(); ++i) {
     if (device_buffers_[i] != b.buffer) continue;
@@ -503,6 +546,7 @@ uint32_t VulkanBackend::bindless_alloc(std::vector<uint32_t>& free_list, uint32_
 }
 
 void VulkanBackend::bindless_retire() {
+  reclaim_async(false);
   for (size_t i = 0; i < retired_fns_.size();) {
     if (stats_.frames >= retired_fns_[i].retire_frame) {
       retired_fns_[i].fn();

@@ -1665,11 +1665,11 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_buffer(D3D12Backend& be, const
   void* mapped = nullptr;
   ComPtr<ID3D12Resource> staging = make_upload(dev, size, &mapped);
   std::memcpy(mapped, data, size);
-  be.submit_and_wait([&](ID3D12GraphicsCommandList* cl) {
+  be.submit_async([&](ID3D12GraphicsCommandList* cl) {
     cl->CopyBufferRegion(dst.Get(), 0, staging.Get(), 0, size);
     D3D12_RESOURCE_BARRIER b = transition(dst.Get(), D3D12_RESOURCE_STATE_COPY_DEST, final_state);
     cl->ResourceBarrier(1, &b);
-  });
+  }, {staging});
   return dst;
 }
 
@@ -1702,7 +1702,7 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_texture(D3D12Backend& be, cons
     const uint8_t* src = t.mips[m].data();
     for (UINT r = 0; r < rows[m]; ++r) std::memcpy(dst + size_t(r) * fp[m].Footprint.RowPitch, src + size_t(r) * row_bytes[m], size_t(row_bytes[m]));
   }
-  be.submit_and_wait([&](ID3D12GraphicsCommandList* cl) {
+  be.submit_async([&](ID3D12GraphicsCommandList* cl) {
     for (UINT m = 0; m < n; ++m) {
       D3D12_TEXTURE_COPY_LOCATION dl{}, sl{};
       dl.pResource = tex.Get();
@@ -1715,7 +1715,7 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_texture(D3D12Backend& be, cons
     }
     D3D12_RESOURCE_BARRIER b = transition(tex.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     cl->ResourceBarrier(1, &b);
-  });
+  }, {staging});
   return tex;
 }
 

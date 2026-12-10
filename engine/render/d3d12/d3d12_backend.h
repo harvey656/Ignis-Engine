@@ -183,6 +183,9 @@ public:
 
   // Records into a temporary DIRECT command list, submits it and waits for the GPU to go idle. For load-time uploads
   // (staging copies), never per frame. The caller owns resource states: leave copied-to resources in their final state.
+  // Records and executes on the graphics queue WITHOUT waiting: later submissions (the frames) are ordered after it, so it only has to end with the transitions it needs.
+  // `keep` (staging resources ...) stays alive until the GPU has passed it; it is released from the next frames' start, in wait_idle() or at shutdown.
+  void submit_async(const std::function<void(ID3D12GraphicsCommandList*)>& record, std::vector<ComPtr<ID3D12Resource>> keep);
   void submit_and_wait(const std::function<void(ID3D12GraphicsCommandList*)>& record);
 
   D3D12HostBuffer create_host_buffer(uint64_t size);  // READBACK heap; copy into it, then wait_idle() and read ptr
@@ -280,6 +283,9 @@ private:
   std::unordered_map<uint32_t, D3D12BufferRef> imported_buffers_;
   struct RetiredBuffer { ComPtr<ID3D12Resource> resource; uint64_t retire_frame; };
   std::vector<RetiredBuffer> retired_bufs_;
+  struct AsyncSubmit { uint64_t fence_value; ComPtr<ID3D12CommandAllocator> alloc; ComPtr<ID3D12GraphicsCommandList> list; std::vector<ComPtr<ID3D12Resource>> keep; };
+  std::vector<AsyncSubmit> async_;
+  void reclaim_async();
   std::vector<ComPtr<ID3D12Resource>> device_bufs_;
   // pipeline library
   std::vector<char> library_blob_;  // must outlive library_ (declared first => destroyed after it)
