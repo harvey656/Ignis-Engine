@@ -9,6 +9,14 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
 * Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
+## Camera bookmarks and aligning
+
+* **Bookmarks** (*View > Bookmarks*): *Save current view* stores the viewport camera (up to nine); click one to fly back to it, right-click for *Replace with current view* / *Remove*.
+  Alt+1..9 recalls, Alt+Shift+1..9 stores into that slot. They are saved in the project (`"bookmarks"`); changing them marks the project modified but is not undoable.
+* **Align** (*View*): *Align selection to view* (Ctrl+Alt+F) moves the primary selected entity to the viewport camera's position and orientation (its scale is kept, parents are accounted for; one undo step),
+  *Align view to selection* (Alt+F) flies the camera to the entity's pose. Together they place a camera or light by looking through it.
+  `ignis_editor --headless-ui out.png --view-tools` exercises both (the `editor_view_tools_*` ctest).
+
 ## Physics editing
 
 * **Collider wireframes.** The selected entities' colliders are always drawn (box, sphere, capsule; mesh / hull / compound colliders show their render bounds).

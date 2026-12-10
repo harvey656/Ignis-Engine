@@ -88,6 +88,62 @@ int main() {
   CHECK(host.physics_set_angular_velocity(host.user, {body.index, body.generation}, w) == IGNIS_OK);
   CHECK(host.physics_angular_velocity(host.user, {body.index, body.generation}, out) == IGNIS_OK && near(out[0], 1.f) && near(out[1], 2.f) && near(out[2], 3.f));
 
+  // ---- overlap queries ----
+  {
+    CHECK(host.size >= offsetof(IgnisHost, physics_overlap_box) + sizeof(void*));
+    auto body = [&](float x, float y, float z, uint32_t shape, float s0, float s1, float s2) {
+      Transform t;
+      t.position[0] = x; t.position[1] = y; t.position[2] = z;
+      const Entity e = world.create(t);
+      IgnisBodyDesc d{};
+      d.type = IGNIS_BODY_STATIC; d.shape = shape; d.mass = 1.f; d.size[0] = s0; d.size[1] = s1; d.size[2] = s2;
+      CHECK(host.physics_add_body(host.user, {e.index, e.generation}, &d) == IGNIS_OK);
+      return e;
+    };
+    const Entity sph = body(20.f, 0.f, 0.f, IGNIS_SHAPE_SPHERE, 1.f, 0, 0);
+    const Entity box = body(25.f, 0.f, 0.f, IGNIS_SHAPE_BOX, 1.f, 1.f, 1.f);
+    const Entity cap = body(30.f, 0.f, 0.f, IGNIS_SHAPE_CAPSULE, 0.5f, 1.f, 0);   // radius .5, cylinder half length 1 along Y: spans y -1.5 .. 1.5
+    const Entity far_one = body(100.f, 0.f, 0.f, IGNIS_SHAPE_SPHERE, 1.f, 0, 0);
+    const Entity trig = body(20.f, 3.f, 0.f, IGNIS_SHAPE_SPHERE, 1.f, 0, 0);
+    CHECK(host.physics_set_trigger(host.user, {trig.index, trig.generation}, 1) == IGNIS_OK);
+    const Entity layered = body(25.f, 0.f, 5.f, IGNIS_SHAPE_BOX, 1.f, 1.f, 1.f);
+    CHECK(host.physics_set_filter(host.user, {layered.index, layered.generation}, 4, 0xFFFFFFFFu) == IGNIS_OK);
+    IgnisEntity out[16];
+    auto has = [&](uint32_t n, Entity e) { for (uint32_t i = 0; i < n; ++i) if (out[i].index == e.index && out[i].generation == e.generation) return true; return false; };
+    const float c0[3] = {20.f, 0.f, 0.f};
+    uint32_t n = host.physics_overlap_sphere(host.user, c0, 0.5f, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 1 && has(n, sph));                                                        // the trigger above is skipped
+    const float c1[3] = {20.f, 0.f, 2.5f};
+    CHECK(host.physics_overlap_sphere(host.user, c1, 1.0f, 0xFFFFFFFFu, out, 16) == 0);   // 2.5 away, radii 1 + 1
+    CHECK(host.physics_overlap_sphere(host.user, c1, 1.6f, 0xFFFFFFFFu, out, 16) == 1);   // now touching
+    const float c2[3] = {27.5f, 0.f, 0.f};
+    n = host.physics_overlap_sphere(host.user, c2, 1.8f, 0xFFFFFFFFu, out, 16);         // between the box (x 24..26) and the capsule (x 29.5..30.5)
+    CHECK(n == 1 && has(n, box));
+    n = host.physics_overlap_sphere(host.user, c2, 2.8f, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 2 && has(n, box) && has(n, cap));
+    CHECK(host.physics_overlap_sphere(host.user, c2, 2.8f, 0xFFFFFFFFu, out, 1) == 1);   // capped
+    const float c3[3] = {25.f, 0.f, 2.5f};
+    n = host.physics_overlap_sphere(host.user, c3, 1.6f, 1u, out, 16);                    // layer 4 is not in the mask
+    CHECK(n == 1 && has(n, box) && !has(n, layered));
+    n = host.physics_overlap_sphere(host.user, c3, 1.6f, 4u, out, 16);
+    CHECK(n == 1 && has(n, layered));
+    // boxes: axis aligned, and rotated 45 degrees about Y, which reaches farther along the diagonal
+    const float bc[3] = {23.f, 0.f, 0.f}, bh[3] = {0.9f, 0.5f, 0.5f};
+    n = host.physics_overlap_box(host.user, bc, bh, nullptr, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 0);   // x 22.1 .. 23.9, the box starts at 24
+    const float bc2[3] = {23.f, 0.f, 0.f}, bh2[3] = {1.2f, 0.5f, 0.5f};
+    n = host.physics_overlap_box(host.user, bc2, bh2, nullptr, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 1 && has(n, box));
+    const float rot[4] = {0.f, std::sin(0.3926991f), 0.f, std::cos(0.3926991f)};
+    const float bc3[3] = {22.8f, 0.f, 0.f}, bh3[3] = {1.0f, 0.5f, 1.0f};
+    n = host.physics_overlap_box(host.user, bc3, bh3, nullptr, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 0);   // flat: x up to 23.8, the box starts at 24
+    n = host.physics_overlap_box(host.user, bc3, bh3, rot, 0xFFFFFFFFu, out, 16);
+    CHECK(n == 1 && has(n, box));   // turned 45 degrees its corner reaches 22.8 + 1.41 = 24.2
+    CHECK(host.physics_overlap_sphere(host.user, c0, -1.f, 0xFFFFFFFFu, out, 16) == 0 && host.physics_overlap_sphere(host.user, nullptr, 1.f, 0xFFFFFFFFu, out, 16) == 0);
+    (void)far_one;
+  }
+
   // ---- the pointer in the context ----
   {
     ScriptRuntime rt2(cworld, host);

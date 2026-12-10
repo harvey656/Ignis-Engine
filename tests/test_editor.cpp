@@ -12,6 +12,7 @@
 #include "editor/audio_preview.h"
 #include "editor/simulation.h"
 #include "editor/vfx_preview.h"
+#include "script/script_host.h"
 #include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::editor;
@@ -1002,6 +1003,85 @@ int main() {
     MaterialLook sl = look_of(mb.assets.materials[1]); sl.roughness = 0.7f;
     CHECK(!mb.set_material_look(1, sl) && mb.assets.materials[1].roughness == 0.33f);
     mb.end_simulation();
+  }
+
+  // ---- prefabs spawned at run time (the script ABI's spawn_prefab) -------------------------------------------------------------------
+  {
+    Document pd;
+    Transform rt; rt.position[0] = 5.f;
+    const uint64_t crate = pd.create_entity("Crate", 0, &rt);
+    pd.add_component(crate, pd.core.transform);   // (already there: no-op)
+    Transform lt; lt.position[1] = 1.5f; lt.scale[0] = 2.f;
+    const uint64_t lid = pd.create_mesh_entity("Lid", Document::kBuiltinSphere, crate, &lt);
+    Collider col; col.shape = uint32_t(ColliderShape::Sphere); col.size[0] = 0.7f; col.layer = 4;
+    pd.add_component(lid, pd.world.component<Collider>());
+    pd.set_component(lid, pd.world.component<Collider>(), &col);
+    MeshRenderer lmr = *pd.world.get<MeshRenderer>(pd.find(lid));
+    lmr.material = 40;   // not in the runtime's tables: cleared
+    pd.set_component(lid, pd.core.mesh_renderer, &lmr);
+    std::string perr;
+    const std::string ppath = (tmp / "crate.prefab").string();
+    CHECK(pd.make_prefab(crate, ppath, &perr));
+
+    IgnisWorld* cw = ignis_world_create();
+    IgnisCore core{};
+    CHECK(ignis_world_register_core(cw, &core) == IGNIS_OK);
+    SceneAssets rassets;
+    rassets.materials.push_back(MaterialData{});
+    HostState hs;
+    hs.assets = &rassets;
+    hs.cworld = cw;
+    IgnisHost host{};
+    fill_host(host, hs);
+    CHECK(host.size >= offsetof(IgnisHost, spawn_prefab) + sizeof(void*));
+    IgnisTransform at{};
+    at.position[0] = 1.f; at.position[1] = 2.f; at.position[2] = 3.f; at.rotation[3] = 1.f; at.scale[0] = at.scale[1] = at.scale[2] = 1.f;
+    IgnisEntity out[8];
+    CHECK(host.spawn_prefab(host.user, ppath.c_str(), &at, out, 8) == 2);
+    World& rw = cpp_world(cw);
+    const Entity root{out[0].index, out[0].generation}, kid{out[1].index, out[1].generation};
+    CHECK(rw.alive(root) && rw.alive(kid) && std::strcmp(rw.get<Name>(root)->text, "Crate") == 0 && std::strcmp(rw.get<Name>(kid)->text, "Lid") == 0);
+    CHECK(near(rw.get<Transform>(root)->position[0], 1.f) && near(rw.get<Transform>(root)->position[1], 2.f) && near(rw.get<Transform>(root)->position[2], 3.f));   // placed where asked, not at x = 5
+    CHECK(rw.get<Parent>(kid) && rw.get<Parent>(kid)->entity == root && !rw.get<Parent>(root));
+    CHECK(near(rw.get<Transform>(kid)->position[1], 1.5f) && near(rw.get<Transform>(kid)->scale[0], 2.f));   // local placement kept
+    const Collider* kc = rw.get<Collider>(kid);
+    CHECK(kc && kc->shape == uint32_t(ColliderShape::Sphere) && near(kc->size[0], 0.7f) && kc->layer == 4);
+    const MeshRenderer* kmr = rw.get<MeshRenderer>(kid);
+    CHECK(kmr && kmr->mesh == hs.primitive[IGNIS_PRIMITIVE_SPHERE] && kmr->mesh != kNoAsset && kmr->material == kNoAsset && !rassets.meshes.empty());
+    CHECK(!rw.has<WorldMatrix>(root));   // runtime-only state is not copied
+    // capped output, a second copy, a missing file and a damaged one
+    IgnisEntity one[1];
+    CHECK(host.spawn_prefab(host.user, ppath.c_str(), nullptr, one, 1) == 1 && rw.entity_count() >= 4);
+    const size_t before = rw.entity_count();
+    CHECK(host.spawn_prefab(host.user, (tmp / "missing.prefab").string().c_str(), &at, out, 8) == 0);
+    const std::string bad = (tmp / "bad.prefab").string();
+    { std::ofstream o(bad); o << "{\"format\":\"ignis-prefab\",\"entities\":[{\"pid\":1},{\"pid\":2,\"parent\":9}]}"; }
+    CHECK(host.spawn_prefab(host.user, bad.c_str(), &at, out, 8) == 0 && rw.entity_count() == before);   // nothing left behind
+    ignis_world_destroy(cw);
+  }
+
+  // ---- camera bookmarks are saved with the project ----------------------------------------------------------------------------------
+  {
+    Document bd;
+    CHECK(!bd.dirty());
+    CameraBookmark cb;
+    cb.name = "Overview"; cb.position[0] = 1.f; cb.position[1] = 2.f; cb.position[2] = 3.f; cb.yaw = 0.5f; cb.pitch = -0.25f;
+    bd.add_bookmark(cb);
+    CHECK(bd.dirty());   // changes the project, though not undoable
+    cb.name = "Door";
+    bd.add_bookmark(cb);
+    const std::string bp = (tmp / "bm.ignis").string();
+    std::string berr;
+    CHECK(bd.save_project(bp, &berr));
+    Document bl;
+    CHECK(bl.load_project(bp, &berr) && bl.bookmarks.size() == 2 && !bl.dirty());
+    CHECK(bl.bookmarks[0].name == "Overview" && bl.bookmarks[0].position[2] == 3.f && bl.bookmarks[0].yaw == 0.5f && bl.bookmarks[0].pitch == -0.25f && bl.bookmarks[1].name == "Door");
+    bl.remove_bookmark(0);
+    CHECK(bl.bookmarks.size() == 1 && bl.bookmarks[0].name == "Door" && bl.dirty());
+    bl.remove_bookmark(7);   // out of range: ignored
+    CHECK(bl.bookmarks.size() == 1);
+    bl.new_project();
+    CHECK(bl.bookmarks.empty());
   }
 
   // ---- picking ---------------------------------------------------------------------------------------------------------------------------

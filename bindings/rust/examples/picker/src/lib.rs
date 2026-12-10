@@ -24,6 +24,16 @@ impl Picker {
         if !name.starts_with("crate_") { return; }
         let _ = ctx.apply_impulse(hit.entity, [0.0, 6.0, 0.0]);
         let _ = ctx.set_angular_velocity(hit.entity, [3.0, 5.0, 1.0]);
+        // a shockwave: everything with a collider within 2.5 m of the hit point is pushed away from it
+        for other in ctx.overlap_sphere(hit.point, 2.5, u32::MAX, 32) {
+            if other == hit.entity { continue; }
+            if let Some(t) = ctx.world.get::<Transform>(other, ctx.core.transform) {
+                let mut d = [t.position[0] - hit.point[0], 0.5, t.position[2] - hit.point[2]];
+                let l = (d[0] * d[0] + d[2] * d[2]).sqrt().max(0.1);
+                d[0] /= l; d[2] /= l;
+                let _ = ctx.apply_impulse(other, [d[0] * 2.0, 1.0, d[2] * 2.0]);
+            }
+        }
         self.picked += 1;
         ctx.log(&format!("kicked {name} ({} of {} crates found by name)", self.picked, ctx.find_entities("crate_", 16).len()));
     }

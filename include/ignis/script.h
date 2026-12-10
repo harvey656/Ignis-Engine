@@ -253,6 +253,16 @@ typedef struct IgnisHost {
   IgnisResult (*screen_ray)(void* user, IgnisEntity camera, float x, float y, uint32_t vw, uint32_t vh, float origin[3], float dir[3]);
   IgnisResult (*physics_angular_velocity)(void* user, IgnisEntity e, float out[3]);              /* radians per second, world axes */
   IgnisResult (*physics_set_angular_velocity)(void* user, IgnisEntity e, const float w[3]);
+  /* Overlap queries; members below exist only if `size` covers them (check against offsetof(IgnisHost, physics_overlap_box) + sizeof(void*)).
+   * The entities whose colliders touch a probe shape (sphere: world centre + radius; box: world centre, half extents, rotation quaternion x y z w, NULL = axis aligned),
+   * only those whose layer is in `layer_mask`; triggers are not reported. Up to `max` entities are written to `out`; returns how many were found (at most `max`). */
+  uint32_t (*physics_overlap_sphere)(void* user, const float center[3], float radius, uint32_t layer_mask, IgnisEntity* out, uint32_t max);
+  uint32_t (*physics_overlap_box)(void* user, const float center[3], const float half[3], const float* rotation, uint32_t layer_mask, IgnisEntity* out, uint32_t max);
+  /* Prefabs; the member exists only if `size` covers it (check against offsetof(IgnisHost, spawn_prefab) + sizeof(void*)).
+   * Spawns a prefab file (*.prefab, made by the editor) into the world: its entities, components and hierarchy, with the root at `root` (NULL = the identity). Writes up to `max`
+   * entities to `out` (the root first) and returns how many were created, 0 on failure (see the host log). The editor's cube, sphere and plane meshes map to the host's
+   * primitives; meshes of imported glTF files, which a prefab names, are cleared (kNoAsset) -- give such entities a mesh yourself afterwards. Components the world does not know are skipped. */
+  uint32_t (*spawn_prefab)(void* user, const char* path, const IgnisTransform* root, IgnisEntity* out, uint32_t max);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

@@ -1015,6 +1015,7 @@ size_t Document::material_overrides() const {
 
 void Document::new_project() {
   material_baseline_.clear();
+  bookmarks.clear();
   sim_active_ = false;
   sim_preview_ = false;
   sim_ = SimState{};
@@ -1075,6 +1076,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   };
   SceneAssets staged_assets;
   std::map<uint32_t, MaterialLook> staged_material_baseline;
+  std::vector<CameraBookmark> staged_bookmarks;
   std::vector<std::string> staged_names, staged_warnings;
   Environment staged_env;
   std::shared_ptr<EnvironmentMap> staged_map;
@@ -1139,6 +1141,18 @@ bool Document::load_project(const std::string& path, std::string* error) {
         apply_look(l, &staged_assets.materials[idx]);
       }
     }
+    if (const json::Value* bv = doc.find("bookmarks"); bv && bv->is_array()) {
+      for (const json::Value& o : bv->as_array()) {
+        const json::Value *nv = o.is_object() ? o.find("name") : nullptr, *pv = o.is_object() ? o.find("position") : nullptr;
+        if (!nv || !nv->is_string() || !pv || !pv->is_array() || pv->as_array().size() != 3) continue;
+        CameraBookmark b;
+        b.name = nv->as_string();
+        for (size_t i = 0; i < 3; ++i) if (pv->as_array()[i].is_number()) b.position[i] = float(pv->as_array()[i].as_number());
+        if (const json::Value* v = o.find("yaw"); v && v->is_number()) b.yaw = float(v->as_number());
+        if (const json::Value* v = o.find("pitch"); v && v->is_number()) b.pitch = float(v->as_number());
+        staged_bookmarks.push_back(std::move(b));
+      }
+    }
     if (const json::Value* sv = doc.find("script"); sv && sv->is_string() && !sv->as_string().empty()) {
       fs::path sp = fs::path(sv->as_string());
       if (sp.is_relative()) sp = dir / sp;
@@ -1198,6 +1212,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   for (Entity e : olds) world.destroy(e);
   assets = std::move(staged_assets);
   material_baseline_ = std::move(staged_material_baseline);
+  bookmarks = std::move(staged_bookmarks);
   mesh_names = std::move(staged_names);
   imported_ = std::move(staged_imported);
   warnings_ = std::move(staged_warnings);
@@ -1244,6 +1259,20 @@ bool Document::save_project(const std::string& path, std::string* error) {
       arr.push(std::move(o));
     }
     doc.set("assets", std::move(arr));
+    if (!bookmarks.empty()) {
+      json::Value bm = json::Value::array();
+      for (const CameraBookmark& b : bookmarks) {
+        json::Value o = json::Value::object();
+        o.set("name", b.name);
+        json::Value pos = json::Value::array();
+        for (int i = 0; i < 3; ++i) pos.push(double(b.position[i]));
+        o.set("position", std::move(pos));
+        o.set("yaw", double(b.yaw));
+        o.set("pitch", double(b.pitch));
+        bm.push(std::move(o));
+      }
+      doc.set("bookmarks", std::move(bm));
+    }
     {
       json::Value mats = json::Value::array();
       for (const auto& [index, base] : material_baseline_) {

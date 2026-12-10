@@ -75,6 +75,13 @@ struct EntitySnapshot {
   std::vector<ComponentBlob> comps;
 };
 
+// A saved editor camera view (View > Bookmarks); stored in the project, not undoable.
+struct CameraBookmark {
+  std::string name;
+  float position[3] = {0, 0, 0};
+  float yaw = 0, pitch = 0;
+};
+
 // The editable look of a material (the factors and flags; textures are not edited). Plain bytes, so an undo step stores it as before / after.
 struct MaterialLook {
   float base_color[4] = {1, 1, 1, 1};
@@ -219,6 +226,9 @@ public:
   bool set_component(uint64_t uid, ComponentId comp, const void* live_bytes);
   // Material editing (undoable, saved in the project as overrides of what the imported files / built-ins say). The renderers read the factors every frame, so no sync is needed.
   bool set_material_look(uint32_t index, const MaterialLook& look);   // false for a bad index or no change
+  std::vector<CameraBookmark> bookmarks;   // saved with the project ("bookmarks"); edit through add_bookmark / remove_bookmark so the project counts as modified
+  void add_bookmark(const CameraBookmark& b) { bookmarks.push_back(b); env_dirty_ = true; }
+  void remove_bookmark(size_t i) { if (i < bookmarks.size()) { bookmarks.erase(bookmarks.begin() + std::ptrdiff_t(i)); env_dirty_ = true; } }
   size_t material_overrides() const;                                   // materials that differ from what loading produced
   bool add_component(uint64_t uid, ComponentId comp);  // zeroed, except Entity fields which become invalid
   bool remove_component(uint64_t uid, ComponentId comp);

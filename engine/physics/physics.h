@@ -180,6 +180,10 @@ public:
   void wake(World& world, Entity e);
   bool is_sleeping(World& world, Entity e) const;
 
+  // The entities whose colliders touch (or overlap) a probe shape: `probe` (a sphere / box / capsule Collider; its layer is ignored) posed by `pose`. Only colliders whose layer is
+  // in `mask` count; triggers are skipped unless `triggers`. Meshes, hulls and compounds are tested exactly. Each entity once, in no particular order.
+  std::vector<Entity> overlap(World& world, const Collider& probe, const Transform& pose, uint32_t mask = 0xFFFFFFFFu, bool triggers = false) const;
+
   // Closest collider hit by a ray (direction need not be normalised). Works on the current Transforms.
   // Only colliders whose layer is in `mask` count; triggers are never hit.
   bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit, uint32_t mask = 0xFFFFFFFFu) const;

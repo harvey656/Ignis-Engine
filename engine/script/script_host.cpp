@@ -11,6 +11,7 @@
 #include <string>
 
 #include "physics/hull.h"
+#include "scene/prefab_spawn.h"
 #include "scene/transform.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/image.h"
@@ -557,6 +558,58 @@ IgnisResult host_phys_set_angular_velocity(void* user, IgnisEntity e, const floa
   for (int i = 0; i < 3; ++i) rb->angular_velocity[i] = w[i];
   return IGNIS_OK;
 }
+// ---- prefabs ----
+uint32_t host_spawn_prefab(void* user, const char* path, const IgnisTransform* root, IgnisEntity* out, uint32_t max) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !hs.assets || !path) return 0;
+  const SceneSchema& schema = cpp_schema(hs.cworld);
+  CoreComponents core{};
+  core.transform = schema.find("Transform"); core.parent = schema.find("Parent"); core.world_matrix = schema.find("WorldMatrix"); core.camera = schema.find("Camera");
+  core.mesh_renderer = schema.find("MeshRenderer"); core.name = schema.find("Name"); core.light = schema.find("Light");
+  PrefabSpawnOptions o;
+  if (root) {
+    for (int i = 0; i < 3; ++i) { o.root.position[i] = root->position[i]; o.root.scale[i] = root->scale[i]; }
+    for (int i = 0; i < 4; ++i) o.root.rotation[i] = root->rotation[i];
+  }
+  o.material_count = uint32_t(hs.assets->materials.size());
+  o.meshes = [&](uint32_t builtin, const std::string&) { return builtin < 3 ? host_primitive(user, builtin) : kNoAsset; };
+  std::vector<Entity> made;
+  std::string err;
+  if (!spawn_prefab_file(cpp_world(hs.cworld), schema, core, path, o, &made, &err)) {
+    host_log(nullptr, ("spawn_prefab: " + err).c_str());
+    return 0;
+  }
+  uint32_t n = 0;
+  for (Entity e : made) { if (out && n < max) out[n] = {e.index, e.generation}; if (n < max || !out) ++n; }
+  return n;
+}
+// ---- overlap queries ----
+uint32_t write_overlaps(const std::vector<Entity>& found, IgnisEntity* out, uint32_t max) {
+  uint32_t n = 0;
+  for (Entity e : found) { if (n >= max) break; if (out) out[n] = {e.index, e.generation}; ++n; }
+  return n;
+}
+uint32_t host_phys_overlap_sphere(void* user, const float c[3], float radius, uint32_t mask, IgnisEntity* out, uint32_t max) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !c || !out || max == 0 || !(radius >= 0.f)) return 0;
+  Collider probe;
+  probe.shape = uint32_t(ColliderShape::Sphere);
+  probe.size[0] = radius;
+  Transform t;
+  for (int i = 0; i < 3; ++i) t.position[i] = c[i];
+  return write_overlaps(hs.physics.overlap(cpp_world(hs.cworld), probe, t, mask), out, max);
+}
+uint32_t host_phys_overlap_box(void* user, const float c[3], const float half[3], const float* rot, uint32_t mask, IgnisEntity* out, uint32_t max) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !c || !half || !out || max == 0) return 0;
+  Collider probe;
+  probe.shape = uint32_t(ColliderShape::Box);
+  for (int i = 0; i < 3; ++i) probe.size[i] = std::fabs(half[i]);
+  Transform t;
+  for (int i = 0; i < 3; ++i) t.position[i] = c[i];
+  if (rot) for (int i = 0; i < 4; ++i) t.rotation[i] = rot[i];
+  return write_overlaps(hs.physics.overlap(cpp_world(hs.cworld), probe, t, mask), out, max);
+}
 // ---- particle effects ----
 vfx::VfxSystem* host_vfx(void* user) { auto& hs = *static_cast<HostState*>(user); return hs.vfx ? &hs.vfx->system : nullptr; }
 Mat4 matrix_arg(const float* m) {
@@ -847,6 +900,9 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.screen_ray = host_screen_ray;
   host.physics_angular_velocity = host_phys_angular_velocity;
   host.physics_set_angular_velocity = host_phys_set_angular_velocity;
+  host.physics_overlap_sphere = host_phys_overlap_sphere;
+  host.physics_overlap_box = host_phys_overlap_box;
+  host.spawn_prefab = host_spawn_prefab;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

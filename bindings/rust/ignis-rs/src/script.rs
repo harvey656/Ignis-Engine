@@ -137,6 +137,11 @@ struct RawHost {
     screen_ray: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32, f32, u32, u32, *mut f32, *mut f32) -> i32>,
     physics_angular_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut f32) -> i32>,
     physics_set_angular_velocity: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
+    // overlap queries: present only if `size` covers them
+    physics_overlap_sphere: Option<unsafe extern "C" fn(*mut c_void, *const f32, f32, u32, *mut ffi::IgnisEntity, u32) -> u32>,
+    physics_overlap_box: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32, u32, *mut ffi::IgnisEntity, u32) -> u32>,
+    // prefabs: present only if `size` covers it
+    spawn_prefab: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const Transform, *mut ffi::IgnisEntity, u32) -> u32>,
 }
 #[repr(C)] struct UiEventRaw { canvas: ffi::IgnisEntity, kind: u32, value: f32, index: i32, node: [c_char; 48], text: [c_char; 96] }
 /// What happened to a UI widget (mirrors the `IGNIS_UI_*` constants).
@@ -377,7 +382,36 @@ impl Context<'_> {
     fn has_vfx_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ui_events) } }
     fn has_ui_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, terrain_height) } }
     fn has_terrain_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, find_entity) } }
-    fn has_query_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_query_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_overlap_sphere) } }
+    fn has_overlap_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, spawn_prefab) } }
+    fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Spawns a prefab file (`*.prefab`, made by the editor) with its root at `root` (`None` = identity). Returns the created entities, the root first; empty on failure (the
+    /// host logs why). Built-in cube / sphere / plane meshes map to the host's primitives; meshes of imported glTF files come out cleared, so give those entities a mesh yourself.
+    pub fn spawn_prefab(&mut self, path: &str, root: Option<Transform>, max: usize) -> Vec<Entity> {
+        let h = self.host();
+        let (Some(f), Ok(c)) = (h.spawn_prefab.filter(|_| self.has_prefab_api()), CString::new(path)) else { return Vec::new() };
+        let mut out = vec![ffi::IgnisEntity { index: 0, generation: 0 }; max];
+        let r = root.as_ref().map(|t| t as *const Transform).unwrap_or(std::ptr::null());
+        let n = unsafe { f(h.user, c.as_ptr(), r, out.as_mut_ptr(), max as u32) } as usize;
+        out.into_iter().take(n.min(max)).map(Entity::from).collect()
+    }
+    /// The entities whose colliders touch a sphere (world `center`, `radius`), among the colliders whose layer is in `layer_mask` (`u32::MAX` = all); triggers are not reported.
+    pub fn overlap_sphere(&self, center: [f32; 3], radius: f32, layer_mask: u32, max: usize) -> Vec<Entity> {
+        let h = self.host();
+        let Some(f) = h.physics_overlap_sphere.filter(|_| self.has_overlap_api()) else { return Vec::new() };
+        let mut out = vec![ffi::IgnisEntity { index: 0, generation: 0 }; max];
+        let n = unsafe { f(h.user, center.as_ptr(), radius, layer_mask, out.as_mut_ptr(), max as u32) } as usize;
+        out.into_iter().take(n.min(max)).map(Entity::from).collect()
+    }
+    /// The same for a box: world `center`, `half` extents, `rotation` as a quaternion `[x, y, z, w]` (`None` = axis aligned).
+    pub fn overlap_box(&self, center: [f32; 3], half: [f32; 3], rotation: Option<[f32; 4]>, layer_mask: u32, max: usize) -> Vec<Entity> {
+        let h = self.host();
+        let Some(f) = h.physics_overlap_box.filter(|_| self.has_overlap_api()) else { return Vec::new() };
+        let mut out = vec![ffi::IgnisEntity { index: 0, generation: 0 }; max];
+        let r = rotation.as_ref().map(|r| r.as_ptr()).unwrap_or(std::ptr::null());
+        let n = unsafe { f(h.user, center.as_ptr(), half.as_ptr(), r, layer_mask, out.as_mut_ptr(), max as u32) } as usize;
+        out.into_iter().take(n.min(max)).map(Entity::from).collect()
+    }
     // ---- entity lookup and picking ----
     /// The first entity (in creation order) whose `Name` is exactly `name`.
     pub fn find_entity(&self, name: &str) -> Option<Entity> {

@@ -44,6 +44,7 @@ struct Options {
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
+  bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
   float vfx_scroll = -1.f;
@@ -73,6 +74,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--filter")) { const char* v = next(); if (!v) return false; o->filter = v; }
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
+    else if (!std::strcmp(argv[i], "--view-tools")) o->view_tools = true;
     else if (!std::strcmp(argv[i], "--material-edit")) { const char* v = next(); if (!v) return false; o->material_edit = v; }
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
@@ -559,6 +561,21 @@ int run(const Options& opt) {
     doc.set_material_look(idx, look);
     std::printf("material-edit: material %u base=(%.2f,%.2f,%.2f) roughness=%.2f overrides=%zu dirty=%d\n", idx, r, g, b, rough, doc.material_overrides(), doc.dirty() ? 1 : 0);
     ui.focus_panel("Materials");
+  }
+  if (opt.view_tools) {
+    FlyCamera& cam = ui.camera();
+    cam.position[0] = 3.f; cam.position[1] = 4.f; cam.position[2] = 5.f; cam.yaw = 0.7f; cam.pitch = -0.2f;
+    ui.save_bookmark();
+    cam.position[0] = cam.position[1] = cam.position[2] = 0.f; cam.yaw = cam.pitch = 0.f;
+    const bool recalled = ui.recall_bookmark(0) && std::fabs(cam.position[1] - 4.f) < 1e-5f && std::fabs(cam.yaw - 0.7f) < 1e-5f && std::fabs(cam.pitch + 0.2f) < 1e-5f;
+    uint64_t cube = doc.create_mesh_entity("Probe", Document::kBuiltinCube, 0, nullptr);
+    doc.update();
+    doc.select_only({cube});
+    const bool aligned = ui.align_selection_to_view();
+    doc.update();
+    cam.position[0] = cam.position[1] = cam.position[2] = 9.f; cam.yaw = cam.pitch = 0.f;
+    const bool back = ui.align_view_to_selection() && std::fabs(cam.position[0] - 3.f) < 1e-4f && std::fabs(cam.position[2] - 5.f) < 1e-4f && std::fabs(cam.yaw - 0.7f) < 1e-4f && std::fabs(cam.pitch + 0.2f) < 1e-4f;
+    std::printf("view-tools: bookmarks=%zu recalled=%d aligned=%d back=%d dirty=%d\n", doc.bookmarks.size(), recalled ? 1 : 0, aligned ? 1 : 0, back ? 1 : 0, doc.dirty() ? 1 : 0);
   }
   if (opt.prefab_demo) {  // a lamp prefab with three instances, one of them with overrides; the overridden light is selected
     Document& d = doc;

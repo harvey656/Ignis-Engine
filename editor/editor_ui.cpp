@@ -239,6 +239,55 @@ bool EditorUi::entity_bounds(uint64_t uid, float lo[3], float hi[3]) const {
 void EditorUi::frame_selection() { frame_entities(doc_.selection()); }
 void EditorUi::frame_all() { frame_entities(doc_.hierarchy().roots); }
 
+void EditorUi::save_bookmark(size_t slot) {
+  CameraBookmark b;
+  b.name = slot < doc_.bookmarks.size() ? doc_.bookmarks[slot].name : "View " + std::to_string(doc_.bookmarks.size() + 1);
+  for (int i = 0; i < 3; ++i) b.position[i] = fly_.position[i];
+  b.yaw = fly_.yaw; b.pitch = fly_.pitch;
+  if (slot < doc_.bookmarks.size()) { doc_.bookmarks[slot] = b; doc_.mark_modified(); }
+  else if (doc_.bookmarks.size() < 9) doc_.add_bookmark(b);
+  else { doc_.bookmarks.back() = b; doc_.mark_modified(); }
+}
+
+bool EditorUi::recall_bookmark(size_t index) {
+  if (index >= doc_.bookmarks.size()) return false;
+  const CameraBookmark& b = doc_.bookmarks[index];
+  for (int i = 0; i < 3; ++i) fly_.position[i] = b.position[i];
+  fly_.yaw = b.yaw; fly_.pitch = b.pitch;
+  return true;
+}
+
+bool EditorUi::align_selection_to_view() {
+  const uint64_t u = doc_.primary();
+  if (!u || doc_.locked()) return false;
+  const Entity e = doc_.find(u);
+  const Transform* et = e.valid() ? doc_.world.get<Transform>(e) : nullptr;
+  if (!et) return false;
+  Mat4 pw, pinv;
+  if (Entity par = doc_.find(doc_.parent_of(u)); par.valid())
+    if (auto* pwm = doc_.world.get<WorldMatrix>(par)) pw = pwm->m;
+  if (!invert(pw, &pinv)) return false;
+  Transform nt = decompose(pinv * compose(fly_.transform()));
+  for (int i = 0; i < 3; ++i) nt.scale[i] = et->scale[i];   // only the pose
+  doc_.set_component(u, doc_.core.transform, &nt);
+  return true;
+}
+
+bool EditorUi::align_view_to_selection() {
+  const uint64_t u = doc_.primary();
+  const Entity e = u ? doc_.find(u) : Entity{};
+  const WorldMatrix* w = e.valid() ? doc_.world.get<WorldMatrix>(e) : nullptr;
+  if (!w) return false;
+  const Transform t = decompose(w->m);
+  // forward = rotation applied to -Z
+  const float x = t.rotation[0], y = t.rotation[1], z = t.rotation[2], q = t.rotation[3];
+  const float f[3] = {-2.f * (x * z + q * y), -2.f * (y * z - q * x), -(1.f - 2.f * (x * x + y * y))};
+  for (int i = 0; i < 3; ++i) fly_.position[i] = t.position[i];
+  fly_.yaw = std::atan2(-f[0], -f[2]);
+  fly_.pitch = std::clamp(std::asin(std::clamp(f[1], -1.f, 1.f)), -1.5533430f, 1.5533430f);
+  return true;
+}
+
 void EditorUi::view_preset(int axis) {
   float c[3] = {0, 0, 0};
   {
@@ -654,12 +703,17 @@ void EditorUi::shortcuts() {
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) guard_unsaved([this] { new_project(); });
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
     guard_unsaved([this] { dialog_.open(FileDialog::Mode::Open, "Open Project", files_.dir(), {kProjectExt}, "", [this](const std::string& p) { open_project(p); }); });
+  if (io.KeyAlt) {   // bookmarks: Alt+1..9 recall, Alt+Shift+1..9 store; Alt+F aligns the view to the selection, Ctrl+Alt+F the selection to the view
+    for (int i = 0; i < 9; ++i)
+      if (ImGui::IsKeyPressed(ImGuiKey(int(ImGuiKey_1) + i), false)) { if (shift) save_bookmark(size_t(i) < doc_.bookmarks.size() ? size_t(i) : ~size_t(0)); else recall_bookmark(size_t(i)); }
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) { if (ctrl) align_selection_to_view(); else align_view_to_selection(); }
+  }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicate_selection();
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy_selection();
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) copy_selection(true);
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste(shift);
   if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_selection();
-  if (!ctrl && (vp_hovered_ || vp_focused_)) {
+  if (!ctrl && !io.KeyAlt && (vp_hovered_ || vp_focused_)) {
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmo_op_ = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmo_op_ = 1;
     if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmo_op_ = 2;
@@ -770,6 +824,26 @@ void EditorUi::main_menu() {
       if (ImGui::MenuItem("Right", "Numpad 3")) view_preset(2);
       ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Bookmarks")) {
+      if (ImGui::MenuItem("Save current view")) save_bookmark();
+      if (!doc_.bookmarks.empty()) ImGui::Separator();
+      for (size_t i = 0; i < doc_.bookmarks.size(); ++i) {
+        ImGui::PushID(int(i));
+        char label[96];
+        std::snprintf(label, sizeof label, "%zu  %s", i + 1, doc_.bookmarks[i].name.c_str());
+        if (ImGui::MenuItem(label, i < 9 ? (std::string("Alt+") + char('1' + i)).c_str() : nullptr)) recall_bookmark(i);
+        if (ImGui::BeginPopupContextItem("##bm")) {
+          if (ImGui::MenuItem("Replace with current view")) save_bookmark(i);
+          if (ImGui::MenuItem("Remove")) { doc_.remove_bookmark(i); ImGui::EndPopup(); ImGui::PopID(); break; }
+          ImGui::EndPopup();
+        }
+        ImGui::PopID();
+      }
+      if (doc_.bookmarks.empty()) ImGui::TextDisabled("(none; Alt+Shift+1..9 stores the view)");
+      ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem("Align selection to view", "Ctrl+Alt+F", false, doc_.primary() != 0 && !doc_.locked())) align_selection_to_view();
+    if (ImGui::MenuItem("Align view to selection", "Alt+F", false, doc_.primary() != 0)) align_view_to_selection();
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
     ImGui::MenuItem("Shadows", nullptr, &shadows_);
     if (ImGui::BeginMenu("Rendering")) {

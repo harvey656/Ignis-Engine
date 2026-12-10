@@ -2455,6 +2455,24 @@ std::vector<Entity> PhysicsWorld::overlapping(Entity e) const {
   return r;
 }
 
+std::vector<Entity> PhysicsWorld::overlap(World& world, const Collider& probe, const Transform& pose, uint32_t mask, bool triggers) const {
+  std::vector<Entity> found;
+  Body pb;
+  if (!make_body(pb, Entity{}, pose, probe, meshes_, hulls_, compounds_)) return found;
+  std::vector<Entity> ents;
+  world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { ents.push_back(e); });
+  for (Entity e : ents) {
+    Body b;
+    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_, hulls_, compounds_)) continue;
+    if ((b.trigger && !triggers) || !(b.layer & mask)) continue;
+    if (b.shape != ColliderShape::Mesh && (b.lo.x > pb.hi.x || pb.lo.x > b.hi.x || b.lo.y > pb.hi.y || pb.lo.y > b.hi.y || b.lo.z > pb.hi.z || pb.lo.z > b.hi.z)) continue;
+    bool touching = false;
+    collide_pair(pb, b, [&](const Manifold&, uint64_t) { touching = true; });
+    if (touching) found.push_back(e);
+  }
+  return found;
+}
+
 bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit, uint32_t mask) const {
   const V3 o = v3(origin), d = norm(v3(dir));
   float best = max_distance;

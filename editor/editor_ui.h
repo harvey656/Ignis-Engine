@@ -67,6 +67,12 @@ public:
   void frame_all();
   void set_filter(const std::string& f) { std::snprintf(filter_, sizeof filter_, "%s", f.c_str()); }
   void copy_paste();  // copies the selection and pastes it next to the originals (what Ctrl+C, Ctrl+V does)
+  // Camera bookmarks (Document::bookmarks): Alt+1..9 recall, Alt+Shift+1..9 store; View > Bookmarks lists, adds and removes them.
+  void save_bookmark(size_t slot = ~size_t(0));      // ~0: a new one
+  bool recall_bookmark(size_t index);
+  // Align: the primary selected entity takes the viewport camera's pose (keeping its scale), or the camera flies to the entity's pose.
+  bool align_selection_to_view();
+  bool align_view_to_selection();
   void view_preset(int axis);  // 0 top, 1 front, 2 right: looks at the selection (or the origin) from the current distance
   void reset_layout() { reset_layout_ = true; }
   void show_physics(bool colliders, bool joints) { show_colliders_ = colliders; show_joints_ = joints; }
