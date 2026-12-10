@@ -108,3 +108,39 @@ jobs:
         with:
           name: ignis-windows
           path: dist/*.zip
+  launcher-linux:
+    # The launcher (Rust + egui): core logic tests, the app builds, and a screenshot of each tab renders under Xvfb (software GL).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev xvfb libgl1-mesa-dri libglx-mesa0 libegl1
+      - name: Test
+        working-directory: launcher
+        run: cargo test --release -p ignis-launcher-core
+      - name: Build
+        working-directory: launcher
+        run: cargo build --release -p ignis-launcher
+      - name: Screenshots
+        working-directory: launcher
+        run: |
+          mkdir -p ../out
+          for tab in library samples engine settings; do
+            IGNIS_HOME=$PWD/../out/home xvfb-run -a -s "-screen 0 1280x800x24" target/release/ignis-launcher --screenshot ../out/launcher_$tab.png --tab $tab
+            test -s ../out/launcher_$tab.png
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-screenshots
+          path: out/*.png
+  launcher-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build
+        working-directory: launcher
+        run: |
+          cargo test --release -p ignis-launcher-core
+          cargo build --release -p ignis-launcher

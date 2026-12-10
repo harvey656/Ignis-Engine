@@ -52,9 +52,51 @@ jobs:
           cat ignis-install.json
       - uses: actions/upload-artifact@v4
         with: { name: engine-windows, path: "dist/*.zip" }
+  launcher-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev
+      - name: Test, build, package
+        working-directory: launcher
+        run: |
+          cargo test --release -p ignis-launcher-core
+          cargo build --release -p ignis-launcher
+          v=$(target/release/ignis-launcher --version | awk '{print $2}')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          d=ignis-launcher-$v-linux-x64
+          mkdir -p ../dist/$d
+          cp target/release/ignis-launcher installer/icon.png installer/linux/install.sh installer/linux/ignis-launcher.desktop ../dist/$d/
+          tar -czf ../dist/$d.tar.gz -C ../dist $d
+          rm -rf ../dist/$d
+      - uses: actions/upload-artifact@v4
+        with: { name: launcher-linux, path: "dist/*.tar.gz" }
+  launcher-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build
+        shell: bash
+        working-directory: launcher
+        run: |
+          cargo test --release -p ignis-launcher-core
+          cargo build --release -p ignis-launcher
+          v=$(target/release/ignis-launcher.exe --version | awk '{print $2}')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          echo "LAUNCHER_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:LAUNCHER_VERSION" "/DSourceExe=$PWD\launcher\target\release\ignis-launcher.exe" "/DOutDir=$PWD\dist" launcher\installer\ignis-launcher.iss
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with: { name: launcher-windows, path: "dist/*.exe" }
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, launcher-linux, launcher-windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

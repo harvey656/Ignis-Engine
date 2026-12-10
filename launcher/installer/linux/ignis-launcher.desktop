@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ignis Launcher
+Comment=Engine versions, projects and samples for the Ignis engine
+Exec=@PREFIX@/ignis-launcher
+Icon=@PREFIX@/icon.png
+Terminal=false
+Categories=Development;

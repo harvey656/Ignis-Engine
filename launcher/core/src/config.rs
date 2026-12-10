@@ -25,11 +25,13 @@ pub struct Config {
     #[serde(default = "default_repo")] pub repo: String,
     /// Check for new engine versions when the launcher starts.
     #[serde(default = "yes")] pub check_on_start: bool,
+    /// The engine version new projects are made with ("" = the newest installed).
+    #[serde(default)] pub default_engine: String,
 }
 fn default_repo() -> String { DEFAULT_REPO.to_string() }
 fn yes() -> bool { true }
 impl Default for Config {
-    fn default() -> Self { Config { projects: Vec::new(), projects_dir: String::new(), repo: default_repo(), check_on_start: true } }
+    fn default() -> Self { Config { projects: Vec::new(), projects_dir: String::new(), repo: default_repo(), check_on_start: true, default_engine: String::new() } }
 }
 
 impl Config {

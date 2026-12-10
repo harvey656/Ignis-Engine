@@ -250,3 +250,37 @@ mod tests {
         assert_eq!(open_project(&q.dir).unwrap().manifest.engine, "0.0.2");
     }
 }
+
+#[cfg(test)]
+mod real_samples {
+    //! The sample projects shipped in this repository must parse by the launcher's rules and instantiate cleanly.
+    use super::*;
+    use crate::install::{InstallInfo, Installed};
+    use crate::paths::EXE_SUFFIX;
+
+    #[test]
+    fn every_shipped_sample_can_be_created() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fake = Installed {
+            version: Version(0, 0, 1),
+            dir: repo.clone(),
+            info: InstallInfo { format: "ignis-install".into(), version: 1, engine: "0.0.1".into(), platform: crate::paths::platform().into(), editor: format!("ignis_editor{EXE_SUFFIX}"),
+                                runner: format!("ignis_run{EXE_SUFFIX}"), rust_bindings: "bindings/rust/ignis-rs".into(), sample_projects: "samples/projects".into() },
+        };
+        let samples = list_samples(&fake);
+        let ids: Vec<&str> = samples.iter().map(|s| s.id.as_str()).collect();
+        for want in ["beacon-hunt", "terrain-sandbox", "physics-playground", "ui-audio-demo"] { assert!(ids.contains(&want), "missing sample {want}: {ids:?}"); }
+        let tmp = tempfile::tempdir().unwrap();
+        for s in &samples {
+            assert_eq!(s.project.manifest.engine, "0.0.1", "{}", s.id);
+            if !s.project.manifest.thumbnail.is_empty() { assert!(s.project.thumbnail().is_some(), "{} names a missing thumbnail", s.id); }
+            let p = create_from_sample(&fake, &s.id, tmp.path(), &s.id, None).unwrap();
+            assert!(p.dir.join(&p.manifest.main_scene).is_file(), "{}: main scene missing", s.id);
+            if p.has_script() {
+                let cargo = fs::read_to_string(p.dir.join("script/Cargo.toml")).unwrap();
+                assert!(!cargo.contains(IGNIS_RS_PLACEHOLDER) && cargo.contains("bindings/rust/ignis-rs"), "{}: {cargo}", s.id);
+                assert!(p.dir.join("script/src/lib.rs").is_file());
+            }
+        }
+    }
+}

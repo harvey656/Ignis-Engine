@@ -2,8 +2,13 @@
 name = "ignis-launcher"
 version = "0.0.1"
 edition = "2021"
-description = "The Ignis launcher"
+description = "The Ignis launcher: engine versions, projects and samples"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 ignis-launcher-core = { path = "../core" }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile = "3"
