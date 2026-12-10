@@ -24,9 +24,11 @@
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
+//   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
+//                                           limited to a quarter of the --stream budget
 //   --stream[=MB]                           resource streaming (docs/STREAMING.md): textures larger than 256 px start at a 64 px baseline and meshes of 4096+ triangles at their coarsest
 //                                           LOD, finer levels are loaded from a pack as the camera needs them (budget MB of streamed texture data, default 256); assets
-//                                           added while running are adopted too (terrain / voxel / scatter / water content is not streamed); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
+//                                           added while running are adopted too (terrain, voxel and scatter meshes are kept to the camera's surroundings instead, see --stream-radius); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
 //                                           resident. With --clusters the cluster hierarchy of big meshes streams too (far detail stays out of memory).
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
@@ -91,6 +93,7 @@ struct Options {
   bool has_cam = false, has_look = false;
   bool clusters = false, occlusion = false, gpu_hiz = false, stream = false;
   uint32_t stream_mb = 256;
+  float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
   float cluster_pixels = 1.f;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
@@ -269,6 +272,10 @@ int run(const Options& opt) {
     so.workers = headless ? 0 : 2;   // headless: loads happen inside update(), so a run is repeatable
     so.texture_budget = uint64_t(opt.stream_mb) << 20;
     streamer = std::make_unique<stream::AssetStreamer>(so);
+    // generated content: chunk meshes beyond the budget are given back (the data they are made from stays), voxel chunks / scatter cells far from the camera are not meshed at all
+    terrain_sys.set_mesh_residency(uint64_t(std::max(opt.stream_mb / 4u, 16u)) << 20, 0);
+    voxel_sys.set_residency(opt.stream_radius);
+    scatter_sys.set_residency(opt.stream_radius);
     streamer->exclude = [&world](const SceneAssets& as, std::vector<char>* skip_mesh, std::vector<char>* skip_tex) {
       auto mark = [&](const MeshRenderer* mr) {
         if (!mr) return;
@@ -382,6 +389,8 @@ int run(const Options& opt) {
       if (const auto* cw = world.get<WorldMatrix>(cam)) std::memcpy(tv.position, &cw->m.m[12], sizeof tv.position);
       if (const auto* cc = world.get<Camera>(cam)) tv.fov_y = cc->fov_y;
       tv.viewport_height = float(app.be->height());
+      voxel_sys.set_camera(tv.position);
+      scatter_sys.set_camera(tv.position);
       voxel_sys.update(world, assets, &hs.physics);
       terrain_sys.update(world, assets, tv, &hs.physics);
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);
@@ -441,6 +450,8 @@ int run(const Options& opt) {
                 opt.stream_mb, (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.texture_io.evictions, st.meshes, double(st.mesh_io.resident_bytes) / 1048576.0,
                 (unsigned long long)st.mesh_io.loads_done, (unsigned long long)st.mesh_io.evictions);
     streamer.reset();
+    std::printf("stream: terrain %u chunk meshes (%.1f MB, %u given back), voxel %u chunk meshes, scatter %u cell meshes\n", unsigned(terrain_sys.stats().chunks), double(terrain_sys.stats().mesh_bytes) / 1048576.0,
+                unsigned(terrain_sys.stats().meshes_evicted), unsigned(voxel_sys.resident_chunks()), unsigned(scatter_sys.resident_cells()));
   }
   if (audio_stream) {
     const stream::StreamStats as = audio_mgr->stats();
@@ -519,6 +530,7 @@ int main(int argc, char** argv) {
       opt.stream = true;
       if (argv[i][8] == '=') opt.stream_mb = uint32_t(std::max(std::atoi(argv[i] + 9), 1));
     }
+    else if (!std::strncmp(argv[i], "--stream-radius=", 16)) opt.stream_radius = std::max(float(std::atof(argv[i] + 16)), 1.f);
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }

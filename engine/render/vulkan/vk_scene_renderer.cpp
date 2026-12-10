@@ -359,7 +359,7 @@ void VkSceneRenderer::release_content() {
 void VkSceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
   VulkanBackend& be = *be_;
   GpuMesh& g = *out;
-  g.vcount = m.vertices.size(); g.icount = m.indices.size(); g.ccount = m.clusters.size();
+  g.vcount = m.vertices.size(); g.icount = m.indices.size(); g.ccount = m.clusters.size(); g.layout_rev = m.layout_revision;
   if (!m.vertices.empty() && !m.indices.empty()) {
     const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
     g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
@@ -422,7 +422,7 @@ void VkSceneRenderer::sync() {
       g.pending_w = m.morph_applied;
       g.pending_w.resize(kMaxMorphTargets, 0.f);
       if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
-    } else if (m.vertices.size() != g.vcount || m.indices.size() != g.icount || m.clusters.size() != g.ccount) {  // the mesh was rebuilt (re-clustered): new buffers
+    } else if (m.vertices.size() != g.vcount || m.indices.size() != g.icount || m.clusters.size() != g.ccount || m.layout_revision != g.layout_rev) {  // the mesh was rebuilt (re-clustered): new buffers
       be.wait_idle();
       if (g.vertices.buffer) be.destroy_device_buffer(g.vertices);
       if (g.indices.buffer) be.destroy_device_buffer(g.indices);

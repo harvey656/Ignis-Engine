@@ -75,6 +75,8 @@ void TerrainSystem::destroy_chunks(World& world, Instance& in) {
   in.chunks.clear();
   in.infos.clear();
   in.mesh.clear();
+  in.used.clear();
+  in.free_ids.clear();
   in.cl_dirty.clear();
 }
 
@@ -115,6 +117,8 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   in.grid = make_chunk_grid(in.data.hf, p.chunk_cells);
   in.infos.resize(in.grid.count());
   in.mesh.assign(size_t(in.grid.count()) * 16, -1);
+  in.used.assign(in.mesh.size(), 0);
+  in.free_ids.clear();
   in.cl_dirty.assign(in.grid.count(), 0.0);
   in.chunks.reserve(in.grid.count());
 
@@ -384,6 +388,8 @@ void TerrainSystem::detach(World& world, SceneAssets& assets) {
     destroy_chunks(world, in);
     if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
     in.mesh.clear();
+    in.used.clear();
+    in.free_ids.clear();
     in.material = in.texture = kNoAsset;
     in.base_mesh = in.base_material = in.base_texture = ~size_t(0);
     in.detached = true;
@@ -395,7 +401,60 @@ void TerrainSystem::detach(World& world, SceneAssets& assets) {
   if (tex != ~size_t(0) && tex <= assets.textures.size()) assets.textures.resize(tex);
 }
 
+// Puts `m` into a free asset slot (kept from an evicted mesh) or appends it.
+int32_t TerrainSystem::take_slot(SceneAssets& assets, Instance& in, MeshData&& m) {
+  while (!in.free_ids.empty()) {
+    const uint32_t id = in.free_ids.back();
+    in.free_ids.pop_back();
+    if (id >= assets.meshes.size()) continue;
+    const uint32_t rev = assets.meshes[id].revision + 1, lrev = assets.meshes[id].layout_revision + 1;
+    assets.meshes[id] = std::move(m);
+    assets.meshes[id].revision = rev;
+    assets.meshes[id].layout_revision = lrev;
+    return int32_t(id);
+  }
+  assets.meshes.push_back(std::move(m));
+  return int32_t(assets.meshes.size() - 1);
+}
+
+static uint64_t mesh_bytes_of(const MeshData& m) { return uint64_t(m.vertices.size()) * sizeof(Vertex) + uint64_t(m.indices.size()) * 4 + uint64_t(m.clusters.size()) * sizeof(ClusterInfo); }
+
+// Gives back the chunk meshes nobody shows (see set_mesh_residency). Returns true when any went.
+bool TerrainSystem::evict_meshes(SceneAssets& assets, Instance& in) {
+  uint64_t total = 0;
+  struct Cand { uint64_t used; size_t slot; uint64_t bytes; };
+  std::vector<Cand> cands;
+  for (size_t i = 0; i < in.mesh.size(); ++i) {
+    const int32_t id = in.mesh[i];
+    if (id < 0 || size_t(id) >= assets.meshes.size()) continue;
+    const uint64_t b = mesh_bytes_of(assets.meshes[size_t(id)]);
+    total += b;
+    if (in.used[i] < tick_) cands.push_back({in.used[i], i, b});   // shown this tick = in use
+  }
+  if (mesh_budget_ == 0 && mesh_idle_ == 0) { stats_.mesh_bytes += total; return false; }
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.used < b.used; });
+  bool any = false;
+  for (const Cand& c : cands) {
+    const bool idle = mesh_idle_ > 0 && tick_ - c.used > mesh_idle_;
+    const bool over = mesh_budget_ > 0 && total > mesh_budget_;
+    if (!idle && !over) break;   // oldest first: the rest are newer still
+    MeshData& d = assets.meshes[size_t(in.mesh[c.slot])];
+    const uint32_t rev = d.revision + 1, lrev = d.layout_revision + 1;
+    d = MeshData{};
+    d.revision = rev;
+    d.layout_revision = lrev;
+    in.free_ids.push_back(uint32_t(in.mesh[c.slot]));
+    in.mesh[c.slot] = -1;
+    total -= c.bytes;
+    ++stats_.meshes_evicted;
+    any = true;
+  }
+  stats_.mesh_bytes += total;
+  return any;
+}
+
 bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics) {
+  ++tick_;
   bool appended = false;
   int cluster_budget = 2;  // cluster hierarchies built or rebuilt per call (each costs a few ms)
   std::vector<Entity> live;
@@ -407,7 +466,7 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
     else ++it;
   }
 
-  stats_.terrains = 0; stats_.chunks = 0;
+  stats_.terrains = 0; stats_.chunks = 0; stats_.mesh_bytes = 0;
   std::memset(stats_.lod_counts, 0, sizeof stats_.lod_counts);
   for (Entity e : live) {
     Terrain* tp = world.get<Terrain>(e);
@@ -479,7 +538,7 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
           MeshData m = make_chunk_mesh(in.data.hf, in.grid, cx, cz, 0, info.error[0] * 1.5f + in.data.hf.cell() * 0.5f, in.material);
           cluster::clusterize(&m);
           --cluster_budget;
-          if (c0 < 0) { assets.meshes.push_back(std::move(m)); c0 = int32_t(assets.meshes.size() - 1); ++stats_.meshes_built; }
+          if (c0 < 0) { c0 = take_slot(assets, in, std::move(m)); ++stats_.meshes_built; }
           else { MeshData& dst = assets.meshes[size_t(c0)]; const uint32_t rev = dst.revision + 1; dst = std::move(m); dst.revision = rev; }
           if (ci < in.cl_dirty.size()) in.cl_dirty[ci] = 0;
           ready = !assets.meshes[size_t(c0)].clusters.empty();
@@ -491,16 +550,17 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
       int32_t& id = in.mesh[ci * 16 + lod];
       if (id < 0) {
         const uint32_t step = 1u << lod;
-        assets.meshes.push_back(make_chunk_mesh(in.data.hf, in.grid, cx, cz, lod, info.error[lod] * 1.5f + in.data.hf.cell() * float(step) * 0.5f, in.material));
-        id = int32_t(assets.meshes.size() - 1);
+        id = take_slot(assets, in, make_chunk_mesh(in.data.hf, in.grid, cx, cz, lod, info.error[lod] * 1.5f + in.data.hf.cell() * float(step) * 0.5f, in.material));
         ++stats_.meshes_built;
         appended = true;
       }
       tc->lod = lod;
+      in.used[ci * 16 + lod] = tick_;
       mr->mesh = uint32_t(id);
       ++stats_.chunks;
       ++stats_.lod_counts[lod];
     }
+    appended |= evict_meshes(assets, in);
   }
   return appended;
 }

@@ -112,11 +112,37 @@ int main() {
     const size_t removed = sys.edit_sphere(world, e, c, 3.f, kVoxelEmpty);
     CHECK(removed > 20 && vol->solid_count() == solid_before - removed && sys.edited(e));
     CHECK(sys.update(world, assets));
-    CHECK(assets.meshes.size() > meshes_before && assets.meshes.size() <= meshes_before + 8);
+    CHECK(assets.meshes.size() == meshes_before);   // the touched chunks are rewritten in place (revision bumped): no new asset, no leaked upload
     float top2 = 0;
     CHECK(sys.height_at(world, 18.5f, 8.5f, &top2) && top2 < top - 1.f);
     CHECK(sys.set_cell(e, 8, 0, 8, kVoxelWood) && !sys.set_cell(e, 99, 0, 0, 1));
     CHECK(sys.update(world, assets));
+
+    // residency: only chunks near the camera are meshed; the rest give their slot back and come back with the camera. Colliders do not care.
+    {
+      auto count_meshed = [&] { size_t n = 0; world.each<VoxelChunk>([&](Entity ch, VoxelChunk&) { if (world.get<MeshRenderer>(ch)->mesh != kNoAsset) ++n; }); return n; };
+      const size_t all = count_meshed();
+      CHECK(all >= 4);
+      const float cam_far[3] = {10.f - 500.f, 0.f, 0.f};   // far to one side
+      sys.set_residency(8.f);
+      sys.set_camera(cam_far);
+      CHECK(sys.update(world, assets));
+      CHECK(count_meshed() == 0 && sys.resident_chunks() == 0);
+      size_t emptied = 0;
+      for (const MeshData& m : assets.meshes) if (m.vertices.empty()) ++emptied;
+      CHECK(emptied == assets.meshes.size());
+      CHECK(!sys.update(world, assets));            // nothing changes while the camera stays away
+      const float cam_near[3] = {10.f + 3.f, 2.f + 4.f, 3.f};   // inside the first chunk
+      sys.set_camera(cam_near);
+      CHECK(sys.update(world, assets));
+      const size_t near_n = count_meshed();
+      CHECK(near_n >= 1 && near_n < all && sys.resident_chunks() == near_n);
+      CHECK(assets.meshes.size() == meshes_before);   // slots reused
+      sys.set_residency(0.f);
+      const bool up = sys.update(world, assets);
+      std::printf("voxel residency: all %zu, after %zu (update %d)\n", all, count_meshed(), int(up));
+      CHECK(up && count_meshed() == all);
+    }
 
     // detach keeps the edit; the assets the system appended go away and come back
     const size_t base_meshes = 0, base_textures = 0;

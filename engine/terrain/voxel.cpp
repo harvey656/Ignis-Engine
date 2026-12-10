@@ -239,6 +239,8 @@ void VoxelSystem::destroy_chunks(World& world, SceneAssets& assets, Instance& in
   in.chunks.clear();
   in.mesh.clear();
   in.dirty.clear();
+  in.stale.clear();
+  in.free_ids.clear();
 }
 
 std::string VoxelSystem::resolve(const std::string& file) const {
@@ -341,6 +343,8 @@ void VoxelSystem::build(World& world, SceneAssets& assets, Instance& in, const V
   in.mesh.assign(count, -1);
   in.dirty.assign(count, 1);
   in.cdirty.assign(count, 1);
+  in.stale.assign(count, 1);
+  in.free_ids.clear();
   in.phys.assign(count, ~0u);
   in.chunks.reserve(count);
   for (uint32_t cy = 0; cy < in.chunks_y; ++cy)
@@ -359,21 +363,46 @@ void VoxelSystem::build(World& world, SceneAssets& assets, Instance& in, const V
   if (VoxelTerrain* live = world.get<VoxelTerrain>(in.entity)) { live->chunks = uint32_t(count); live->ready = 1; live->rebuild = 0; }
 }
 
+// Puts `m` into asset slot `id` (rewritten in place: renderers see the revision and re-create the buffers), a free slot, or a new one.
+static int32_t put_mesh(SceneAssets& assets, std::vector<uint32_t>& free_ids, int32_t id, MeshData&& m) {
+  if (id < 0 || size_t(id) >= assets.meshes.size()) {
+    id = -1;
+    while (!free_ids.empty() && id < 0) { const uint32_t f = free_ids.back(); free_ids.pop_back(); if (f < assets.meshes.size()) id = int32_t(f); }
+  }
+  if (id < 0) { assets.meshes.push_back(std::move(m)); return int32_t(assets.meshes.size() - 1); }
+  const uint32_t rev = assets.meshes[size_t(id)].revision + 1, lrev = assets.meshes[size_t(id)].layout_revision + 1;
+  assets.meshes[size_t(id)] = std::move(m);
+  assets.meshes[size_t(id)].revision = rev;
+  assets.meshes[size_t(id)].layout_revision = lrev;
+  return id;
+}
+static void empty_slot(SceneAssets& assets, std::vector<uint32_t>& free_ids, int32_t id) {
+  if (id < 0 || size_t(id) >= assets.meshes.size()) return;
+  const uint32_t rev = assets.meshes[size_t(id)].revision + 1, lrev = assets.meshes[size_t(id)].layout_revision + 1;
+  assets.meshes[size_t(id)] = MeshData{};
+  assets.meshes[size_t(id)].revision = rev;
+  assets.meshes[size_t(id)].layout_revision = lrev;
+  free_ids.push_back(uint32_t(id));
+}
+
 void VoxelSystem::remesh(World& world, SceneAssets& assets, Instance& in, size_t chunk) {
   const uint32_t cs = std::clamp(in.params.chunk, 4u, 64u);
   const VoxelChunk* vc = world.get<VoxelChunk>(in.chunks[chunk]);
   MeshRenderer* mr = world.get<MeshRenderer>(in.chunks[chunk]);
   if (!vc || !mr) return;
-  if (chunk < in.cdirty.size()) in.cdirty[chunk] = 1;
   const int32_t c0[3] = {vc->cx * int32_t(cs), vc->cy * int32_t(cs), vc->cz * int32_t(cs)};
   const int32_t c1[3] = {c0[0] + int32_t(cs), c0[1] + int32_t(cs), c0[2] + int32_t(cs)};
   MeshData m = make_voxel_mesh(in.vol, c0, c1, in.material);
   int32_t& id = in.mesh[chunk];
-  if (id >= 0 && size_t(id) < assets.meshes.size()) assets.meshes[size_t(id)] = MeshData{};  // the old upload stays on the GPU, unused
-  if (m.submeshes.empty()) { id = -1; mr->mesh = kNoAsset; return; }
-  assets.meshes.push_back(std::move(m));
-  id = int32_t(assets.meshes.size() - 1);
+  if (m.submeshes.empty()) { empty_slot(assets, in.free_ids, id); id = -1; mr->mesh = kNoAsset; return; }
+  id = put_mesh(assets, in.free_ids, id, std::move(m));
   mr->mesh = uint32_t(id);
+}
+
+uint32_t VoxelSystem::resident_chunks() const {
+  uint32_t n = 0;
+  for (const auto& kv : inst_) for (int32_t id : kv.second->mesh) if (id >= 0) ++n;
+  return n;
 }
 
 void VoxelSystem::sync_collision(World& world, const SceneAssets& assets, Instance& in, PhysicsWorld* physics) {
@@ -397,8 +426,19 @@ void VoxelSystem::sync_collision(World& world, const SceneAssets& assets, Instan
     const Entity e = in.chunks[c];
     if (!world.alive(e)) continue;
     uint32_t id = ~0u;
-    if (on && in.mesh[c] >= 0 && size_t(in.mesh[c]) < assets.meshes.size()) {
-      const MeshData& m = assets.meshes[size_t(in.mesh[c])];
+    if (on) {
+      const MeshData* rm = in.mesh[c] >= 0 && size_t(in.mesh[c]) < assets.meshes.size() && !in.stale[c] ? &assets.meshes[size_t(in.mesh[c])] : nullptr;
+      MeshData own;
+      if (!rm) {   // no current render mesh (the chunk is far away, or about to be remeshed): the collider comes straight from the volume
+        const uint32_t cs = std::clamp(in.params.chunk, 4u, 64u);
+        const VoxelChunk* vc = world.get<VoxelChunk>(e);
+        if (vc) {
+          const int32_t c0[3] = {vc->cx * int32_t(cs), vc->cy * int32_t(cs), vc->cz * int32_t(cs)};
+          const int32_t c1[3] = {c0[0] + int32_t(cs), c0[1] + int32_t(cs), c0[2] + int32_t(cs)};
+          own = make_voxel_mesh(in.vol, c0, c1, in.material);
+        }
+      }
+      const MeshData& m = rm ? *rm : own;
       std::vector<float> xyz;
       xyz.reserve(m.vertices.size() * 3);
       for (const Vertex& v : m.vertices) { xyz.push_back(v.pos[0]); xyz.push_back(v.pos[1]); xyz.push_back(v.pos[2]); }
@@ -430,7 +470,39 @@ bool VoxelSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physic
     if (first || tp->rebuild || !same(comparable(*tp), in.params)) { build(world, assets, in, *tp, false); appended = true; }
     else if (in.detached) { build(world, assets, in, *tp, true); appended = true; }
     for (size_t c = 0; c < in.dirty.size(); ++c)
-      if (in.dirty[c]) { in.dirty[c] = 0; remesh(world, assets, in, c); appended = true; }
+      if (in.dirty[c]) { in.dirty[c] = 0; in.cdirty[c] = 1; in.stale[c] = 1; }   // geometry changed: the collider and the render mesh are both out of date
+    // which chunks are wanted: all, or those near the camera (volume-local distance to the chunk's box)
+    const bool limited = radius_ > 0.f && has_cam_;
+    float lc[3] = {0, 0, 0}, lr = 0.f;
+    if (limited) {
+      const Mat4 wm = world_matrix_of(world, e);
+      const Mat4 inv = affine_inverse(wm);
+      xform_point(inv, cam_, lc);
+      lr = radius_ / std::max(scale_of(wm), 1e-6f);
+    }
+    const uint32_t cs = std::clamp(in.params.chunk, 4u, 64u);
+    const float ext = float(cs) * in.vol.voxel;
+    for (size_t c = 0; c < in.chunks.size() && c < in.stale.size(); ++c) {
+      bool near = true, far = false;
+      if (limited) {
+        const VoxelChunk* vc = world.get<VoxelChunk>(in.chunks[c]);
+        if (vc) {
+          const float lo[3] = {float(vc->cx) * ext, float(vc->cy) * ext, float(vc->cz) * ext};
+          float d2 = 0.f;
+          for (int a = 0; a < 3; ++a) { const float v = lc[a], dd = v < lo[a] ? lo[a] - v : (v > lo[a] + ext ? v - lo[a] - ext : 0.f); d2 += dd * dd; }
+          near = d2 <= lr * lr;
+          far = d2 > lr * lr * hysteresis_ * hysteresis_;
+        }
+      }
+      if (in.stale[c] && near) { remesh(world, assets, in, c); in.stale[c] = 0; appended = true; }
+      else if (far && in.mesh[c] >= 0) {   // given back; its collider (if any) stays
+        empty_slot(assets, in.free_ids, in.mesh[c]);
+        in.mesh[c] = -1;
+        in.stale[c] = 1;
+        if (MeshRenderer* mr = world.get<MeshRenderer>(in.chunks[c])) mr->mesh = kNoAsset;
+        appended = true;
+      }
+    }
     sync_collision(world, assets, in, physics);
   }
   return appended;
@@ -442,7 +514,7 @@ void VoxelSystem::detach(World& world, SceneAssets& assets) {
     Instance& in = *kv.second;
     for (Entity c : in.chunks) if (world.alive(c)) world.destroy(c);
     for (uint32_t id : in.phys) if (id != ~0u) in.stale_phys.push_back(id);
-    in.chunks.clear(); in.mesh.clear(); in.dirty.clear(); in.cdirty.clear(); in.phys.clear();
+    in.chunks.clear(); in.mesh.clear(); in.dirty.clear(); in.cdirty.clear(); in.stale.clear(); in.free_ids.clear(); in.phys.clear();
     if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
     in.material = in.texture = kNoAsset;
     in.base_mesh = in.base_material = in.base_texture = ~size_t(0);

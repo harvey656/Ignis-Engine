@@ -271,6 +271,42 @@ int main() {
     CHECK(sys.update(world, assets, view) == (sys.stats().meshes_built != built_far) && sys.stats().meshes_built <= built_far + 16);
     CHECK(sys.stats().lod_counts[0] > 0);
 
+    // residency limits: the meshes nobody shows go back (slots emptied, revision bumped so renderers free their buffers); coming back rebuilds them into the same slots
+    {
+      const size_t slots = assets.meshes.size();
+      const uint32_t evicted0 = sys.stats().meshes_evicted;
+      sys.update(world, assets, view);                       // near again (every chunk shows its near level)
+      uint64_t shown_bytes = sys.stats().mesh_bytes;
+      CHECK(shown_bytes > 0 && sys.stats().meshes_evicted == evicted0);   // limits are off by default
+      std::vector<uint32_t> revs_before;
+      for (const MeshData& m : assets.meshes) revs_before.push_back(m.revision);
+      sys.set_mesh_residency(1, 0);                          // a budget nothing can meet: everything unshown goes
+      CHECK(sys.update(world, assets, view));
+      CHECK(sys.stats().meshes_evicted > evicted0);
+      size_t emptied = 0;
+      for (size_t i = 0; i < assets.meshes.size(); ++i)
+        if (assets.meshes[i].vertices.empty()) { ++emptied; CHECK(assets.meshes[i].revision > revs_before[i]); }
+      CHECK(emptied == sys.stats().meshes_evicted - evicted0);
+      CHECK(sys.stats().chunks == 16 && sys.stats().mesh_bytes > 0 && sys.stats().mesh_bytes <= shown_bytes);
+      for (const MeshData& m : assets.meshes) (void)m;
+      world.each<MeshRenderer>([&](Entity, MeshRenderer& mr) { if (mr.mesh != kNoAsset) CHECK(!assets.meshes[mr.mesh].vertices.empty()); });  // what is shown is never taken
+      // fly away and back: the far levels get built into the freed slots, the near ones again afterwards
+      TerrainView far2 = view;
+      far2.position[1] = 5000.f;
+      CHECK(sys.update(world, assets, far2));
+      CHECK(assets.meshes.size() <= slots + 16);
+      CHECK(sys.update(world, assets, view));
+      world.each<MeshRenderer>([&](Entity, MeshRenderer& mr) { if (mr.mesh != kNoAsset) CHECK(!assets.meshes[mr.mesh].vertices.empty()); });
+      CHECK(sys.stats().lod_counts[0] > 0);
+      // the idle rule alone
+      sys.set_mesh_residency(0, 3);
+      for (int i = 0; i < 6; ++i) sys.update(world, assets, view);
+      size_t resident = 0;
+      for (const MeshData& m : assets.meshes) if (!m.vertices.empty()) ++resident;
+      CHECK(resident == 16);   // only what the chunks show now
+      sys.set_mesh_residency(0, 0);
+    }
+
     // editing the component rebuilds from scratch (chunks replaced, no stale entities)
     world.get<Terrain>(terrain)->amplitude = 3.f;
     CHECK(sys.update(world, assets, view));

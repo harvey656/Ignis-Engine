@@ -66,6 +66,9 @@ struct MeshData {
   bool morph_gpu = false;            // update_morphs(gpu=true) ran for this mesh: `vertices` is NOT rewritten, the renderer blends `base` + `morphs` itself
   std::vector<float> morph_base_bounds;  // 6 floats per submesh: bounds of the unmorphed mesh (GPU path)
   uint32_t revision = 0;
+  // Bump together with `revision` when the triangles / clusters / submesh ranges were replaced (not just the vertex positions): renderers then re-create the buffers even if
+  // the counts happen to match. Procedural and streamed meshes that reuse an asset slot do this.
+  uint32_t layout_revision = 0;
 };
 
 // Applies every entity's MorphWeights to its mesh (MeshRenderer::mesh must be a mesh with morph targets; instantiate() makes one per

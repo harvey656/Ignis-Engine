@@ -261,6 +261,7 @@ void MeshStreamer::rebuild_clusters(MeshData& m, Mesh& info) {
     sm.base_vertex = 0;
   }
   ++m.revision;
+  ++m.layout_revision;
   info.rev = m.revision;
 }
 
@@ -295,6 +296,7 @@ void apply(MeshData& m, const MeshLod& l) {
     m.submeshes[s].base_vertex = 0;
   }
   ++m.revision;
+  ++m.layout_revision;
 }
 void capture(const MeshData& m, MeshLod* l) {
   l->vertices = m.vertices;

@@ -40,7 +40,9 @@ struct TerrainView {
 struct TerrainStats {
   uint32_t terrains = 0;
   uint32_t chunks = 0;
-  uint32_t meshes_built = 0;      // total chunk meshes made so far
+  uint32_t meshes_built = 0;      // total chunk meshes made so far (rebuilds of evicted ones included)
+  uint32_t meshes_evicted = 0;    // total chunk meshes given back by the residency limits
+  uint64_t mesh_bytes = 0;        // chunk mesh data resident now (CPU copy = what the renderers hold)
   uint32_t lod_counts[16] = {};   // chunks currently shown at each level
 };
 
@@ -79,6 +81,12 @@ class TerrainSystem {
   // Relative `heightmap` / `splatmap` paths are resolved against this directory (default: the working directory).
   void set_base_dir(const std::string& dir) { base_dir_ = dir; }
 
+  // Residency of chunk meshes (they are built lazily per level of detail and, by default, kept for good). With a limit, meshes no chunk shows right now are given back
+  // (CPU data emptied, so the renderers free their buffers on sync(); the asset slot is reused by the next build) oldest-first while the resident chunk mesh data
+  // exceeds `budget_bytes`, and any not shown for `idle_updates` update() calls (0 = no idle rule). They are rebuilt from the heights when a chunk needs them again.
+  // Both 0 = keep everything (the default). update() returns true when it gave meshes back.
+  void set_mesh_residency(uint64_t budget_bytes, uint32_t idle_updates = 0) { mesh_budget_ = budget_bytes; mesh_idle_ = idle_updates; }
+
   TerrainStats stats() const { return stats_; }
   // Forget everything (chunk entities are left to the world); use when the world is cleared.
   void reset() { inst_.clear(); stats_ = {}; }
@@ -96,6 +104,8 @@ class TerrainSystem {
     std::vector<ChunkInfo> infos;
     std::vector<Entity> chunks;
     std::vector<int32_t> mesh;     // [chunk * 16 + lod] -> index in assets.meshes (-1 = not built); with Terrain::clustered level 0 is the cluster mesh
+    std::vector<uint64_t> used;    // [chunk * 16 + lod] -> the update() tick that last showed it
+    std::vector<uint32_t> free_ids;  // emptied asset slots waiting for the next chunk mesh
     std::vector<double> cl_dirty;  // clustered chunks: when the heights under the chunk last changed (0 = clean); the cluster hierarchy is rebuilt after a quiet moment
     uint32_t material = kNoAsset, texture = kNoAsset, detail_tex = kNoAsset, splat_tex = kNoAsset;
     DirtyRect dirty_h, dirty_s;    // samples changed since the meshes / albedo were last refreshed
@@ -118,6 +128,10 @@ class TerrainSystem {
   void refresh_dirty(World&, SceneAssets&, Instance&, bool* appended);
   std::string resolve(const char* path) const;
   std::string base_dir_;
+  uint64_t mesh_budget_ = 0, tick_ = 0;
+  uint32_t mesh_idle_ = 0;
+  int32_t take_slot(SceneAssets&, Instance&, MeshData&&);
+  bool evict_meshes(SceneAssets&, Instance&);
   void sync_physics(World&, Instance&, PhysicsWorld*, bool want);
   Instance* find(Entity e);
   const Instance* find(Entity e) const;

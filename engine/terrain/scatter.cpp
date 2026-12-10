@@ -131,6 +131,54 @@ void ScatterSystem::clear_cells(World& world, SceneAssets& assets, Instance& in)
   for (Entity c : in.cells) if (world.alive(c)) world.destroy(c);
   in.meshes.clear();
   in.cells.clear();
+  in.spots.clear();
+  in.bounds.clear();
+  in.free_ids.clear();
+}
+
+void ScatterSystem::bake_cell(World& world, SceneAssets& assets, Instance& in, size_t c) {
+  const Scatter& p = in.params;
+  MeshData m;
+  for (const Instance::Spot& sp : in.spots[c]) append_scatter_model(&m, ScatterKind(std::min(p.kind, 3u)), sp.x, sp.y, sp.z, sp.size, sp.yaw, sp.seed);
+  if (m.indices.empty()) return;
+  SubMesh sm;
+  sm.index_count = uint32_t(m.indices.size());
+  sm.material = in.material;
+  for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
+  for (const Vertex& v : m.vertices) for (int a = 0; a < 3; ++a) { sm.bmin[a] = std::min(sm.bmin[a], v.pos[a]); sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]); }
+  m.submeshes.push_back(sm);
+  if (p.clustered) cluster::clusterize(&m);
+  uint32_t id = ~0u;
+  while (!in.free_ids.empty() && id == ~0u) { const uint32_t f = in.free_ids.back(); in.free_ids.pop_back(); if (f < assets.meshes.size()) id = f; }
+  if (id == ~0u) {
+    assets.meshes.push_back(std::move(m));
+    id = uint32_t(assets.meshes.size() - 1);
+  } else {   // a slot emptied earlier: rewritten in place (revisions bumped, so renderers re-create the buffers)
+    const uint32_t rev = assets.meshes[id].revision + 1, lrev = assets.meshes[id].layout_revision + 1;
+    assets.meshes[id] = std::move(m);
+    assets.meshes[id].revision = rev;
+    assets.meshes[id].layout_revision = lrev;
+  }
+  in.meshes[c] = id;
+  if (MeshRenderer* mr = world.get<MeshRenderer>(in.cells[c])) mr->mesh = id;
+}
+
+void ScatterSystem::free_cell(World& world, SceneAssets& assets, Instance& in, size_t c) {
+  const uint32_t id = in.meshes[c];
+  if (id >= assets.meshes.size()) return;
+  const uint32_t rev = assets.meshes[id].revision + 1, lrev = assets.meshes[id].layout_revision + 1;
+  assets.meshes[id] = MeshData{};
+  assets.meshes[id].revision = rev;
+  assets.meshes[id].layout_revision = lrev;
+  in.free_ids.push_back(id);
+  in.meshes[c] = ~0u;
+  if (world.alive(in.cells[c])) if (MeshRenderer* mr = world.get<MeshRenderer>(in.cells[c])) mr->mesh = kNoAsset;
+}
+
+uint32_t ScatterSystem::resident_cells() const {
+  uint32_t n = 0;
+  for (const auto& kv : inst_) for (uint32_t id : kv.second->meshes) if (id != ~0u) ++n;
+  return n;
 }
 
 void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem* terrain, Instance& in) {
@@ -155,7 +203,7 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
   const Heightfield& hf = d->hf;
   const float cell = std::max(p.cell, 4.f);
   const int ncx = int(std::ceil(hf.extent_x() / cell)), ncz = int(std::ceil(hf.extent_z() / cell));
-  std::map<int, MeshData> cells;  // key = cz * ncx + cx
+  std::map<int, std::vector<Instance::Spot>> cells;  // key = cz * ncx + cx
   uint32_t s = hash32(p.seed * 2654435761u + 7u);
   const float cos_max = std::cos(std::clamp(p.max_slope, 0.f, 90.f) * 3.14159265f / 180.f), cos_min = std::cos(std::clamp(p.min_slope, 0.f, 90.f) * 3.14159265f / 180.f);
   const bool use_mask = p.use_mask && in.mask.valid();
@@ -174,30 +222,24 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
     if (use_mask && r_gate >= in.mask.sample(x, z)) continue;   // hand-painted density
     const float size = p.size * (1.f + p.size_variation * (r_size * 2.f - 1.f));
     const int cx = std::min(int(x / cell), ncx - 1), cz = std::min(int(z / cell), ncz - 1);
-    MeshData& m = cells[cz * ncx + cx];
-    append_scatter_model(&m, ScatterKind(std::min(p.kind, 3u)), x, y - 0.05f * size, z, size, r_yaw * 6.2831853f, hash32(i + p.seed));
+    cells[cz * ncx + cx].push_back({x, y - 0.05f * size, z, size, r_yaw * 6.2831853f, hash32(i + p.seed)});
     ++in.placed;
   }
   for (auto& kv : cells) {
-    MeshData& m = kv.second;
-    if (m.indices.empty()) continue;
-    SubMesh sm;
-    sm.index_count = uint32_t(m.indices.size());
-    sm.material = in.material;
-    for (int a = 0; a < 3; ++a) { sm.bmin[a] = 1e30f; sm.bmax[a] = -1e30f; }
-    for (const Vertex& v : m.vertices) for (int a = 0; a < 3; ++a) { sm.bmin[a] = std::min(sm.bmin[a], v.pos[a]); sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]); }
-    m.submeshes.push_back(sm);
-    if (p.clustered) cluster::clusterize(&m);
-    assets.meshes.push_back(std::move(m));
-    const uint32_t id = uint32_t(assets.meshes.size() - 1);
-    in.meshes.push_back(id);
     MeshRenderer mr;
-    mr.mesh = id;
+    mr.mesh = kNoAsset;
     mr.material = in.material;
     Name nm;
     std::snprintf(nm.text, sizeof nm.text, "scatter cell %d,%d", kv.first % ncx, kv.first / ncx);
-    in.cells.push_back(world.create(Transform{}, Parent{te}, mr, nm, ScatterCell{in.entity, kv.first % ncx, kv.first / ncx}));
+    const int cx = kv.first % ncx, cz = kv.first / ncx;
+    in.cells.push_back(world.create(Transform{}, Parent{te}, mr, nm, ScatterCell{in.entity, cx, cz}));
+    in.meshes.push_back(~0u);
+    in.spots.push_back(std::move(kv.second));
+    const float b[4] = {float(cx) * cell, float(cz) * cell, float(cx + 1) * cell, float(cz + 1) * cell};
+    in.bounds.insert(in.bounds.end(), b, b + 4);
   }
+  if (radius_ <= 0.f || !has_cam_)   // no residency limit: bake everything now; otherwise update() bakes the cells near the camera
+    for (size_t c = 0; c < in.cells.size(); ++c) bake_cell(world, assets, in, c);
   in.terrain_revs = {d->hf.revision, d->splat_revision};
   in.built = true;
   if (Scatter* live = world.get<Scatter>(in.entity)) { live->instances = in.placed; live->ready = 1; live->rebuild = 0; }
@@ -240,6 +282,25 @@ bool ScatterSystem::update(World& world, SceneAssets& assets, const TerrainSyste
         in.detached = false;
         changed = true;
       }
+    }
+    if (radius_ > 0.f && has_cam_ && in.built && in.spots.size() == in.cells.size()) {   // bake the cells near the camera, give back the far ones
+      Mat4 wm;
+      if (const WorldMatrix* w = world.get<WorldMatrix>(te)) wm = w->m; else if (const Transform* t = world.get<Transform>(te)) wm = compose(*t);
+      const Mat4 inv = affine_inverse(wm);
+      float lc[3];
+      for (int r = 0; r < 3; ++r) lc[r] = inv.m[r] * cam_[0] + inv.m[4 + r] * cam_[1] + inv.m[8 + r] * cam_[2] + inv.m[12 + r];
+      const float sc = std::max(std::sqrt(wm.m[0] * wm.m[0] + wm.m[1] * wm.m[1] + wm.m[2] * wm.m[2]), 1e-6f);
+      const float lr = radius_ / sc;
+      for (size_t c = 0; c < in.cells.size(); ++c) {
+        const float* b = &in.bounds[c * 4];
+        const float dx = lc[0] < b[0] ? b[0] - lc[0] : (lc[0] > b[2] ? lc[0] - b[2] : 0.f), dz = lc[2] < b[1] ? b[1] - lc[2] : (lc[2] > b[3] ? lc[2] - b[3] : 0.f);
+        const float d2 = dx * dx + dz * dz;
+        if (in.meshes[c] == ~0u && d2 <= lr * lr) { bake_cell(world, assets, in, c); changed |= in.meshes[c] != ~0u; }
+        else if (in.meshes[c] != ~0u && d2 > lr * lr * hysteresis_ * hysteresis_) { free_cell(world, assets, in, c); changed = true; }
+      }
+    } else if (radius_ <= 0.f && in.built && in.spots.size() == in.cells.size()) {   // limit lifted: everything back
+      for (size_t c = 0; c < in.cells.size(); ++c)
+        if (in.meshes[c] == ~0u && !in.spots[c].empty()) { bake_cell(world, assets, in, c); changed |= in.meshes[c] != ~0u; }
     }
   }
   return changed;
@@ -386,7 +447,7 @@ void ScatterSystem::detach(World& world, SceneAssets& assets) {
   for (auto& kv : inst_) {
     Instance& in = *kv.second;
     for (Entity c : in.cells) if (world.alive(c)) world.destroy(c);
-    in.cells.clear(); in.meshes.clear();
+    in.cells.clear(); in.meshes.clear(); in.spots.clear(); in.bounds.clear(); in.free_ids.clear();
     if (in.base_mesh != ~size_t(0)) { m = std::min(m, in.base_mesh); mat = std::min(mat, in.base_material); tex = std::min(tex, in.base_texture); }
     in.material = in.texture = kNoAsset;
     in.base_mesh = in.base_material = in.base_texture = ~size_t(0);

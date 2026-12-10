@@ -155,6 +155,40 @@ int main() {
   world.each<ScatterCell>([&](Entity, ScatterCell&) { ++cells; });
   CHECK(cells == 0);
 
+  // residency: instances are placed once, but only cells near the camera are baked into meshes; the far ones give the slot back and come back with the camera
+  {
+    Scatter sp3 = sp;
+    sp3.seed = 99;
+    const Entity s3 = world.create(Transform{}, sp3);
+    ScatterSystem s3sys;
+    s3sys.set_residency(20.f);
+    const float cam_a[3] = {5.f, 20.f, 5.f}, cam_b[3] = {120.f, 20.f, 120.f};
+    s3sys.set_camera(cam_a);
+    const size_t slots_before = assets.meshes.size();
+    CHECK(s3sys.update(world, assets, &ts, 0.02f));
+    const uint32_t placed3 = s3sys.instance_count(s3);
+    size_t cells3 = 0, shown = 0;
+    world.each<ScatterCell>([&](Entity c, ScatterCell& sc) { if (sc.scatter == s3) { ++cells3; if (world.get<MeshRenderer>(c)->mesh != kNoAsset) ++shown; } });
+    const uint32_t near_a = s3sys.resident_cells();
+    std::printf("scatter residency: placed %u cells %zu shown %zu near %u\n", placed3, cells3, shown, near_a);
+    CHECK(placed3 == 600 && cells3 >= 4 && shown == near_a && near_a >= 1 && near_a < cells3);
+    const size_t slots_a = assets.meshes.size();
+    CHECK(slots_a - slots_before == near_a);   // only the near cells took asset slots
+    s3sys.set_camera(cam_b);
+    CHECK(s3sys.update(world, assets, &ts, 0.02f));
+    const uint32_t near_b = s3sys.resident_cells();
+    CHECK(near_b >= 1 && near_b < cells3);
+    CHECK(assets.meshes.size() <= slots_a + near_b);  // freed slots were reused where possible
+    size_t emptied = 0;
+    for (size_t i = slots_before; i < assets.meshes.size(); ++i) if (assets.meshes[i].vertices.empty()) ++emptied;
+    CHECK(emptied == (assets.meshes.size() - slots_before) - near_b);
+    CHECK(!s3sys.update(world, assets, &ts, 0.02f));  // camera still: nothing changes
+    s3sys.set_residency(0.f);
+    CHECK(s3sys.update(world, assets, &ts, 0.02f) && s3sys.resident_cells() == cells3);
+    world.destroy(s3);
+    s3sys.update(world, assets, &ts, 0.02f);
+  }
+
   // detach truncates the asset lists back
   world.create(Transform{}, sp);
   ss.update(world, assets, &ts, 0.02f);

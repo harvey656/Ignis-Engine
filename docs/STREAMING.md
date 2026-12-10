@@ -36,6 +36,16 @@ Meshes made into clusters (`cluster::clusterize()`, docs/CLUSTERS.md) stream the
 
 Which stream level is wanted comes from the pixel error the cull tolerates: per level the largest parent error of its clusters is stored (`need`), and level `g` is requested once `cluster_pixels * distance / proj_scale` (object space, `set_cluster_pixels`, default 1) is below `need[g] * margin` (default 2, so loads start early). Fully resident, the mesh is the original hierarchy again (same clusters, same triangles; vertices no triangle uses are dropped) and renders byte-identically; `check_streamed_cluster_render` tests that on both backends at three distances.
 
+## Generated world content (terrain, voxel, scatter)
+
+These systems make their meshes from data they keep (heights, voxel cells, placed instances), so they need no `Source`: their streaming is *residency*, giving meshes back and baking them again when the camera returns. All three are off by default and emptied slots are reused, so asset lists do not grow; a given-back mesh has its CPU data emptied and its `revision` / `layout_revision` bumped, which makes the renderers free the buffers on `sync()` (the update functions return true).
+
+* `TerrainSystem::set_mesh_residency(budget_bytes, idle_updates)`: chunk meshes are built per level of detail and used to be kept for good. With a budget, meshes no chunk shows now go oldest-first while the resident chunk mesh data exceeds it; `idle_updates` also drops any not shown for that many `update()` calls. `stats().mesh_bytes` / `meshes_evicted` report it.
+* `VoxelSystem::set_residency(radius)` + `set_camera(pos)`: only chunks within `radius` metres of the camera are meshed; beyond `radius * 1.25` the mesh is given back. Colliders are built from the volume, not from the render mesh, so far chunks stay solid. (Remeshing an edited chunk now rewrites its slot in place instead of appending a new asset and leaking the old upload.)
+* `ScatterSystem::set_residency(radius)` + `set_camera(pos)`: instances are placed once and kept as 24 bytes each; a cell's mesh is baked while the camera is within `radius` of the cell and given back beyond `radius * 1.25`.
+
+`ignis_run --stream` turns all three on: terrain chunk meshes get a quarter of the stream budget, voxel chunks and scatter cells use `--stream-radius=M` (default 400 m). Pick a radius beyond the distance at which those objects should still be visible, since a given-back cell is simply not drawn. The heightfield, voxel cells and splat map themselves stay in memory (the heightfield is 2 bytes per sample, the voxel volume 1 byte per cell); the water surface is a single mesh and is left alone.
+
 ## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
 
 `AudioStreamer` decides which sounds are held decoded in memory. Level 0 is the decoded PCM (decoded on a worker thread by `AudioFileSource`), the baseline is the engine's disk-streamed clip, so every registered sound is always playable. Call `demand(id, priority)` (or `demand_in_range(id, distance, max_distance)`) for sounds that may play soon, `update(frame)` once per frame, and play `clip(id)`: the decoded clip when resident, else the streaming one. Voices keep the clip they started with, so eviction never cuts a sound.
@@ -52,7 +62,7 @@ Puts a whole `SceneAssets` under streaming, including assets added later. `adopt
 
 ## ignis_run
 
-`--stream[=MB]` runs an `AssetStreamer` over the scene: textures over 256 px (64 px baseline, packed into temporary pack files) and meshes of 4096+ triangles (from memory), including assets added while running; the terrain / voxel / scatter / water content is excluded. A closing line reports what is resident. Headless runs load inside `update()` so they are repeatable. `samples/assets/stream_sample.gltf` (made by `tools/make_stream_sample.py`) has a 1024 px texture and dense spheres for it. With `--clusters` the cluster hierarchy of big meshes streams too (see above), and the scene's sounds are streamed through `AudioStreamer` (a closing `stream: audio` line reports it).
+`--stream[=MB]` runs an `AssetStreamer` over the scene: textures over 256 px (64 px baseline, packed into temporary pack files) and meshes of 4096+ triangles (from memory), including assets added while running; the generated terrain / voxel / scatter / water meshes are excluded from LOD streaming and handled by their own residency limits (Generated world content, above). A closing line reports what is resident. Headless runs load inside `update()` so they are repeatable. `samples/assets/stream_sample.gltf` (made by `tools/make_stream_sample.py`) has a 1024 px texture and dense spheres for it. With `--clusters` the cluster hierarchy of big meshes streams too (see above), and the scene's sounds are streamed through `AudioStreamer` (a closing `stream: audio` line reports it).
 
 ## Limits
 

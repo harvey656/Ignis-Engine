@@ -4,6 +4,7 @@
 // Collision: ray queries (VoxelSystem::raycast / height_at) and, with a PhysicsWorld passed to update(), a triangle-mesh Collider per chunk (rebuilt when the chunk is
 // re-meshed; the replaced physics meshes are freed with PhysicsWorld::remove_mesh and their ids reused, so heavy editing does not grow the physics world).
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -92,6 +93,12 @@ class VoxelSystem {
   // Builds a volume the first time it is seen (or on `rebuild` / parameter changes, which drops edits) and re-meshes the chunks edits touched. Returns true when
   // assets were appended: call the renderer's sync().
   bool update(World& world, SceneAssets& assets, PhysicsWorld* physics = nullptr);
+  // Residency of chunk meshes: with a radius (world metres) > 0 and a camera position (set_camera, every frame before update()), only chunks within `radius` of the camera are
+  // meshed; chunks beyond radius * hysteresis give their mesh back (the asset slot is emptied and reused, so renderers free their buffers) and are meshed again when the camera
+  // returns. Colliders do not depend on it: they are built from the volume directly, so far chunks stay solid. 0 = every chunk meshed (the default).
+  void set_residency(float radius, float hysteresis = 1.25f) { radius_ = radius; hysteresis_ = std::max(hysteresis, 1.f); }
+  void set_camera(const float p[3]) { cam_[0] = p[0]; cam_[1] = p[1]; cam_[2] = p[2]; has_cam_ = true; }
+  uint32_t resident_chunks() const;   // chunk meshes alive now (all volumes)
   const VoxelVolume* data(Entity volume) const;
   VoxelVolume* data(Entity volume);
   // Edits in world space (honours the entity's Transform): `radius` metres around `center`; `material` kVoxelEmpty digs. Returns the cells changed.
@@ -118,6 +125,8 @@ class VoxelSystem {
     std::vector<int32_t> mesh;      // per chunk: index in assets.meshes (-1 none)
     std::vector<uint8_t> dirty;     // per chunk
     std::vector<uint8_t> cdirty;    // per chunk: collider out of date
+    std::vector<uint8_t> stale;     // per chunk: the render mesh is missing or out of date (it is rebuilt when the chunk is wanted)
+    std::vector<uint32_t> free_ids; // emptied asset slots
     std::vector<uint32_t> phys;     // per chunk: physics mesh id (~0u none)
     std::vector<uint32_t> stale_phys;  // ids of destroyed chunks, freed at the next sync_collision
     PhysicsWorld* physics_for = nullptr;
@@ -137,6 +146,8 @@ class VoxelSystem {
   const Instance* find(Entity e) const;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
   std::string base_dir_;
+  float radius_ = 0.f, hysteresis_ = 1.25f, cam_[3] = {0, 0, 0};
+  bool has_cam_ = false;
 };
 
 }  // namespace ignis::terrain

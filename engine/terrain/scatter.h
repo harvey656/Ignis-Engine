@@ -3,6 +3,7 @@
 // entities are generated children of the terrain (never saved); the palette texture / material are the voxel palette's. Edits to the terrain re-place the
 // instances once the sculpting has been quiet for a moment.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -65,6 +66,12 @@ class ScatterSystem {
   // Call after TerrainSystem::update. Returns true when assets changed (call the renderer's sync()).
   bool update(World& world, SceneAssets& assets, const TerrainSystem* terrain, float dt);
   void reset() { inst_.clear(); }
+  // Residency of cell meshes: the instances are placed once and kept as a few floats each, but a cell's mesh is only baked while the camera (set_camera, every frame before
+  // update()) is within `radius` metres of it; cells beyond radius * hysteresis give the mesh back (slot emptied and reused, so renderers free their buffers) and are baked
+  // again on return. 0 = every cell baked (the default).
+  void set_residency(float radius, float hysteresis = 1.25f) { radius_ = radius; hysteresis_ = std::max(hysteresis, 1.f); }
+  void set_camera(const float p[3]) { cam_[0] = p[0]; cam_[1] = p[1]; cam_[2] = p[2]; has_cam_ = true; }
+  uint32_t resident_cells() const;   // cell meshes alive now (all scatters)
   // Density mask (Scatter::use_mask): relative `Scatter::mask` paths resolve against this directory.
   void set_base_dir(const std::string& d) { base_dir_ = d; }
   // Creates a mask over the scatter's terrain (resolution about 1 m per 4 cells up to 512), all painted or all erased, and turns use_mask on; false without a built terrain.
@@ -84,7 +91,11 @@ class ScatterSystem {
     Entity entity;
     Scatter params;
     std::vector<Entity> cells;
-    std::vector<uint32_t> meshes;
+    std::vector<uint32_t> meshes;         // per cell: asset slot of its baked mesh (~0u = not baked)
+    struct Spot { float x, y, z, size, yaw; uint32_t seed; };
+    std::vector<std::vector<Spot>> spots; // per cell: the placed instances (kept so a cell can be baked again)
+    std::vector<float> bounds;            // per cell: terrain-local xz rectangle (x0, z0, x1, z1)
+    std::vector<uint32_t> free_ids;       // emptied asset slots
     uint32_t material = kNoAsset, texture = kNoAsset;
     size_t base_mesh = ~size_t(0), base_material = ~size_t(0), base_texture = ~size_t(0);
     std::vector<uint32_t> terrain_revs;   // (heights, splat) revisions of the terrain the placement used
@@ -101,7 +112,11 @@ class ScatterSystem {
   void clear_cells(World&, SceneAssets&, Instance&);
   std::string resolve(const std::string& f) const;
   Instance* find(Entity e) const;
+  void bake_cell(World&, SceneAssets&, Instance&, size_t cell);
+  void free_cell(World&, SceneAssets&, Instance&, size_t cell);
   std::string base_dir_;
+  float radius_ = 0.f, hysteresis_ = 1.25f, cam_[3] = {0, 0, 0};
+  bool has_cam_ = false;
   std::unordered_map<uint64_t, std::unique_ptr<Instance>> inst_;
 };
 
