@@ -167,12 +167,31 @@ bool MeshStreamer::add(SceneAssets& assets, uint32_t index, ResourceId id, uint3
   Mesh info;
   info.id = id; info.levels = uint32_t(lods.size()); info.full_tris = lods[0].triangles(); info.wanted = d.baseline;
   apply(m, lods.back());
+  info.rev = m.revision;
   mgr_->add(d);
   mesh_[index] = std::move(info);
   return true;
 }
 
+void MeshStreamer::forget_from(uint32_t first) {
+  std::vector<uint32_t> gone;
+  for (const auto& kv : mesh_) if (kv.first >= first) gone.push_back(kv.first);
+  for (uint32_t i : gone) forget(i);
+}
+
+void MeshStreamer::forget(uint32_t index) {
+  auto it = mesh_.find(index);
+  if (it == mesh_.end()) return;
+  mgr_->remove(it->second.id);
+  mesh_.erase(it);
+}
+
 bool MeshStreamer::update(SceneAssets& assets, const DrawList& list, float proj_scale, uint64_t frame) {
+  {  // meshes rewritten by someone else (terrain chunks, morphing) are no longer ours
+    std::vector<uint32_t> gone;
+    for (const auto& kv : mesh_) if (kv.first >= assets.meshes.size() || assets.meshes[kv.first].revision != kv.second.rev) gone.push_back(kv.first);
+    for (uint32_t i : gone) forget(i);
+  }
   std::unordered_map<uint32_t, std::pair<float, float>> need;  // mesh -> (finest level wanted as float, priority)
   for (const auto* items : {&list.opaque, &list.blend})
     for (const DrawItem& it : *items) {
@@ -229,11 +248,13 @@ bool MeshStreamer::update(SceneAssets& assets, const DrawList& list, float proj_
       capture(m, &cur);
       info.coarser[ev.level + 1] = std::move(cur);   // the LOD that was in the assets is the next coarser one
       apply(m, lod);
+      info.rev = m.revision;
     } else {
       auto c = info.coarser.find(ev.level);
       if (c == info.coarser.end()) continue;
       apply(m, c->second);
       info.coarser.erase(c);
+      info.rev = m.revision;
       // anything finer than the new finest level cannot be resident any more
       for (auto it = info.coarser.begin(); it != info.coarser.end();) it = it->first < ev.level ? info.coarser.erase(it) : std::next(it);
     }

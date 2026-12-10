@@ -44,6 +44,7 @@ bool TextureStreamer::add(SceneAssets& assets, uint32_t index, ResourceId id, ui
   t.width = info.width >> baseline ? info.width >> baseline : 1;
   t.height = info.height >> baseline ? info.height >> baseline : 1;
   ++t.revision;
+  info.rev = t.revision;
   mgr_->add(d);
   tex_[index] = info;
   return true;
@@ -81,7 +82,26 @@ float TextureStreamer::mesh_uv_density(const SceneAssets& assets, uint32_t mesh,
   return d;
 }
 
+void TextureStreamer::forget_from(uint32_t first) {
+  std::vector<uint32_t> gone;
+  for (const auto& kv : tex_) if (kv.first >= first) gone.push_back(kv.first);
+  for (uint32_t i : gone) forget(i);
+}
+
+void TextureStreamer::forget(uint32_t index) {
+  auto it = tex_.find(index);
+  if (it == tex_.end()) return;
+  mgr_->remove(it->second.id);
+  tex_.erase(it);
+  hints_.erase(index);
+}
+
 bool TextureStreamer::update(SceneAssets& assets, const DrawList& list, float proj_scale, uint64_t frame) {
+  {  // textures rewritten by someone else (painted terrain, a script) are no longer ours
+    std::vector<uint32_t> gone;
+    for (const auto& kv : tex_) if (kv.first >= assets.textures.size() || assets.textures[kv.first].revision != kv.second.rev) gone.push_back(kv.first);
+    for (uint32_t i : gone) forget(i);
+  }
   // demand: the finest mip any user of each streamed texture would sample
   std::unordered_map<uint32_t, std::pair<float, float>> need;  // texture -> (finest mip as float, priority)
   auto note = [&](int tex, const DrawItem& it, float uv_per_metre_scale, const SubMesh& sm) {
@@ -164,6 +184,7 @@ bool TextureStreamer::update(SceneAssets& assets, const DrawList& list, float pr
     t.width = std::max(info.width >> finest, 1u);
     t.height = std::max(info.height >> finest, 1u);
     ++t.revision;
+    tex_[index].rev = t.revision;
     changed = true;
   }
   return changed;

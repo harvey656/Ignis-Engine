@@ -42,6 +42,10 @@ class MeshStreamer {
   bool add(SceneAssets& assets, uint32_t index, ResourceId id, uint32_t levels = 4, MemorySource* memory = nullptr);
   // Triangles on screen the mesh should have per pixel of area: lower = finer LODs wanted earlier. Default 1 triangle per 24 pixels.
   void set_pixels_per_triangle(float px) { px_per_tri_ = px; }
+  // Stops managing a mesh (it keeps the LOD it has now). Done automatically when someone else changes a managed mesh (its `revision` moved behind our back).
+  void forget(uint32_t index);
+  size_t managed() const { return mesh_.size(); }
+  void forget_from(uint32_t first);   // forget(i) for every managed i >= first (the asset list was truncated)
   bool update(SceneAssets& assets, const DrawList& list, float proj_scale, uint64_t frame);
   uint32_t wanted_level(uint32_t index) const;
   uint32_t resident_level(uint32_t index) const;
@@ -50,7 +54,7 @@ class MeshStreamer {
  private:
   struct Mesh {
     ResourceId id = 0;
-    uint32_t levels = 0, wanted = 0;
+    uint32_t levels = 0, wanted = 0, rev = 0;   // rev: the MeshData::revision we last wrote
     uint64_t full_tris = 0;
     std::map<uint32_t, MeshLod> coarser;  // resident LODs coarser than the one in `assets` (needed again when finer ones are evicted)
   };

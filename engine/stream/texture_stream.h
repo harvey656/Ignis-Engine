@@ -35,6 +35,10 @@ class TextureStreamer {
   // manager's Source under `id`, level = mip). The texture must have a full mip chain.
   bool add(SceneAssets& assets, uint32_t index, ResourceId id, uint32_t baseline_size = 64);
   void set_hint(uint32_t index, const TextureHint& h) { hints_[index] = h; }
+  // Stops managing a texture (it keeps the mips it has now). Done automatically when someone else rewrites a managed texture (its `revision` changed behind our back).
+  void forget(uint32_t index);
+  size_t managed() const { return tex_.size(); }
+  void forget_from(uint32_t first);   // forget(i) for every managed i >= first (the asset list was truncated)
   // Registers the demand of the frame's draw list, runs the manager and applies finished loads / evictions to `assets`. `proj_scale` = viewport height / (2 tan(fov/2)) pixels
   // per metre at one metre. Returns true when any texture changed (call the renderer's sync()).
   bool update(SceneAssets& assets, const DrawList& list, float proj_scale, uint64_t frame);
@@ -47,7 +51,7 @@ class TextureStreamer {
   struct Tex {
     ResourceId id = 0;
     uint32_t width = 0, height = 0, levels = 0;   // the full texture
-    uint32_t wanted = 0;
+    uint32_t wanted = 0, rev = 0;   // rev: the TextureData::revision we last wrote
     bool half_float = false;
   };
   float mesh_uv_density(const SceneAssets& assets, uint32_t mesh, uint32_t submesh);

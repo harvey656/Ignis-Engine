@@ -38,9 +38,13 @@ The wanted mip of a texture is the finest over all draw items that use it: texel
 
 Anything else with levels: `mgr.add()` a `ResourceDesc` (bytes per level and baseline), call `demand()` from your own heuristic, and apply `poll()` events.
 
+## AssetStreamer (`stream/asset_stream.h`)
+
+Puts a whole `SceneAssets` under streaming, including assets added later. `adopt(assets)` (cheap when nothing was appended) takes new textures larger than `min_texture_size` with a full mip chain (spilled to a pack file per batch, baseline kept resident) and new static meshes of `min_mesh_triangles`+ (LODs in memory); `update(assets, draw_list, proj_scale, frame)` drives both. Assets that somebody else rewrites later (a painted terrain, morphing: their `revision` changes behind the streamer's back) are let go automatically, lists that shrink drop their entries, and the host's `exclude` callback keeps generated content (terrain, voxel, scatter, water) out from the start.
+
 ## ignis_run
 
-`--stream[=MB]` streams the scene's textures (over 256 px; 64 px baseline, packed into a temporary pack file) and meshes (4096+ triangles, from memory) and prints what is resident. Headless runs load inside `update()` so they are repeatable. Meshes converted by `--clusters` are not streamed, and the scene's audio is not part of the flag (use `AudioStreamer` from code).
+`--stream[=MB]` runs an `AssetStreamer` over the scene: textures over 256 px (64 px baseline, packed into temporary pack files) and meshes of 4096+ triangles (from memory), including assets added while running; the terrain / voxel / scatter / water content is excluded. A closing line reports what is resident. Headless runs load inside `update()` so they are repeatable. `samples/assets/stream_sample.gltf` (made by `tools/make_stream_sample.py`) has a 1024 px texture and dense spheres for it. Meshes converted by `--clusters` are not streamed, and the scene's audio is not part of the flag (use `AudioStreamer`).
 
 ## Limits
 

@@ -5,6 +5,7 @@
 
 #include "audio/engine.h"
 #include "check.h"
+#include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
 #include "stream/mesh_stream.h"
 using namespace ignis;
@@ -130,6 +131,50 @@ void test_audio() {
   CHECK(as.clip(99) == nullptr);
   eng.render_offline(4800);
 }
+TextureData noise_texture(uint32_t size) {
+  std::vector<uint8_t> px(size_t(size) * size * 4);
+  for (size_t i = 0; i < px.size(); ++i) px[i] = uint8_t((i * 2654435761u) >> 13);
+  return make_texture(px.data(), size, size, true);
+}
+
+static size_t full_triangles_of(uint32_t seg) { return make_sphere_mesh(1.f, seg, 0).indices.size() / 3; }
+
+void test_asset_streamer() {
+  World world;
+  SceneAssets a;
+  a.materials.push_back(MaterialData{});
+  a.textures.push_back(noise_texture(512));   // streamed
+  a.textures.push_back(noise_texture(128));   // too small
+  a.meshes.push_back(make_sphere_mesh(1.f, 80, 0));   // dense
+  a.meshes.push_back(make_box_mesh(1, 1, 1, 0));      // tiny
+  a.meshes.push_back(make_sphere_mesh(1.f, 80, 0));   // excluded by the host
+  const TextureData full = a.textures[0];
+  AssetStreamOptions o; o.workers = 0;
+  AssetStreamer as(o);
+  as.exclude = [](const SceneAssets&, std::vector<char>* m, std::vector<char>*) { (*m)[2] = 1; };
+  as.adopt(a);
+  CHECK(as.stats().textures == 1 && as.stats().meshes == 1);
+  CHECK(a.textures[0].width == 64 && a.textures[1].width == 128 && a.meshes[2].indices.size() / 3 == full_triangles_of(80));
+  // later additions (a script loads another model): adopted by the next call, the old ones are left alone
+  a.textures.push_back(noise_texture(1024));
+  a.meshes.push_back(make_sphere_mesh(1.f, 72, 0));
+  as.adopt(a);
+  CHECK(as.stats().textures == 2 && as.stats().meshes == 2);
+  as.adopt(a);   // nothing new: nothing happens
+  CHECK(as.stats().textures == 2);
+  // someone rewrites a managed mesh / texture behind our back: let go of it
+  ++a.meshes[0].revision;
+  ++a.textures[0].revision;
+  DrawList dl;
+  as.update(a, dl, 500.f, 1);
+  CHECK(as.stats().textures == 1 && as.stats().meshes == 1);
+  // the lists shrink (a system detached its assets): managed entries beyond the end go
+  a.textures.resize(1);
+  a.meshes.resize(1);
+  as.adopt(a);
+  as.update(a, dl, 500.f, 2);
+  CHECK(as.stats().textures == 0 && as.stats().meshes == 0);
+}
 }  // namespace
 
 int main() {
@@ -137,6 +182,7 @@ int main() {
   test_mesh_streamer();
   test_pack_roundtrip();
   test_audio();
+  test_asset_streamer();
   std::printf("stream assets ok\n");
   return 0;
 }
