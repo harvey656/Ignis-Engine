@@ -40,6 +40,10 @@ struct TexScene {
 // Streams texture 0 of a scene up from its baseline while rendering; once settled the image must be identical to a render of a scene whose texture simply holds the same mips,
 // and the baseline render must differ (the streaming really changed what the GPU samples).
 using RenderFn = std::function<void(World&, SceneAssets&, Entity, std::vector<uint8_t>*)>;
+// Renderers are kept per SceneAssets address, and a freed scene's address is handed to the next one: a test that caches renderers sets this to drop them, and the checks
+// call scenes_released() once the scenes they made are gone (without it a new scene could meet a stale renderer, depending on where the allocator puts things).
+inline std::function<void()>& scene_gone_hook() { static std::function<void()> h; return h; }
+inline void scenes_released() { if (scene_gone_hook()) scene_gone_hook()(); }
 inline void check_streamed_render(const RenderFn& render) {
   using namespace ignis::stream;
   TexScene s;
@@ -137,6 +141,9 @@ inline void check_streamed_cluster_render(const RenderFn& render) {
     render(s->world, s->assets, s->cam, &got);
     CHECK(got == want);
     if (z < 5.f) CHECK(coarse != want);   // the baseline alone is visibly coarser up close
+    s.reset();
+    ref.reset();
+    scenes_released();
   }
 }
 
