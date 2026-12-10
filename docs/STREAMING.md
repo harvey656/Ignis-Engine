@@ -56,6 +56,12 @@ staging buffers are released once the copy's fence has passed (checked at the st
 graphics queue; a pass on the async compute queue reading freshly uploaded data would need a semaphore. On Vulkan the buffers of one mesh go in a single submission. What still waits:
 the CPU-morph in-place vertex rewrite (it overwrites data frames may be reading) and growth of the culling / particle buffers (`wait_idle`).
 
+## Profile
+
+`SceneRenderStats::sync_ms` is the CPU time spent in `renderer.sync()` since the previous frame (buffer / texture creation and upload submission), `StreamStats::load_ms` / `max_load_ms` the
+time the source spent in `load()` (worker threads) in total and for the slowest single load. `ignis_run --stream` prints both at the end ("sync() ... worst frame", "source load() ...").
+On lavapipe the first sync (creating everything) dominates; later frames are well below a millisecond unless a mesh is rebuilt.
+
 ## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
 
 `AudioStreamer` decides which sounds are held decoded in memory. Level 0 is the decoded PCM (decoded on a worker thread by `AudioFileSource`), the baseline is the engine's disk-streamed clip, so every registered sound is always playable. Call `demand(id, priority)` (or `demand_in_range(id, distance, max_distance)`) for sounds that may play soon, `update(frame)` once per frame, and play `clip(id)`: the decoded clip when resident, else the streaming one. Voices keep the clip they started with, so eviction never cuts a sound.

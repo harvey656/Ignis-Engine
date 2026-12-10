@@ -166,6 +166,7 @@ struct SceneRenderStats {
   uint32_t cluster_jobs = 0;   // clustered draws culled on the GPU (per view)
   uint32_t mesh_uploads = 0;   // meshes (re)uploaded to the GPU since the previous frame (streaming, edits)
   uint64_t mesh_upload_bytes = 0;  // their vertex + index + cluster + skin bytes
+  float sync_ms = 0.f;             // CPU time spent in sync() (buffer / texture creation and upload submission) since the previous frame
 };
 
 // ---- GPU data shared by both backends ------------------------------------------------------------------------------------

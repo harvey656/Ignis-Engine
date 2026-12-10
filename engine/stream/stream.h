@@ -113,6 +113,7 @@ struct StreamStats {
   uint64_t budget_bytes = 0;
   uint32_t resources = 0, pending = 0;
   uint64_t loads_issued = 0, loads_done = 0, loads_failed = 0, evictions = 0, bytes_loaded = 0;
+  double load_ms = 0.0, max_load_ms = 0.0;  // time the source spent in load() (worker threads, summed) and the slowest single load
 };
 
 class Manager {

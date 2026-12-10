@@ -38,6 +38,7 @@ void test_manager(uint32_t workers) {
   for (auto& e : ev) if (e.kind == StreamEvent::Loaded) { CHECK(e.level < last); last = e.level; CHECK(e.data.size() == a.level_bytes[e.level]); }
   CHECK(last == 0);
   CHECK(m.stats().resident_bytes == a.level_bytes[0] + a.level_bytes[1] + a.level_bytes[2]);
+  CHECK(m.stats().loads_done >= 3 && m.stats().load_ms >= m.stats().max_load_ms && m.stats().max_load_ms >= 0.0);   // the source's load() time is accounted
 }
 
 void test_budget_priority() {

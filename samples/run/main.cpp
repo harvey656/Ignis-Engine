@@ -351,6 +351,7 @@ int run(const Options& opt) {
   const int total = headless ? std::max(opt.frames, 1) : opt.frames;
   SceneRenderStats stats;
   uint64_t mesh_uploads = 0, mesh_upload_bytes = 0;  // GPU mesh (re)uploads over the run (streaming)
+  double sync_ms_total = 0.0, sync_ms_max = 0.0;      // CPU time in renderer sync() per frame
   const Entity cam{rt.context().camera.index, rt.context().camera.generation};
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
@@ -447,6 +448,8 @@ int run(const Options& opt) {
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
     mesh_uploads += stats.mesh_uploads;
     mesh_upload_bytes += stats.mesh_upload_bytes;
+    sync_ms_total += stats.sync_ms;
+    sync_ms_max = std::max<double>(sync_ms_max, stats.sync_ms);
     ++frame;
   }
   if (streamer) {
@@ -454,7 +457,9 @@ int run(const Options& opt) {
     std::printf("stream: %zu textures (%.1f MB resident of %u MB, %llu loads, %llu evictions), %zu meshes (%.1f MB resident, %llu loads, %llu evictions)\n", st.textures, double(st.texture_io.resident_bytes) / 1048576.0,
                 opt.stream_mb, (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.texture_io.evictions, st.meshes, double(st.mesh_io.resident_bytes) / 1048576.0,
                 (unsigned long long)st.mesh_io.loads_done, (unsigned long long)st.mesh_io.evictions);
-    std::printf("stream: %llu mesh uploads to the GPU (%.1f MB)\n", (unsigned long long)mesh_uploads, double(mesh_upload_bytes) / 1048576.0);
+    std::printf("stream: %llu mesh uploads to the GPU (%.1f MB); sync() %.1f ms total, %.2f ms worst frame; source load() %.1f ms total, %.2f ms slowest (%llu + %llu loads)\n", (unsigned long long)mesh_uploads,
+                double(mesh_upload_bytes) / 1048576.0, sync_ms_total, sync_ms_max, st.texture_io.load_ms + st.mesh_io.load_ms, std::max(st.texture_io.max_load_ms, st.mesh_io.max_load_ms),
+                (unsigned long long)st.texture_io.loads_done, (unsigned long long)st.mesh_io.loads_done);
     streamer.reset();
     std::printf("stream: terrain %u chunk meshes (%.1f MB, %u given back), voxel %u chunk meshes, scatter %u cell meshes\n", unsigned(terrain_sys.stats().chunks), double(terrain_sys.stats().mesh_bytes) / 1048576.0,
                 unsigned(terrain_sys.stats().meshes_evicted), unsigned(voxel_sys.resident_chunks()), unsigned(scatter_sys.resident_cells()));

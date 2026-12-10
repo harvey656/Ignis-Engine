@@ -179,6 +179,7 @@ private:
   uint32_t cl_job_count_ = 0;
   uint32_t up_meshes_ = 0;      // mesh uploads since the last frame's stats
   uint64_t up_bytes_ = 0;
+  double sync_ms_ = 0.0;        // time spent in sync() since the last frame's stats
   void release_clusters();
   void release_gpu_set(GpuSet& s);
   D3D12BufferRef make_uav_buffer(uint64_t bytes);  // device buffer left in the UNORDERED_ACCESS state

@@ -1,6 +1,7 @@
 #include "stream/stream.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -165,9 +166,13 @@ void Manager::demand(ResourceId id, uint32_t level, float priority) {
 
 void Manager::run_job(const Job& j) {
   std::vector<uint8_t> bytes;
+  const auto t0 = std::chrono::steady_clock::now();
   const bool ok = source_ && source_->load(j.id, j.level, &bytes);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   std::lock_guard<std::mutex> l(m_);
   --inflight_;
+  stats_.load_ms += ms;
+  stats_.max_load_ms = std::max(stats_.max_load_ms, ms);
   auto it = res_.find(j.id);
   if (it != res_.end() && j.level < it->second.have.size()) {
     Res& r = it->second;

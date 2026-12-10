@@ -3,6 +3,7 @@
 #include "render/cluster_jobs.h"
 #include "render/occlusion.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1575,6 +1576,11 @@ void D3D12SceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
 
 void D3D12SceneRenderer::sync() {
   if (!assets_) return;
+  struct Timer {
+    double* acc;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~Timer() { *acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+  } sync_timer{&sync_ms_};
   D3D12Backend& be = *be_;
   for (size_t i = meshes_.size(); i < assets_->meshes.size(); ++i) {
     const MeshData& m = assets_->meshes[i];
@@ -2137,7 +2143,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   SceneRenderStats stats;
   stats.cluster_jobs = uint32_t(st->cl_cmd_base.size());
   stats.mesh_uploads = up_meshes_; stats.mesh_upload_bytes = up_bytes_;
-  up_meshes_ = 0; up_bytes_ = 0;
+  stats.sync_ms = float(sync_ms_);
+  up_meshes_ = 0; up_bytes_ = 0; sync_ms_ = 0.0;
   stats.occluded = occluded;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
