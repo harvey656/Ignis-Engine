@@ -148,6 +148,12 @@ struct SceneRenderOptions {
   bool hiz_two_phase = false;
 };
 
+// What the GPU culling jobs of the last frame did (needs set_cluster_readback(true); see VkSceneRenderer::cull_report). Kinds: 0 clustered main-view draw, 1 plain main-view item
+// (whole-item occlusion), 2 clustered shadow caster, 3 plain shadow caster. `empty` = jobs whose every cluster / the item itself was culled.
+struct GpuCullReport {
+  uint32_t jobs[4] = {0, 0, 0, 0}, empty[4] = {0, 0, 0, 0};
+};
+
 struct SceneRenderStats {
   uint32_t draws = 0;
   uint32_t culled = 0;

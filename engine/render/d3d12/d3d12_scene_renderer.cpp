@@ -1489,6 +1489,17 @@ static void hiz_dims(uint32_t width, uint32_t height, uint32_t* pw, uint32_t* ph
   *levels = l;
 }
 
+GpuCullReport D3D12SceneRenderer::cull_report() {
+  GpuCullReport r;
+  const std::vector<uint32_t> sel = cluster_selected();
+  for (size_t i = 0; i < sel.size() && i < last_job_kind_.size(); ++i) {
+    const uint8_t k = last_job_kind_[i];
+    ++r.jobs[k];
+    r.empty[k] += sel[i] == 0;
+  }
+  return r;
+}
+
 std::vector<uint32_t> D3D12SceneRenderer::cluster_selected() {
   be_->wait_idle();
   std::vector<uint32_t> out(cl_job_count_, 0);
@@ -1849,6 +1860,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     std::vector<float> cl_data;          // 72 floats per job, then the depth pyramid (see shaders/cluster_cull.comp)
     std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
     uint32_t cl_commands = 0;
+    std::vector<uint8_t> job_kind;   // GpuCullReport kind per job
     uint32_t first_item_job = 0, item_jobs = 0;   // whole-item occlusion jobs (non-clustered submeshes), the last jobs
     ID3D12Resource* cl_upload = nullptr;
   };
@@ -1977,6 +1989,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     };
     for (const DrawItem& it : st->dl.opaque) add(it, true);
     for (const DrawItem& it : st->dl.blend) add(it, true);
+    st->job_kind.assign(st->cl_cmd_base.size(), 0);
     // Shadow tiles: a pyramid per tile from last frame's shadow atlas (see the hiz_build_shadow pass), valid while the light looks the same way
     std::vector<uint8_t> sh_use(st->tile_casters.size(), 0);
     const bool sh_hiz = opt.gpu_hiz && opt.shadows && cull_pso_ && hiz_pso_ && !st->shadow.tiles.empty() && st->tile_casters.size() == st->shadow.tiles.size();
@@ -2004,6 +2017,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     for (size_t t = 0; t < st->tile_casters.size(); ++t) {
       const uint32_t j0 = uint32_t(st->cl_cmd_base.size());
       for (const DrawItem& it : st->tile_casters[t]) add(it, false);
+      st->job_kind.resize(st->cl_cmd_base.size(), 2);
       if (sh_use[t]) for (uint32_t j = j0; j < st->cl_cmd_base.size(); ++j) fill_tile_job(st->cl_data.data() + size_t(j) * 72, hiz_sh_[t]);
     }
     // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (kHizBuildHlsl writes it at the end of this frame's passes)
@@ -2036,6 +2050,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
         const uint32_t job = uint32_t(st->cl_cmd_base.size());
         st->cl_job_of[&it] = job;
         st->cl_cmd_base.push_back(st->cl_commands);
+        st->job_kind.push_back(ir.tile >= 0 ? 3 : 1);
         st->cl_commands += 1;
         float* f = cluster_jobs::append_job(&st->cl_data, cl_slot_jobs_, 1, st->cl_cmd_base.back(), cluster_jobs::kFlagFrustumOcclusion | cluster_jobs::kFlagItem, it.model,
                                             pxs, opt.cluster_pixels, st->dl.camera_position, planes);
@@ -2100,6 +2115,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       }
     }
     cl_job_count_ = uint32_t(st->cl_cmd_base.size());
+    last_job_kind_ = st->job_kind;
     if (!st->cl_cmd_base.empty()) {
       const size_t need_jobs = st->cl_data.size() * 4, need_cmds = size_t(st->cl_commands) * 44 /* commands | late commands | late list */, need_counts = st->cl_cmd_base.size() * 12 /* phase 1 | queued | phase 2 */;
       if (cl_jobs_.size < need_jobs || cl_cmds_.size < need_cmds || cl_counts_.size < need_counts) {

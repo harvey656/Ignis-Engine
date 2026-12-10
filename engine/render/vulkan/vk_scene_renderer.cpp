@@ -335,6 +335,17 @@ void VkSceneRenderer::release_clusters() {
   hiz_ready_ = false;
 }
 
+GpuCullReport VkSceneRenderer::cull_report() {
+  GpuCullReport r;
+  const std::vector<uint32_t> sel = cluster_selected();
+  for (size_t i = 0; i < sel.size() && i < last_job_kind_.size(); ++i) {
+    const uint8_t k = last_job_kind_[i];
+    ++r.jobs[k];
+    r.empty[k] += sel[i] == 0;
+  }
+  return r;
+}
+
 std::vector<uint32_t> VkSceneRenderer::cluster_selected() {
   be_->wait_idle();
   std::vector<uint32_t> out(cl_job_count_, 0);
@@ -889,6 +900,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     std::vector<float> cl_data;          // 72 floats per job, then the depth pyramid (see shaders/cluster_cull.comp)
     std::vector<uint32_t> cl_cmd_base;   // per job: first command of its slice
     uint32_t cl_commands = 0;
+    std::vector<uint8_t> job_kind;   // GpuCullReport kind per job
     uint32_t first_item_job = 0, item_jobs = 0;   // whole-item occlusion jobs (non-clustered submeshes), the last jobs
     VkBuffer cl_upload = VK_NULL_HANDLE;
   };
@@ -1027,6 +1039,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     };
     for (const DrawItem& it : st->dl.opaque) add_job(it, true);
     for (const DrawItem& it : st->dl.blend) add_job(it, true);
+    st->job_kind.assign(st->cl_cmd_base.size(), 0);
     // Shadow tiles: a pyramid per tile from last frame's shadow atlas (see the hiz_build_shadow pass), valid while the light looks the same way
     std::vector<uint8_t> sh_use(st->tile_casters.size(), 0);
     const bool sh_hiz = opt.gpu_hiz && opt.shadows && cull_pipeline_ != VK_NULL_HANDLE && hiz_pipeline_ != VK_NULL_HANDLE && !st->shadow.tiles.empty() &&
@@ -1054,6 +1067,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     for (size_t t = 0; t < st->tile_casters.size(); ++t) {
       const uint32_t j0 = uint32_t(st->cl_cmd_base.size());
       for (const DrawItem& it : st->tile_casters[t]) add_job(it, false);
+      st->job_kind.resize(st->cl_cmd_base.size(), 2);
       if (sh_use[t]) for (uint32_t j = j0; j < st->cl_cmd_base.size(); ++j) fill_tile_job(st->cl_data.data() + size_t(j) * 72, hiz_sh_[t]);
     }
     // GPU Hi-Z: the pyramid of the previous frame's depth, in its own buffer (hiz_build.comp writes it at the end of this frame's passes)
@@ -1086,6 +1100,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
         const uint32_t job = uint32_t(st->cl_cmd_base.size());
         st->cl_job_of[&it] = job;
         st->cl_cmd_base.push_back(st->cl_commands);
+        st->job_kind.push_back(ir.tile >= 0 ? 3 : 1);
         st->cl_commands += 1;
         float* f = cluster_jobs::append_job(&st->cl_data, cl_slot_jobs_, 1, st->cl_cmd_base.back(), cluster_jobs::kFlagFrustumOcclusion | cluster_jobs::kFlagItem, it.model,
                                             pxs, opt.cluster_pixels, st->dl.camera_position, planes);
@@ -1153,6 +1168,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       }
     }
     cl_job_count_ = uint32_t(st->cl_cmd_base.size());
+    last_job_kind_ = st->job_kind;
     if (!st->cl_cmd_base.empty()) {
       vk::Context& ctx = be_->context();
       auto grow = [&](BufferRef* b, uint32_t* slot, size_t bytes, VkBufferUsageFlags usage) {

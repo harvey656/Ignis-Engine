@@ -81,6 +81,15 @@ Default `is_occluder`: opaque, unskinned, not alpha-masked, not wind-swaying; at
 `max_occluder_tris`. Occluders must not be *bigger* than the real surface (a simplified proxy that bulges outwards can hide visible geometry): give proxies a `depth_bias`, or exclude
 them with `is_occluder`. Terrain chunks are exact (full-resolution chunk meshes).
 
+## What is not covered
+
+* Skinned and morphed submeshes still draw without an item job: their bounds are the bind pose (skinned submeshes are never frustum-culled for that reason) or widen with the weights, so a
+  tight sphere test would be wrong; they would need per-frame bounds from the skeleton / morph pass.
+* Shadow casters are tested against last frame's tile pyramid only; there is no second look within the frame (two-phase) for them, so a caster uncovered by a sudden light or occluder
+  movement can miss its shadow for one frame (the compatibility check on the light direction covers the common case: the sun turning slowly).
+* `ignis_run --occlusion-stats` prints, for the last frame, how many jobs of each kind (main-view clustered draws / plain items, shadow-caster clustered draws / plain items) were
+  culled completely (`GpuCullReport`, `cull_report()` on both renderers; it needs the cluster readback and waits for the GPU, so it is a diagnostic, not a profile).
+
 ## Tools
 
 `ignis_run --occlusion` enables `SoftwareOcclusion`; the headless summary prints how many draws were hidden, plus occluder / triangle / tested counts.

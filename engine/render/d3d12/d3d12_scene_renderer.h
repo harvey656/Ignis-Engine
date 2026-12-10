@@ -56,6 +56,7 @@ public:
   // frame in the order jobs were made (draw-list opaque, blend, then shadow tiles), how many clusters were chosen.
   void set_cluster_readback(bool on) { cl_readback_on_ = on; }
   std::vector<uint32_t> cluster_selected();   // per job: clusters drawn (both phases)
+  GpuCullReport cull_report();                // the last frame's jobs by kind, and how many were culled completely (needs set_cluster_readback(true))
   std::vector<uint32_t> cluster_late();       // per job: of them, the ones the second phase rescued
 
 private:
@@ -177,6 +178,7 @@ private:
   bool cl_readback_on_ = false;
   D3D12HostBuffer cl_readback_{};
   uint32_t cl_job_count_ = 0;
+  std::vector<uint8_t> last_job_kind_;   // GpuCullReport kind per job of the last frame
   uint32_t up_meshes_ = 0;      // mesh uploads since the last frame's stats
   uint64_t up_bytes_ = 0;
   double sync_ms_ = 0.0;        // time spent in sync() since the last frame's stats

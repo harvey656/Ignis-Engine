@@ -24,6 +24,7 @@
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
+//   --occlusion-stats                       print what the GPU cull jobs of the last frame dropped (main-view clusters / plain items, shadow casters; needs --clusters, reads back, slow)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
 //                                           limited to a quarter of the --stream budget
@@ -92,7 +93,7 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
-  bool clusters = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
+  bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
   float cluster_pixels = 1.f;
@@ -310,6 +311,7 @@ int run(const Options& opt) {
   }
   App app;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
+  if (opt.occlusion_stats) app.renderer->set_cluster_readback(true);
 #ifdef IGNIS_WITH_ASSETS
   if (hs.ui) {
     // UI images: decoded and uploaded on first use, shared by path
@@ -486,6 +488,11 @@ int run(const Options& opt) {
     std::printf("wrote %s: %.2f s, %u channels, peak %.1f dBFS\n", opt.audio_out.c_str(), double(pcm.size() / hs.audio->engine.channels()) / double(hs.audio->engine.sample_rate()),
                 hs.audio->engine.channels(), peak > 1e-9f ? double(20.f * std::log10(peak)) : -200.0);
   }
+  if (opt.occlusion_stats) {
+    const GpuCullReport r = app.renderer->cull_report();
+    static const char* kinds[4] = {"main-view clustered draws", "main-view plain items", "shadow-caster clustered draws", "shadow-caster plain items"};
+    for (int k = 0; k < 4; ++k) std::printf("cull: %-30s %u jobs, %u culled completely\n", kinds[k], r.jobs[k], r.empty[k]);
+  }
   if (headless) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
@@ -541,6 +548,7 @@ int main(int argc, char** argv) {
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
+    else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--gpu-hiz")) opt.gpu_hiz = true;
     else if (!std::strcmp(argv[i], "--hiz-two-phase")) opt.gpu_hiz = opt.hiz_two_phase = true;
     else if (!std::strncmp(argv[i], "--stream", 8) && (argv[i][8] == 0 || argv[i][8] == '=')) {
