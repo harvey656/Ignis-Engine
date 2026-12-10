@@ -537,6 +537,17 @@ void D3D12Backend::destroy_device_buffer(D3D12BufferRef b) {
   throw std::runtime_error("destroy_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
 }
 
+void D3D12Backend::retire_device_buffer(D3D12BufferRef b) {
+  for (size_t i = 0; i < device_bufs_.size(); ++i) {
+    if (device_bufs_[i].Get() != b.resource) continue;
+    state_.erase(b.resource);
+    retire_resource(std::move(device_bufs_[i]));
+    device_bufs_.erase(device_bufs_.begin() + long(i));
+    return;
+  }
+  throw std::runtime_error("retire_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
+}
+
 // ---- pipeline library ----------------------------------------------------------------------------------------------------------
 
 ComPtr<ID3D12PipelineState> D3D12Backend::create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {
@@ -625,6 +636,14 @@ ID3D12RootSignature* D3D12Backend::bindless_root_signature() {
 }
 
 void D3D12Backend::bindless_retire() {
+  for (size_t i = 0; i < retired_bufs_.size();) {
+    if (stats_.frames >= retired_bufs_[i].retire_frame) {
+      retired_bufs_[i] = std::move(retired_bufs_.back());
+      retired_bufs_.pop_back();
+    } else {
+      ++i;
+    }
+  }
   for (size_t i = 0; i < bindless_pending_.size();) {
     if (stats_.frames >= bindless_pending_[i].retire_frame) {
       auto& p = bindless_pending_[i];

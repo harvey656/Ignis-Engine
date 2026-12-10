@@ -107,6 +107,15 @@ static void test_imported(D3D12Backend& be) {
     be.destroy_device_buffer(X2);
     be.destroy_device_buffer(Y2);
   }
+  // retire_device_buffer: gone for the caller at once, freed after the frames in flight (no GPU idle); double retire is an error
+  {
+    D3D12BufferRef tmp = be.create_device_buffer(K * 4);
+    be.retire_device_buffer(tmp);
+    bool threw_retire = false;
+    try { be.retire_device_buffer(tmp); } catch (const std::runtime_error&) { threw_retire = true; }
+    CHECK(threw_retire);
+    for (int i = 0; i < 4; ++i) { run(be, g3, p3, [&] { be.bind_buffer(y3, Y); }); be.wait_idle(); }
+  }
   // async compute may use imported buffers but not imported images
   RenderGraph bad;
   auto img = bad.import_resource("img", Usage::Undefined, Usage::Present);

@@ -102,6 +102,31 @@ void upload_buffer(VulkanBackend& be, BufferRef dst, const void* data, size_t si
   vmaDestroyBuffer(be.context().vma, st.buffer, st.alloc);
 }
 
+struct UploadPart { BufferRef dst; const void* data; size_t size; };
+// Several buffers in one submission (one fence wait instead of one per buffer): a streamed mesh has vertices + indices + clusters (+ skin).
+void upload_buffers(VulkanBackend& be, const std::vector<UploadPart>& parts) {
+  if (parts.empty()) return;
+  std::vector<Staging> st;
+  st.reserve(parts.size());
+  for (const UploadPart& p : parts) st.push_back(make_staging(be.context().vma, p.data, p.size));
+  submit_once(be, [&](VkCommandBuffer cb) {
+    for (size_t i = 0; i < parts.size(); ++i) {
+      VkBufferCopy c{0, 0, parts[i].size};
+      vkCmdCopyBuffer(cb, st[i].buffer, parts[i].dst.buffer, 1, &c);
+    }
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cb, &di);
+  });
+  for (Staging& x : st) vmaDestroyBuffer(be.context().vma, x.buffer, x.alloc);
+}
+
 VkPipeline make_pipeline(VulkanBackend& be, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, VkFormat color,
                          VkFormat depth, bool vertex_input, bool blend, VkCullModeFlags cull, VkCompareOp depth_op = VK_COMPARE_OP_LESS,
                          bool depth_write = true, bool skinned = false, const VkPipelineVertexInputStateCreateInfo* vin_override = nullptr, int blend_kind = 0) {
@@ -387,18 +412,18 @@ void VkSceneRenderer::create_mesh_buffers(const MeshData& m, GpuMesh* out) {
     const size_t vb = m.vertices.size() * sizeof(Vertex), ib = m.indices.size() * sizeof(uint32_t);
     g.vertices = be.create_device_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (m.morphs.empty() ? 0u : unsigned(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
     g.indices = be.create_device_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-    upload_buffer(be, g.vertices, m.vertices.data(), vb);
-    upload_buffer(be, g.indices, m.indices.data(), ib);
+    std::vector<UploadPart> parts{{g.vertices, m.vertices.data(), vb}, {g.indices, m.indices.data(), ib}};
     if (!m.clusters.empty()) {
       g.clusters = be.create_device_buffer(m.clusters.size() * sizeof(ClusterInfo), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-      upload_buffer(be, g.clusters, m.clusters.data(), m.clusters.size() * sizeof(ClusterInfo));
+      parts.push_back({g.clusters, m.clusters.data(), m.clusters.size() * sizeof(ClusterInfo)});
       g.slot_clusters = be.bindless_add_buffer(g.clusters.buffer);
     }
     if (m.skin.size() == m.vertices.size()) {
       const size_t sb = m.skin.size() * sizeof(SkinVertex);
       g.skin = be.create_device_buffer(sb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-      upload_buffer(be, g.skin, m.skin.data(), sb);
+      parts.push_back({g.skin, m.skin.data(), sb});
     }
+    upload_buffers(be, parts);   // one submission for the whole mesh
   }
 }
 
@@ -446,12 +471,11 @@ void VkSceneRenderer::sync() {
       g.pending_w.resize(kMaxMorphTargets, 0.f);
       if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
     } else if (m.vertices.size() != g.vcount || m.indices.size() != g.icount || m.clusters.size() != g.ccount || m.layout_revision != g.layout_rev) {  // the mesh was rebuilt (re-clustered): new buffers
-      be.wait_idle();
-      if (g.vertices.buffer) be.destroy_device_buffer(g.vertices);
-      if (g.indices.buffer) be.destroy_device_buffer(g.indices);
-      if (g.skin.buffer) be.destroy_device_buffer(g.skin);
+      if (g.vertices.buffer) be.retire_device_buffer(g.vertices);   // freed once the frames in flight are done with them: no GPU idle for a streamed mesh
+      if (g.indices.buffer) be.retire_device_buffer(g.indices);
+      if (g.skin.buffer) be.retire_device_buffer(g.skin);
       if (g.slot_clusters != ~0u) be.bindless_remove_buffer(g.slot_clusters);
-      if (g.clusters.buffer) be.destroy_device_buffer(g.clusters);
+      if (g.clusters.buffer) be.retire_device_buffer(g.clusters);
       g.vertices = g.indices = g.skin = g.clusters = {};
       g.slot_clusters = ~0u;
       create_mesh_buffers(m, &g);

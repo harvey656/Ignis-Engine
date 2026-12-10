@@ -88,6 +88,15 @@ static void test_imported(VulkanBackend& be) {
     CHECK(static_cast<const uint32_t*>(host.ptr)[5] == 5 * 3 + 7 + 1);
     be.destroy_device_buffer(X2);
   }
+  // retire_device_buffer: gone for the caller at once, freed after the frames in flight (no GPU idle); double retire is an error; frames keep working
+  {
+    BufferRef tmp = be.create_device_buffer(N * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    be.retire_device_buffer(tmp);
+    bool threw_retire = false;
+    try { be.retire_device_buffer(tmp); } catch (const std::runtime_error&) { threw_retire = true; }
+    CHECK(threw_retire);
+    for (int i = 0; i < 4; ++i) { run_frame(be, rd, pr, [&] { be.bind_buffer(xr, X); }); be.wait_idle(); }   // X is still live: the frames go by and retire the temp
+  }
   // an async pass may use imported buffers but still not imported images
   RenderGraph bad;
   auto img = bad.import_resource("img", Usage::Undefined, Usage::Present);

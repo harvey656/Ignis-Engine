@@ -94,6 +94,9 @@ public:
   // Frees a buffer from create_device_buffer now. Waits for the GPU to go idle, so call it at load/unload points, not
   // per frame. The buffer must not be bound to a graph or registered in the bindless table (remove that slot first).
   void destroy_device_buffer(BufferRef b);
+  // Like destroy_device_buffer without the stall: the buffer is freed once the frames in flight that may still read it have retired (same rule as
+  // bindless_remove_buffer). Use it when content is replaced while rendering (streaming); the caller must not touch the buffer afterwards.
+  void retire_device_buffer(BufferRef b);
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute. Like
   // bind_backbuffer, call it every frame after acquire(); the buffer must be in the graph's declared `initial` state.
   void bind_buffer(ResourceHandle h, BufferRef b) { imported_buffers_[h.id] = b; }
@@ -221,6 +224,8 @@ private:
   std::unordered_map<uint32_t, ImageRef> imports_;
   std::unordered_map<uint32_t, BufferRef> imported_buffers_;
   std::vector<uint8_t> res_is_buffer_;      // by resource id, from the realized graph
+  struct RetiredBuffer { VkBuffer buffer; VmaAllocation alloc; uint64_t retire_frame; };
+  std::vector<RetiredBuffer> retired_buffers_;
   std::vector<VkBuffer> device_buffers_;
   std::vector<VmaAllocation> device_allocs_;
   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;

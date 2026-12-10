@@ -46,6 +46,13 @@ These systems make their meshes from data they keep (heights, voxel cells, place
 
 `ignis_run --stream` turns all three on: terrain chunk meshes get a quarter of the stream budget, voxel chunks and scatter cells use `--stream-radius=M` (default 400 m). Pick a radius beyond the distance at which those objects should still be visible, since a given-back cell is simply not drawn. The heightfield, voxel cells and splat map themselves stay in memory (the heightfield is 2 bytes per sample, the voxel volume 1 byte per cell); the water surface is a single mesh and is left alone.
 
+## Replacing GPU buffers while rendering
+
+When a streamed mesh changes size (a finer level arrives, a level is evicted) both scene renderers build the new vertex/index/cluster buffers first and then **retire** the old ones
+(`VulkanBackend::retire_device_buffer`, `D3D12Backend::retire_resource`): they are freed after the frames in flight have finished with them, the same rule the bindless slots follow. The
+rebuild no longer drains the whole GPU (`wait_idle` / `vkDeviceWaitIdle`). On Vulkan the buffers of one mesh are also uploaded in a single submission. What still blocks: the upload itself
+(a staging copy that the queue waits for) — making it asynchronous needs cross-queue synchronisation with the async compute passes and is left for later.
+
 ## Audio (`stream/audio_stream.h`, library `ignis_stream_audio`)
 
 `AudioStreamer` decides which sounds are held decoded in memory. Level 0 is the decoded PCM (decoded on a worker thread by `AudioFileSource`), the baseline is the engine's disk-streamed clip, so every registered sound is always playable. Call `demand(id, priority)` (or `demand_in_range(id, distance, max_distance)`) for sounds that may play soon, `update(frame)` once per frame, and play `clip(id)`: the decoded clip when resident, else the streaming one. Voices keep the clip they started with, so eviction never cuts a sound.

@@ -1604,8 +1604,8 @@ void D3D12SceneRenderer::sync() {
       for (size_t t = 0; t < m.morph_applied.size() && t < 24; ++t) g.pending_w[t] = m.morph_applied[t];
       if (std::find(morph_pending_.begin(), morph_pending_.end(), uint32_t(i)) == morph_pending_.end()) morph_pending_.push_back(uint32_t(i));
     } else if (m.vertices.size() != g.vertex_count || m.indices.size() != g.icount || m.clusters.size() != g.ccount || m.layout_revision != g.layout_rev) {  // rebuilt (re-clustered): new buffers
-      be.wait_idle();
       if (g.slot_clusters != ~0u) be.bindless_remove_buffer(g.slot_clusters);
+      be.retire_resource(std::move(g.vertices)); be.retire_resource(std::move(g.indices)); be.retire_resource(std::move(g.skin)); be.retire_resource(std::move(g.clusters));  // freed once the frames in flight are done with them
       g.vertices.Reset(); g.indices.Reset(); g.skin.Reset(); g.clusters.Reset();
       g.slot_clusters = ~0u;
       create_mesh_buffers(m, &g);

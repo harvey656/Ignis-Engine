@@ -128,6 +128,10 @@ public:
   // Frees a buffer from create_device_buffer now. Waits for the GPU to go idle, so call it at load/unload points, not
   // per frame. The buffer must not be bound to a graph or registered in the bindless table (remove that slot first).
   void destroy_device_buffer(D3D12BufferRef b);
+  // Like destroy_device_buffer without the stall: freed once the frames in flight that may still read it have retired. For content replaced while rendering.
+  void retire_device_buffer(D3D12BufferRef b);
+  // Keeps any resource alive until the frames in flight that may still use it have retired, then releases it.
+  void retire_resource(ComPtr<ID3D12Resource> r) { if (r) retired_bufs_.push_back({std::move(r), uint64_t(stats_.frames) + kFramesInFlight}); }
   // Bind a buffer to a graph import (RenderGraph::import_buffer) for the frame about to execute.
   void bind_buffer(ResourceHandle h, D3D12BufferRef b) { imported_buffers_[h.id] = b; }
 
@@ -274,6 +278,8 @@ private:
   std::vector<ComPtr<ID3D12Heap>> heaps_;
   std::unordered_map<uint32_t, D3D12ImageRef> imports_;
   std::unordered_map<uint32_t, D3D12BufferRef> imported_buffers_;
+  struct RetiredBuffer { ComPtr<ID3D12Resource> resource; uint64_t retire_frame; };
+  std::vector<RetiredBuffer> retired_bufs_;
   std::vector<ComPtr<ID3D12Resource>> device_bufs_;
   // pipeline library
   std::vector<char> library_blob_;  // must outlive library_ (declared first => destroyed after it)

@@ -267,6 +267,8 @@ void VulkanBackend::shutdown() {
   }
   if (bindless_pool_) vkDestroyDescriptorPool(dev, bindless_pool_, nullptr);
   if (bindless_layout_) vkDestroyDescriptorSetLayout(dev, bindless_layout_, nullptr);
+  for (const RetiredBuffer& r : retired_buffers_) vmaDestroyBuffer(ctx_->vma, r.buffer, r.alloc);
+  retired_buffers_.clear();
   for (size_t i = 0; i < device_buffers_.size(); ++i) vmaDestroyBuffer(ctx_->vma, device_buffers_[i], device_allocs_[i]);
   device_buffers_.clear();
   if (sampler_) vkDestroySampler(dev, sampler_, nullptr);
@@ -416,6 +418,17 @@ void VulkanBackend::destroy_device_buffer(BufferRef b) {
   throw std::runtime_error("destroy_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
 }
 
+void VulkanBackend::retire_device_buffer(BufferRef b) {
+  for (size_t i = 0; i < device_buffers_.size(); ++i) {
+    if (device_buffers_[i] != b.buffer) continue;
+    retired_buffers_.push_back({device_buffers_[i], device_allocs_[i], uint64_t(stats_.frames) + kFramesInFlight});
+    device_buffers_.erase(device_buffers_.begin() + long(i));
+    device_allocs_.erase(device_allocs_.begin() + long(i));
+    return;
+  }
+  throw std::runtime_error("retire_device_buffer: not a buffer created by create_device_buffer (or already destroyed)");
+}
+
 size_t VulkanBackend::pipeline_cache_size() const {
   size_t n = 0;
   if (vkGetPipelineCacheData(ctx_->device, pipeline_cache_, &n, nullptr) != VK_SUCCESS) return 0;
@@ -488,6 +501,15 @@ uint32_t VulkanBackend::bindless_alloc(std::vector<uint32_t>& free_list, uint32_
 }
 
 void VulkanBackend::bindless_retire() {
+  for (size_t i = 0; i < retired_buffers_.size();) {
+    if (stats_.frames >= retired_buffers_[i].retire_frame) {
+      vmaDestroyBuffer(ctx_->vma, retired_buffers_[i].buffer, retired_buffers_[i].alloc);
+      retired_buffers_[i] = retired_buffers_.back();
+      retired_buffers_.pop_back();
+    } else {
+      ++i;
+    }
+  }
   for (size_t i = 0; i < bindless_pending_.size();) {
     if (stats_.frames >= bindless_pending_[i].retire_frame) {
       auto& p = bindless_pending_[i];
