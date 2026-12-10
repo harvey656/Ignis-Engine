@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 
 namespace ignis::stream {
@@ -51,16 +52,20 @@ bool PackSource::open(const std::string& path) {
   f.read(reinterpret_cast<char*>(&version), 4);
   f.read(reinterpret_cast<char*>(&count), 4);
   if (!f || std::memcmp(magic, "IPAK", 4) != 0 || version != 1) return false;
+  std::error_code ec;
+  const uint64_t file_size = uint64_t(std::filesystem::file_size(path, ec));
+  if (ec) return false;
   dir_.clear();
   for (uint32_t i = 0; i < count; ++i) {
     uint64_t id = 0;
     uint32_t levels = 0;
     f.read(reinterpret_cast<char*>(&id), 8);
     f.read(reinterpret_cast<char*>(&levels), 4);
-    if (!f || levels > 64) return false;
+    if (!f || levels > 64) { dir_.clear(); return false; }
     std::vector<Loc> locs(levels);
     for (Loc& l : locs) { f.read(reinterpret_cast<char*>(&l.offset), 8); f.read(reinterpret_cast<char*>(&l.size), 8); }
-    if (!f) return false;
+    if (!f) { dir_.clear(); return false; }
+    for (const Loc& l : locs) if (l.offset > file_size || l.size > file_size - l.offset) { dir_.clear(); return false; }   // a corrupt directory must not make load() allocate the moon
     dir_[id] = std::move(locs);
   }
   path_ = path;

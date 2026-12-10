@@ -46,6 +46,11 @@ bool MeshLod::deserialize(const std::vector<uint8_t>& b) {
   ranges.resize(size_t(ns) * 2); std::memcpy(ranges.data(), b.data() + at, ranges.size() * 4); at += ranges.size() * 4;
   vertices.resize(nv); std::memcpy(vertices.data(), b.data() + at, size_t(nv) * sizeof(Vertex)); at += size_t(nv) * sizeof(Vertex);
   indices.resize(ni); std::memcpy(indices.data(), b.data() + at, size_t(ni) * 4);
+  // the renderers trust these: every index names a vertex, every submesh range lies inside the index list and covers whole triangles
+  if (ni % 3 != 0) return false;
+  for (uint32_t i : indices) if (i >= nv) return false;
+  for (size_t r = 0; r + 1 < ranges.size(); r += 2)
+    if (ranges[r] > ni || ranges[r + 1] > ni - ranges[r] || ranges[r + 1] % 3 != 0) return false;
   return true;
 }
 

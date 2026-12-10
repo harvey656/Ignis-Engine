@@ -295,7 +295,6 @@ bool load_voxel_file(VoxelVolume* v, const std::string& path, std::string* err) 
   if (!nx || !ny || !nz || nx > 1024 || ny > 512 || nz > 1024 || !(vs > 0.f)) return bad("bad dimensions");
   const size_t total = size_t(nx) * ny * nz;
   std::vector<uint8_t> cells;
-  cells.reserve(total);
   for (size_t at = 24; at + 5 <= d.size();) {
     const uint8_t m = d[at];
     const uint32_t run = rd(at + 1);

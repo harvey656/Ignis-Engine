@@ -367,6 +367,10 @@ bool load_scatter_mask(ScatterMask* m, const std::string& path, std::string* err
   float ext[2];
   f.read(magic, 4); f.read(reinterpret_cast<char*>(head), sizeof head); f.read(reinterpret_cast<char*>(ext), sizeof ext);
   if (!f || std::memcmp(magic, "ISMK", 4) != 0 || head[0] != 1 || head[1] < 2 || head[2] < 2 || head[1] > 4096 || head[2] > 4096) { if (err) *err = path + ": not a scatter mask"; return false; }
+  if (!(ext[0] > 0.f) || !(ext[1] > 0.f) || !std::isfinite(ext[0]) || !std::isfinite(ext[1])) { if (err) *err = path + ": bad extent"; return false; }
+  f.seekg(0, std::ios::end);
+  if (uint64_t(f.tellg()) != 24 + uint64_t(head[1]) * head[2]) { if (err) *err = path + ": wrong size"; return false; }   // check before allocating
+  f.seekg(24);
   ScatterMask r;
   r.nx = head[1]; r.nz = head[2]; r.ex = ext[0]; r.ez = ext[1];
   r.v.resize(size_t(r.nx) * r.nz);

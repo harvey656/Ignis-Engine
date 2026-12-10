@@ -92,6 +92,9 @@ bool AudioStreamer::update(uint64_t frame) {
       std::memcpy(&c->fmt.channels, ev.data.data(), 4);
       std::memcpy(&c->fmt.sample_rate, ev.data.data() + 4, 4);
       std::memcpy(&c->fmt.frames, ev.data.data() + 8, 8);
+      // the audio thread indexes `data` by these: they must describe exactly the samples that came
+      if (c->fmt.channels == 0 || c->fmt.channels > 16 || c->fmt.sample_rate == 0 || c->fmt.frames == 0 ||
+          uint64_t(ev.data.size() - 16) != c->fmt.frames * c->fmt.channels * sizeof(float)) continue;
       c->streaming = false;
       c->data.resize((ev.data.size() - 16) / sizeof(float));
       std::memcpy(c->data.data(), ev.data.data() + 16, c->data.size() * sizeof(float));
