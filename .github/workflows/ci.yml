@@ -55,6 +55,20 @@ jobs:
           build/ignis_run --api vulkan --project pf_demo/.ignisproject --headless pf_demo.png --frames 3000 --validation | tee pf_demo.log
           grep -q "pathdemo: tour complete" pf_demo.log
           grep -q "pathdemo: a guard shouts" pf_demo.log
+          rm -rf mp_demo && cp -r samples/projects/multiplayer-demo mp_demo
+          sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" mp_demo/script/Cargo.toml
+          cargo build --release --manifest-path mp_demo/script/Cargo.toml
+          # a server and a bot client in two processes over real UDP sockets on the loopback interface
+          build/ignis_run --api vulkan --project mp_demo/.ignisproject --serve :47777 --headless mp_server.png --frames 900 --validation > mp_server.log 2>&1 &
+          server=$!
+          sleep 2
+          IGNIS_MP_BOT=1 build/ignis_run --api vulkan --project mp_demo/.ignisproject --connect 127.0.0.1:47777 --headless mp_client.png --frames 600 --validation | tee mp_client.log
+          wait $server
+          cat mp_server.log
+          grep -q "mpdemo: server: all coins collected" mp_server.log
+          grep -q "mpdemo: joined as client" mp_client.log
+          grep -q "mpdemo: coin collected, score 8" mp_client.log
+          grep -q "net: client .*: connected" mp_client.log
           cargo build --release --manifest-path bindings/rust/examples/menu/Cargo.toml
           build/ignis_run --api vulkan --scene samples/assets/ui_scene.json --script bindings/rust/examples/menu/target/release/libmenu.so --headless menu.png --frames 20 --validation > menu.log
           cat menu.log

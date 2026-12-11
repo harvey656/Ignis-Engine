@@ -13,6 +13,9 @@
 //   --hdr FILE.hdr                          image-based lighting from a Radiance HDR map
 //   --audio-out OUT.wav                     render the game's audio offline (no device, exactly in step with the frames) and write it as a 32-bit float WAV;
 //                                           with --headless this is how to hear a scripted scene without a window (docs/AUDIO.md)
+//   --serve [:PORT]                         run a multiplayer server (default port 7777): entities with a NetIdentity are replicated to the clients (docs/NETWORKING.md)
+//   --connect HOST[:PORT]                   join a server as a client (the scene's own NetIdentity entities are replaced by the server's)
+//   --net-rules FILE.json                   replication rules (default: net.json in the project folder if present, else Transform only)
 //   --mixer FILE.json                       use a project mixer file instead of the default mixer
 //   --binaural                              headphone spatialisation (parametric head model) instead of speaker panning
 //   --audio-channels N                      output layout: 1, 2 (default), 4, 6 (5.1) or 8 (7.1)
@@ -40,6 +43,7 @@
 #include <map>
 #include <iterator>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -65,6 +69,7 @@
 #include "terrain/wind.h"
 #include "nav/nav_scene.h"
 #include "ai/ai_scene.h"
+#include "net/session.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
@@ -92,7 +97,7 @@ struct Options {
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
-  std::string graph;
+  std::string graph, serve, connect, net_rules;
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
@@ -234,6 +239,7 @@ int run(const Options& opt) {
   }
   ScriptRuntime rt(cworld, host);
   host_bridge_ai(hs, ai_sys, rt);   // blackboard / perception for scripts, and script-made `action` nodes
+  net::register_net_components(world, cpp_schema(cworld));   // NetIdentity, so scenes can mark what replicates
   rt.set_hot_reload(opt.hot_reload);
 
   if (!opt.scene.empty()) {
@@ -248,6 +254,30 @@ int run(const Options& opt) {
       std::fprintf(stderr, "cannot load %s: %s\n", opt.scene.c_str(), e.what());
       return 1;
     }
+  }
+  // multiplayer: a server replicates the scene's NetIdentity entities; a client starts with none of them and mirrors the server's
+  std::unique_ptr<net::NetSession> session;
+  if (!opt.serve.empty() || !opt.connect.empty()) {
+    try {
+      net::SessionOptions so;
+      so.mode = opt.serve.empty() ? net::SessionOptions::Mode::Client : net::SessionOptions::Mode::Server;
+      so.address = opt.serve.empty() ? opt.connect : opt.serve;
+      if (!opt.net_rules.empty()) so.rules = net::rules_from_file(opt.net_rules);
+      else if (std::filesystem::exists("net.json")) so.rules = net::rules_from_file("net.json");
+      session = std::make_unique<net::NetSession>(world, cpp_schema(cworld), so);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "net: %s\n", e.what());
+      return 1;
+    }
+    if (!session->ok()) { std::fprintf(stderr, "net: %s\n", session->error().c_str()); return 1; }
+    if (!session->is_server()) {
+      std::vector<Entity> own;
+      world.each<net::NetIdentity>([&](Entity e, net::NetIdentity&) { own.push_back(e); });
+      for (Entity e : own) world.destroy(e);
+    }
+    host_bridge_net(hs, *session, rt);
+    if (session->is_server()) std::printf("net: serving on port %u\n", unsigned(session->local_address().port));
+    else std::printf("net: connecting to %s\n", opt.connect.c_str());
   }
   hs.collide_gltf = opt.collide;
   if (!opt.gltf.empty() && host_load_gltf(hs, opt.gltf.c_str()) != IGNIS_OK) return 1;
@@ -374,6 +404,8 @@ int run(const Options& opt) {
   uint64_t mesh_uploads = 0, mesh_upload_bytes = 0;  // GPU mesh (re)uploads over the run (streaming)
   double sync_ms_total = 0.0, sync_ms_max = 0.0;      // CPU time in renderer sync() per frame
   const Entity cam{rt.context().camera.index, rt.context().camera.generation};
+  double net_now = 0;
+  const auto net_start = std::chrono::steady_clock::now();
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
     float dt = headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count();
@@ -406,6 +438,11 @@ int run(const Options& opt) {
       ptr.x = ps.x; ptr.y = ps.y; ptr.wheel = ps.wheel; ptr.buttons = ps.buttons;
       ptr.inside = ps.inside && !(hs.ui && hs.ui->system.pointer_over_ui()) ? 1u : 0u;
       if (hs.ui && hs.ui->system.wants_text_input()) ptr.buttons = 0;
+    }
+    if (session) {
+      net_now += dt;
+      session->update(net_now);   // before the script: its RPCs, events and the server's input processing happen first
+      if (headless) std::this_thread::sleep_until(net_start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(net_now)));   // a session runs in real time
     }
     rt.update(dt, in, &ptr);
 #ifdef IGNIS_WITH_ASSETS
@@ -504,6 +541,11 @@ int run(const Options& opt) {
     std::printf("ai: %u agents: %u running, %u succeeded, %u failed\n", ai_sys.agent_count(), running, ok, bad);
     for (const std::string& m : ai_sys.log) std::printf("ai log: %s\n", m.c_str());
   }
+  if (session) {
+    const net::SessionStats ns = session->stats();
+    if (session->is_server()) std::printf("net: server: %u clients, %u entities, %llu snapshots sent, %.0f B/s out\n", ns.clients, ns.entities, (unsigned long long)ns.snapshots, ns.bytes_out_per_second);
+    else std::printf("net: client %u: %s, %u entities, %llu snapshots, rtt %.0f ms, loss %.1f%%\n", session->client_id(), ns.connected ? "connected" : "not connected", ns.entities, (unsigned long long)ns.snapshots, ns.rtt * 1000.0, ns.loss * 100.0);
+  }
   if (streamer) {
     const auto st = streamer->stats();
     std::printf("stream: %zu textures (%.1f MB resident of %u MB, %llu loads, %llu evictions), %zu meshes (%.1f MB resident, %llu loads, %llu evictions)\n", st.textures, double(st.texture_io.resident_bytes) / 1048576.0,
@@ -564,6 +606,9 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--api") && i + 1 < argc) opt.api = argv[++i];
     else if (!std::strcmp(argv[i], "--project") && i + 1 < argc) opt.project = argv[++i];
+    else if (!std::strncmp(argv[i], "--serve", 7) && (argv[i][7] == 0 || argv[i][7] == '=')) opt.serve = argv[i][7] == '=' ? argv[i] + 8 : (i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : ":7777");
+    else if (!std::strcmp(argv[i], "--connect") && i + 1 < argc) opt.connect = argv[++i];
+    else if (!std::strcmp(argv[i], "--net-rules") && i + 1 < argc) opt.net_rules = argv[++i];
     else if (!std::strcmp(argv[i], "--script") && i + 1 < argc) opt.script = argv[++i];
     else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) opt.scene = argv[++i];
     else if (!std::strcmp(argv[i], "--gltf") && i + 1 < argc) opt.gltf = argv[++i];

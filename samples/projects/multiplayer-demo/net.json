@@ -1,0 +1,24 @@
+{
+  "format": "ignis-net",
+  "tick_rate": 20,
+  "interp_delay": 0.1,
+  "max_bytes_per_second": 0,
+  "components": [
+    {
+      "name": "Transform",
+      "predicted": true,
+      "fields": {
+        "position": {
+          "quant": 0.01,
+          "interp": "linear"
+        },
+        "rotation": {
+          "interp": "slerp"
+        }
+      }
+    },
+    {
+      "name": "MeshRenderer"
+    }
+  ]
+}

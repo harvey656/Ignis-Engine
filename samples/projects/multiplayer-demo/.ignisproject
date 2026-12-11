@@ -1,0 +1,9 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "Multiplayer Demo",
+  "description": "A small arena for a dedicated or listen server and any number of clients: replicated players with client-side prediction, coins the server hands out, RPCs and a network stats readout.",
+  "engine": "0.0.1",
+  "main_scene": "scenes/main.json",
+  "script": "script/target/release/{lib:multiplayer_demo}"
+}
