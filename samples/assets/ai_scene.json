@@ -1,0 +1,15 @@
+{
+  "format": "ignis-scene", "version": 1,
+  "entities": [
+    {"components": {"Name": {"text": "navmesh"}, "Transform": {"position": [0, 4, 0]}, "NavMesh": {"size": [60, 24, 60], "agent_radius": 0.4}}},
+    {"components": {"Name": {"text": "ground"}, "Transform": {"position": [0, -0.5, 0], "scale": [50, 1, 50]}, "Collider": {"shape": 0, "size": [0.5, 0.5, 0.5]}}},
+    {"components": {"Name": {"text": "wp_0"}, "Transform": {"position": [-14, 0, -8]}}},
+    {"components": {"Name": {"text": "wp_1"}, "Transform": {"position": [14, 0, -8]}}},
+    {"components": {"Name": {"text": "guard"}, "Transform": {"position": [-14, 0, -8], "rotation": [0, 0.7071068, 0, 0.7071068]},
+      "NavAgent": {"speed": 4}, "AIAgent": {"file": "ai_guard.ignisai", "tree": "guard"},
+      "AIPerception": {"sight_range": 14, "sight_angle": 120, "memory": 3, "interval": 0.05}}},
+    {"components": {"Name": {"text": "hero"}, "Transform": {"position": [0, 0, -20]},
+      "NavAgent": {"speed": 3}, "AIAgent": {"file": "ai_guard.ignisai", "tree": "hero"}, "AITarget": {"team": 1}}}
+  ],
+  "render": { "shadows": true, "sky_top": [0.25, 0.4, 0.75] }
+}

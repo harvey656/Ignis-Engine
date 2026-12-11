@@ -1,0 +1,37 @@
+{
+  "format": "ignis-ai", "version": 1,
+  "trees": {
+    "guard": {
+      "root": {
+        "type": "state_machine", "state_key": "state", "initial": "patrol",
+        "states": [
+          {"name": "patrol",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "patrol_next", "prefix": "wp_", "key": "patrol_point"},
+             {"type": "action", "name": "move_to", "key": "patrol_point", "range": 1},
+             {"type": "wait", "seconds": 0.3}]},
+           "transitions": [{"to": "chase", "checks": ["visible"]}]},
+          {"name": "chase",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "log", "text": "guard spotted the hero"},
+             {"type": "action", "name": "set_speed", "value": 5},
+             {"type": "action", "name": "move_to", "key": "target", "range": 2.5},
+             {"type": "action", "name": "log", "text": "guard reached the hero"},
+             {"type": "wait", "seconds": 1000}]},
+           "transitions": [{"to": "search", "checks": ["!has_target"]}]},
+          {"name": "search",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "move_to", "key": "target_pos"},
+             {"type": "wait", "seconds": 1}]},
+           "transitions": [{"to": "chase", "checks": ["visible"]}, {"to": "patrol", "after": 4}]}
+        ]
+      }
+    },
+    "hero": {
+      "root": {"type": "sequence", "children": [
+        {"type": "wait", "seconds": 4},
+        {"type": "action", "name": "move_to", "to": [0, 0, -8], "range": 0.5},
+        {"type": "wait", "seconds": 1000}]}
+    }
+  }
+}

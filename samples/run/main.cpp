@@ -64,6 +64,7 @@
 #include "terrain/scatter.h"
 #include "terrain/wind.h"
 #include "nav/nav_scene.h"
+#include "ai/ai_scene.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
@@ -208,6 +209,8 @@ int run(const Options& opt) {
   hs.terrain = &terrain_sys;  // script ground queries
   nav::NavSystem nav_sys(nav::register_nav_components(world, cpp_schema(cworld)));   // NavMesh / NavAgent / NavObstacle / NavArea / NavLink components
   hs.nav = &nav_sys;
+  ai::AISystem ai_sys(ai::register_ai_components(world, cpp_schema(cworld)));   // AIAgent / AIPerception / AITarget components
+  if (!opt.scene.empty()) { const size_t cut = opt.scene.find_last_of("/\\"); if (cut != std::string::npos) ai_sys.set_base_dir(opt.scene.substr(0, cut)); }   // AIAgent.file is relative to the scene
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
     std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
@@ -409,6 +412,7 @@ int run(const Options& opt) {
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
     hs.ik.apply(world);   // constraints from scripts win over the animated pose
+    ai_sys.update(world, dt, ai::AIInputs{&nav_sys, &hs.physics});   // decisions first: they set the agents' destinations for the nav update below
     nav_sys.update(world, dt, nav::NavInputs{&terrain_sys, &hs.physics});   // agents walk before the physics step sees them
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
     hs.physics.update(world, dt);
@@ -492,6 +496,12 @@ int run(const Options& opt) {
       (st == nav::AgentState::Arrived ? arrived : st == nav::AgentState::Moving || st == nav::AgentState::OffMesh ? moving : other)++;
     }
     std::printf("nav: %u polygons in %u tiles (%.1f KB), %zu agents: %u arrived, %u moving, %u idle\n", ns.polygons, ns.tiles, double(ns.bytes) / 1024.0, nav_sys.crowd.size(), arrived, moving, other);
+  }
+  if (ai_sys.agent_count()) {
+    unsigned running = 0, ok = 0, bad = 0;
+    world.each<ai::AIAgent>([&](Entity, ai::AIAgent& a) { (a.status == 2 ? running : a.status == 1 ? ok : bad)++; });
+    std::printf("ai: %u agents: %u running, %u succeeded, %u failed\n", ai_sys.agent_count(), running, ok, bad);
+    for (const std::string& m : ai_sys.log) std::printf("ai log: %s\n", m.c_str());
   }
   if (streamer) {
     const auto st = streamer->stats();
