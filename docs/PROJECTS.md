@@ -29,7 +29,7 @@ ignis_run --version
 
 ## Sample projects
 
-`samples/projects/` holds four self-contained projects, installed with the engine and offered by the launcher as templates: **Beacon Hunt** (the playable level),
+`samples/projects/` holds five self-contained projects, installed with the engine and offered by the launcher as templates: **Beacon Hunt** (the playable level),
 **Terrain Sandbox** (terrain, water, wind, scatter, no code), **Physics Playground** (bodies and a picker script) and **UI and Audio Demo** (menu and world-space UI
-canvases, spatial audio, reverb). The ones with a `script/` crate have a `Cargo.toml` whose `ignis-rs` path is the placeholder `{{IGNIS_RS_PATH}}`; the launcher fills
+canvases, spatial audio, reverb) and **Pathfinding Demo** (navmesh, a door obstacle, area costs, an off-mesh link, patrolling guards). The ones with a `script/` crate have a `Cargo.toml` whose `ignis-rs` path is the placeholder `{{IGNIS_RS_PATH}}`; the launcher fills
 in the installed engine's `bindings/ignis-rs` folder when it creates a project from the template (and can build the script for you).

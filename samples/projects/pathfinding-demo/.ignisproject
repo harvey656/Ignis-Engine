@@ -1,0 +1,9 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "Pathfinding Demo",
+  "description": "A navmesh with a door that opens and closes, mud, a ledge reached by an off-mesh link, patrolling guards and a hero that follows your clicks.",
+  "engine": "0.0.1",
+  "main_scene": "scenes/main.json",
+  "script": "script/target/release/{lib:pathfinding_demo}"
+}

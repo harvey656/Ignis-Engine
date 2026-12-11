@@ -269,7 +269,7 @@ mod real_samples {
         };
         let samples = list_samples(&fake);
         let ids: Vec<&str> = samples.iter().map(|s| s.id.as_str()).collect();
-        for want in ["beacon-hunt", "terrain-sandbox", "physics-playground", "ui-audio-demo"] { assert!(ids.contains(&want), "missing sample {want}: {ids:?}"); }
+        for want in ["beacon-hunt", "terrain-sandbox", "physics-playground", "ui-audio-demo", "pathfinding-demo"] { assert!(ids.contains(&want), "missing sample {want}: {ids:?}"); }
         let tmp = tempfile::tempdir().unwrap();
         for s in &samples {
             assert_eq!(s.project.manifest.engine, "0.0.1", "{}", s.id);

@@ -553,7 +553,7 @@ if(IGNIS_BUILD_SAMPLES)
           set_tests_properties(run_nav_vulkan PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PASS_REGULAR_EXPRESSION "nav: [1-9][0-9]* polygons in [1-9][0-9]* tiles .* 3 agents: 3 arrived, 0 moving")
           add_test(NAME run_game_scene_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/game_scene.json --cam 160,60,260 --look 160,20,160 --headless ${CMAKE_BINARY_DIR}/run_game_scene_vulkan.png --frames 10 --validation)
           set_tests_properties(run_game_scene_vulkan PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-          foreach(proj beacon-hunt terrain-sandbox physics-playground ui-audio-demo)
+          foreach(proj beacon-hunt terrain-sandbox physics-playground ui-audio-demo pathfinding-demo)
             add_test(NAME project_${proj}_vulkan COMMAND ignis_run --api vulkan --project ${CMAKE_SOURCE_DIR}/samples/projects/${proj}/.ignisproject --headless ${CMAKE_BINARY_DIR}/project_${proj}_vulkan.png --frames 10 --validation)
           endforeach()
           add_test(NAME project_version_run COMMAND ignis_run --version)
@@ -664,7 +664,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_ui_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_ui_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select Cube --click 760,350 --validation)
         set_tests_properties(editor_ui_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-        foreach(proj beacon-hunt terrain-sandbox physics-playground ui-audio-demo)  # a sample opens in the editor straight from its .ignisproject
+        foreach(proj beacon-hunt terrain-sandbox physics-playground ui-audio-demo pathfinding-demo)  # a sample opens in the editor straight from its .ignisproject
           add_test(NAME editor_project_${proj}_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_project_${proj}_${api}.png
                    --project ${CMAKE_SOURCE_DIR}/samples/projects/${proj}/.ignisproject --frames 3 --validation)
           set_tests_properties(editor_project_${proj}_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 FAIL_REGULAR_EXPRESSION "cannot open|Load Failed|load failed")

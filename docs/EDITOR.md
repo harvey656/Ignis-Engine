@@ -70,6 +70,9 @@ voxel edits like it is for terrain. `--voxel-demo [--voxel-save p.ignis]` runs s
 `ignis_editor --headless-ui out.png --terrain-demo [--terrain-save p.ignis]` runs two scripted strokes (raise, paint) and optionally saves, reopens and checks the heights;
 the `editor_terrain_*` ctests use it.
 
+## Navigation
+*View > Navigation* bakes the scene's `NavMesh` volume, shows its polygons, links, obstacles and agent paths in the viewport, tests a path between two selected entities, and adds `NavAgent` / `NavObstacle` / `NavArea` / `NavLink` to the selection. Simulate runs the agents. See [NAVIGATION.md](NAVIGATION.md).
+
 ## Materials
 
 The **Materials** panel (bottom tabs) lists every material of the project (the built-ins and what imported glTF files bring) and edits the selected one: base colour, metallic, roughness,

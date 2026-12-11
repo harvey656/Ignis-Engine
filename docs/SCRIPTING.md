@@ -112,6 +112,10 @@ target, pole, weight)` (call it every frame, a negative weight keeps the old one
 target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root, mid, end, target, pole, weight)`, `ik_look_at`,
 `ik_set_target`, `ik_remove`. The solvers are also usable directly from C++ (`engine/scene/ik.h`: `solve_two_bone_ik`, `solve_look_at_ik`, `IkSystem`).
 
+### Navigation
+
+`nav_find_path`, `nav_nearest_point`, `nav_raycast`, `nav_random_point`, `nav_move_to`, `nav_stop`, `nav_agent_info`, `nav_add_obstacle` and `nav_remove_obstacle` query the navigation mesh and drive `NavAgent`s; members exist only if `size` covers `offsetof(IgnisHost, nav_remove_obstacle)`. See [NAVIGATION.md](NAVIGATION.md); the Pathfinding Demo sample is a Rust script using all of them.
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,

@@ -7,7 +7,7 @@ The launcher is a small desktop app (Rust + egui, `launcher/`) that manages engi
 * **Library**: your projects as cards (thumbnail, name, pinned engine version, whether its script is built). *Open* starts the editor and *Play* starts `ignis_run`, both with
   the engine version the project is pinned to; the *More* menu builds the project's script (`cargo build --release`), switches the project to another installed engine
   version, shows the folder or removes it from the list (never deleting files). Add an existing project by typing its path, or drop its folder or `.ignisproject` on the window.
-* **Samples**: Beacon Hunt, Terrain Sandbox, Physics Playground and UI and Audio Demo. *Create project* copies a sample into a folder you choose (name, folder, location and
+* **Samples**: Beacon Hunt, Terrain Sandbox, Physics Playground, UI and Audio Demo and Pathfinding Demo. *Create project* copies a sample into a folder you choose (name, folder, location and
   engine version are asked for); the new project is yours, the template inside the engine install is never touched.
 * **Engine**: the installed versions (side by side, each in its own folder), the versions published on GitHub Releases, *Install* / *Uninstall* / *Make default*, and *From a
   file* for an archive you built yourself. A new release shows up as a dot on the tab and a banner in the Library.
