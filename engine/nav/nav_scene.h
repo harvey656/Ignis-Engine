@@ -113,6 +113,8 @@ class NavSystem {
   // Agent bookkeeping: crowd handle of an entity (0 if none).
   uint32_t agent_of(Entity e) const;
   uint32_t baked_count() const { return baked_; }
+  // The filter queries use when none is given: every area, with the volume's area_cost table.
+  Filter default_filter() const;
 
  private:
   struct Tracked { uint32_t handle = 0; Volume v; OffMeshLink l; uint32_t seen = 0; };

@@ -137,6 +137,25 @@ typedef struct IgnisIkTwoBone {
   float weight;                 /* 0..1, how much of the solve is applied */
 } IgnisIkTwoBone;
 
+/* Navigation (docs/NAVIGATION.md). Filters choose which areas a query may use: bit i of include / exclude is area id i (0..31, 0 = not walkable); cost[i] multiplies the
+ * distance travelled through area i for i < 8 (>= 0.01). NULL where a filter is taken means "every area, with the costs of the NavMesh volume". */
+typedef struct IgnisNavFilter {
+  uint32_t include, exclude;
+  float cost[8];
+} IgnisNavFilter;
+typedef struct IgnisNavPoint {
+  float p[3];
+  uint32_t flag;   /* 0 = walk, 1 = an off-mesh link starts here (the agent jumps), 2 = it ends here */
+  uint32_t area;   /* the area of the polygon holding the point */
+} IgnisNavPoint;
+typedef struct IgnisNavAgentInfo {
+  uint32_t state;      /* 0 idle, 1 moving, 2 arrived, 3 no path, 4 crossing an off-mesh link, 5 lost (not on the mesh) */
+  uint32_t partial;    /* the destination is unreachable: the agent goes as near as it can */
+  float velocity[3];
+  float remaining;     /* metres of path left */
+  float position[3];
+} IgnisNavAgentInfo;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -280,6 +299,24 @@ typedef struct IgnisHost {
   uint32_t (*ik_add_look_at)(void* user, IgnisEntity joint, const float target[3], const float* forward_axis, float weight, float max_angle);
   IgnisResult (*ik_set_target)(void* user, uint32_t handle, const float target[3], const float* pole, float weight);
   IgnisResult (*ik_remove)(void* user, uint32_t handle);
+  /* Navigation; members below exist only if `size` covers them (check against offsetof(IgnisHost, nav_remove_obstacle) + sizeof(void*)). Needs a NavMesh volume in the scene;
+   * without a baked mesh every query fails (0 / error).
+   * nav_find_path: corner points from `start` to `end` (up to `max`, written to `out`); returns how many (0 = no path). *complete = 1 if the path reaches `end`, 0 if it only
+   * gets as near as it can. nav_nearest_point: the closest point on the mesh within the half sizes `extent` (NULL = 2, 4, 2); 1 if found. nav_raycast: walks the segment over
+   * the mesh surface; returns 1 if it is blocked (*t = fraction walked, `hit` the point, `normal` the wall's normal, pointing back into the mesh), 0 if it reaches `end`.
+   * nav_random_point: a random point of the mesh within `radius` of `center` (0 = none found); `seed` varies the choice (the host mixes it with its own state).
+   * nav_move_to / nav_stop: set the NavAgent component of `agent` to walk to a destination / stand still (the entity needs a NavAgent and Transform). nav_agent_info fills
+   * `out` for an entity with a NavAgent (1) or returns 0. nav_add_obstacle: a box (centre, half extents, rotation quaternion xyzw, NULL = identity) or, if `cylinder`
+   * is non-zero, a vertical cylinder (half[0] = radius, half[1] = half height) cut out of the mesh; returns a handle (0 = failure). nav_remove_obstacle removes it. */
+  uint32_t (*nav_find_path)(void* user, const float start[3], const float end[3], const IgnisNavFilter* filter, IgnisNavPoint* out, uint32_t max, uint32_t* complete);
+  uint32_t (*nav_nearest_point)(void* user, const float p[3], const float* extent, float out[3]);
+  uint32_t (*nav_raycast)(void* user, const float start[3], const float end[3], const IgnisNavFilter* filter, float* t, float hit[3], float normal[3]);
+  uint32_t (*nav_random_point)(void* user, const float center[3], float radius, uint32_t seed, float out[3]);
+  IgnisResult (*nav_move_to)(void* user, IgnisEntity agent, const float dest[3]);
+  IgnisResult (*nav_stop)(void* user, IgnisEntity agent);
+  uint32_t (*nav_agent_info)(void* user, IgnisEntity agent, IgnisNavAgentInfo* out);
+  uint32_t (*nav_add_obstacle)(void* user, const float centre[3], const float half[3], const float* rotation, uint32_t cylinder);
+  IgnisResult (*nav_remove_obstacle)(void* user, uint32_t handle);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

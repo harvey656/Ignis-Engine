@@ -1190,6 +1190,44 @@ bool NavMesh::height_on(PolyRef ref, float x, float z, float* y) const {
 uint8_t NavMesh::area_of(PolyRef ref) const { const Poly* p = impl_->poly_of(ref); return p ? p->area : kAreaNone; }
 bool NavMesh::valid_ref(PolyRef ref) const { return impl_->poly_of(ref) != nullptr; }
 PolyRef NavMesh::move_along_surface(PolyRef r, const float from[3], const float to[3], const Filter& f, float out[3]) const { return impl_->move_along_surface(r, from, to, f, out); }
+bool NavMesh::random_point(const float c[3], float radius, uint32_t* rng, const Filter& f, PolyRef* ref, float out[3]) const {
+  const Impl& m = *impl_;
+  if (!m.ok || !rng) return false;
+  auto next = [&]() { uint32_t x = *rng ? *rng : 2463534242u; x ^= x << 13; x ^= x >> 17; x ^= x << 5; *rng = x; return float(x >> 8) * (1.f / 16777216.f); };
+  struct Cand { PolyRef ref; float x0, x1, z0, z1, w; };
+  std::vector<Cand> cands;
+  float total = 0;
+  const int tx0 = std::max(0, int(std::floor((c[0] - radius - m.s.bmin[0]) / m.cs)) / m.T), tx1 = std::min(m.tw - 1, int(std::floor((c[0] + radius - m.s.bmin[0]) / m.cs)) / m.T);
+  const int tz0 = std::max(0, int(std::floor((c[2] - radius - m.s.bmin[2]) / m.cs)) / m.T), tz1 = std::min(m.th - 1, int(std::floor((c[2] + radius - m.s.bmin[2]) / m.cs)) / m.T);
+  for (int tz = tz0; tz <= tz1; ++tz)
+    for (int tx = tx0; tx <= tx1; ++tx) {
+      const Tile& t = m.tiles[size_t(tz) * size_t(m.tw) + size_t(tx)];
+      for (size_t pi = 0; pi < t.polys.size(); ++pi) {
+        const Poly& p = t.polys[pi];
+        if (!f.allows(p.area)) continue;
+        const float x0 = std::max(m.wx(p.x0), c[0] - radius), x1 = std::min(m.wx(p.x1), c[0] + radius);
+        const float z0 = std::max(m.wz(p.z0), c[2] - radius), z1 = std::min(m.wz(p.z1), c[2] + radius);
+        if (x1 <= x0 || z1 <= z0) continue;
+        const float w = (x1 - x0) * (z1 - z0);
+        cands.push_back({Impl::make_ref(tz * m.tw + tx, pi), x0, x1, z0, z1, w});
+        total += w;
+      }
+    }
+  if (cands.empty()) return false;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    float pick = next() * total;
+    const Cand* ch = &cands.back();
+    for (const Cand& cd : cands) { if (pick < cd.w) { ch = &cd; break; } pick -= cd.w; }
+    const float x = ch->x0 + next() * (ch->x1 - ch->x0), z = ch->z0 + next() * (ch->z1 - ch->z0);
+    if (attempt < 7 && sqr(x - c[0]) + sqr(z - c[2]) > radius * radius) continue;
+    const Poly* p = m.poly_of(ch->ref);
+    *ref = ch->ref;
+    out[0] = x; out[2] = z; out[1] = m.plane_y(*p, x, z);
+    return true;
+  }
+  return false;
+}
+
 bool NavMesh::distance_to_wall(PolyRef r, const float p[3], float radius, float* d, float n[3]) const { return impl_->distance_to_wall(r, p, radius, d, n); }
 void NavMesh::straighten(const std::vector<PolyRef>& c, const float a[3], const float b[3], std::vector<PathPoint>* out) const { out->clear(); impl_->straight(c, a, b, out); }
 void NavMesh::set_source(GeometrySource s) { impl_->src = std::move(s); }

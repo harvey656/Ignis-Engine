@@ -155,6 +155,8 @@ class NavMesh {
   bool valid_ref(PolyRef ref) const;
   // Slides `to` along the polygon neighbourhood of `from_ref`: the result is the reachable point nearest to `to` (stays on the surface), and the polygon it is in.
   PolyRef move_along_surface(PolyRef from_ref, const float from[3], const float to[3], const Filter& f, float out[3]) const;
+  // A random point on the mesh within `radius` of `c` (xz), uniform over the walkable area there; `rng` is an xorshift state (never 0) that is advanced.
+  bool random_point(const float c[3], float radius, uint32_t* rng, const Filter& f, PolyRef* ref, float out[3]) const;
   // Nearest point on the mesh boundary (the closest wall) within `radius`; used by steering.
   bool distance_to_wall(PolyRef ref, const float p[3], float radius, float* dist, float normal[3]) const;
   // Straight path from a polygon's surface point to `end` constrained to a known corridor (used by agents to refresh corners without a new search).

@@ -147,7 +147,49 @@ struct RawHost {
     ik_add_look_at: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, *const f32, f32, f32) -> u32>,
     ik_set_target: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32, *const f32, f32) -> i32>,
     ik_remove: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    // navigation: present only if `size` covers them
+    nav_find_path: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const NavFilterRaw, *mut NavPointRaw, u32, *mut u32) -> u32>,
+    nav_nearest_point: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *mut f32) -> u32>,
+    nav_raycast: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const NavFilterRaw, *mut f32, *mut f32, *mut f32) -> u32>,
+    nav_random_point: Option<unsafe extern "C" fn(*mut c_void, *const f32, f32, u32, *mut f32) -> u32>,
+    nav_move_to: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32) -> i32>,
+    nav_stop: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> i32>,
+    nav_agent_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut NavAgentInfoRaw) -> u32>,
+    nav_add_obstacle: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32, u32) -> u32>,
+    nav_remove_obstacle: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
 }
+#[repr(C)] struct NavFilterRaw { include: u32, exclude: u32, cost: [f32; 8] }
+#[repr(C)] struct NavPointRaw { p: [f32; 3], flag: u32, area: u32 }
+#[repr(C)] struct NavAgentInfoRaw { state: u32, partial: u32, velocity: [f32; 3], remaining: f32, position: [f32; 3] }
+/// Which areas a navigation query may use and what they cost. Area ids are 0..31 (0 = not walkable, 1 = ground); `cost[i]` scales the distance walked through area `i` (for `i < 8`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavFilter { pub include: u32, pub exclude: u32, pub cost: [f32; 8] }
+impl Default for NavFilter { fn default() -> Self { NavFilter { include: u32::MAX, exclude: 0, cost: [1.0; 8] } } }
+/// What a point of a [`NavPath`] means for whoever walks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavPointKind { Walk, LinkStart, LinkEnd }
+/// A corner of a navigation path. Between a `LinkStart` and the following `LinkEnd` the agent crosses an off-mesh link (a jump, a ladder) instead of walking.
+#[derive(Clone, Copy, Debug)]
+pub struct NavPoint { pub position: [f32; 3], pub kind: NavPointKind, pub area: u32 }
+/// Result of [`Context::nav_path`]. `complete` is false when the goal is unreachable and the path only gets as near as it can.
+#[derive(Clone, Debug)]
+pub struct NavPath { pub points: Vec<NavPoint>, pub complete: bool }
+impl NavPath {
+    /// Length of the path in metres.
+    pub fn length(&self) -> f32 { self.points.windows(2).map(|w| { let (a, b) = (w[0].position, w[1].position); ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() }).sum() }
+}
+/// A navigation ray cast that was blocked: `t` is the fraction of the segment walked, `normal` the blocking wall's normal pointing back into the mesh.
+#[derive(Clone, Copy, Debug)]
+pub struct NavRayHit { pub t: f32, pub point: [f32; 3], pub normal: [f32; 3] }
+/// What a `NavAgent` is doing (mirrors the C `state` field).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavAgentState { Idle, Moving, Arrived, NoPath, OffMesh, Lost }
+/// Output of [`Context::nav_agent`].
+#[derive(Clone, Copy, Debug)]
+pub struct NavAgentInfo { pub state: NavAgentState, pub partial: bool, pub velocity: [f32; 3], pub remaining: f32, pub position: [f32; 3] }
+/// Handle of an obstacle made by [`Context::nav_add_obstacle_box`] / [`Context::nav_add_obstacle_cylinder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavObstacleHandle(pub u32);
 #[repr(C)] struct IkTwoBoneRaw { root: ffi::IgnisEntity, mid: ffi::IgnisEntity, end: ffi::IgnisEntity, target: [f32; 3], pole: [f32; 3], use_pole: u32, weight: f32 }
 /// Handle of an inverse-kinematics constraint made by [`Context::ik_two_bone`] / [`Context::ik_look_at`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,7 +439,89 @@ impl Context<'_> {
     fn has_query_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, physics_overlap_sphere) } }
     fn has_overlap_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, spawn_prefab) } }
     fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ik_add_two_bone) } }
-    fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, nav_find_path) } }
+    fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
+    /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
+    pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
+        let h = self.host();
+        let f = h.nav_find_path.filter(|_| self.has_nav_api())?;
+        let raw = filter.map(|f| NavFilterRaw { include: f.include, exclude: f.exclude, cost: f.cost });
+        let fp = raw.as_ref().map(|r| r as *const NavFilterRaw).unwrap_or(std::ptr::null());
+        let mut pts: Vec<NavPointRaw> = (0..256).map(|_| NavPointRaw { p: [0.0; 3], flag: 0, area: 0 }).collect();
+        let mut complete = 0u32;
+        let n = unsafe { f(h.user, start.as_ptr(), end.as_ptr(), fp, pts.as_mut_ptr(), pts.len() as u32, &mut complete) } as usize;
+        if n == 0 { return None; }
+        let points = pts.into_iter().take(n).map(|p| NavPoint { position: p.p, kind: match p.flag { 1 => NavPointKind::LinkStart, 2 => NavPointKind::LinkEnd, _ => NavPointKind::Walk }, area: p.area }).collect();
+        Some(NavPath { points, complete: complete != 0 })
+    }
+    /// The closest point of the navigation mesh to `p` within the half sizes `extent` (`None` = 2, 4, 2 metres).
+    pub fn nav_nearest_point(&self, p: [f32; 3], extent: Option<[f32; 3]>) -> Option<[f32; 3]> {
+        let h = self.host();
+        let f = h.nav_nearest_point.filter(|_| self.has_nav_api())?;
+        let e = extent.as_ref().map(|e| e.as_ptr()).unwrap_or(std::ptr::null());
+        let mut out = [0.0f32; 3];
+        (unsafe { f(h.user, p.as_ptr(), e, out.as_mut_ptr()) } != 0).then_some(out)
+    }
+    /// Walks the segment `start -> end` over the mesh surface; `Some` if it hits a wall or the edge of the mesh first (line-of-walk checks, cover finding), `None` if the way is clear
+    /// (or there is no mesh).
+    pub fn nav_raycast(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavRayHit> {
+        let h = self.host();
+        let f = h.nav_raycast.filter(|_| self.has_nav_api())?;
+        let raw = filter.map(|f| NavFilterRaw { include: f.include, exclude: f.exclude, cost: f.cost });
+        let fp = raw.as_ref().map(|r| r as *const NavFilterRaw).unwrap_or(std::ptr::null());
+        let (mut t, mut point, mut normal) = (0.0f32, [0.0f32; 3], [0.0f32; 3]);
+        (unsafe { f(h.user, start.as_ptr(), end.as_ptr(), fp, &mut t, point.as_mut_ptr(), normal.as_mut_ptr()) } != 0).then_some(NavRayHit { t, point, normal })
+    }
+    /// A random point of the mesh within `radius` of `center` (wandering, spawn points). `seed` varies the result between calls.
+    pub fn nav_random_point(&self, center: [f32; 3], radius: f32, seed: u32) -> Option<[f32; 3]> {
+        let h = self.host();
+        let f = h.nav_random_point.filter(|_| self.has_nav_api())?;
+        let mut out = [0.0f32; 3];
+        (unsafe { f(h.user, center.as_ptr(), radius, seed, out.as_mut_ptr()) } != 0).then_some(out)
+    }
+    /// Sends an entity with a `NavAgent` component to `dest`: the host plans, walks, avoids other agents and moves its Transform. False if the entity is no agent.
+    pub fn nav_move_to(&mut self, agent: Entity, dest: [f32; 3]) -> bool {
+        let h = self.host();
+        let Some(f) = h.nav_move_to.filter(|_| self.has_nav_api()) else { return false };
+        unsafe { f(h.user, agent.into(), dest.as_ptr()) == 0 }
+    }
+    /// Makes an agent stand still.
+    pub fn nav_stop(&mut self, agent: Entity) -> bool {
+        let h = self.host();
+        let Some(f) = h.nav_stop.filter(|_| self.has_nav_api()) else { return false };
+        unsafe { f(h.user, agent.into()) == 0 }
+    }
+    /// What an agent is doing; `None` if the entity has no `NavAgent`.
+    pub fn nav_agent(&self, agent: Entity) -> Option<NavAgentInfo> {
+        let h = self.host();
+        let f = h.nav_agent_info.filter(|_| self.has_nav_api())?;
+        let mut raw = NavAgentInfoRaw { state: 0, partial: 0, velocity: [0.0; 3], remaining: 0.0, position: [0.0; 3] };
+        if unsafe { f(h.user, agent.into(), &mut raw) } == 0 { return None; }
+        let state = match raw.state { 1 => NavAgentState::Moving, 2 => NavAgentState::Arrived, 3 => NavAgentState::NoPath, 4 => NavAgentState::OffMesh, 5 => NavAgentState::Lost, _ => NavAgentState::Idle };
+        Some(NavAgentInfo { state, partial: raw.partial != 0, velocity: raw.velocity, remaining: raw.remaining, position: raw.position })
+    }
+    /// Cuts a box out of the navigation mesh (a barricade, a closed door); `rotation` is a quaternion xyzw (`None` = axis aligned). Agents re-plan around it. Remove it with
+    /// [`Context::nav_remove_obstacle`]. `None` if there is no mesh.
+    pub fn nav_add_obstacle_box(&mut self, centre: [f32; 3], half: [f32; 3], rotation: Option<[f32; 4]>) -> Option<NavObstacleHandle> {
+        let h = self.host();
+        let f = h.nav_add_obstacle.filter(|_| self.has_nav_api())?;
+        let r = rotation.as_ref().map(|r| r.as_ptr()).unwrap_or(std::ptr::null());
+        match unsafe { f(h.user, centre.as_ptr(), half.as_ptr(), r, 0) } { 0 => None, id => Some(NavObstacleHandle(id)) }
+    }
+    /// Cuts a vertical cylinder (`radius`, `half_height`) out of the navigation mesh.
+    pub fn nav_add_obstacle_cylinder(&mut self, centre: [f32; 3], radius: f32, half_height: f32) -> Option<NavObstacleHandle> {
+        let h = self.host();
+        let f = h.nav_add_obstacle.filter(|_| self.has_nav_api())?;
+        let half = [radius, half_height, radius];
+        match unsafe { f(h.user, centre.as_ptr(), half.as_ptr(), std::ptr::null(), 1) } { 0 => None, id => Some(NavObstacleHandle(id)) }
+    }
+    /// Removes an obstacle made by this context; false if the handle is unknown.
+    pub fn nav_remove_obstacle(&mut self, handle: NavObstacleHandle) -> bool {
+        let h = self.host();
+        let Some(f) = h.nav_remove_obstacle.filter(|_| self.has_nav_api()) else { return false };
+        unsafe { f(h.user, handle.0) == 0 }
+    }
     /// A two-bone inverse-kinematics constraint (arm / leg): after animation every frame, `end` is brought to the world-space `target` by rotating `root` and `mid`
     /// (`mid` must descend from `root`, `end` from `mid`). `pole` is a world point the `mid` joint bends toward. `weight` is 0..1. The constraint is solved after the
     /// animated pose is written, so call [`Context::ik_set_target`] every frame to keep it moving. `None` if the host has no IK or an entity is dead.

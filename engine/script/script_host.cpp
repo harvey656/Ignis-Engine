@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 
+#include "nav/nav_scene.h"
 #include "physics/hull.h"
 #include "scene/prefab_spawn.h"
 #include "scene/transform.h"
@@ -615,6 +616,102 @@ IgnisResult host_ik_set_target(void* user, uint32_t handle, const float target[3
 IgnisResult host_ik_remove(void* user, uint32_t handle) {
   return static_cast<HostState*>(user)->ik.remove(handle) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+
+// ---- navigation ----
+nav::Filter nav_filter_of(HostState& hs, const IgnisNavFilter* f) {
+  nav::Filter out = hs.nav->default_filter();
+  if (!f) return out;
+  out.include = f->include; out.exclude = f->exclude;
+  for (int i = 0; i < 8; ++i) out.cost[i] = std::max(0.01f, f->cost[i]);
+  return out;
+}
+bool nav_ok(HostState& hs) { return hs.nav && hs.nav->ready(); }
+uint32_t host_nav_find_path(void* user, const float start[3], const float end[3], const IgnisNavFilter* filter, IgnisNavPoint* out, uint32_t max, uint32_t* complete) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (complete) *complete = 0;
+  if (!nav_ok(hs) || !start || !end || !out || max == 0) return 0;
+  nav::Path path;
+  if (!hs.nav->mesh.find_path(start, end, nav_filter_of(hs, filter), &path)) return 0;
+  if (complete) *complete = path.complete ? 1u : 0u;
+  uint32_t n = 0;
+  for (const nav::PathPoint& p : path.points) {
+    if (n >= max) break;
+    std::memcpy(out[n].p, p.p, sizeof(out[n].p));
+    out[n].flag = p.flag; out[n].area = p.area;
+    ++n;
+  }
+  return n;
+}
+uint32_t host_nav_nearest_point(void* user, const float p[3], const float* extent, float out[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!nav_ok(hs) || !p || !out) return 0;
+  const float def[3] = {2.f, 4.f, 2.f};
+  nav::PolyRef r;
+  return hs.nav->mesh.nearest_poly(p, extent ? extent : def, hs.nav->default_filter(), &r, out) ? 1u : 0u;
+}
+uint32_t host_nav_raycast(void* user, const float start[3], const float end[3], const IgnisNavFilter* filter, float* t, float hit[3], float normal[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!nav_ok(hs) || !start || !end) return 0;
+  const nav::RayResult r = hs.nav->mesh.raycast(start, end, nav_filter_of(hs, filter));
+  if (t) *t = r.t;
+  if (hit) std::memcpy(hit, r.point, sizeof(r.point));
+  if (normal) std::memcpy(normal, r.normal, sizeof(r.normal));
+  return r.hit ? 1u : 0u;
+}
+uint32_t host_nav_random_point(void* user, const float center[3], float radius, uint32_t seed, float out[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!nav_ok(hs) || !center || !out) return 0;
+  static thread_local uint32_t state = 0x9E3779B9u;
+  state ^= seed * 2654435761u + 0x7F4A7C15u;
+  if (state == 0) state = 1;
+  nav::PolyRef r;
+  return hs.nav->mesh.random_point(center, radius, &state, hs.nav->default_filter(), &r, out) ? 1u : 0u;
+}
+IgnisResult host_nav_move_to(void* user, IgnisEntity agent, const float dest[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.nav || !dest) return IGNIS_ERR_INVALID_ARG;
+  nav::NavAgent* a = cpp_world(hs.cworld).get<nav::NavAgent>(Entity{agent.index, agent.generation});
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  std::memcpy(a->destination, dest, sizeof(a->destination));
+  a->move = 1;
+  return IGNIS_OK;
+}
+IgnisResult host_nav_stop(void* user, IgnisEntity agent) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.nav) return IGNIS_ERR_INVALID_ARG;
+  nav::NavAgent* a = cpp_world(hs.cworld).get<nav::NavAgent>(Entity{agent.index, agent.generation});
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  a->move = 0;
+  return IGNIS_OK;
+}
+uint32_t host_nav_agent_info(void* user, IgnisEntity agent, IgnisNavAgentInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.nav || !out) return 0;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{agent.index, agent.generation};
+  const nav::NavAgent* a = w.get<nav::NavAgent>(e);
+  const Transform* t = w.get<Transform>(e);
+  if (!a || !t) return 0;
+  out->state = a->state; out->partial = a->partial; out->remaining = a->remaining;
+  std::memcpy(out->velocity, a->velocity, sizeof(out->velocity));
+  std::memcpy(out->position, t->position, sizeof(out->position));
+  return 1;
+}
+uint32_t host_nav_add_obstacle(void* user, const float centre[3], const float half[3], const float* rotation, uint32_t cylinder) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!nav_ok(hs) || !centre || !half) return 0;
+  nav::Volume v;
+  v.shape = cylinder ? nav::VolumeShape::Cylinder : nav::VolumeShape::Box;
+  std::memcpy(v.centre, centre, sizeof(v.centre));
+  std::memcpy(v.half, half, sizeof(v.half));
+  if (rotation) std::memcpy(v.rot, rotation, sizeof(v.rot));
+  v.area = nav::kAreaNone;
+  return hs.nav->mesh.add_obstacle(v);
+}
+IgnisResult host_nav_remove_obstacle(void* user, uint32_t handle) {
+  auto& hs = *static_cast<HostState*>(user);
+  return hs.nav && hs.nav->mesh.remove_obstacle(handle) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
 // ---- overlap queries ----
 uint32_t write_overlaps(const std::vector<Entity>& found, IgnisEntity* out, uint32_t max) {
   uint32_t n = 0;
@@ -939,6 +1036,15 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.ik_add_look_at = host_ik_add_look_at;
   host.ik_set_target = host_ik_set_target;
   host.ik_remove = host_ik_remove;
+  host.nav_find_path = host_nav_find_path;
+  host.nav_nearest_point = host_nav_nearest_point;
+  host.nav_raycast = host_nav_raycast;
+  host.nav_random_point = host_nav_random_point;
+  host.nav_move_to = host_nav_move_to;
+  host.nav_stop = host_nav_stop;
+  host.nav_agent_info = host_nav_agent_info;
+  host.nav_add_obstacle = host_nav_add_obstacle;
+  host.nav_remove_obstacle = host_nav_remove_obstacle;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

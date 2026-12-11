@@ -290,6 +290,12 @@ void NavSystem::reset() {
   error_.clear();
 }
 
+Filter NavSystem::default_filter() const {
+  Filter f;
+  for (uint32_t i = 1; i < kNamedAreas; ++i) f.cost[i] = std::max(0.01f, baked_cfg_.area_cost[i]);
+  return f;
+}
+
 uint32_t NavSystem::agent_of(Entity e) const {
   auto it = agent_rt_.find(key_of(e));
   return it == agent_rt_.end() ? 0 : it->second.id;
