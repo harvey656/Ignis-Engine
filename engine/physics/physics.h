@@ -152,6 +152,8 @@ public:
   // ignored (no body) until they point elsewhere. False for an unknown or already freed id.
   bool remove_mesh(uint32_t id);
   size_t mesh_count() const { return meshes_.size() - free_meshes_.size(); }  // live meshes
+  // Copies the vertices (xyz) and triangle indices (3 per triangle) of a triangle mesh registered with add_mesh; false for an unknown id or a heightfield (read those from the grid).
+  bool mesh_triangles(uint32_t id, std::vector<float>* xyz, std::vector<uint32_t>* indices) const;
 
   // Registers a convex hull of a point cloud (xyz) and returns its id for Collider::mesh (shape Hull); UINT32_MAX if the points are flat or
   // collinear. Unlike meshes, hulls can be dynamic: the centre of mass and inertia come from the hull's volume (the body's mass is spread

@@ -63,6 +63,7 @@
 #include "terrain/water.h"
 #include "terrain/scatter.h"
 #include "terrain/wind.h"
+#include "nav/nav_scene.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
@@ -205,6 +206,8 @@ int run(const Options& opt) {
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
+  nav::NavSystem nav_sys(nav::register_nav_components(world, cpp_schema(cworld)));   // NavMesh / NavAgent / NavObstacle / NavArea / NavLink components
+  hs.nav = &nav_sys;
   {
     // runtime UI: UiCanvas components for scenes + the system that shows their .ui assets (needs a font)
     std::string ui_font = opt.ui_font, ui_bold = opt.ui_font_bold;
@@ -406,6 +409,7 @@ int run(const Options& opt) {
     for (HostState::Model& m : hs.models) if (m.graph) m.graph->update(world, dt);
 #endif
     hs.ik.apply(world);   // constraints from scripts win over the animated pose
+    nav_sys.update(world, dt, nav::NavInputs{&terrain_sys, &hs.physics});   // agents walk before the physics step sees them
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
@@ -479,6 +483,15 @@ int run(const Options& opt) {
     sync_ms_total += stats.sync_ms;
     sync_ms_max = std::max<double>(sync_ms_max, stats.sync_ms);
     ++frame;
+  }
+  if (nav_sys.ready()) {
+    const nav::Stats ns = nav_sys.mesh.stats();
+    unsigned moving = 0, arrived = 0, other = 0;
+    for (uint32_t id : nav_sys.crowd.ids()) {
+      const nav::AgentState st = nav_sys.crowd.info(id)->state;
+      (st == nav::AgentState::Arrived ? arrived : st == nav::AgentState::Moving || st == nav::AgentState::OffMesh ? moving : other)++;
+    }
+    std::printf("nav: %u polygons in %u tiles (%.1f KB), %zu agents: %u arrived, %u moving, %u idle\n", ns.polygons, ns.tiles, double(ns.bytes) / 1024.0, nav_sys.crowd.size(), arrived, moving, other);
   }
   if (streamer) {
     const auto st = streamer->stats();

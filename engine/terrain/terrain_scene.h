@@ -6,6 +6,7 @@
 // that fits. When it returns true, assets were appended: call the renderer's sync().
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -56,6 +57,10 @@ struct TerrainHit {
 
 class TerrainSystem {
  public:
+  // Called (synchronously) when heights change through mark_dirty / mark_modified: the terrain entity and the inclusive rectangle of samples (local grid indices). One listener;
+  // the navigation system installs it to re-bake only the tiles under an edit.
+  std::function<void(Entity, const DirtyRect&)> on_height_edit;
+
   // With a PhysicsWorld, terrains with `collide` set get a heightfield Collider on their entity (kept in step with edits and rebuilds; a Collider you
   // added yourself keeps its layer / mask / trigger settings). Pass the same PhysicsWorld every frame.
   bool update(World& world, SceneAssets& assets, const TerrainView& view, PhysicsWorld* physics = nullptr);

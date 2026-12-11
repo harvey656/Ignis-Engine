@@ -2418,6 +2418,13 @@ bool PhysicsWorld::remove_mesh(uint32_t id) {
   return true;
 }
 
+bool PhysicsWorld::mesh_triangles(uint32_t id, std::vector<float>* xyz, std::vector<uint32_t>* indices) const {
+  if (id >= meshes_.size() || !meshes_[id] || meshes_[id]->hf) return false;
+  *xyz = meshes_[id]->v;
+  *indices = meshes_[id]->idx;
+  return true;
+}
+
 uint32_t PhysicsWorld::add_heightfield(const terrain::Heightfield& hf) {
   if (!hf.valid()) return UINT32_MAX;
   return store_mesh(make_heightfield_data(hf));

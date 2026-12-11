@@ -297,6 +297,7 @@ void TerrainSystem::mark_dirty(Entity terrain, const BrushResult& changed) {
   if (!in || in->failed) return;
   in->dirty_h.merge(changed.heights);
   in->dirty_s.merge(changed.splat);
+  if (on_height_edit && !changed.heights.empty()) on_height_edit(terrain, changed.heights);
   if (!changed.heights.empty() || !changed.splat.empty()) in->edited = true;
   if (!changed.splat.empty()) in->splat_painted = true;
 }

@@ -54,6 +54,8 @@ struct UiHost {
   void begin_frame() { latest = system.take_events(); }
 };
 
+namespace nav { class NavSystem; }
+
 struct HostState {
   SceneAssets* assets = nullptr;
 #ifdef IGNIS_WITH_ASSETS
@@ -76,6 +78,7 @@ struct HostState {
   std::unique_ptr<audio::AudioHost> audio;  // null until host_enable_audio
   std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
   std::unique_ptr<UiHost> ui;               // null until host_enable_ui
+  nav::NavSystem* nav = nullptr;              // not owned: the runtime's NavSystem, for the nav_* queries and NavAgent control of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
 };
 

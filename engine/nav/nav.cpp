@@ -1052,7 +1052,7 @@ bool NavMesh::build(const Settings& s, GeometrySource source, std::string* error
   m.relink_offmesh();
   size_t n = 0;
   for (const Tile& t : m.tiles) n += t.polys.size();
-  if (n == 0) { if (error) *error = "no walkable ground found"; return false; }
+  if (n == 0) { m.ok = false; if (error) *error = "no walkable ground found"; return false; }
   return true;
 }
 
