@@ -13,10 +13,11 @@ AIComponents register_ai_components(World& world, SceneSchema& schema) {
 #define FA(T, name, type, n) {#name, FieldType::type, uint32_t(offsetof(T, name)), n}
 #define FS(T, name) {#name, FieldType::String, uint32_t(offsetof(T, name)), uint32_t(sizeof(T::name))}
   c.agent = schema.add<AIAgent>(world, "AIAgent", {FS(AIAgent, file), FS(AIAgent, tree), F(AIAgent, enabled, U32), F(AIAgent, interval, F32), F(AIAgent, seed, U32), F(AIAgent, status, U32), F(AIAgent, ticks, U32)});
+  // (`target` is not a scene field: it is an output, and a component with an Entity field starts out zeroed in the editor instead of with its defaults)
   c.perception = schema.add<AIPerception>(world, "AIPerception",
       {F(AIPerception, sight_range, F32), F(AIPerception, sight_angle, F32), F(AIPerception, eye_height, F32), F(AIPerception, near_range, F32), F(AIPerception, hearing_range, F32),
        F(AIPerception, memory, F32), F(AIPerception, hear_hold, F32), F(AIPerception, interval, F32), F(AIPerception, target_mask, U32), F(AIPerception, occluder_mask, U32),
-       F(AIPerception, target, Entity), F(AIPerception, visible, U32), F(AIPerception, heard, U32), FA(AIPerception, last_seen, F32, 3), FA(AIPerception, last_heard, F32, 3),
+       F(AIPerception, visible, U32), F(AIPerception, heard, U32), FA(AIPerception, last_seen, F32, 3), FA(AIPerception, last_heard, F32, 3),
        F(AIPerception, since_seen, F32), F(AIPerception, since_heard, F32), F(AIPerception, distance, F32)});
   c.target = schema.add<AITarget>(world, "AITarget", {F(AITarget, team, U32), F(AITarget, visibility, F32), F(AITarget, noise, F32), F(AITarget, height, F32)});
 #undef F

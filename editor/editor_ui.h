@@ -15,6 +15,7 @@
 
 #include "editor/document.h"
 #include "editor/nav_gizmos.h"
+#include "editor/ai_gizmos.h"
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
 #include "editor/audio_preview.h"
@@ -82,6 +83,11 @@ public:
   bool bake_navmesh();                                    // the Navigation panel's Bake button; false (and a console error) when nothing walkable was found
   void show_navmesh(bool on) { show_navmesh_ = on; }
   void set_nav_test(uint64_t from, uint64_t to);          // draw the path between two entities (the panel's path test)
+  // Game AI (docs/AI.md): the editor's AISystem runs AIAgent trees while the simulation plays; the AI panel shows and edits them.
+  ai::AISystem& ai() { return ai_; }
+  bool ai_apply_tree(const std::string& file, const std::string& tree, const std::string& json_text, std::string* error);   // replaces one tree of a loaded document (running agents rebind)
+  bool ai_save_document(const std::string& file, std::string* error);
+  void show_ai_gizmos(bool on) { show_ai_gizmos_ = on; }
   // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
   bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
   uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
@@ -196,6 +202,10 @@ private:
   void terrain_panel();
   void nav_panel();
   void nav_overlays(const Projector& pj, ImDrawList* dl);
+  void ai_panel();
+  void ai_overlays(const Projector& pj, ImDrawList* dl);
+  void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
+  std::string ai_document_path(const std::string& file) const;
   void material_panel();
   uint32_t selected_material() const;
   uint32_t material_sel_ = 0;
@@ -246,6 +256,10 @@ private:
   std::string nav_error_;
   double nav_bake_ms_ = 0;
   void nav_update_test();
+  ai::AISystem ai_{doc_.ai};
+  bool show_ai_gizmos_ = true, show_ai_labels_ = true;
+  std::string ai_loaded_file_, ai_doc_error_, ai_edit_key_, ai_edit_error_;
+  std::vector<char> ai_edit_buf_;
   terrain::Brush brush_;
   struct VoxelStroke { std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> cells; };  // flat cell index -> (before, after)
   std::vector<VoxelStroke> vundo_, vredo_;

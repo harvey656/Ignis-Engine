@@ -27,6 +27,7 @@
 #include "terrain/water.h"
 #include "terrain/scatter.h"
 #include "terrain/wind.h"
+#include "ai/ai_scene.h"
 #include "nav/nav_scene.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
@@ -133,6 +134,7 @@ public:
   vfx::VfxComponents vfx{};        // ParticleEmitter
   terrain::TerrainComponents terrain{};
   nav::NavComponents nav{};
+  ai::AIComponents ai{};                 // AIAgent / AIPerception / AITarget
   terrain::WindComponents wind{};        // Wind (global wind field) and WindDrag (bodies pushed by it)
   terrain::ScatterComponents scatter{};  // Scatter (foliage / rocks placed by rules) and ScatterCell (generated, never saved)
   terrain::WaterComponents water{};      // Water (a wave-animated surface with a baked shoreline) and WaterSurface (generated, never saved)

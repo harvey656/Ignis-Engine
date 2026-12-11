@@ -14,6 +14,7 @@ Simulation::Simulation(Document& doc, audio::Engine* audio, audio::SoundBank* ba
 }
 
 Simulation::~Simulation() {
+  if (host_.ai) { host_.ai->set_fallback(ai::ActionFn{}); host_.ai = nullptr; }   // the fallback points into rt_
   if (host_.audio) host_.audio->system.stop_all();
   if (rt_) rt_->shutdown();
   rt_.reset();
@@ -34,8 +35,14 @@ bool Simulation::start_script(const std::string& path, std::string* error) {
     rt_.reset();
     return false;
   }
+  if (host_.ai) host_bridge_ai(host_, *host_.ai, *rt_);
   finish_tick();  // the script's start may have made entities and meshes
   return true;
+}
+
+void Simulation::set_ai(ai::AISystem* a) {
+  host_.ai = a;
+  if (a && rt_) host_bridge_ai(host_, *a, *rt_);
 }
 
 void Simulation::finish_tick() {
@@ -72,6 +79,7 @@ void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* poi
   for (HostState::Model& m : host_.models) if (m.graph) m.graph->update(doc_.world, dt);
 #endif
   host_.ik.apply(doc_.world);
+  if (host_.ai) host_.ai->update(doc_.world, dt, ai::AIInputs{host_.nav, &host_.physics});
   if (host_.nav) host_.nav->update(doc_.world, dt, nav::NavInputs{host_.terrain, &host_.physics});   // agents walk before the physics step sees them
   host_.physics.update(doc_.world, dt);
   ++ticks_;

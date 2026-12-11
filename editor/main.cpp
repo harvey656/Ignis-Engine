@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -54,7 +54,7 @@ struct Options {
   int vfx_emitter = 0;
   bool vfx_open_all = false;
   bool copy_paste = false;
-  bool prefab_demo = false, physics_demo = false, nav_demo = false;
+  bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
   int simulate = 0;
   std::string script;
@@ -98,6 +98,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--nav-demo")) o->nav_demo = true;
+    else if (!std::strcmp(argv[i], "--ai-demo")) o->ai_demo = true;
     else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
     else if (!std::strcmp(argv[i], "--script")) { const char* v = next(); if (!v) return false; o->script = v; }
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
@@ -694,6 +695,59 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Navigation");
   }
+  if (opt.ai_demo) {  // a guard that patrols between two markers and chases the hero it sees; the guard is selected, the AI panel open (add --simulate N to watch it run)
+    Document& d = doc;
+    auto block = [&](const char* name, float x, float y, float z, float sx, float sy, float sz) {
+      Transform t; t.position[0] = x; t.position[1] = y; t.position[2] = z; t.scale[0] = sx; t.scale[1] = sy; t.scale[2] = sz;
+      const uint64_t u = d.create_mesh_entity(name, Document::kBuiltinCube, 0, &t);
+      add_body_preset(d, u, PhysicsPreset::StaticBox);
+      return u;
+    };
+    block("Ground", 0, -0.5f, 0, 40, 1, 40);
+    block("Crate", 2, 0.75f, 5, 2, 1.5f, 2);
+    Transform vt; vt.position[1] = 8;
+    const uint64_t vol = d.create_entity("NavMesh", 0, &vt);
+    nav::NavMeshVolume nv; nv.size[0] = 44; nv.size[1] = 20; nv.size[2] = 44;
+    d.add_component(vol, d.nav.mesh);
+    d.set_component(vol, d.nav.mesh, &nv);
+    Transform w0; w0.position[0] = -12; w0.position[2] = -6;
+    d.create_entity("wp_0", 0, &w0);
+    Transform w1; w1.position[0] = 12; w1.position[2] = -6;
+    d.create_entity("wp_1", 0, &w1);
+    Transform gt; gt.position[0] = -12; gt.position[1] = 0.5f; gt.position[2] = -6; gt.scale[0] = gt.scale[1] = gt.scale[2] = 0.9f;
+    gt.rotation[1] = -0.70710678f; gt.rotation[3] = 0.70710678f;   // faces +X
+    const uint64_t guard = d.create_mesh_entity("Guard", Document::kBuiltinSphere, 0, &gt);
+    d.add_component(guard, d.nav.agent);
+    nav::NavAgent na; na.speed = 4.f;
+    d.set_component(guard, d.nav.agent, &na);
+    d.add_component(guard, d.ai.agent);
+    ai::AIAgent aa; std::strcpy(aa.file, "ai/demo.ignisai"); std::strcpy(aa.tree, "guard");
+    d.set_component(guard, d.ai.agent, &aa);
+    d.add_component(guard, d.ai.perception);
+    ai::AIPerception ap; ap.sight_range = 14; ap.sight_angle = 100; ap.memory = 3; ap.interval = 0.05f;
+    d.set_component(guard, d.ai.perception, &ap);
+    Transform ht; ht.position[0] = 6; ht.position[1] = 0.5f; ht.position[2] = -6; ht.scale[0] = ht.scale[1] = ht.scale[2] = 0.9f;
+    const uint64_t hero = d.create_mesh_entity("Hero", Document::kBuiltinSphere, 0, &ht);
+    d.add_component(hero, d.ai.target);
+    d.select_only({guard});
+    ai::Document ad;
+    std::string aerr;
+    ad.load_text(R"({"format":"ignis-ai","version":1,"trees":{"guard":{"root":{"type":"state_machine","state_key":"state","initial":"patrol","states":[
+      {"name":"patrol","node":{"type":"sequence","children":[
+         {"type":"action","name":"patrol_next","prefix":"wp_","key":"patrol_point"},
+         {"type":"action","name":"move_to","key":"patrol_point","range":1},
+         {"type":"wait","seconds":0.3}]},"transitions":[{"to":"chase","checks":["visible"]}]},
+      {"name":"chase","node":{"type":"action","name":"move_to","key":"target","range":2.5},"transitions":[{"to":"search","checks":["!has_target"]}]},
+      {"name":"search","node":{"type":"sequence","children":[{"type":"action","name":"move_to","key":"target_pos"},{"type":"wait","seconds":1}]},
+       "transitions":[{"to":"chase","checks":["visible"]},{"to":"patrol","after":4}]}]}}}})", &aerr);
+    ui.ai().set_document("ai/demo.ignisai", std::move(ad));
+    d.update();
+    ui.bake_navmesh();
+    ui.camera().position[0] = 0; ui.camera().position[1] = 30; ui.camera().position[2] = 18;
+    const float look[3] = {0, 0, -2};
+    ui.camera().look_at(look);
+    ui.focus_panel("AI");
+  }
   if (!opt.animate.empty()) {  // CLIP,TIME[,TARGET:W]
     int clip = 0, target = -1;
     float tm = 0.f, wv = 0.f;
@@ -706,6 +760,12 @@ int run(const Options& opt) {
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.script.empty()) ui.choose_script(opt.script);
   if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
+  if (opt.ai_demo) {
+    const Entity g = doc.find(doc.primary());
+    const ai::Blackboard* bb = ui.ai().blackboard(g);
+    const ai::AIAgent* a = g.valid() ? doc.world.get<ai::AIAgent>(g) : nullptr;
+    std::printf("ai: guard state=%s ticks=%u\n", bb ? bb->text("state", "?").c_str() : "(not simulated)", a ? a->ticks : 0u);
+  }
   if (!opt.filter.empty()) ui.set_filter(opt.filter);
   if (opt.audio_demo) {  // a looping source with a reverb zone around it; the source is selected and its ranges are drawn
     Document& d = doc;

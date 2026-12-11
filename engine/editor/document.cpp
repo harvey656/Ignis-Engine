@@ -74,6 +74,7 @@ Document::Document() {
   scatter = terrain::register_scatter_components(world, schema);
   wind = terrain::register_wind_components(world, schema);
   nav = nav::register_nav_components(world, schema);
+  ai = ai::register_ai_components(world, schema);
   ui::register_ui_components(world, schema);  // scenes with UiCanvas load (the canvas is a data component here; the designer edits its asset)
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});

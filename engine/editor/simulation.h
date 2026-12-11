@@ -34,6 +34,9 @@ public:
   void set_wind(terrain::WindSystem* w);
   // The editor's navigation system (not owned): NavAgent components walk while the simulation runs; scripts get the nav_* queries.
   void set_nav(nav::NavSystem* n) { host_.nav = n; }
+  // The editor's AI system (not owned): AIAgent trees run while the simulation plays (before the nav update, so destinations apply the same frame); scripts get the ai_* functions
+  // and their `ignis_script_ai_action` runs the tree's custom action nodes.
+  void set_ai(ai::AISystem* a);
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }

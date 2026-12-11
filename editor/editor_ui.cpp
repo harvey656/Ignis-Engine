@@ -466,6 +466,8 @@ void EditorUi::play_simulation() {
     sim_->set_terrain(&terrain_);
     sim_->set_wind(&wind_);
     sim_->set_nav(&nav_);
+    ai_.forget();
+    sim_->set_ai(&ai_);
     nav_.forget_entities();   // obstacles / agents of the document are picked up fresh by the simulation
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
@@ -541,6 +543,7 @@ void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
   sim_.reset();  // shuts the script down and restores the scene
   nav_.forget_entities();
+  ai_.forget();
   sim_paused_ = false;
   audio_->engine().set_paused(false);
   log("simulation stopped: scene restored");
@@ -663,6 +666,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("UI Designer", bottom);
     ImGui::DockBuilderDockWindow("Terrain", bottom);
     ImGui::DockBuilderDockWindow("Navigation", bottom);
+    ImGui::DockBuilderDockWindow("AI", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -679,6 +683,7 @@ void EditorUi::frame(const FrameInput& in) {
   ui_designer_panel();
   terrain_panel();
   nav_panel();
+  ai_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -818,6 +823,8 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("All audio ranges", nullptr, &show_audio_);
     ImGui::MenuItem("Navigation mesh", nullptr, &show_navmesh_);
     ImGui::MenuItem("Navigation gizmos", nullptr, &show_nav_gizmos_);
+    ImGui::MenuItem("AI gizmos (sight, hearing)", nullptr, &show_ai_gizmos_);
+    ImGui::MenuItem("AI state labels", nullptr, &show_ai_labels_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     if (ImGui::BeginMenu("Snap steps")) {
       ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
@@ -1441,6 +1448,23 @@ void EditorUi::nav_overlays(const Projector& pj, ImDrawList* dl) {
   if (nav_test_path_.found()) draw_nav_path(nav_test_path_, sink);
 }
 
+void EditorUi::ai_overlays(const Projector& pj, ImDrawList* dl) {
+  if (!doc_.simulating() || !show_ai_labels_) return;
+  doc_.world.each<ai::AIAgent, WorldMatrix>([&](Entity e, ai::AIAgent& a, WorldMatrix& wm) {
+    const float head[3] = {wm.m.m[12], wm.m.m[13] + 2.2f, wm.m.m[14]};
+    ImVec2 p;
+    if (!pj.point(head, &p)) return;
+    const ai::Blackboard* bb = ai_.blackboard(e);
+    std::string text = bb ? bb->text("state") : std::string();
+    if (text.empty()) text = ai::status_name(ai::Status(a.status));
+    const ai::AIPerception* per = doc_.world.get<ai::AIPerception>(e);
+    if (per && per->visible) text += "  (sees)";
+    const ImVec2 sz = ImGui::CalcTextSize(text.c_str());
+    dl->AddRectFilled(ImVec2(p.x - sz.x * 0.5f - 4, p.y - sz.y - 2), ImVec2(p.x + sz.x * 0.5f + 4, p.y + 2), IM_COL32(20, 20, 24, 190), 3.f);
+    dl->AddText(ImVec2(p.x - sz.x * 0.5f, p.y - sz.y), a.status == 2 ? IM_COL32(120, 235, 130, 255) : IM_COL32(230, 230, 235, 255), text.c_str());
+  });
+}
+
 void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
   const ViewSpec v = view();
   if (show_grid_) {
@@ -1461,6 +1485,7 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
     }
   }
   nav_overlays(pj, dl);
+  ai_overlays(pj, dl);
   if (!show_overlays_) return;
   const uint64_t prim = doc_.primary();
   for (uint64_t uid : doc_.all_uids()) {
@@ -1481,6 +1506,7 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
         if (doc_.world.has<nav::NavMeshVolume>(e) || doc_.world.has<nav::NavObstacle>(e) || doc_.world.has<nav::NavArea>(e) || doc_.world.has<nav::NavLink>(e)) draw_nav_components(doc_, uid, sink, sel);
         if (doc_.simulating() && doc_.world.has<nav::NavAgent>(e)) draw_nav_agent(nav_, doc_, uid, sink);
       }
+      if ((sel || show_ai_gizmos_) && (doc_.world.has<ai::AIPerception>(e) || doc_.world.has<ai::AITarget>(e))) draw_ai(doc_, uid, sink, sel);
       if ((sel || show_audio_) && (doc_.world.has<audio::AudioSource>(e) || doc_.world.has<audio::ReverbZone>(e) || doc_.world.has<audio::AudioListener>(e)))
         draw_audio(doc_, uid, sink, sel, &audio_->bank());
     }

@@ -247,7 +247,7 @@ uint32_t Compiler::add(Tree& t, const json::Value& j, uint32_t parent, int depth
   const uint32_t id = static_cast<uint32_t>(t.nodes.size());
   t.nodes.emplace_back();
   t.nodes[id].parent = parent;
-  t.nodes[id].name = str(j, "name");
+  t.nodes[id].name = str(j, type == "action" ? "label" : "name");   // an action's "name" is the action to run
   auto set_kind = [&](Kind k) { t.nodes[id].kind = k; };
 
   const bool composite = type == "sequence" || type == "selector" || type == "parallel" || type == "random";

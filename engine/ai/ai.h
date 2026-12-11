@@ -17,6 +17,7 @@
 //   subtree               "tree": name of another tree of the document, inlined at load
 //   state_machine         "states": [{"name", "node": {...}, "transitions": [{"to", "checks", "after", "on": "success|failure|finish"}], "final"}], "any": [transitions
 //                         tried from every state], "initial": name, "state_key": blackboard key that receives the current state's name
+// Any node may carry a "name" ("label" on action nodes, whose "name" is the action to run) shown in editor views.
 // A check is {"key": k, "op": "==|!=|<|<=|>|>=|set|unset|true|false", "value": v | "other": key} or the shorthand "key" / "!key".
 #pragma once
 #include <cstdint>
