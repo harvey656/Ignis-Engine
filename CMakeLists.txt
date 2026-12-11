@@ -645,6 +645,11 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_ui_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_ui_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select Cube --click 760,350 --validation)
         set_tests_properties(editor_ui_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        foreach(proj beacon-hunt terrain-sandbox physics-playground ui-audio-demo)  # a sample opens in the editor straight from its .ignisproject
+          add_test(NAME editor_project_${proj}_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_project_${proj}_${api}.png
+                   --project ${CMAKE_SOURCE_DIR}/samples/projects/${proj}/.ignisproject --frames 3 --validation)
+          set_tests_properties(editor_project_${proj}_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 FAIL_REGULAR_EXPRESSION "cannot open|Load Failed|load failed")
+        endforeach()
         add_test(NAME editor_qol_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_qol_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select Cube,parent_cube --copy-paste --filter cu --view top --validation)
         set_tests_properties(editor_qol_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

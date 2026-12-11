@@ -1,3 +1,4 @@
+#include "../ui/ui_scene.h"
 #include "editor/document.h"
 
 #include <algorithm>
@@ -72,6 +73,7 @@ Document::Document() {
   water = terrain::register_water_components(world, schema);
   scatter = terrain::register_scatter_components(world, schema);
   wind = terrain::register_wind_components(world, schema);
+  ui::register_ui_components(world, schema);  // scenes with UiCanvas load (the canvas is a data component here; the designer edits its asset)
   uid_comp = schema.add<Uid>(world, "Uid", {{"value", FieldType::U64, 0}});
   prefab_instance_comp = schema.add<PrefabInstance>(world, "PrefabInstance", {{"path", FieldType::String, offsetof(PrefabInstance, path), uint32_t(sizeof(PrefabInstance::path))}});
   prefab_link_comp = schema.add<PrefabLink>(world, "PrefabLink",
@@ -1085,6 +1087,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   std::map<uint64_t, std::vector<PrefabFieldKey>> staged_over;
   std::string staged_script;
   std::vector<Entity> fresh;
+  bool scene_file = false;
   try {
     std::ifstream in(path, std::ios::binary);
     if (!in) return fail("cannot open " + path);
@@ -1093,7 +1096,9 @@ bool Document::load_project(const std::string& path, std::string* error) {
     const json::Value doc = json::Value::parse(ss.str());
     if (!doc.is_object()) return fail("not an ignis project");
     const json::Value* fmt = doc.find("format");
-    if (!fmt || !fmt->is_string() || fmt->as_string() != "ignis-project") return fail("not an ignis project (format field)");
+    // A plain scene file (what a .ignisproject's main_scene names) opens as an unsaved project: Save asks for a project path.
+    scene_file = fmt && fmt->is_string() && fmt->as_string() == "ignis-scene";
+    if (!fmt || !fmt->is_string() || (fmt->as_string() != "ignis-project" && !scene_file)) return fail("not an ignis project (format field)");
     const json::Value* ver = doc.find("version");
     if (!ver || !ver->is_number() || ver->as_number() != 1) return fail("unsupported project version");
 
@@ -1185,7 +1190,8 @@ bool Document::load_project(const std::string& path, std::string* error) {
       }
     }
     json::Value scene = json::Value::object();
-    if (const json::Value* s = doc.find("scene")) scene = *s;
+    if (scene_file) scene = doc;
+    else if (const json::Value* s = doc.find("scene")) scene = *s;
     if (const json::Value* po = doc.find("prefab_overrides"); po && po->is_array())
       for (const json::Value& o : po->as_array()) {
         const json::Value *r = o.is_object() ? o.find("root") : nullptr, *pid = o.find("pid"), *c = o.find("comp"), *f = o.find("field");
@@ -1225,7 +1231,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   env_map_path_ = staged_map_path;
   environment.map = env_map_.get();
   env_dirty_ = false;
-  project_path_ = path;
+  project_path_ = scene_file ? std::string() : path;
   ++assets_revision_;
   script_path_ = staged_script;
   loaded_overrides_ = std::move(staged_over);

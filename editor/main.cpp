@@ -966,7 +966,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   // --project FOLDER/NAME.ignisproject: work inside the project folder (all its paths are relative); the manifest names the editor project and the script plugin
-  if (opt.project.size() > 12 && opt.project.compare(opt.project.size() - 12, 12, ".ignisproject") == 0) {
+  if (opt.project.size() > 13 && opt.project.compare(opt.project.size() - 13, 13, ".ignisproject") == 0) {
     ProjectManifest pm;
     std::string perr;
     std::error_code ec;
@@ -978,7 +978,8 @@ int main(int argc, char** argv) {
     std::filesystem::current_path(manifest.parent_path(), ec);
     if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
     const std::string ep = pm.editor_project.empty() ? "project.ignis" : pm.editor_project;
-    opt.project = std::filesystem::exists(ep) ? ep : std::string();   // none yet: start a new project
+    // no editor project yet: open the manifest's main scene (as an unsaved project), else start empty
+    opt.project = std::filesystem::exists(ep) ? ep : (!pm.main_scene.empty() && std::filesystem::exists(pm.main_scene) ? pm.main_scene : std::string());
     if (opt.script.empty() && !pm.script.empty() && std::filesystem::exists(expand_script_path(pm.script))) opt.script = expand_script_path(pm.script);
   }
 #ifdef IGNIS_WITH_VULKAN_BACKEND
