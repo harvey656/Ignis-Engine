@@ -156,6 +156,36 @@ typedef struct IgnisNavAgentInfo {
   float position[3];
 } IgnisNavAgentInfo;
 
+/* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
+typedef struct IgnisAiValue {
+  uint32_t type;
+  double number;
+  float vec[3];
+  IgnisEntity entity;
+  char text[64];
+} IgnisAiValue;
+typedef struct IgnisAiAgentInfo {
+  uint32_t status;       /* last tick of the tree: 0 failure, 1 success, 2 running */
+  uint32_t visible;      /* the AIPerception sees a target now */
+  uint32_t has_target;   /* a target is seen or remembered */
+  uint32_t heard;        /* a sound was heard within hear_hold seconds */
+  IgnisEntity target;
+  float last_seen[3];
+  float last_heard[3];
+  float distance;        /* eye to the last seen position */
+  float since_seen;      /* seconds since the target was last seen (-1 = never / forgotten) */
+} IgnisAiAgentInfo;
+/* What a tree asks of the plugin's ignis_script_ai_action: an `action` node whose name the engine does not implement. */
+typedef struct IgnisAiAction {
+  const char* name;
+  const char* args_json;   /* the node's JSON object (all its fields) */
+  IgnisEntity agent;
+  uint32_t phase;          /* 0 update (return a status), 1 abort (the tree dropped the action while it was running; the return value is ignored) */
+  uint32_t first;          /* 1 on the first update of this run of the action */
+  float dt;                /* seconds since the agent's previous tick */
+  double time;
+} IgnisAiAction;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -317,6 +347,16 @@ typedef struct IgnisHost {
   uint32_t (*nav_agent_info)(void* user, IgnisEntity agent, IgnisNavAgentInfo* out);
   uint32_t (*nav_add_obstacle)(void* user, const float centre[3], const float half[3], const float* rotation, uint32_t cylinder);
   IgnisResult (*nav_remove_obstacle)(void* user, uint32_t handle);
+  /* Game AI; members below exist only if `size` covers them (check against offsetof(IgnisHost, ai_set_tree) + sizeof(void*)). Agents are entities with an AIAgent component.
+   * ai_bb_get: a value of the agent's blackboard (1 = found). ai_bb_set / ai_bb_erase change it (a tree reads it on its next tick). ai_emit_sound: a noise at `pos` audible within
+   * `loudness` metres (source = the entity making it, or an invalid entity, index 0xFFFFFFFF, for none). ai_agent_info: the tree's status and the AIPerception outputs (1 = the
+   * entity has an AIAgent). ai_set_tree switches the AIAgent to another document / tree (file NULL = keep the document). */
+  uint32_t (*ai_bb_get)(void* user, IgnisEntity agent, const char* key, IgnisAiValue* out);
+  IgnisResult (*ai_bb_set)(void* user, IgnisEntity agent, const char* key, const IgnisAiValue* value);
+  IgnisResult (*ai_bb_erase)(void* user, IgnisEntity agent, const char* key);
+  IgnisResult (*ai_emit_sound)(void* user, const float pos[3], float loudness, IgnisEntity source);
+  uint32_t (*ai_agent_info)(void* user, IgnisEntity agent, IgnisAiAgentInfo* out);
+  IgnisResult (*ai_set_tree)(void* user, IgnisEntity agent, const char* file, const char* tree);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {
@@ -341,6 +381,8 @@ IGNIS_SCRIPT_EXPORT uint32_t ignis_script_abi(void);              /* return IGNI
 IGNIS_SCRIPT_EXPORT int ignis_script_start(IgnisScriptContext*);  /* 0 = ok; nonzero aborts the host (use ignis log to say why) */
 IGNIS_SCRIPT_EXPORT void ignis_script_update(IgnisScriptContext*);
 IGNIS_SCRIPT_EXPORT void ignis_script_stop(IgnisScriptContext*);  /* before unloading / on exit; optional cleanup */
+/* Optional: runs the `action` nodes of AI trees that the engine does not know. Returns 0 failure, 1 success, 2 running. */
+IGNIS_SCRIPT_EXPORT uint32_t ignis_script_ai_action(IgnisScriptContext*, const IgnisAiAction*);
 
 #ifdef __cplusplus
 }

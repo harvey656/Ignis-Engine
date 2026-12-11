@@ -75,6 +75,7 @@ std::unique_ptr<ScriptModule> ScriptModule::load(const std::string& path, std::s
   m->start_ = reinterpret_cast<int (*)(IgnisScriptContext*)>(symbol(m->handle_, "ignis_script_start"));
   m->update_ = reinterpret_cast<void (*)(IgnisScriptContext*)>(symbol(m->handle_, "ignis_script_update"));
   m->stop_ = reinterpret_cast<void (*)(IgnisScriptContext*)>(symbol(m->handle_, "ignis_script_stop"));
+  m->ai_action_ = reinterpret_cast<uint32_t (*)(IgnisScriptContext*, const IgnisAiAction*)>(symbol(m->handle_, "ignis_script_ai_action"));
   if (!abi || !m->start_ || !m->update_) { err = path + ": missing ignis_script_abi / ignis_script_start / ignis_script_update"; return nullptr; }
   if (abi() != IGNIS_SCRIPT_ABI_VERSION) {
     err = path + ": script ABI " + std::to_string(abi()) + ", host expects " + std::to_string(IGNIS_SCRIPT_ABI_VERSION);

@@ -18,6 +18,8 @@ public:
   int start(IgnisScriptContext* c) const { return start_(c); }
   void update(IgnisScriptContext* c) const { update_(c); }
   void stop(IgnisScriptContext* c) const { if (stop_) stop_(c); }
+  bool has_ai_action() const { return ai_action_ != nullptr; }
+  uint32_t ai_action(IgnisScriptContext* c, const IgnisAiAction* a) const { return ai_action_ ? ai_action_(c, a) : 0; }
 
 private:
   ScriptModule() = default;
@@ -26,6 +28,7 @@ private:
   int (*start_)(IgnisScriptContext*) = nullptr;
   void (*update_)(IgnisScriptContext*) = nullptr;
   void (*stop_)(IgnisScriptContext*) = nullptr;
+  uint32_t (*ai_action_)(IgnisScriptContext*, const IgnisAiAction*) = nullptr;
 };
 
 class ScriptRuntime {
@@ -42,6 +45,8 @@ public:
   // Calls update with the given frame data; with hot reload on it first checks the file (about every quarter second).
   // `pointer` (optional; x, y, wheel, buttons, viewport size, inside): the runtime fills pressed / released from the previous update's buttons.
   void update(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
+  // Runs an AI `action` node in the plugin (ignis_script_ai_action); 0 (failure) when there is no plugin or it has no such export. Safe to call from the host's own update.
+  uint32_t ai_action(const IgnisAiAction& a) { return module_ ? module_->ai_action(&ctx_, &a) : 0; }
   // Calls stop and unloads.
   void shutdown();
 

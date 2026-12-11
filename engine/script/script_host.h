@@ -55,6 +55,8 @@ struct UiHost {
 };
 
 namespace nav { class NavSystem; }
+namespace ai { class AISystem; }
+class ScriptRuntime;
 
 struct HostState {
   SceneAssets* assets = nullptr;
@@ -79,6 +81,7 @@ struct HostState {
   std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
   std::unique_ptr<UiHost> ui;               // null until host_enable_ui
   nav::NavSystem* nav = nullptr;              // not owned: the runtime's NavSystem, for the nav_* queries and NavAgent control of the script ABI (null = none)
+  ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
 };
 
@@ -103,6 +106,10 @@ VfxHost& host_attach_vfx(HostState& hs, World& world);
 // Creates hs.ui (the UI system with `regular` / `bold` as its theme fonts) and registers the UiCanvas component (call it before loading scenes that use it).
 // The caller runs hs.ui->system.update(dt) after the script, then system.build(...) and hands system.frame + atlas to the renderer (docs/UI.md).
 UiHost& host_enable_ui(HostState& hs, std::shared_ptr<ui::Font> regular, std::shared_ptr<ui::Font> bold);
+
+// Connects the AI system to the script: the ai_* functions work on `sys`, and `action` nodes the engine does not implement go to the plugin's ignis_script_ai_action.
+// `rt` and `sys` must outlive each other's use (call before the first AI update).
+void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

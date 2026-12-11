@@ -157,9 +157,32 @@ struct RawHost {
     nav_agent_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut NavAgentInfoRaw) -> u32>,
     nav_add_obstacle: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32, u32) -> u32>,
     nav_remove_obstacle: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    ai_bb_get: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *mut AiValueRaw) -> u32>,
+    ai_bb_set: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *const AiValueRaw) -> i32>,
+    ai_bb_erase: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char) -> i32>,
+    ai_emit_sound: Option<unsafe extern "C" fn(*mut c_void, *const f32, f32, ffi::IgnisEntity) -> i32>,
+    ai_agent_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut AiAgentInfoRaw) -> u32>,
+    ai_set_tree: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *const c_char) -> i32>,
 }
 #[repr(C)] struct NavFilterRaw { include: u32, exclude: u32, cost: [f32; 8] }
 #[repr(C)] struct NavPointRaw { p: [f32; 3], flag: u32, area: u32 }
+#[repr(C)] #[derive(Clone, Copy)] struct AiValueRaw { ty: u32, number: f64, vec: [f32; 3], entity: ffi::IgnisEntity, text: [u8; 64] }
+#[repr(C)] struct AiAgentInfoRaw { status: u32, visible: u32, has_target: u32, heard: u32, target: ffi::IgnisEntity, last_seen: [f32; 3], last_heard: [f32; 3], distance: f32, since_seen: f32 }
+/// A blackboard value of an AI agent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BbValue { Bool(bool), Number(f64), Vec3([f32; 3]), Entity(Entity), Text(String) }
+/// Result of an AI action (what [`Script::ai_action`] returns).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiStatus { Failure = 0, Success = 1, Running = 2 }
+/// What the behaviour tree of an agent is doing and what its perception reports ([`Context::ai_agent`]).
+#[derive(Clone, Copy, Debug)]
+pub struct AiAgentInfo { pub status: AiStatus, pub visible: bool, pub has_target: bool, pub heard: bool, pub target: Option<Entity>, pub last_seen: [f32; 3], pub last_heard: [f32; 3], pub distance: f32, pub since_seen: f32 }
+/// Why an action is being called: a normal update, or the tree dropped it while it was running (clean up; the return value is ignored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiPhase { Update, Abort }
+/// An `action` node of a behaviour tree that the engine does not implement, handed to [`Script::ai_action`].
+#[derive(Clone, Debug)]
+pub struct AiCall { pub name: String, pub args: AiArgs, pub agent: Entity, pub phase: AiPhase, pub first: bool, pub dt: f32, pub time: f64 }
 #[repr(C)] struct NavAgentInfoRaw { state: u32, partial: u32, velocity: [f32; 3], remaining: f32, position: [f32; 3] }
 /// Which areas a navigation query may use and what they cost. Area ids are 0..31 (0 = not walkable, 1 = ground); `cost[i]` scales the distance walked through area `i` (for `i < 8`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -440,7 +463,8 @@ impl Context<'_> {
     fn has_overlap_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, spawn_prefab) } }
     fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ik_add_two_bone) } }
     fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, nav_find_path) } }
-    fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ai_bb_get) } }
+    fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -521,6 +545,70 @@ impl Context<'_> {
         let h = self.host();
         let Some(f) = h.nav_remove_obstacle.filter(|_| self.has_nav_api()) else { return false };
         unsafe { f(h.user, handle.0) == 0 }
+    }
+    /// A value of an AI agent's blackboard (what its tree and perception wrote, or what you set). `None` if the agent has no AIAgent yet, or the key is unset.
+    pub fn ai_get(&self, agent: Entity, key: &str) -> Option<BbValue> {
+        let h = self.host();
+        let f = h.ai_bb_get.filter(|_| self.has_ai_api())?;
+        let k = CString::new(key).ok()?;
+        let mut raw = AiValueRaw { ty: 0, number: 0.0, vec: [0.0; 3], entity: ffi::IgnisEntity { index: u32::MAX, generation: 0 }, text: [0; 64] };
+        if unsafe { f(h.user, agent.into(), k.as_ptr(), &mut raw) } == 0 { return None; }
+        Some(match raw.ty {
+            1 => BbValue::Bool(raw.number != 0.0),
+            2 => BbValue::Number(raw.number),
+            3 => BbValue::Vec3(raw.vec),
+            4 => BbValue::Entity(raw.entity.into()),
+            5 => { let n = raw.text.iter().position(|&c| c == 0).unwrap_or(raw.text.len()); BbValue::Text(String::from_utf8_lossy(&raw.text[..n]).into_owned()) }
+            _ => return None,
+        })
+    }
+    pub fn ai_get_f64(&self, agent: Entity, key: &str) -> Option<f64> { match self.ai_get(agent, key)? { BbValue::Number(n) => Some(n), BbValue::Bool(b) => Some(b as u8 as f64), _ => None } }
+    pub fn ai_get_bool(&self, agent: Entity, key: &str) -> bool { matches!(self.ai_get(agent, key), Some(BbValue::Bool(true))) || matches!(self.ai_get(agent, key), Some(BbValue::Number(n)) if n != 0.0) }
+    pub fn ai_get_vec3(&self, agent: Entity, key: &str) -> Option<[f32; 3]> { match self.ai_get(agent, key)? { BbValue::Vec3(v) => Some(v), _ => None } }
+    /// Writes a blackboard value of an agent (the agent must have ticked once, so that it has a blackboard). Trees read it on their next tick.
+    pub fn ai_set(&mut self, agent: Entity, key: &str, value: BbValue) -> bool {
+        let h = self.host();
+        let Some(f) = h.ai_bb_set.filter(|_| self.has_ai_api()) else { return false };
+        let Ok(k) = CString::new(key) else { return false };
+        let mut raw = AiValueRaw { ty: 0, number: 0.0, vec: [0.0; 3], entity: ffi::IgnisEntity { index: u32::MAX, generation: 0 }, text: [0; 64] };
+        match value {
+            BbValue::Bool(b) => { raw.ty = 1; raw.number = b as u8 as f64; }
+            BbValue::Number(n) => { raw.ty = 2; raw.number = n; }
+            BbValue::Vec3(v) => { raw.ty = 3; raw.vec = v; }
+            BbValue::Entity(e) => { raw.ty = 4; raw.entity = e.into(); }
+            BbValue::Text(t) => { raw.ty = 5; let n = t.len().min(63); raw.text[..n].copy_from_slice(&t.as_bytes()[..n]); }
+        }
+        unsafe { f(h.user, agent.into(), k.as_ptr(), &raw) == 0 }
+    }
+    pub fn ai_erase(&mut self, agent: Entity, key: &str) -> bool {
+        let h = self.host();
+        let Some(f) = h.ai_bb_erase.filter(|_| self.has_ai_api()) else { return false };
+        let Ok(k) = CString::new(key) else { return false };
+        unsafe { f(h.user, agent.into(), k.as_ptr()) == 0 }
+    }
+    /// Makes a noise: agents with an AIPerception within `loudness` metres (and their own hearing range) hear it. `source` never hears itself.
+    pub fn ai_emit_sound(&mut self, pos: [f32; 3], loudness: f32, source: Option<Entity>) -> bool {
+        let h = self.host();
+        let Some(f) = h.ai_emit_sound.filter(|_| self.has_ai_api()) else { return false };
+        let src = source.unwrap_or(Entity::NONE);
+        unsafe { f(h.user, pos.as_ptr(), loudness, src.into()) == 0 }
+    }
+    /// The status of an agent's tree and what its AIPerception reports. `None` if the entity has no AIAgent.
+    pub fn ai_agent(&self, agent: Entity) -> Option<AiAgentInfo> {
+        let h = self.host();
+        let f = h.ai_agent_info.filter(|_| self.has_ai_api())?;
+        let mut r = AiAgentInfoRaw { status: 0, visible: 0, has_target: 0, heard: 0, target: ffi::IgnisEntity { index: u32::MAX, generation: 0 }, last_seen: [0.0; 3], last_heard: [0.0; 3], distance: 0.0, since_seen: -1.0 };
+        if unsafe { f(h.user, agent.into(), &mut r) } == 0 { return None; }
+        let t: Entity = r.target.into();
+        Some(AiAgentInfo { status: match r.status { 1 => AiStatus::Success, 2 => AiStatus::Running, _ => AiStatus::Failure }, visible: r.visible != 0, has_target: r.has_target != 0, heard: r.heard != 0,
+                           target: (t != Entity::NONE).then_some(t), last_seen: r.last_seen, last_heard: r.last_heard, distance: r.distance, since_seen: r.since_seen })
+    }
+    /// Switches an agent to the tree `tree` (of the document `file`, `None` = keep its document).
+    pub fn ai_set_tree(&mut self, agent: Entity, file: Option<&str>, tree: &str) -> bool {
+        let h = self.host();
+        let Some(f) = h.ai_set_tree.filter(|_| self.has_ai_api()) else { return false };
+        let (Ok(t), Ok(fl)) = (CString::new(tree), CString::new(file.unwrap_or(""))) else { return false };
+        unsafe { f(h.user, agent.into(), if file.is_some() { fl.as_ptr() } else { std::ptr::null() }, t.as_ptr()) == 0 }
     }
     /// A two-bone inverse-kinematics constraint (arm / leg): after animation every frame, `end` is brought to the world-space `target` by rotating `root` and `mid`
     /// (`mid` must descend from `root`, `end` from `mid`). `pole` is a world point the `mid` joint bends toward. `weight` is 0..1. The constraint is solved after the
@@ -922,12 +1010,22 @@ impl Context<'_> {
 pub trait Script: Sized + 'static {
     fn start(ctx: &mut Context) -> Self;
     fn update(&mut self, ctx: &mut Context);
+    /// Runs an `action` node of a behaviour tree that the engine does not implement (`{"type": "action", "name": "shoot", ...}`). Return `Running` while it takes time. The default fails.
+    fn ai_action(&mut self, _ctx: &mut Context, _call: &AiCall) -> AiStatus { AiStatus::Failure }
 }
 
 #[doc(hidden)]
 pub mod rt {
     use super::*;
     pub const ABI: u32 = 1;
+    #[repr(C)] pub struct AiActionRaw { name: *const c_char, args: *const c_char, agent: ffi::IgnisEntity, phase: u32, first: u32, dt: f32, time: f64 }
+    /// Builds the safe [`AiCall`] from the host's `IgnisAiAction`.
+    pub unsafe fn ai_call(a: *const c_void) -> AiCall {
+        let a = &*(a as *const AiActionRaw);
+        let name = CStr::from_ptr(a.name).to_string_lossy().into_owned();
+        let args = AiArgs::parse(&CStr::from_ptr(a.args).to_string_lossy());
+        AiCall { name, args, agent: a.agent.into(), phase: if a.phase == 1 { AiPhase::Abort } else { AiPhase::Update }, first: a.first != 0, dt: a.dt, time: a.time }
+    }
     pub fn guard<R>(f: impl FnOnce() -> R, fallback: R) -> R {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) { Ok(r) => r, Err(_) => fallback }
     }
@@ -970,8 +1068,15 @@ macro_rules! export_script {
                 if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::update(s, ctx) }
             }) }, ())
         }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_ai_action(c: *mut ::std::ffi::c_void, a: *const ::std::ffi::c_void) -> u32 {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let call = $crate::rt::ai_call(a);
+                match IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { Some(s) => <$ty as $crate::Script>::ai_action(s, ctx, &call) as u32, None => 0 }
+            }) }, 0)
+        }
         #[no_mangle] pub unsafe extern "C" fn ignis_script_stop(c: *mut ::std::ffi::c_void) {
             $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |_| { *IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()) = None; }) }, ())
         }
     };
 }
+

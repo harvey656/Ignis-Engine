@@ -27,6 +27,8 @@ AIComponents register_ai_components(World& world, SceneSchema& schema) {
 
 namespace {
 
+constexpr uint64_t kNoSource = ~0ull;   // (entity key 0 is a real entity)
+
 void world_pos(World& w, Entity e, float out[3]) {
   if (const WorldMatrix* wm = w.get<WorldMatrix>(e)) { out[0] = wm->m.m[12]; out[1] = wm->m.m[13]; out[2] = wm->m.m[14]; return; }
   if (const Transform* t = w.get<Transform>(e)) { std::memcpy(out, t->position, sizeof(float) * 3); return; }
@@ -92,7 +94,7 @@ Blackboard* AISystem::blackboard(Entity e) { auto it = rt_.find(key_of(e)); retu
 const Runner* AISystem::runner(Entity e) const { auto it = rt_.find(key_of(e)); return it == rt_.end() ? nullptr : &it->second.runner; }
 void AISystem::forget() { rt_.clear(); sounds_.clear(); time_ = 0; }
 void AISystem::emit_sound(const float pos[3], float loudness, Entity source) {
-  Sound s{{pos[0], pos[1], pos[2]}, loudness, source.valid() ? key_of(source) : 0, time_ + 1e-6};
+  Sound s{{pos[0], pos[1], pos[2]}, loudness, source.valid() ? key_of(source) : kNoSource, time_ + 1e-6};
   sounds_.push_back(s);
   if (sounds_.size() > 512) sounds_.erase(sounds_.begin(), sounds_.begin() + 128);
 }
@@ -155,7 +157,7 @@ void AISystem::perceive(World& world, Entity e, AIPerception& p, AgentRt& rt, fl
   };
   for (const Sound& s : sounds_) {
     if (s.time <= rt.last_perceive) continue;   // heard by an earlier perception update
-    if (s.source) {
+    if (s.source != kNoSource) {
       const Entity src = entity_of(s.source);
       if (world.alive(src)) if (const AITarget* tg = world.get<AITarget>(src)) if (!(tg->team & p.target_mask)) continue;
     }

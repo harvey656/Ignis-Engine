@@ -1,4 +1,6 @@
 #include "script/script_host.h"
+#include "ai/ai_scene.h"
+#include "script/script_runtime.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/sprite.h"
 #endif
@@ -712,6 +714,84 @@ IgnisResult host_nav_remove_obstacle(void* user, uint32_t handle) {
   auto& hs = *static_cast<HostState*>(user);
   return hs.nav && hs.nav->mesh.remove_obstacle(handle) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- game AI ----
+ai::Value ai_value_of(const IgnisAiValue& v) {
+  switch (v.type) {
+    case 1: return ai::Value::boolean(v.number != 0);
+    case 2: return ai::Value::number(v.number);
+    case 3: return ai::Value::vec3(v.vec[0], v.vec[1], v.vec[2]);
+    case 4: return ai::Value::ent(ai::AISystem::key_of(Entity{v.entity.index, v.entity.generation}));
+    case 5: { char t[sizeof(v.text)]; std::memcpy(t, v.text, sizeof(t)); t[sizeof(t) - 1] = 0; return ai::Value::text(t); }
+    default: return ai::Value();
+  }
+}
+uint32_t host_ai_bb_get(void* user, IgnisEntity agent, const char* key, IgnisAiValue* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !key || !out) return 0;
+  const ai::Blackboard* bb = hs.ai->blackboard(Entity{agent.index, agent.generation});
+  const ai::Value* v = bb ? bb->get(key) : nullptr;
+  if (!v) return 0;
+  std::memset(out, 0, sizeof(*out));
+  switch (v->type) {
+    case ai::Value::Type::Bool: out->type = 1; out->number = v->n; break;
+    case ai::Value::Type::Number: out->type = 2; out->number = v->n; break;
+    case ai::Value::Type::Vec3: out->type = 3; std::memcpy(out->vec, v->v, sizeof(out->vec)); break;
+    case ai::Value::Type::Entity: { const Entity e = ai::AISystem::entity_of(v->entity); out->type = 4; out->entity = {e.index, e.generation}; break; }
+    case ai::Value::Type::Text: out->type = 5; std::strncpy(out->text, v->s.c_str(), sizeof(out->text) - 1); break;
+    default: return 0;
+  }
+  return 1;
+}
+IgnisResult host_ai_bb_set(void* user, IgnisEntity agent, const char* key, const IgnisAiValue* value) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !key || !value || !key[0]) return IGNIS_ERR_INVALID_ARG;
+  ai::Blackboard* bb = hs.ai->blackboard(Entity{agent.index, agent.generation});
+  if (!bb) return IGNIS_ERR_INVALID_ARG;
+  bb->set(key, ai_value_of(*value));
+  return IGNIS_OK;
+}
+IgnisResult host_ai_bb_erase(void* user, IgnisEntity agent, const char* key) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !key) return IGNIS_ERR_INVALID_ARG;
+  ai::Blackboard* bb = hs.ai->blackboard(Entity{agent.index, agent.generation});
+  return bb && bb->erase(key) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+IgnisResult host_ai_emit_sound(void* user, const float pos[3], float loudness, IgnisEntity source) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !pos || !(loudness > 0)) return IGNIS_ERR_INVALID_ARG;
+  hs.ai->emit_sound(pos, loudness, source.index == ~0u ? Entity{} : Entity{source.index, source.generation});
+  return IGNIS_OK;
+}
+uint32_t host_ai_agent_info(void* user, IgnisEntity agent, IgnisAiAgentInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !out) return 0;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{agent.index, agent.generation};
+  const ai::AIAgent* a = w.get<ai::AIAgent>(e);
+  if (!a) return 0;
+  std::memset(out, 0, sizeof(*out));
+  out->status = a->status;
+  out->target = {~0u, 0};
+  out->since_seen = -1.f;
+  if (const ai::AIPerception* p = w.get<ai::AIPerception>(e)) {
+    out->visible = p->visible; out->heard = p->heard; out->has_target = p->target.valid() ? 1u : 0u;
+    if (p->target.valid()) out->target = {p->target.index, p->target.generation};
+    std::memcpy(out->last_seen, p->last_seen, sizeof(out->last_seen));
+    std::memcpy(out->last_heard, p->last_heard, sizeof(out->last_heard));
+    out->distance = p->distance; out->since_seen = p->since_seen;
+  }
+  return 1;
+}
+IgnisResult host_ai_set_tree(void* user, IgnisEntity agent, const char* file, const char* tree) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.ai || !tree) return IGNIS_ERR_INVALID_ARG;
+  ai::AIAgent* a = cpp_world(hs.cworld).get<ai::AIAgent>(Entity{agent.index, agent.generation});
+  if (!a) return IGNIS_ERR_INVALID_ARG;
+  if (file) { std::strncpy(a->file, file, sizeof(a->file) - 1); a->file[sizeof(a->file) - 1] = 0; }
+  std::strncpy(a->tree, tree, sizeof(a->tree) - 1);
+  a->tree[sizeof(a->tree) - 1] = 0;
+  return IGNIS_OK;
+}
 // ---- overlap queries ----
 uint32_t write_overlaps(const std::vector<Entity>& found, IgnisEntity* out, uint32_t max) {
   uint32_t n = 0;
@@ -964,6 +1044,23 @@ void VfxHost::build(const Mat4& view, SceneAssets* assets, float dt) {
   vfx::build_particle_frame(system, view, bo, &frame);
 }
 
+void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt) {
+  hs.ai = &sys;
+  sys.set_fallback([&rt](ai::ActionCall& c) {
+    const std::string args = c.args.dump(0);
+    const Entity e = ai::AISystem::entity_of(c.agent);
+    IgnisAiAction a{};
+    a.name = c.name.c_str();
+    a.args_json = args.c_str();
+    a.agent = {e.index, e.generation};
+    a.phase = c.phase == ai::Phase::Abort ? 1u : 0u;
+    a.first = c.first ? 1u : 0u;
+    a.dt = c.dt;
+    a.time = c.time;
+    const uint32_t r = rt.ai_action(a);
+    return r == 1 ? ai::Status::Success : r == 2 ? ai::Status::Running : ai::Status::Failure;
+  });
+}
 void fill_host(IgnisHost& host, HostState& hs) {
   host.size = sizeof(IgnisHost);
   host.user = &hs;
@@ -1045,6 +1142,12 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.nav_agent_info = host_nav_agent_info;
   host.nav_add_obstacle = host_nav_add_obstacle;
   host.nav_remove_obstacle = host_nav_remove_obstacle;
+  host.ai_bb_get = host_ai_bb_get;
+  host.ai_bb_set = host_ai_bb_set;
+  host.ai_bb_erase = host_ai_bb_erase;
+  host.ai_emit_sound = host_ai_emit_sound;
+  host.ai_agent_info = host_ai_agent_info;
+  host.ai_set_tree = host_ai_set_tree;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

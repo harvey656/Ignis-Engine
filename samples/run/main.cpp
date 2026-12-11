@@ -233,6 +233,7 @@ int run(const Options& opt) {
     }
   }
   ScriptRuntime rt(cworld, host);
+  host_bridge_ai(hs, ai_sys, rt);   // blackboard / perception for scripts, and script-made `action` nodes
   rt.set_hot_reload(opt.hot_reload);
 
   if (!opt.scene.empty()) {

@@ -238,6 +238,8 @@ impl Default for PostSettings {
     fn default() -> Self { PostSettings { exposure: 1.0, contrast: 1.0, saturation: 1.0, vignette: 0.0, dof: 0, dof_focus: 10.0, dof_range: 2.0, dof_blur: 8.0 } }
 }
 
+mod ai_args;
+pub use ai_args::AiArgs;
 #[cfg(feature = "plugin")]
 mod script;
 #[cfg(feature = "plugin")]
