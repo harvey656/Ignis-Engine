@@ -1,6 +1,6 @@
 [package]
 name = "ignis-launcher-core"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 description = "The logic behind the Ignis launcher: engine installs, updates from GitHub Releases, projects and samples"
 license = "MIT OR Apache-2.0"
