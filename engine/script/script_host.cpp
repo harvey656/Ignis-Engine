@@ -1,5 +1,6 @@
 #include "script/script_host.h"
 #include "ai/ai_scene.h"
+#include "net/session.h"
 #include "script/script_runtime.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/sprite.h"
@@ -792,6 +793,97 @@ IgnisResult host_ai_set_tree(void* user, IgnisEntity agent, const char* file, co
   a->tree[sizeof(a->tree) - 1] = 0;
   return IGNIS_OK;
 }
+// ---- multiplayer ----
+uint32_t host_net_mode(void* user) {
+  auto& hs = *static_cast<HostState*>(user);
+  return !hs.net ? 0u : hs.net->is_server() ? 1u : 2u;
+}
+uint32_t host_net_stats(void* user, IgnisNetStats* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !out) return 0;
+  const net::SessionStats s = hs.net->stats();
+  std::memset(out, 0, sizeof(*out));
+  out->mode = hs.net->is_server() ? 1u : 2u;
+  out->connected = s.connected ? 1u : 0u;
+  out->client_id = hs.net->client_id();
+  out->clients = s.clients;
+  out->entities = s.entities;
+  out->rtt = float(s.rtt); out->loss = float(s.loss);
+  out->bytes_in = float(s.bytes_in_per_second); out->bytes_out = float(s.bytes_out_per_second);
+  return 1;
+}
+uint32_t host_net_client_id(void* user) { auto& hs = *static_cast<HostState*>(user); return hs.net ? hs.net->client_id() : 0u; }
+IgnisResult host_net_replicate(void* user, IgnisEntity e, uint32_t owner) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net->is_server()) return IGNIS_ERR_INVALID_ARG;
+  World& w = cpp_world(hs.cworld);
+  const Entity ent{e.index, e.generation};
+  if (!w.alive(ent)) return IGNIS_ERR_INVALID_ARG;
+  if (net::NetIdentity* id = w.get<net::NetIdentity>(ent)) { id->owner = owner; return IGNIS_OK; }
+  net::NetIdentity id;
+  id.owner = owner;
+  w.add(ent, id);
+  return IGNIS_OK;
+}
+uint32_t host_net_id_of(void* user, IgnisEntity e) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net) return 0;
+  const Entity ent{e.index, e.generation};
+  return hs.net->is_server() ? hs.net->server()->net_id_of(ent) : hs.net->client()->net_id_of(ent);
+}
+IgnisEntity host_net_entity(void* user, uint32_t net_id) {
+  auto& hs = *static_cast<HostState*>(user);
+  IgnisEntity none{~0u, 0};
+  if (!hs.net) return none;
+  const Entity e = hs.net->is_server() ? hs.net->server()->entity_of(net_id) : hs.net->client()->entity_of(net_id);
+  return e.valid() ? IgnisEntity{e.index, e.generation} : none;
+}
+uint32_t host_net_owner(void* user, IgnisEntity e) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net) return 0;
+  const net::NetIdentity* id = cpp_world(hs.cworld).get<net::NetIdentity>(Entity{e.index, e.generation});
+  return id ? id->owner : 0u;
+}
+IgnisResult host_net_rpc_on(void* user, const char* name) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net_rt || !name || !name[0]) return IGNIS_ERR_INVALID_ARG;
+  ScriptRuntime* rt = hs.net_rt;
+  const std::string n = name;
+  hs.net->on_rpc(n, [rt, n](uint32_t from, const uint8_t* d, size_t size) { rt->net_rpc(n.c_str(), from, d, uint32_t(size)); });
+  return IGNIS_OK;
+}
+IgnisResult host_net_rpc(void* user, const char* name, const uint8_t* data, uint32_t size, uint32_t target, uint32_t reliable) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !name || !name[0] || (size && !data) || size > 60000) return IGNIS_ERR_INVALID_ARG;
+  static const uint8_t none = 0;
+  return hs.net->call(name, data ? data : &none, size, target, reliable ? net::Channel::Reliable : net::Channel::Unreliable) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+uint32_t host_net_clients(void* user, uint32_t* out, uint32_t max) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net->is_server()) return 0;
+  uint32_t n = 0;
+  for (uint32_t c : hs.net->host().connections()) { if (n < max && out) out[n] = c; ++n; }
+  return n;
+}
+IgnisResult host_net_enable_prediction(void* user) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net_rt) return IGNIS_ERR_INVALID_ARG;
+  ScriptRuntime* rt = hs.net_rt;
+  hs.net->enable_prediction([rt](World&, Entity e, const uint8_t* in, size_t n, float dt) { rt->net_step({e.index, e.generation}, in, uint32_t(n), dt); });
+  return IGNIS_OK;
+}
+uint32_t host_net_input(void* user, const uint8_t* data, uint32_t size, float dt) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net->prediction_client() || (size && !data) || size > 255) return 0;
+  static const uint8_t none = 0;
+  return hs.net->prediction_client()->submit(data ? data : &none, size, dt);
+}
+IgnisResult host_net_kick(void* user, uint32_t client) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.net || !hs.net->is_server() || !hs.net->host().connected(client)) return IGNIS_ERR_INVALID_ARG;
+  hs.net->kick(client);
+  return IGNIS_OK;
+}
 // ---- overlap queries ----
 uint32_t write_overlaps(const std::vector<Entity>& found, IgnisEntity* out, uint32_t max) {
   uint32_t n = 0;
@@ -1061,6 +1153,19 @@ void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt) {
     return r == 1 ? ai::Status::Success : r == 2 ? ai::Status::Running : ai::Status::Failure;
   });
 }
+void host_bridge_net(HostState& hs, net::NetSession& session, ScriptRuntime& rt) {
+  hs.net = &session;
+  hs.net_rt = &rt;
+  if (net::ReplicationServer* s = session.server()) {
+    s->on_connect = [&rt](uint32_t c) { rt.net_event(1, c, IgnisEntity{~0u, 0}); };
+    s->on_disconnect = [&rt](uint32_t c) { rt.net_event(2, c, IgnisEntity{~0u, 0}); };
+  } else if (net::ReplicationClient* c = session.client()) {
+    c->on_welcome = [&rt, c] { rt.net_event(3, c->client_id(), IgnisEntity{~0u, 0}); };
+    c->on_disconnect = [&rt](net::DisconnectReason) { rt.net_event(4, 0, IgnisEntity{~0u, 0}); };
+    c->on_spawn = [&rt](Entity e) { rt.net_event(5, 0, IgnisEntity{e.index, e.generation}); };
+    c->on_despawn = [&rt](Entity e) { rt.net_event(6, 0, IgnisEntity{e.index, e.generation}); };
+  }
+}
 void fill_host(IgnisHost& host, HostState& hs) {
   host.size = sizeof(IgnisHost);
   host.user = &hs;
@@ -1148,6 +1253,19 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.ai_emit_sound = host_ai_emit_sound;
   host.ai_agent_info = host_ai_agent_info;
   host.ai_set_tree = host_ai_set_tree;
+  host.net_mode = host_net_mode;
+  host.net_stats = host_net_stats;
+  host.net_client_id = host_net_client_id;
+  host.net_replicate = host_net_replicate;
+  host.net_id_of = host_net_id_of;
+  host.net_entity = host_net_entity;
+  host.net_owner = host_net_owner;
+  host.net_rpc_on = host_net_rpc_on;
+  host.net_rpc = host_net_rpc;
+  host.net_clients = host_net_clients;
+  host.net_enable_prediction = host_net_enable_prediction;
+  host.net_input = host_net_input;
+  host.net_kick = host_net_kick;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

@@ -20,6 +20,9 @@ public:
   void stop(IgnisScriptContext* c) const { if (stop_) stop_(c); }
   bool has_ai_action() const { return ai_action_ != nullptr; }
   uint32_t ai_action(IgnisScriptContext* c, const IgnisAiAction* a) const { return ai_action_ ? ai_action_(c, a) : 0; }
+  void net_rpc(IgnisScriptContext* c, const char* name, uint32_t from, const uint8_t* d, uint32_t n) const { if (net_rpc_) net_rpc_(c, name, from, d, n); }
+  void net_event(IgnisScriptContext* c, uint32_t kind, uint32_t id, IgnisEntity e) const { if (net_event_) net_event_(c, kind, id, e); }
+  void net_step(IgnisScriptContext* c, IgnisEntity e, const uint8_t* in, uint32_t n, float dt) const { if (net_step_) net_step_(c, e, in, n, dt); }
 
 private:
   ScriptModule() = default;
@@ -29,6 +32,9 @@ private:
   void (*update_)(IgnisScriptContext*) = nullptr;
   void (*stop_)(IgnisScriptContext*) = nullptr;
   uint32_t (*ai_action_)(IgnisScriptContext*, const IgnisAiAction*) = nullptr;
+  void (*net_rpc_)(IgnisScriptContext*, const char*, uint32_t, const uint8_t*, uint32_t) = nullptr;
+  void (*net_event_)(IgnisScriptContext*, uint32_t, uint32_t, IgnisEntity) = nullptr;
+  void (*net_step_)(IgnisScriptContext*, IgnisEntity, const uint8_t*, uint32_t, float) = nullptr;
 };
 
 class ScriptRuntime {
@@ -47,6 +53,10 @@ public:
   void update(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
   // Runs an AI `action` node in the plugin (ignis_script_ai_action); 0 (failure) when there is no plugin or it has no such export. Safe to call from the host's own update.
   uint32_t ai_action(const IgnisAiAction& a) { return module_ ? module_->ai_action(&ctx_, &a) : 0; }
+  // Multiplayer callbacks into the plugin (ignis_script_net_*); no-ops without a plugin or when it lacks the export.
+  void net_rpc(const char* name, uint32_t from, const uint8_t* d, uint32_t n) { if (module_) module_->net_rpc(&ctx_, name, from, d, n); }
+  void net_event(uint32_t kind, uint32_t id, IgnisEntity e) { if (module_) module_->net_event(&ctx_, kind, id, e); }
+  void net_step(IgnisEntity e, const uint8_t* in, uint32_t n, float dt) { if (module_) module_->net_step(&ctx_, e, in, n, dt); }
   // Calls stop and unloads.
   void shutdown();
 

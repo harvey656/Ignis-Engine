@@ -186,6 +186,19 @@ typedef struct IgnisAiAction {
   double time;
 } IgnisAiAction;
 
+/* Multiplayer session state (net_stats). */
+typedef struct IgnisNetStats {
+  uint32_t mode;         /* 0 offline, 1 server, 2 client */
+  uint32_t connected;    /* client: welcomed by the server; server: always 1 */
+  uint32_t client_id;    /* client: our id on the server (NetIdentity.owner of our entities); server: 0 */
+  uint32_t clients;      /* server: connected clients */
+  uint32_t entities;     /* replicated entities (server) / mirrored entities (client) */
+  float rtt;             /* seconds (client: to the server; server: mean over the clients) */
+  float loss;            /* 0..1 */
+  float bytes_in;        /* bytes per second */
+  float bytes_out;
+} IgnisNetStats;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -357,6 +370,29 @@ typedef struct IgnisHost {
   IgnisResult (*ai_emit_sound)(void* user, const float pos[3], float loudness, IgnisEntity source);
   uint32_t (*ai_agent_info)(void* user, IgnisEntity agent, IgnisAiAgentInfo* out);
   IgnisResult (*ai_set_tree)(void* user, IgnisEntity agent, const char* file, const char* tree);
+  /* Networking; members below exist only if `size` covers them (check against offsetof(IgnisHost, net_kick) + sizeof(void*)). They work when the process runs a session
+   * (ignis_run --serve / --connect, or the editor's multiplayer play) and otherwise report mode 0 / fail.
+   * net_mode: 0 offline, 1 server, 2 client. net_stats fills `out` (1 = there is a session). net_client_id: our id on the server (0 on the server / offline).
+   * net_replicate (server): gives the entity a NetIdentity so it is replicated, owned by connection `owner` (0 = the server). net_id_of / net_entity map between local entities and
+   * network ids (0 / an invalid entity if unknown). net_owner: the NetIdentity.owner of an entity (0 if none).
+   * net_rpc_on registers the plugin to receive the calls named `name` (they arrive in ignis_script_net_rpc); net_rpc calls `name` on the other side with a payload of up to 60000
+   * bytes: a client calls the server (`target` ignored), the server calls the client `target` or every client (target 0). reliable = 0 sends it unreliably (one datagram).
+   * net_clients lists the connected client ids (server). net_kick disconnects one. net_enable_prediction (client and server; once, before the first input) turns on prediction
+   * for components declared `predicted` in the rules: the plugin's ignis_script_net_step then runs on the server for every input and, predicted, on the client; net_input (client)
+   * applies the input to our entity at once and sends it (max 255 bytes, dt in seconds). */
+  uint32_t (*net_mode)(void* user);
+  uint32_t (*net_stats)(void* user, IgnisNetStats* out);
+  uint32_t (*net_client_id)(void* user);
+  IgnisResult (*net_replicate)(void* user, IgnisEntity e, uint32_t owner);
+  uint32_t (*net_id_of)(void* user, IgnisEntity e);
+  IgnisEntity (*net_entity)(void* user, uint32_t net_id);
+  uint32_t (*net_owner)(void* user, IgnisEntity e);
+  IgnisResult (*net_rpc_on)(void* user, const char* name);
+  IgnisResult (*net_rpc)(void* user, const char* name, const uint8_t* data, uint32_t size, uint32_t target, uint32_t reliable);
+  uint32_t (*net_clients)(void* user, uint32_t* out, uint32_t max);
+  IgnisResult (*net_enable_prediction)(void* user);
+  uint32_t (*net_input)(void* user, const uint8_t* data, uint32_t size, float dt);
+  IgnisResult (*net_kick)(void* user, uint32_t client);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {
@@ -383,6 +419,13 @@ IGNIS_SCRIPT_EXPORT void ignis_script_update(IgnisScriptContext*);
 IGNIS_SCRIPT_EXPORT void ignis_script_stop(IgnisScriptContext*);  /* before unloading / on exit; optional cleanup */
 /* Optional: runs the `action` nodes of AI trees that the engine does not know. Returns 0 failure, 1 success, 2 running. */
 IGNIS_SCRIPT_EXPORT uint32_t ignis_script_ai_action(IgnisScriptContext*, const IgnisAiAction*);
+/* Optional (multiplayer): a call of an RPC registered with net_rpc_on. `from` is the calling client's id on the server, 0 on a client. */
+IGNIS_SCRIPT_EXPORT void ignis_script_net_rpc(IgnisScriptContext*, const char* name, uint32_t from, const uint8_t* data, uint32_t size);
+/* Optional (multiplayer): session events. kind: 1 client connected (server; id = client), 2 client disconnected (server), 3 welcomed by the server (client; id = our client id),
+ * 4 disconnected from the server (client), 5 a replicated entity appeared (client; e), 6 a replicated entity is about to disappear (client; e). */
+IGNIS_SCRIPT_EXPORT void ignis_script_net_event(IgnisScriptContext*, uint32_t kind, uint32_t id, IgnisEntity e);
+/* Optional (multiplayer prediction): applies one input command to the entity `e` (the player's own); must depend only on replicated state, the input and dt. */
+IGNIS_SCRIPT_EXPORT void ignis_script_net_step(IgnisScriptContext*, IgnisEntity e, const uint8_t* input, uint32_t size, float dt);
 
 #ifdef __cplusplus
 }

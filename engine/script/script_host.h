@@ -22,6 +22,7 @@
 #endif
 
 namespace ignis {
+namespace net { class NetSession; }
 
 // What the script's IgnisHost callbacks act on (hs.assets and hs.cworld are not owned).
 // Particle effects of a host: library, system and the per-frame render data.
@@ -81,6 +82,8 @@ struct HostState {
   std::unique_ptr<VfxHost> vfx;             // null until host_enable_vfx
   std::unique_ptr<UiHost> ui;               // null until host_enable_ui
   nav::NavSystem* nav = nullptr;              // not owned: the runtime's NavSystem, for the nav_* queries and NavAgent control of the script ABI (null = none)
+  net::NetSession* net = nullptr;             // not owned: the process's multiplayer session, for the net_* functions of the script ABI (null = offline)
+  ScriptRuntime* net_rt = nullptr;            // not owned: receives the RPC / event callbacks of that session
   ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
 };
@@ -110,6 +113,10 @@ UiHost& host_enable_ui(HostState& hs, std::shared_ptr<ui::Font> regular, std::sh
 // Connects the AI system to the script: the ai_* functions work on `sys`, and `action` nodes the engine does not implement go to the plugin's ignis_script_ai_action.
 // `rt` and `sys` must outlive each other's use (call before the first AI update).
 void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt);
+
+// Connects a multiplayer session to the script: the net_* functions work on `session`, and its events / RPCs / prediction steps go to the plugin's ignis_script_net_*.
+// Call it right after creating the session; both must outlive each other's use.
+void host_bridge_net(HostState& hs, net::NetSession& session, ScriptRuntime& rt);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

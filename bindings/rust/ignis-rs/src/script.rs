@@ -163,6 +163,42 @@ struct RawHost {
     ai_emit_sound: Option<unsafe extern "C" fn(*mut c_void, *const f32, f32, ffi::IgnisEntity) -> i32>,
     ai_agent_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut AiAgentInfoRaw) -> u32>,
     ai_set_tree: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const c_char, *const c_char) -> i32>,
+    net_mode: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    net_stats: Option<unsafe extern "C" fn(*mut c_void, *mut NetStatsRaw) -> u32>,
+    net_client_id: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    net_replicate: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32) -> i32>,
+    net_id_of: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> u32>,
+    net_entity: Option<unsafe extern "C" fn(*mut c_void, u32) -> ffi::IgnisEntity>,
+    net_owner: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity) -> u32>,
+    net_rpc_on: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
+    net_rpc: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const u8, u32, u32, u32) -> i32>,
+    net_clients: Option<unsafe extern "C" fn(*mut c_void, *mut u32, u32) -> u32>,
+    net_enable_prediction: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    net_input: Option<unsafe extern "C" fn(*mut c_void, *const u8, u32, f32) -> u32>,
+    net_kick: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+}
+#[repr(C)] struct NetStatsRaw { mode: u32, connected: u32, client_id: u32, clients: u32, entities: u32, rtt: f32, loss: f32, bytes_in: f32, bytes_out: f32 }
+/// What kind of multiplayer session the process runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetMode { Offline, Server, Client }
+/// State of the multiplayer session ([`Context::net_stats`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetStats { pub mode: NetMode, pub connected: bool, pub client_id: u32, pub clients: u32, pub entities: u32, pub rtt: f32, pub loss: f32, pub bytes_in: f32, pub bytes_out: f32 }
+/// Session events handed to [`Script::net_event`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NetEvent {
+    /// Server: a client connected (its id).
+    ClientConnected(u32),
+    /// Server: a client left.
+    ClientDisconnected(u32),
+    /// Client: the server accepted us (our id).
+    Joined(u32),
+    /// Client: the connection to the server ended.
+    Left,
+    /// Client: a replicated entity appeared in our world.
+    EntitySpawned(Entity),
+    /// Client: a replicated entity is about to be removed from our world.
+    EntityDespawned(Entity),
 }
 #[repr(C)] struct NavFilterRaw { include: u32, exclude: u32, cost: [f32; 8] }
 #[repr(C)] struct NavPointRaw { p: [f32; 3], flag: u32, area: u32 }
@@ -464,7 +500,8 @@ impl Context<'_> {
     fn has_prefab_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ik_add_two_bone) } }
     fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, nav_find_path) } }
     fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ai_bb_get) } }
-    fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, net_mode) } }
+    fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -609,6 +646,72 @@ impl Context<'_> {
         let Some(f) = h.ai_set_tree.filter(|_| self.has_ai_api()) else { return false };
         let (Ok(t), Ok(fl)) = (CString::new(tree), CString::new(file.unwrap_or(""))) else { return false };
         unsafe { f(h.user, agent.into(), if file.is_some() { fl.as_ptr() } else { std::ptr::null() }, t.as_ptr()) == 0 }
+    }
+    // ---- multiplayer ----
+    /// Whether this process is a server, a client or offline.
+    pub fn net_mode(&self) -> NetMode {
+        let h = self.host();
+        match h.net_mode.filter(|_| self.has_net_api()).map(|f| unsafe { f(h.user) }) { Some(1) => NetMode::Server, Some(2) => NetMode::Client, _ => NetMode::Offline }
+    }
+    /// Connection and traffic figures of the session; `None` offline.
+    pub fn net_stats(&self) -> Option<NetStats> {
+        let h = self.host();
+        let f = h.net_stats.filter(|_| self.has_net_api())?;
+        let mut r = NetStatsRaw { mode: 0, connected: 0, client_id: 0, clients: 0, entities: 0, rtt: 0.0, loss: 0.0, bytes_in: 0.0, bytes_out: 0.0 };
+        if unsafe { f(h.user, &mut r) } == 0 { return None; }
+        Some(NetStats { mode: if r.mode == 1 { NetMode::Server } else { NetMode::Client }, connected: r.connected != 0, client_id: r.client_id, clients: r.clients, entities: r.entities, rtt: r.rtt, loss: r.loss, bytes_in: r.bytes_in, bytes_out: r.bytes_out })
+    }
+    /// Our id on the server (what `NetIdentity.owner` holds for our entities); 0 on the server or offline.
+    pub fn net_client_id(&self) -> u32 { let h = self.host(); h.net_client_id.filter(|_| self.has_net_api()).map_or(0, |f| unsafe { f(h.user) }) }
+    /// Server: replicates `e` to the clients (adds a `NetIdentity`), owned by the client `owner` (0 = the server).
+    pub fn net_replicate(&mut self, e: Entity, owner: u32) -> bool {
+        let h = self.host();
+        h.net_replicate.filter(|_| self.has_net_api()).is_some_and(|f| unsafe { f(h.user, e.into(), owner) } == 0)
+    }
+    /// The network id of a replicated entity (0 if it is not replicated).
+    pub fn net_id_of(&self, e: Entity) -> u32 { let h = self.host(); h.net_id_of.filter(|_| self.has_net_api()).map_or(0, |f| unsafe { f(h.user, e.into()) }) }
+    /// The local entity with the network id `id`, if it exists here.
+    pub fn net_entity(&self, id: u32) -> Option<Entity> {
+        let h = self.host();
+        let f = h.net_entity.filter(|_| self.has_net_api())?;
+        let e = unsafe { f(h.user, id) };
+        if e.index == u32::MAX { None } else { Some(e.into()) }
+    }
+    /// The client that owns a replicated entity (0 = the server / not replicated).
+    pub fn net_owner(&self, e: Entity) -> u32 { let h = self.host(); h.net_owner.filter(|_| self.has_net_api()).map_or(0, |f| unsafe { f(h.user, e.into()) }) }
+    /// Receives the calls named `name` in [`Script::net_rpc`]. Register in `start` (hot reload runs it again).
+    pub fn net_rpc_on(&mut self, name: &str) -> bool {
+        let h = self.host();
+        let Some(f) = h.net_rpc_on.filter(|_| self.has_net_api()) else { return false };
+        let Ok(n) = CString::new(name) else { return false };
+        unsafe { f(h.user, n.as_ptr()) == 0 }
+    }
+    /// Calls the RPC `name` on the other side. A client calls the server (`target` is ignored); the server calls the client `target`, or every client when `target` is 0.
+    /// `reliable = false` sends one unreliable datagram (it may be lost; the payload must then fit a datagram).
+    pub fn net_rpc(&mut self, name: &str, data: &[u8], target: u32, reliable: bool) -> bool {
+        let h = self.host();
+        let Some(f) = h.net_rpc.filter(|_| self.has_net_api()) else { return false };
+        let Ok(n) = CString::new(name) else { return false };
+        unsafe { f(h.user, n.as_ptr(), data.as_ptr(), data.len() as u32, target, reliable as u32) == 0 }
+    }
+    /// The ids of the connected clients (server only).
+    pub fn net_clients(&self) -> Vec<u32> {
+        let h = self.host();
+        let Some(f) = h.net_clients.filter(|_| self.has_net_api()) else { return Vec::new() };
+        let mut ids = vec![0u32; 64];
+        let n = unsafe { f(h.user, ids.as_mut_ptr(), ids.len() as u32) } as usize;
+        ids.truncate(n.min(64));
+        ids
+    }
+    /// Server: disconnects a client.
+    pub fn net_kick(&mut self, client: u32) -> bool { let h = self.host(); h.net_kick.filter(|_| self.has_net_api()).is_some_and(|f| unsafe { f(h.user, client) } == 0) }
+    /// Turns on client-side prediction: [`Script::net_step`] then runs for every input (on the server, authoritative; on the client, predicted and replayed after each correction).
+    /// Call it once in `start`, on both sides; the replication rules must mark the components the step changes as `predicted`.
+    pub fn net_enable_prediction(&mut self) -> bool { let h = self.host(); h.net_enable_prediction.filter(|_| self.has_net_api()).is_some_and(|f| unsafe { f(h.user) } == 0) }
+    /// Client: applies one input command to our entity right now (through [`Script::net_step`]) and sends it to the server. Returns its sequence number (0 = not accepted).
+    pub fn net_input(&mut self, input: &[u8], dt: f32) -> u32 {
+        let h = self.host();
+        h.net_input.filter(|_| self.has_net_api()).map_or(0, |f| unsafe { f(h.user, input.as_ptr(), input.len() as u32, dt) })
     }
     /// A two-bone inverse-kinematics constraint (arm / leg): after animation every frame, `end` is brought to the world-space `target` by rotating `root` and `mid`
     /// (`mid` must descend from `root`, `end` from `mid`). `pole` is a world point the `mid` joint bends toward. `weight` is 0..1. The constraint is solved after the
@@ -1012,6 +1115,13 @@ pub trait Script: Sized + 'static {
     fn update(&mut self, ctx: &mut Context);
     /// Runs an `action` node of a behaviour tree that the engine does not implement (`{"type": "action", "name": "shoot", ...}`). Return `Running` while it takes time. The default fails.
     fn ai_action(&mut self, _ctx: &mut Context, _call: &AiCall) -> AiStatus { AiStatus::Failure }
+    /// A call of an RPC registered with [`Context::net_rpc_on`]. `from` is the calling client's id on the server, 0 on a client.
+    fn net_rpc(&mut self, _ctx: &mut Context, _name: &str, _from: u32, _data: &[u8]) {}
+    /// Session events (clients joining and leaving, replicated entities appearing).
+    fn net_event(&mut self, _ctx: &mut Context, _event: NetEvent) {}
+    /// One predicted input command (see [`Context::net_enable_prediction`]). It has no `self` on purpose: it runs from inside `update` when you submit an input, and again when the
+    /// client replays inputs after a correction, so it may only depend on replicated state, the input and `dt`.
+    fn net_step(_ctx: &mut Context, _entity: Entity, _input: &[u8], _dt: f32) {}
 }
 
 #[doc(hidden)]
@@ -1025,6 +1135,12 @@ pub mod rt {
         let name = CStr::from_ptr(a.name).to_string_lossy().into_owned();
         let args = AiArgs::parse(&CStr::from_ptr(a.args).to_string_lossy());
         AiCall { name, args, agent: a.agent.into(), phase: if a.phase == 1 { AiPhase::Abort } else { AiPhase::Update }, first: a.first != 0, dt: a.dt, time: a.time }
+    }
+    pub type RawEntity = ffi::IgnisEntity;
+    /// Maps the host's `ignis_script_net_event` arguments to a [`NetEvent`].
+    pub fn net_event(kind: u32, id: u32, e: ffi::IgnisEntity) -> Option<NetEvent> {
+        Some(match kind { 1 => NetEvent::ClientConnected(id), 2 => NetEvent::ClientDisconnected(id), 3 => NetEvent::Joined(id), 4 => NetEvent::Left,
+                          5 => NetEvent::EntitySpawned(e.into()), 6 => NetEvent::EntityDespawned(e.into()), _ => return None })
     }
     pub fn guard<R>(f: impl FnOnce() -> R, fallback: R) -> R {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) { Ok(r) => r, Err(_) => fallback }
@@ -1073,6 +1189,26 @@ macro_rules! export_script {
                 let call = $crate::rt::ai_call(a);
                 match IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { Some(s) => <$ty as $crate::Script>::ai_action(s, ctx, &call) as u32, None => 0 }
             }) }, 0)
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_net_rpc(c: *mut ::std::ffi::c_void, name: *const ::std::os::raw::c_char, from: u32, data: *const u8, size: u32) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let n = ::std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
+                let d: &[u8] = if size == 0 || data.is_null() { &[] } else { ::std::slice::from_raw_parts(data, size as usize) };
+                if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::net_rpc(s, ctx, &n, from, d) }
+            }) }, ())
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_net_event(c: *mut ::std::ffi::c_void, kind: u32, id: u32, e: $crate::rt::RawEntity) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                if let Some(ev) = $crate::rt::net_event(kind, id, e) {
+                    if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::net_event(s, ctx, ev) }
+                }
+            }) }, ())
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_net_step(c: *mut ::std::ffi::c_void, e: $crate::rt::RawEntity, input: *const u8, size: u32, dt: f32) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let d: &[u8] = if size == 0 || input.is_null() { &[] } else { ::std::slice::from_raw_parts(input, size as usize) };
+                <$ty as $crate::Script>::net_step(ctx, e.into(), d, dt)
+            }) }, ())
         }
         #[no_mangle] pub unsafe extern "C" fn ignis_script_stop(c: *mut ::std::ffi::c_void) {
             $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |_| { *IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()) = None; }) }, ())

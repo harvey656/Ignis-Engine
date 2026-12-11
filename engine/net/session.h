@@ -72,6 +72,8 @@ class NetSession {
   void on_rpc(const std::string& name, std::function<void(uint32_t from, const uint8_t* data, size_t size)> fn);
 
   SessionStats stats() const;
+  // Server: drops a client. Client: leaves the server.
+  void kick(uint32_t conn) { if (host_) host_->disconnect(conn, last_ < 0 ? 0.0 : last_); }
 
  private:
   World& world_;
