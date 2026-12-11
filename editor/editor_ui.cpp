@@ -468,6 +468,18 @@ void EditorUi::play_simulation() {
     sim_->set_nav(&nav_);
     ai_.forget();
     sim_->set_ai(&ai_);
+    net_error_.clear();
+    if (net_enabled_) {
+      try {
+        netplay_ = std::make_unique<NetPlay>(doc_, net_cfg_);
+        sim_->set_net(&netplay_->server());
+        log(net_cfg_.host_udp ? "multiplayer: hosting on UDP port " + std::to_string(netplay_->server().local_address().port)
+                              : "multiplayer: server with " + std::to_string(netplay_->client_count()) + " virtual clients");
+      } catch (const std::exception& e) {
+        net_error_ = e.what();
+        error(std::string("multiplayer: ") + e.what());
+      }
+    }
     nav_.forget_entities();   // obstacles / agents of the document are picked up fresh by the simulation
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
@@ -534,6 +546,7 @@ void EditorUi::step_simulation() {
     sim_paused_ = true;
   }
   if (sim_paused_ && sim_) {
+    if (netplay_) netplay_->update(1.0 / 60.0);
     { const IgnisPointer ptr = script_pointer(); sim_->step(script_input(), &ptr); }
     ++sim_steps_;
   }
@@ -541,6 +554,7 @@ void EditorUi::step_simulation() {
 
 void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
+  netplay_.reset();  // its sessions point into the document's world and the script's runtime
   sim_.reset();  // shuts the script down and restores the scene
   nav_.forget_entities();
   ai_.forget();
@@ -555,6 +569,7 @@ void EditorUi::tick_simulation(float dt) {
   vfxp_->tick(dt);
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
   const IgnisPointer ptr = script_pointer();
+  if (netplay_) netplay_->update(dt);
   sim_->tick(dt, script_input(), &ptr);
   ++sim_steps_;
   if (sim_->quit_requested()) stop_simulation();
@@ -667,6 +682,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Terrain", bottom);
     ImGui::DockBuilderDockWindow("Navigation", bottom);
     ImGui::DockBuilderDockWindow("AI", bottom);
+    ImGui::DockBuilderDockWindow("Network", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -684,6 +700,7 @@ void EditorUi::frame(const FrameInput& in) {
   terrain_panel();
   nav_panel();
   ai_panel();
+  net_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -809,6 +826,8 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Choose script plugin...", nullptr, false, !on))
       dialog_.open(FileDialog::Mode::Open, "Script plugin", files_.dir(), {".so", ".dll", ".dylib"}, "", [this](const std::string& p) { choose_script(p); });
     if (ImGui::MenuItem("Clear script", nullptr, false, !on && !sp.empty())) doc_.set_script_path("");
+    ImGui::Separator();
+    ImGui::MenuItem("Multiplayer test (server + virtual clients)", nullptr, &net_enabled_, !on);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Prefab")) {
@@ -825,6 +844,7 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("Navigation gizmos", nullptr, &show_nav_gizmos_);
     ImGui::MenuItem("AI gizmos (sight, hearing)", nullptr, &show_ai_gizmos_);
     ImGui::MenuItem("AI state labels", nullptr, &show_ai_labels_);
+    ImGui::MenuItem("Network ghosts (a client's view)", nullptr, &show_net_ghosts_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     if (ImGui::BeginMenu("Snap steps")) {
       ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
@@ -1448,6 +1468,19 @@ void EditorUi::nav_overlays(const Projector& pj, ImDrawList* dl) {
   if (nav_test_path_.found()) draw_nav_path(nav_test_path_, sink);
 }
 
+void EditorUi::net_overlays(const Projector& pj, ImDrawList* dl) {
+  if (!netplay_ || !show_net_ghosts_ || netplay_->client_count() == 0) return;
+  struct Sink : LineSink {
+    const Projector& pj;
+    ImDrawList* dl;
+    Sink(const Projector& p, ImDrawList* d) : pj(p), dl(d) {}
+    void line(const float a[3], const float b[3], const float c[4], float w) override { pj.line(dl, a, b, C(c[0], c[1], c[2], c[3]), w); }
+  } sink(pj, dl);
+  const size_t which = size_t(std::clamp(net_ghost_client_, 0, int(netplay_->client_count()) - 1));
+  const float col[4] = {1.f, 0.6f, 0.15f, 0.9f};   // orange: what client `which` sees (the real entities are drawn as usual)
+  draw_net_ghosts(netplay_->ghosts(which), sink, col);
+}
+
 void EditorUi::ai_overlays(const Projector& pj, ImDrawList* dl) {
   if (!doc_.simulating() || !show_ai_labels_) return;
   doc_.world.each<ai::AIAgent, WorldMatrix>([&](Entity e, ai::AIAgent& a, WorldMatrix& wm) {
@@ -1486,6 +1519,7 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
   }
   nav_overlays(pj, dl);
   ai_overlays(pj, dl);
+  net_overlays(pj, dl);
   if (!show_overlays_) return;
   const uint64_t prim = doc_.primary();
   for (uint64_t uid : doc_.all_uids()) {

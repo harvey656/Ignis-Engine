@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -54,7 +54,7 @@ struct Options {
   int vfx_emitter = 0;
   bool vfx_open_all = false;
   bool copy_paste = false;
-  bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false;
+  bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false, net_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
   int simulate = 0;
   std::string script;
@@ -99,6 +99,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--nav-demo")) o->nav_demo = true;
     else if (!std::strcmp(argv[i], "--ai-demo")) o->ai_demo = true;
+    else if (!std::strcmp(argv[i], "--net-demo")) o->net_demo = true;
     else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
     else if (!std::strcmp(argv[i], "--script")) { const char* v = next(); if (!v) return false; o->script = v; }
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
@@ -695,6 +696,27 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Navigation");
   }
+  if (opt.net_demo) {  // a crate that falls onto the ground, replicated to two virtual clients over a lossy simulated network (add --simulate N to run it; the Network panel is open)
+    Document& d = doc;
+    Transform gt; gt.position[1] = -0.5f; gt.scale[0] = 20; gt.scale[1] = 1; gt.scale[2] = 20;
+    const uint64_t ground = d.create_mesh_entity("Ground", Document::kBuiltinCube, 0, &gt);
+    add_body_preset(d, ground, PhysicsPreset::StaticBox);
+    Transform bt; bt.position[0] = 1; bt.position[1] = 4;
+    const uint64_t crate = d.create_mesh_entity("Crate", Document::kBuiltinCube, 0, &bt);
+    add_body_preset(d, crate, PhysicsPreset::DynamicBox);
+    d.add_component(crate, d.net_identity);
+    Transform bt2; bt2.position[0] = -2; bt2.position[1] = 7;
+    const uint64_t crate2 = d.create_mesh_entity("Crate 2", Document::kBuiltinCube, 0, &bt2);
+    add_body_preset(d, crate2, PhysicsPreset::DynamicBox);
+    d.add_component(crate2, d.net_identity);
+    d.update();
+    d.select_only({crate});
+    ui.set_multiplayer(true, 2);
+    ui.camera().position[0] = 0; ui.camera().position[1] = 6; ui.camera().position[2] = 14;
+    const float look[3] = {0, 1, 0};
+    ui.camera().look_at(look);
+    ui.focus_panel("Network");
+  }
   if (opt.ai_demo) {  // a guard that patrols between two markers and chases the hero it sees; the guard is selected, the AI panel open (add --simulate N to watch it run)
     Document& d = doc;
     auto block = [&](const char* name, float x, float y, float z, float sx, float sy, float sz) {
@@ -765,6 +787,17 @@ int run(const Options& opt) {
     const ai::Blackboard* bb = ui.ai().blackboard(g);
     const ai::AIAgent* a = g.valid() ? doc.world.get<ai::AIAgent>(g) : nullptr;
     std::printf("ai: guard state=%s ticks=%u\n", bb ? bb->text("state", "?").c_str() : "(not simulated)", a ? a->ticks : 0u);
+  }
+  if (opt.net_demo) {
+    if (NetPlay* np = ui.netplay()) {
+      const auto cl = np->clients();
+      double err = 0;
+      uint32_t ents = 0;
+      for (const auto& c : cl) { err = std::max(err, c.max_error); ents = std::max(ents, c.entities); }
+      std::printf("net: %zu clients, %u entities mirrored, error %.3f m, server sent %llu snapshots\n", cl.size(), ents, err, (unsigned long long)np->server_stats().snapshots);
+    } else {
+      std::printf("net: not simulated\n");
+    }
   }
   if (!opt.filter.empty()) ui.set_filter(opt.filter);
   if (opt.audio_demo) {  // a looping source with a reverb zone around it; the source is selected and its ranges are drawn

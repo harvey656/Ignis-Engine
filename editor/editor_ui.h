@@ -16,6 +16,7 @@
 #include "editor/document.h"
 #include "editor/nav_gizmos.h"
 #include "editor/ai_gizmos.h"
+#include "editor/net_play.h"
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
 #include "editor/audio_preview.h"
@@ -88,6 +89,9 @@ public:
   bool ai_apply_tree(const std::string& file, const std::string& tree, const std::string& json_text, std::string* error);   // replaces one tree of a loaded document (running agents rebind)
   bool ai_save_document(const std::string& file, std::string* error);
   void show_ai_gizmos(bool on) { show_ai_gizmos_ = on; }
+  // Multiplayer testing (docs/NETWORKING.md): with it on, Play makes the scene a server and adds virtual clients over a simulated network; the Network panel shows their traffic.
+  void set_multiplayer(bool on, int clients = 2) { net_enabled_ = on; net_cfg_.clients = clients; }
+  NetPlay* netplay() { return netplay_.get(); }
   // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
   bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
   uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
@@ -203,6 +207,8 @@ private:
   void nav_panel();
   void nav_overlays(const Projector& pj, ImDrawList* dl);
   void ai_panel();
+  void net_panel();
+  void net_overlays(const Projector& pj, ImDrawList* dl);
   void ai_overlays(const Projector& pj, ImDrawList* dl);
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
   std::string ai_document_path(const std::string& file) const;
@@ -300,6 +306,11 @@ private:
   char filter_[64] = {};                                           // hierarchy name filter
   bool show_colliders_ = false, show_joints_ = false;  // draw every collider / joint (selected ones are always drawn)
   std::unique_ptr<Simulation> sim_;
+  std::unique_ptr<NetPlay> netplay_;   // declared after sim_: destroyed first (its server session feeds the simulation's script)
+  NetPlayConfig net_cfg_;
+  bool net_enabled_ = false, show_net_ghosts_ = true;
+  int net_ghost_client_ = 0;
+  std::string net_error_;
   std::unique_ptr<AnimationPreview> anim_;
   std::unique_ptr<AudioPreview> audio_;
   std::unique_ptr<VfxPreview> vfxp_;

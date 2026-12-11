@@ -29,6 +29,7 @@ bool Simulation::start_script(const std::string& path, std::string* error) {
   IgnisHost host{};
   fill_host(host, host_);
   rt_ = std::make_unique<ScriptRuntime>(cworld_, host);
+  if (host_.net) host_bridge_net(host_, *host_.net, *rt_);   // before the script's start: it registers RPCs there
   std::string err;
   if (!rt_->load(path, &err)) {
     if (error) *error = err;

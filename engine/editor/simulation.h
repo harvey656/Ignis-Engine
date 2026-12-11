@@ -37,6 +37,9 @@ public:
   // The editor's AI system (not owned): AIAgent trees run while the simulation plays (before the nav update, so destinations apply the same frame); scripts get the ai_* functions
   // and their `ignis_script_ai_action` runs the tree's custom action nodes.
   void set_ai(ai::AISystem* a);
+  // A multiplayer session on the document's world (not owned; it must be destroyed before the simulation): scripts get the net_* functions and its events / RPCs.
+  // Call before start_script so a script's `start` can register RPCs and enable prediction.
+  void set_net(net::NetSession* s) { host_.net = s; }
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }
