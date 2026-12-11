@@ -77,6 +77,7 @@ struct CompL {
   std::vector<FieldL> fields;
   uint32_t canon_offset = 0;    // start of this component's fields in the canonical state
   uint32_t first_field = 0;     // index into the flat field list
+  bool predicted = false;
   std::vector<std::byte> defaults;
 };
 
@@ -105,6 +106,7 @@ static std::unique_ptr<Layout, LayoutDeleter> make_layout(World& world, const Sc
     c.name = rc.component;
     c.id = id;
     c.size = world.info(id).size;
+    c.predicted = rc.predicted;
     if (const auto* d = schema.defaults(id)) c.defaults = *d;
     std::vector<bool> used(rc.fields.size(), false);
     for (const FieldDesc& fd : *fields) {
@@ -299,6 +301,7 @@ struct ReplicationServer::Impl {
   uint32_t transform_pos_offset = 0;
   std::unordered_map<uint32_t, SEnt> ents;
   std::unordered_map<uint64_t, uint32_t> net_of_entity;
+  std::unordered_map<uint8_t, TypeHandler> handlers;
   uint32_t next_net_id = 1;
   std::map<uint32_t, Client> clients;
   double now = 0, next_tick = 0, last_update = 0;
@@ -330,6 +333,7 @@ struct ReplicationServer::Impl {
         if (e.data.empty()) break;
         if (e.data[0] == kMsgReady) { if (Client* c = client(e.conn)) c->ready = true; break; }
         if (e.data[0] < kFirstAppMessage) break;
+        if (auto h = handlers.find(e.data[0]); h != handlers.end()) { h->second(e.conn, e.channel, e.data.data(), e.data.size()); break; }
         if (S.on_message) S.on_message(e.conn, e.channel, e.data.data(), e.data.size());
         break;
       case Event::Type::Acked: on_ack(e.conn, e.tag, true); break;
@@ -435,7 +439,7 @@ struct ReplicationServer::Impl {
   }
 
   // ---- send ------------------------------------------------------------------------------------------------------------------------------
-  void write_record(ByteW& w, const SEnt& s, uint32_t acked, bool spawn) {
+  void write_record(ByteW& w, const SEnt& s, uint32_t acked, bool spawn, uint32_t client_id) {
     w.u32(s.net_id);
     w.u8(spawn ? 1 : 0);
     w.u32(s.present);
@@ -444,7 +448,7 @@ struct ReplicationServer::Impl {
     for (uint32_t ci = 0; ci < L->comps.size(); ++ci) {
       if (!(s.present >> ci & 1)) continue;
       const CompL& c = L->comps[ci];
-      const bool comp_new = spawn || s.present_tick > acked;
+      const bool comp_new = spawn || s.present_tick > acked || (c.predicted && s.owner == client_id);
       for (uint32_t fi = 0; fi < c.fields.size(); ++fi)
         if (comp_new || s.field_tick[c.first_field + fi] > acked) masks[ci] |= 1u << fi;
       if (masks[ci]) changed |= 1u << ci;
@@ -459,8 +463,10 @@ struct ReplicationServer::Impl {
     }
   }
 
-  bool is_dirty(const SEnt& s, uint32_t acked) const {
+  bool is_dirty(const SEnt& s, uint32_t acked, uint32_t client_id) const {
     if (acked == 0 || s.present_tick > acked) return true;
+    if (s.owner == client_id)
+      for (uint32_t ci = 0; ci < L->comps.size(); ++ci) if (L->comps[ci].predicted && (s.present >> ci & 1)) return true;
     for (uint32_t t : s.field_tick) if (t > acked) return true;
     return false;
   }
@@ -491,7 +497,7 @@ struct ReplicationServer::Impl {
     std::vector<Cand> cands;
     for (auto& kv : c.known) {
       const SEnt& s = ents[kv.first];
-      if (!is_dirty(s, kv.second.acked)) continue;
+      if (!is_dirty(s, kv.second.acked, c.id)) continue;
       kv.second.accum += std::max(s.priority, 0.001f);
       cands.push_back({kv.first, kv.second.accum + (kv.second.acked == 0 ? 1e6f : 0.f)});
     }
@@ -525,7 +531,7 @@ struct ReplicationServer::Impl {
         const SEnt& s = ents[cands[next].id];
         CEnt& ce = c.known[s.net_id];
         ByteW rec;
-        write_record(rec, s, ce.acked, ce.acked == 0);
+        write_record(rec, s, ce.acked, ce.acked == 0, c.id);
         if (w.b.size() + rec.b.size() > cap) {
           if (ne == 0 && nd == 0 && rec.b.size() + 16 > cap) { ce.accum = 0; continue; }   // never fits: skipped
           break;
@@ -595,6 +601,11 @@ void ReplicationServer::set_view(uint32_t conn, const float p[3]) {
 }
 void ReplicationServer::set_groups(uint32_t conn, uint32_t mask) { if (auto* c = impl_->client(conn)) c->groups = mask; }
 void ReplicationServer::set_input_ack(uint32_t conn, uint32_t v) { if (auto* c = impl_->client(conn)) c->input_ack = v; }
+void ReplicationServer::handle(uint8_t type, TypeHandler fn) { impl_->handlers[type] = std::move(fn); }
+Entity ReplicationServer::owned_entity(uint32_t conn) const {
+  for (auto& kv : impl_->ents) if (kv.second.owner == conn && conn != 0) return kv.second.e;
+  return Entity{};
+}
 Entity ReplicationServer::entity_of(uint32_t id) const { auto it = impl_->ents.find(id); return it == impl_->ents.end() ? Entity{} : it->second.e; }
 uint32_t ReplicationServer::net_id_of(Entity e) const { auto it = impl_->net_of_entity.find(key_of(e)); return it == impl_->net_of_entity.end() ? 0 : it->second; }
 bool ReplicationServer::client_stats(uint32_t conn, ReplicationStats* out) const {
@@ -621,6 +632,8 @@ struct ReplicationClient::Impl {
   std::unordered_map<uint32_t, CEnt> ents;
   std::unordered_map<uint64_t, uint32_t> net_of_entity;
   std::unordered_map<uint32_t, uint32_t> tombstones;   // net id -> despawn tick
+  std::unordered_map<uint8_t, TypeHandler> handlers;
+  bool owned_applied = false;
   std::vector<PendingRef> pending;
   double last_update = 0, bytes_mark = 0;
   bool have_clock = false;
@@ -677,6 +690,7 @@ struct ReplicationClient::Impl {
       if (!C.welcomed_) return;
       apply_snapshot(r, e.data.size());
     } else if (type >= kFirstAppMessage) {
+      if (auto h = handlers.find(type); h != handlers.end()) { h->second(e.channel, e.data.data(), e.data.size()); return; }
       if (C.on_message) C.on_message(e.channel, e.data.data(), e.data.size());
     }
   }
@@ -696,16 +710,19 @@ struct ReplicationClient::Impl {
       if (it != ents.end() && it->second.tick <= dtick) destroy(it);
     }
     const uint32_t ne = r.u16();
+    owned_applied = false;
     for (uint32_t i = 0; i < ne && !r.bad; ++i)
       if (!apply_record(r, tick)) return;
     if (r.bad) return;
-    if (tick >= C.server_tick_) { C.server_tick_ = tick; C.input_ack_ = input_ack; }
+    const bool newest = tick >= C.server_tick_;
+    if (newest) { C.server_tick_ = tick; C.input_ack_ = input_ack; }
     resolve_pending();
     // clock: follow the newest snapshot's time
     const double target = tick / C.rules_.tick_rate;
     if (!have_clock || std::fabs(target - C.clock_) > 0.25) { C.clock_ = target; have_clock = true; }
     else C.clock_ += (target - C.clock_) * 0.1;
     C.stats_.entities = uint32_t(ents.size());
+    if (newest && C.on_snapshot) C.on_snapshot(tick, input_ack, owned_applied);
   }
 
   void destroy(std::unordered_map<uint32_t, CEnt>::iterator it) {
@@ -769,7 +786,11 @@ struct ReplicationClient::Impl {
       const FieldL& f = c.fields[v.field];
       store_canon(f, v.canon.data(), mem + f.offset, ce.e, v.comp, v.field, entity_of_fn, &pending);
     }
-    if (auto* idn = W.get<NetIdentity>(ce.e)) idn->net_id = nid;
+    if (auto* idn = W.get<NetIdentity>(ce.e)) { idn->net_id = nid; if (idn->owner == C.client_id_ && C.client_id_) {
+        owned_applied = true;
+        if (std::any_of(L->comps.begin(), L->comps.end(), [](const CompL& c) { return c.predicted; })) ce.predicted = true;
+      }
+    }
     // interpolation sample of this entity's state at the snapshot time
     if (L->sample_floats) {
       Sample s{tick / C.rules_.tick_rate, std::vector<float>(L->sample_floats, 0.f)};
@@ -893,6 +914,14 @@ void ReplicationClient::set_predicted(Entity e, bool on) {
   auto it = impl_->net_of_entity.find(key_of(e));
   if (it == impl_->net_of_entity.end()) return;
   impl_->ents[it->second].predicted = on;
+}
+void ReplicationClient::handle(uint8_t type, TypeHandler fn) { impl_->handlers[type] = std::move(fn); }
+Entity ReplicationClient::owned_entity() const {
+  for (auto& kv : impl_->ents) {
+    const NetIdentity* idn = world_.get<NetIdentity>(kv.second.e);
+    if (idn && idn->owner == client_id_ && client_id_) return kv.second.e;
+  }
+  return Entity{};
 }
 size_t ReplicationClient::entity_count() const { return impl_->ents.size(); }
 bool ReplicationClient::send(Channel ch, const uint8_t* data, size_t size) {

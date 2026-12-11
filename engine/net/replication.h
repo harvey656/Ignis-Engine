@@ -45,7 +45,7 @@ struct FieldRule {
 };
 
 struct Rules {
-  struct Comp { std::string component; std::vector<FieldRule> fields; bool all_fields = true; };
+  struct Comp { std::string component; std::vector<FieldRule> fields; bool all_fields = true; bool predicted = false; };
   std::vector<Comp> components;
   double tick_rate = 20.0;               // snapshots per second (server)
   double interp_delay = 0.1;             // seconds clients render behind the newest snapshot
@@ -55,7 +55,13 @@ struct Rules {
   // Rules::replicate("Transform", {{"position", 0.01f, Interp::Linear}, {"rotation", 0.f, Interp::Slerp}}): fields not listed still replicate
   // exactly unless all_fields is false.
   Rules& replicate(const std::string& component, std::vector<FieldRule> fields = {}, bool all_fields = true) {
-    components.push_back({component, std::move(fields), all_fields});
+    components.push_back({component, std::move(fields), all_fields, false});
+    return *this;
+  }
+  // Marks an already declared component as client-predicted: the owning client always receives all of its fields (so a wrong prediction is
+  // corrected even when the server's value did not change), and interpolation never touches it on that client.
+  Rules& predict(const std::string& component) {
+    for (auto& c : components) if (c.component == component) c.predicted = true;
     return *this;
   }
 };
@@ -87,6 +93,14 @@ public:
   std::function<void(uint32_t conn, Channel, const uint8_t* data, size_t size)> on_message;
   // Per-client interest callback; when set it replaces the radius / group test (owned entities are always relevant).
   std::function<bool(uint32_t conn, Entity)> relevant;
+  // Handler for one application message type (first byte, >= 16): wins over on_message. Used by the RPC, prediction and lag compensation helpers.
+  using TypeHandler = std::function<void(uint32_t conn, Channel, const uint8_t* data, size_t size)>;
+  void handle(uint8_t type, TypeHandler fn);
+  // The entity whose NetIdentity.owner is `conn` (first one found), or an invalid Entity.
+  Entity owned_entity(uint32_t conn) const;
+  // Sends an application message to one client / all clients. False when the message was not accepted.
+  bool send(uint32_t conn, Channel ch, const uint8_t* data, size_t size) { return host_.send(conn, ch, data, size); }
+  void broadcast(Channel ch, const uint8_t* data, size_t size) { host_.broadcast(ch, data, size); }
 
   void set_view(uint32_t conn, const float position[3]);   // centre for NetIdentity.radius (default: the position of the client's owned entity)
   void set_groups(uint32_t conn, uint32_t mask);
@@ -96,6 +110,7 @@ public:
   uint32_t net_id_of(Entity e) const;
   uint32_t tick() const { return tick_; }
   double tick_time() const { return tick_ / rules_.tick_rate; }
+  double tick_rate() const { return rules_.tick_rate; }
   const ReplicationStats& stats() const { return stats_; }
   bool client_stats(uint32_t conn, ReplicationStats* out) const;
   Host& host() { return host_; }
@@ -123,7 +138,15 @@ public:
   std::function<void()> on_welcome;
   std::function<void(DisconnectReason)> on_disconnect;
   std::function<void(Channel, const uint8_t* data, size_t size)> on_message;   // application messages (first byte >= 16)
-  std::function<void(Entity)> on_spawn;
+  using TypeHandler = std::function<void(Channel, const uint8_t* data, size_t size)>;
+  void handle(uint8_t type, TypeHandler fn);
+  // After every applied snapshot: its tick, the input the server had processed (set_input_ack) and whether the entity we own was part of it
+  // (then its predicted state was overwritten with the server's).
+  std::function<void(uint32_t tick, uint32_t input_ack, bool owned_updated)> on_snapshot;
+  Entity owned_entity() const;
+  // The (fractional) server tick the interpolated world is showing right now: what a client sends along with a shot for lag compensation.
+  double view_tick() const { return render_time() * rules_.tick_rate; }
+  double tick_rate() const { return rules_.tick_rate; }  std::function<void(Entity)> on_spawn;
   std::function<void(Entity)> on_despawn;                                        // called before the entity is destroyed
 
   bool welcomed() const { return welcomed_; }
