@@ -76,6 +76,8 @@ the `editor_terrain_*` ctests use it.
 ## Game AI
 *View > AI gizmos* draws the sight cone, near / hearing radii and what an agent sees or remembers; the *AI* panel shows the selected `AIAgent`'s behaviour tree (live node status and blackboard while simulating), and edits the tree as JSON (Apply swaps it into the running simulation, Save document writes the `.ignisai` file). See [AI.md](AI.md).
 
+*Simulate > Multiplayer test* makes Play start a listen server on the scene with virtual clients over a simulated network (adjustable latency, jitter and loss); the *Network* panel shows server and per-client traffic and how far each client's copy is from the server's, and *View > Network ghosts* draws a client's view over the scene. Entities with a `NetIdentity` component replicate. See [NETWORKING.md](NETWORKING.md).
+
 ## Materials
 
 The **Materials** panel (bottom tabs) lists every material of the project (the built-ins and what imported glTF files bring) and edits the selected one: base colour, metallic, roughness,

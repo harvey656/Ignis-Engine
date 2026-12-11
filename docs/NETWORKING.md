@@ -1,0 +1,143 @@
+# Networking
+
+`engine/net/` (namespace `ignis::net`) is a client / server multiplayer stack: a small reliable-UDP transport, entity replication with delta snapshots, snapshot interpolation, client-side prediction with server reconciliation, lag compensation, RPCs, and the glue to scripts, the editor and `ignis_run`. Lockstep / peer-to-peer play is not part of it yet (planned for 0.0.5).
+
+Try it: the **Multiplayer Demo** sample (`ignis_run --project multiplayer-demo/.ignisproject --serve :7777`, then `--connect 127.0.0.1:7777` in as many other terminals as you like), or `ignis_editor --net-demo --simulate 400` (a server and two simulated clients inside the editor).
+
+Everything runs from one `update(now)` per frame: there are no threads and no clocks inside, which is what makes the tests deterministic (they drive the stack over a simulated network with latency, jitter, loss, duplication and reordering).
+
+## Layers
+
+| Layer | Files | What it gives you |
+|---|---|---|
+| Link | `link.h` | `UdpLink` (a non-blocking IPv4 UDP socket, Winsock / POSIX) and `SimNetwork` (an in-memory network with per-path latency, jitter, loss, duplicates, reordering, MTU and bandwidth). Both implement `Link`. |
+| Host | `host.h` | Connections: a handshake with a challenge (spoofed addresses cannot connect or be used for amplification; the request is padded so the reply is never bigger than it), `Unreliable`, `Sequenced` and `Reliable` (ordered, fragmented, with backpressure) channels, RTT and loss estimates, keepalive and timeout, an optional per-connection byte rate. `send_tracked` tells you when an unreliable datagram was acknowledged or lost. |
+| Replication | `replication.h` | `ReplicationServer` / `ReplicationClient`: entities with a `NetIdentity` are mirrored from the server's `World` into every client's. |
+| Gameplay | `rpc.h`, `prediction.h`, `lagcomp.h` | Named RPCs, prediction + reconciliation, server-side rewinding for hit tests. |
+| Session | `session.h` | `NetSession`: one object that owns a link, host, replication and the helpers above for a server or a client; also the replication rules from JSON. |
+
+## A session
+
+```cpp
+net::SessionOptions so;
+so.mode = net::SessionOptions::Mode::Server;     // or Client
+so.address = ":7777";                            // client: "host:port" of the server
+so.rules = net::rules_from_file("net.json");     // what replicates
+net::NetSession session(world, schema, so);      // schema: the World's SceneSchema, with net::register_net_components called
+...
+session.update(now);                             // every frame, `now` in seconds
+```
+
+The server's `World` is authoritative. Give an entity a `NetIdentity` component to replicate it (`ignis_run --serve` and the editor register it, so scenes can contain it; scripts use `net_replicate`):
+
+| `NetIdentity` field | Meaning |
+|---|---|
+| `net_id` | Assigned by the server. |
+| `owner` | The client (its connection id) that controls the entity; 0 = the server. Owned entities are always relevant to their owner. |
+| `group` | 0 = visible to every client; otherwise only to clients whose group mask (`set_groups`) contains bit `group & 31`. |
+| `priority` | Share of the bandwidth when the budget is tight (see below). |
+| `radius` | 0 = relevant everywhere; otherwise only to clients whose view position is within `radius` metres (the position of their owned entity, or `set_view`). |
+
+A client starts empty and creates, updates and destroys entities as snapshots arrive. Entities that the client's own scene file contains with a `NetIdentity` are removed first (`ignis_run --connect` does this), so the server's are the only copies.
+
+## Replication rules (`net.json`)
+
+```json
+{
+  "format": "ignis-net", "tick_rate": 20, "interp_delay": 0.1, "max_bytes_per_second": 0,
+  "components": [
+    { "name": "Transform", "predicted": true,
+      "fields": { "position": { "quant": 0.01, "interp": "linear" }, "rotation": { "interp": "slerp" } } },
+    { "name": "Health", "all_fields": false, "fields": { "hp": {} } }
+  ]
+}
+```
+
+* `components` lists what replicates, by the names of the scene schema (every schema component can). `all_fields` (default true) sends every field of the component; set it false to send only the fields listed under `fields`. Strings, arrays, and entity references work; an entity reference to something that is not replicated arrives as "none".
+* `quant` (float fields): the grid the value is rounded to on the wire. `0.01` sends a position as a few bytes instead of twelve, and values that change by less than a step cost nothing. `0` is exact.
+* `interp` (`linear`, or `slerp` for 4-float quaternions): the client plays the field back interpolated between snapshots, `interp_delay` seconds behind the newest one.
+* `predicted`: see Prediction. `tick_rate` is the snapshot rate (1..240). Client and server must use identical rules: the server sends a hash of them and a client with different ones disconnects itself (`layout_mismatch()`).
+* In C++ the same thing is `net::Rules` (`rules.replicate("Transform", {{"position", 0.01f, net::Interp::Linear}}).predict("Transform")`).
+
+## How snapshots work
+
+Snapshots are unreliable datagrams; nothing is ever retransmitted as such. For every client and every entity the server remembers the newest tick the client has *acknowledged* (the transport reports each datagram's fate), and every snapshot carries all fields that changed after that tick. A lost snapshot therefore just means the next one still contains those fields, and an out-of-order or duplicated one is harmless (a record older than what the client already applied is ignored). Spawns and despawns ride along until acknowledged. The client sends a small reliable "ready" message after the welcome so snapshots are not sent into the void while the handshake finishes.
+
+Bandwidth tools:
+
+* **Quantisation and delta coding** (above): static entities cost nothing, moving ones a few bytes per field.
+* **Interest management**: `radius`, `group`, `ReplicationServer::relevant` (a callback that replaces both).
+* **Priority**: each tick every entity with something to send accumulates its `priority`; the highest accumulators go first, so a tight budget starves nobody for long but favours what matters.
+* **Byte budget**: `max_bytes_per_second` per client (0 = unlimited). A snapshot is sized to the available credit.
+* **Statistics**: `ReplicationStats` (snapshots, records, spawns, bytes, entities), `Host::stats` (RTT, loss), and the editor's Network panel.
+
+## Prediction and reconciliation
+
+Waiting a round trip to see yourself move feels bad. With prediction the client applies its own input at once and the server applies the same input authoritatively; when the server's state comes back the client rewinds to it and replays the inputs the server has not seen yet.
+
+1. Mark the components your movement changes as predicted (`"predicted": true`). The server then always sends them in full to their owner (so a wrong guess is corrected even if the server's value did not change), and the client stops interpolating that entity.
+2. Both sides run the same `step(world, entity, input, dt)`: `PredictionServer` (it queues inputs per client, processes them in order and reports the last one in every snapshot) and `PredictionClient::submit` (applies, sends the last few inputs redundantly so loss does not lose them, and replays after every snapshot that updated the player). The step must depend only on replicated state, the input and `dt`.
+3. `PredictionClient::offset()` is a decaying visual offset: when a correction moves the player, the entity jumps to the corrected place at once and the offset (starting at the error, fading over `smooth_time`) hides it. Errors larger than `snap_distance` are not smoothed.
+4. `PredictionServer` also limits cheating: a client cannot run its input faster than real time by more than `speed_limit` (1.1), banks at most `max_lead` seconds, and a single command's `dt` is clamped.
+
+Run `PredictionServer::update(now)` before `ReplicationServer::update(now)` in a frame (`NetSession::update` does) so the state in a snapshot matches the input it reports.
+
+## Lag compensation
+
+`LagCompensator` records every replicated entity's position and rotation once per server tick (1 s of history). A client that fires sends `ReplicationClient::view_tick()` (the fractional server tick its interpolated world is showing) with the shot; the server calls `raycast(clamp_tick(view_tick), origin, dir, max_distance, shooter)` and tests it against vertical capsules (`shape_of` sets radius and half height per entity) at their positions *then*, so a player who aimed at what they saw hits it. `with_rewound(tick, fn)` moves the entities' `Transform`s back for the duration of `fn` instead, so you can use the physics raycast. Rewinding is capped at `max_rewind` (0.3 s) so high-latency players cannot shoot far into the past.
+
+## RPCs
+
+```cpp
+net::ServerRpc srpc(server);   srpc.on("buy", [](uint32_t client, const uint8_t* data, size_t size) { ... });
+net::ClientRpc crpc(client);   crpc.call("buy", payload);              // client -> server
+srpc.call(client_id, "result", payload);  srpc.call_all("round_over", payload, net::Channel::Reliable);
+```
+
+Calls carry a name hash and bytes; handlers are looked up by name. Client calls are rate limited per client (`max_calls_per_second`, default 100), unknown names are counted and dropped, and `Reliable` calls of any size are fragmented. Scripts use `net_rpc_on` / `net_rpc`.
+
+## Scripts
+
+`include/ignis/script.h` has `net_*` host functions (members exist only if `IgnisHost::size` covers `offsetof(IgnisHost, net_kick)`) and three optional exports; Rust wraps them as `Context::net_*` and `Script::net_rpc` / `net_event` / `net_step`.
+
+| Host function | Rust | |
+|---|---|---|
+| `net_mode`, `net_stats`, `net_client_id` | `net_mode()`, `net_stats()`, `net_client_id()` | Offline / server / client, traffic figures, our id on the server. |
+| `net_replicate(entity, owner)` | `net_replicate` | Server: replicate an entity, owned by a client (0 = the server). |
+| `net_id_of`, `net_entity`, `net_owner` | same | Map between local entities and network ids; who controls an entity. |
+| `net_rpc_on(name)`, `net_rpc(name, data, size, target, reliable)` | same | Register / call an RPC. A client calls the server; the server calls client `target` or all (0). |
+| `net_clients`, `net_kick` | same | Server: connected client ids; disconnect one. |
+| `net_enable_prediction`, `net_input(data, size, dt)` | same | Turn prediction on (both sides, in `start`); apply and send an input (client). |
+
+Exports: `ignis_script_net_rpc(name, from, data, size)`, `ignis_script_net_event(kind, id, entity)` (client connected / left, welcomed, replicated entity appeared / about to disappear) and `ignis_script_net_step(entity, input, size, dt)` (the prediction step; in Rust it is an associated function without `self`, because it runs from inside `update` when you submit an input).
+
+A script runs on the server *and* on every client, and decides what to do from `net_mode()`. The usual pattern (see `samples/projects/multiplayer-demo/script/src/lib.rs`): the server spawns entities and calls `net_replicate`; clients react to `EntitySpawned` events (replicated entities arrive without derived components such as `WorldMatrix`, add them there); gameplay messages go through RPCs.
+
+Replicated `MeshRenderer` ids are indices into each process's own asset tables: they only mean the same on both sides if both create meshes and materials in the same order, which a script that runs on both does. Otherwise replicate a small id of your own and attach the visuals in `EntitySpawned`.
+
+## ignis_run
+
+| Option | |
+|---|---|
+| `--serve [:PORT]` | Run as a server (default port 7777). The scene's entities with `NetIdentity` replicate. |
+| `--connect HOST[:PORT]` | Join a server. |
+| `--net-rules FILE` | The rules (default: `net.json` in the project folder, else Transform only). |
+
+A headless session runs in real time (it sleeps to keep the frame pace) so a server and a client started a few seconds apart can find each other; `net:` lines at the end of the run summarise the session. The CI starts a server and a bot client from the Multiplayer Demo this way.
+
+## Editor
+
+*Simulate > Multiplayer test* (or the checkbox at the top of the **Network** panel) makes Play start a **listen server** on the scene: scripts see `net_mode() == Server`, get `ClientConnected` events for **virtual clients** (headless clients with worlds of their own, joined over a simulated network) and the panel shows the server's traffic, a bandwidth graph and, per client, entities, RTT, loss, bytes per second and the **error** (the distance between the client's copy of each replicated entity and the server's; interpolation keeps it at about latency plus `interp_delay` for moving things and near zero at rest). Latency, jitter and loss are sliders you can change while playing. *View > Network ghosts* draws one client's view of the world as orange boxes over the real scene. *Host on a UDP port* makes the editor a real server for `ignis_run --connect` clients instead. `ignis_editor --net-demo --simulate 400` runs the whole thing headless.
+
+## Testing
+
+`ctest` covers the transport under loss, duplication and reordering (`net`), replication with random edits and reverts under 25% loss until both ends match (`replication`), prediction, speed limit, RPC and lag compensation (`netplay`), sessions over `SimNetwork` and real loopback sockets (`net_session`), the script host functions (`net_host`), and the editor (`net_editor`, `editor_net_*`).
+
+## Limits
+
+* IPv4 only; no encryption or authentication beyond the connection handshake: do not treat it as secure against a determined attacker.
+* One server, no NAT traversal or relay; players need a reachable address (forward the UDP port).
+* A snapshot record is at most one datagram, so a replicated component set that exceeds roughly 1.1 kB per entity cannot replicate (the entity is skipped).
+* At most 31 replicated components of at most 32 replicated fields each.
+* Physics is not replicated as such: replicate the bodies' `Transform`s, run physics on the server only. The server's world is the only simulated one, so client-side physics needs prediction code of your own.
+* Lockstep / peer-to-peer is planned for 0.0.5.

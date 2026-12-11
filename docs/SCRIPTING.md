@@ -120,6 +120,8 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `ai_bb_get`, `ai_bb_set`, `ai_bb_erase`, `ai_emit_sound`, `ai_agent_info` and `ai_set_tree` work on entities with an `AIAgent` (members exist only if `size` covers `offsetof(IgnisHost, ai_set_tree)`), and the plugin may export `ignis_script_ai_action` to implement `action` nodes of behaviour trees (Rust: override `Script::ai_action`). See [AI.md](AI.md).
 
+`net_mode`, `net_stats`, `net_client_id`, `net_replicate`, `net_id_of`, `net_entity`, `net_owner`, `net_rpc_on`, `net_rpc`, `net_clients`, `net_enable_prediction`, `net_input` and `net_kick` work when the process runs a multiplayer session (`ignis_run --serve` / `--connect`, the editor's multiplayer test; members exist only if `size` covers `offsetof(IgnisHost, net_kick)`); the plugin may export `ignis_script_net_rpc`, `ignis_script_net_event` and `ignis_script_net_step` (Rust: `Script::net_rpc`, `net_event`, `net_step`). See [NETWORKING.md](NETWORKING.md); the Multiplayer Demo sample is a Rust script using all of them.
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,
