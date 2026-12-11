@@ -1,5 +1,7 @@
 // Network transport: handshake (challenge, full, protocol mismatch, spoofing, retries, timeouts), channels over a lossy / reordering / duplicating simulated network,
 // fragmentation, backpressure, RTT / loss statistics, keepalive and timeout, malformed input, and a real UDP socket on the loopback interface.
+#include <set>
+#include <map>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -174,6 +176,30 @@ int main() {
     Stats st;
     CHECK(p.client.stats(p.cconn, &st) && st.reliable_pending == 0 && st.packets_lost > 0 && st.loss > 0.05);
     CHECK(p.server.connected(p.sconn) && p.client.connected(p.cconn));
+  }
+
+  // ---- tracked sends report Acked / Lost exactly once each ----
+  {
+    Pair p(Config(), 9);
+    CHECK(p.open());
+    p.net.conditions().loss = 0.3;
+    const std::vector<uint8_t> b5 = {1, 2, 3, 4, 5};
+    std::set<uint32_t> tags;
+    for (int i = 0; i < 200; ++i) {
+      uint32_t t = p.client.send_tracked(p.cconn, i & 1 ? Channel::Sequenced : Channel::Unreliable, b5.data(), b5.size());
+      CHECK(t != 0 && tags.insert(t).second);
+      p.step();
+    }
+    p.run(12.0);   // idle keepalives push the ack window past the stragglers
+    std::map<uint32_t, int> seen;
+    size_t acked = 0, lost = 0;
+    for (auto& e : p.cev) {
+      if (e.type == Event::Type::Acked) { CHECK(tags.count(e.tag)); ++seen[e.tag]; ++acked; }
+      if (e.type == Event::Type::Lost) { CHECK(tags.count(e.tag)); ++seen[e.tag]; ++lost; }
+    }
+    for (auto& kv : seen) CHECK(kv.second == 1);
+    CHECK(acked > 50 && lost > 10 && acked + lost == tags.size());
+    CHECK(p.client.send_tracked(p.cconn, Channel::Reliable, b5.data(), b5.size()) == 0);
   }
 
   // ---- unreliable: no duplicates even when the network duplicates; sequenced: never goes backwards ----

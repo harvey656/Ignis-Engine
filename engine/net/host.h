@@ -46,11 +46,13 @@ struct Stats {
 };
 
 struct Event {
-  enum class Type : uint8_t { Connected, Disconnected, Message };
+  // Acked / Lost report on messages sent with send_tracked (`tag`): the datagram that carried it was acknowledged, or fell out of the ack window.
+  enum class Type : uint8_t { Connected, Disconnected, Message, Acked, Lost };
   Type type = Type::Message;
   uint32_t conn = 0;
   Channel channel = Channel::Reliable;
   DisconnectReason reason = DisconnectReason::Requested;
+  uint32_t tag = 0;
   std::vector<uint8_t> data;
 };
 
@@ -71,6 +73,8 @@ class Host {
   // False if the connection is unknown or not established, the message is too big for the channel, or (Reliable) too much is waiting for acks.
   bool send(uint32_t conn, Channel ch, const uint8_t* data, size_t size);
   bool send(uint32_t conn, Channel ch, const std::vector<uint8_t>& v) { return send(conn, ch, v.data(), v.size()); }
+  // Unreliable / Sequenced send that reports back: returns a tag (never 0) and later an Acked or Lost event with it; 0 if the message was not accepted.
+  uint32_t send_tracked(uint32_t conn, Channel ch, const uint8_t* data, size_t size);
   void broadcast(Channel ch, const uint8_t* data, size_t size);
   // Tells the other end and forgets the connection (a Disconnected event follows).
   void disconnect(uint32_t conn, double now);

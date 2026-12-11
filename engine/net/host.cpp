@@ -66,8 +66,8 @@ std::vector<uint8_t> simple_packet(uint8_t type) {
 struct Host::Conn {
   enum class State { Connecting, Challenged, Connected };
   struct Frame { uint32_t id = 0; uint16_t idx = 0, count = 1; std::vector<uint8_t> data; double last_sent = -1; int tries = 0; };
-  struct OutMsg { Channel ch; uint16_t seq = 0; std::vector<uint8_t> data; double queued = 0; };
-  struct SentPacket { bool used = false, acked = false; uint16_t seq = 0; double time = 0; std::vector<uint32_t> frames; };
+  struct OutMsg { Channel ch; uint16_t seq = 0; std::vector<uint8_t> data; double queued = 0; uint32_t tag = 0; };
+  struct SentPacket { bool used = false, acked = false; uint16_t seq = 0; double time = 0; std::vector<uint32_t> frames, tracked; };
 
   uint32_t id = 0;
   Address addr;
@@ -85,6 +85,7 @@ struct Host::Conn {
 
   std::deque<OutMsg> out;
   uint16_t seq_out = 0;
+  uint32_t next_tag = 1;
   std::map<uint32_t, Frame> pending;     // reliable frames waiting for an ack, by id
   uint32_t next_frame = 0;
 
@@ -196,6 +197,18 @@ bool Host::send(uint32_t conn, Channel ch, const uint8_t* data, size_t size) {
   m.queued = now_;
   c.out.push_back(std::move(m));
   return true;
+}
+
+uint32_t Host::send_tracked(uint32_t conn, Channel ch, const uint8_t* data, size_t size) {
+  if (ch == Channel::Reliable) return 0;
+  auto it = conns_.find(conn);
+  if (it == conns_.end()) return 0;
+  const uint32_t tag = it->second->next_tag;
+  if (!send(conn, ch, data, size)) return 0;
+  it->second->out.back().tag = tag;
+  ++it->second->next_tag;
+  if (!it->second->next_tag) it->second->next_tag = 1;
+  return tag;
 }
 
 void Host::broadcast(Channel ch, const uint8_t* data, size_t size) { for (uint32_t id : connections()) send(id, ch, data, size); }
@@ -415,6 +428,8 @@ void Host::handle_payload(Conn& c, const uint8_t* p, size_t n) {
     sp.acked = true;
     for (uint32_t f : sp.frames) c.pending.erase(f);
     sp.frames.clear();
+    for (uint32_t t : sp.tracked) { Event e; e.type = Event::Type::Acked; e.conn = c.id; e.tag = t; events_.push_back(std::move(e)); }
+    sp.tracked.clear();
     c.st.loss *= 0.99;
     if (newest) {
       const double sample = std::max(0.0, now_ - sp.time);
@@ -427,7 +442,11 @@ void Host::handle_payload(Conn& c, const uint8_t* p, size_t n) {
   // packets that fell out of the ack window unacknowledged are lost (their reliable frames are resent by timer)
   while (c.loss_cursor != ack && seq_greater(uint16_t(ack - 32), c.loss_cursor)) {
     Conn::SentPacket& sp = c.sent[c.loss_cursor % kSentRing];
-    if (sp.used && sp.seq == c.loss_cursor && !sp.acked) { c.st.packets_lost++; c.st.loss = c.st.loss * 0.99 + 0.01; sp.used = false; }
+    if (sp.used && sp.seq == c.loss_cursor && !sp.acked) {
+      c.st.packets_lost++; c.st.loss = c.st.loss * 0.99 + 0.01; sp.used = false;
+      for (uint32_t t : sp.tracked) { Event e; e.type = Event::Type::Lost; e.conn = c.id; e.tag = t; events_.push_back(std::move(e)); }
+      sp.tracked.clear();
+    }
     ++c.loss_cursor;
   }
 
@@ -494,11 +513,14 @@ bool Host::build_packet(Conn& c, std::vector<uint8_t>* out, bool force) {
   w.u16(kMagic); w.u8(kPayload); w.u64(c.token);
   w.u16(c.local_seq); w.u16(c.remote_seq); w.u32(c.recv_bits);
   size_t budget = cfg_.mtu - kHeader;
-  std::vector<uint32_t> frames;
+  std::vector<uint32_t> frames, tracked;
   bool body = false;
   while (!c.out.empty()) {
     Conn::OutMsg& m = c.out.front();
-    if (now_ - m.queued > kUnreliableLifetime) { c.out.pop_front(); continue; }
+    if (now_ - m.queued > kUnreliableLifetime) {
+      if (m.tag) { Event e; e.type = Event::Type::Lost; e.conn = c.id; e.tag = m.tag; events_.push_back(std::move(e)); }
+      c.out.pop_front(); continue;
+    }
     const size_t need = m.data.size() + (m.ch == Channel::Sequenced ? kSequencedOverhead : kUnreliableOverhead);
     if (need > budget) break;
     if (m.ch == Channel::Sequenced) { w.u8(1); w.u16(m.seq); } else w.u8(0);
@@ -506,6 +528,7 @@ bool Host::build_packet(Conn& c, std::vector<uint8_t>* out, bool force) {
     w.bytes(m.data.data(), m.data.size());
     budget -= need;
     body = true;
+    if (m.tag) tracked.push_back(m.tag);
     c.out.pop_front();
   }
   for (auto& kv : c.pending) {
@@ -523,7 +546,7 @@ bool Host::build_packet(Conn& c, std::vector<uint8_t>* out, bool force) {
   }
   if (!body && !force) return false;
   Conn::SentPacket& sp = c.sent[c.local_seq % kSentRing];
-  sp.used = true; sp.acked = false; sp.seq = c.local_seq; sp.time = now_; sp.frames = std::move(frames);
+  sp.used = true; sp.acked = false; sp.seq = c.local_seq; sp.time = now_; sp.frames = std::move(frames); sp.tracked = std::move(tracked);
   ++c.local_seq;
   return body;
 }
