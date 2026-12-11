@@ -54,6 +54,7 @@ jobs:
           cargo build --release --manifest-path pf_demo/script/Cargo.toml
           build/ignis_run --api vulkan --project pf_demo/.ignisproject --headless pf_demo.png --frames 3000 --validation | tee pf_demo.log
           grep -q "pathdemo: tour complete" pf_demo.log
+          grep -q "pathdemo: a guard shouts" pf_demo.log
           cargo build --release --manifest-path bindings/rust/examples/menu/Cargo.toml
           build/ignis_run --api vulkan --scene samples/assets/ui_scene.json --script bindings/rust/examples/menu/target/release/libmenu.so --headless menu.png --frames 20 --validation > menu.log
           cat menu.log

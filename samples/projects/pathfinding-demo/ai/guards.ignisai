@@ -1,0 +1,46 @@
+{
+  "format": "ignis-ai", "version": 1,
+  "trees": {
+    "guard": {
+      "root": {
+        "type": "state_machine", "state_key": "state", "initial": "patrol",
+        "states": [
+          {"name": "patrol",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "set_speed", "value": 3},
+             {"type": "action", "name": "pick_point", "key": "goal", "radius": 16},
+             {"type": "action", "name": "move_to", "key": "goal", "range": 1},
+             {"type": "wait", "seconds": 0.5, "random": 2}]},
+           "transitions": [
+             {"to": "chase", "checks": ["visible"]},
+             {"to": "investigate", "checks": ["heard"]}]},
+          {"name": "investigate",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "set_speed", "value": 4},
+             {"type": "action", "name": "move_to", "key": "heard_pos", "range": 1.5},
+             {"type": "wait", "seconds": 1.5}]},
+           "transitions": [
+             {"to": "chase", "checks": ["visible"]},
+             {"to": "patrol", "on": "finish"}]},
+          {"name": "chase",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "call_out"},
+             {"type": "action", "name": "set_speed", "value": 5},
+             {"type": "action", "name": "move_to", "key": "target", "range": 1.8},
+             {"type": "action", "name": "stop"},
+             {"type": "wait", "seconds": 2}]},
+           "transitions": [
+             {"to": "search", "checks": ["!has_target"]},
+             {"to": "patrol", "on": "success"}]},
+          {"name": "search",
+           "node": {"type": "sequence", "children": [
+             {"type": "action", "name": "move_to", "key": "target_pos"},
+             {"type": "wait", "seconds": 1}]},
+           "transitions": [
+             {"to": "chase", "checks": ["visible"]},
+             {"to": "patrol", "after": 4}]}
+        ]
+      }
+    }
+  }
+}

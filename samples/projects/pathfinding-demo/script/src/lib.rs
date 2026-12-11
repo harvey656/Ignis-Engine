@@ -1,8 +1,8 @@
 //! Build:  cargo build --release   (in this directory)
-//! A yard split by a wall. Guards (`guard_*`) wander with `nav_random_point` + `nav_move_to`; the hero walks to wherever you click (headless runs play a
-//! tour of three waypoints instead); the doorway is a `nav_add_obstacle_box` that is removed and re-added every few seconds, and the agents re-plan by
+//! A yard split by a wall. Guards (`guard_*`) run the behaviour tree of ai/guards.ignisai (patrol, investigate noises, chase what they see); its `call_out` action is
+//! implemented here (`Script::ai_action`). The hero walks to wherever you click (headless runs play a tour of three waypoints instead); the doorway is a `nav_add_obstacle_box` that is removed and re-added every few seconds, and the agents re-plan by
 //! themselves. The ledge is only reachable through the scene's NavLink.
-use ignis_rs::{export_script, Button, Context, Entity, MaterialDesc, NavAgentState, Primitive, Script, Transform, NavObstacleHandle};
+use ignis_rs::{export_script, AiCall, AiPhase, AiStatus, Button, Context, Entity, MaterialDesc, NavAgentState, NavObstacleHandle, Primitive, Script, Transform};
 
 const DOOR: [f32; 3] = [11.0, 1.5, 0.0];
 const DOOR_PERIOD: u64 = 420;       // frames between door toggles
@@ -17,7 +17,7 @@ struct Pathfinding {
     markers: Vec<Entity>,
     dest: Option<[f32; 3]>,
     last_click: u64, tour_step: usize, tour_done: bool,
-    links_used: u32, door_toggles: u32, guard_trips: u32, was_off_mesh: bool,
+    links_used: u32, door_toggles: u32, shouts: u32, was_off_mesh: bool,
 }
 
 fn quat_pitch(a: f32) -> [f32; 4] { let h = a * 0.5; [h.sin(), 0.0, 0.0, h.cos()] }
@@ -83,7 +83,7 @@ impl Script for Pathfinding {
         let door_vis = visual(ctx, Primitive::Cube, [0.7, 0.45, 0.2, 1.0], [DOOR[0], -5.0, DOOR[2]], [4.0, 3.0, 1.0]);
         let markers = (0..MARKERS).map(|_| visual(ctx, Primitive::Sphere, [1.0, 0.9, 0.2, 1.0], [0.0, -50.0, 0.0], [0.25, 0.25, 0.25])).collect();
         let mut s = Pathfinding { hero, guards, hero_vis, guard_vis, door_vis, door: None, markers, dest: None, last_click: 0, tour_step: 0, tour_done: false,
-                                  links_used: 0, door_toggles: 0, guard_trips: 0, was_off_mesh: false };
+                                  links_used: 0, door_toggles: 0, shouts: 0, was_off_mesh: false };
         s.toggle_door(ctx);   // the door starts shut
         ctx.log("pathdemo: start");
         s
@@ -121,21 +121,12 @@ impl Script for Pathfinding {
                 if self.dest.is_some() && i.state == NavAgentState::Arrived { self.tour_step += 1; }
                 if self.tour_step >= TOUR.len() {
                     self.tour_done = true;
-                    ctx.log(&format!("pathdemo: tour complete (waypoints {}, links {}, door toggles {}, guard trips {})", TOUR.len(), self.links_used, self.door_toggles, self.guard_trips));
+                    ctx.log(&format!("pathdemo: tour complete (waypoints {}, links {}, door toggles {}, guard shouts {})", TOUR.len(), self.links_used, self.door_toggles, self.shouts));
                 } else {
                     let g = TOUR[self.tour_step];
                     ctx.nav_move_to(self.hero, g);
                     self.dest = Some(g);
                 }
-            }
-        }
-
-        // guards wander
-        for (i, g) in self.guards.clone().into_iter().enumerate() {
-            let Some(gi) = ctx.nav_agent(g) else { continue };
-            if matches!(gi.state, NavAgentState::Arrived | NavAgentState::Idle | NavAgentState::NoPath) {
-                if gi.state == NavAgentState::Arrived { self.guard_trips += 1; }
-                if let Some(q) = ctx.nav_random_point([0.0, 0.0, 0.0], 22.0, (frame as u32).wrapping_mul(2654435761).wrapping_add(i as u32 * 97)) { ctx.nav_move_to(g, q); }
             }
         }
 
@@ -145,6 +136,21 @@ impl Script for Pathfinding {
             if let Some(pp) = pos_of(ctx, g) { set_pos(ctx, v, [pp[0], pp[1] + 0.9, pp[2]]); }
         }
         if frame % 20 == 0 { self.show_path(ctx); }
+    }
+
+    /// The tree's `call_out` action: a guard that has just spotted the hero shouts, which the other guards can hear (they go and investigate).
+    fn ai_action(&mut self, ctx: &mut Context, call: &AiCall) -> AiStatus {
+        match call.name.as_str() {
+            "call_out" => {
+                if call.phase == AiPhase::Update && call.first {
+                    if let Some(p) = pos_of(ctx, call.agent) { ctx.ai_emit_sound(p, 18.0, Some(call.agent)); }
+                    self.shouts += 1;
+                    if self.shouts <= 3 { ctx.log(&format!("pathdemo: a guard shouts ({} so far)", self.shouts)); }
+                }
+                AiStatus::Success
+            }
+            _ => AiStatus::Failure,
+        }
     }
 }
 

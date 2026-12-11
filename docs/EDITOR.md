@@ -73,6 +73,9 @@ the `editor_terrain_*` ctests use it.
 ## Navigation
 *View > Navigation* bakes the scene's `NavMesh` volume, shows its polygons, links, obstacles and agent paths in the viewport, tests a path between two selected entities, and adds `NavAgent` / `NavObstacle` / `NavArea` / `NavLink` to the selection. Simulate runs the agents. See [NAVIGATION.md](NAVIGATION.md).
 
+## Game AI
+*View > AI gizmos* draws the sight cone, near / hearing radii and what an agent sees or remembers; the *AI* panel shows the selected `AIAgent`'s behaviour tree (live node status and blackboard while simulating), and edits the tree as JSON (Apply swaps it into the running simulation, Save document writes the `.ignisai` file). See [AI.md](AI.md).
+
 ## Materials
 
 The **Materials** panel (bottom tabs) lists every material of the project (the built-ins and what imported glTF files bring) and edits the selected one: base colour, metallic, roughness,

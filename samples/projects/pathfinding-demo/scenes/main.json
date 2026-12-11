@@ -202,6 +202,9 @@
     "NavAgent": {
      "speed": 5,
      "radius": 0.4
+    },
+    "AITarget": {
+     "team": 1
     }
    }
   },
@@ -220,6 +223,18 @@
     "NavAgent": {
      "speed": 3,
      "radius": 0.4
+    },
+    "AIAgent": {
+     "file": "ai/guards.ignisai",
+     "tree": "guard"
+    },
+    "AIPerception": {
+     "sight_range": 13,
+     "sight_angle": 110,
+     "near_range": 2,
+     "hearing_range": 20,
+     "memory": 3,
+     "interval": 0.1
     }
    }
   },
@@ -238,6 +253,18 @@
     "NavAgent": {
      "speed": 3.5,
      "radius": 0.4
+    },
+    "AIAgent": {
+     "file": "ai/guards.ignisai",
+     "tree": "guard"
+    },
+    "AIPerception": {
+     "sight_range": 13,
+     "sight_angle": 110,
+     "near_range": 2,
+     "hearing_range": 20,
+     "memory": 3,
+     "interval": 0.1
     }
    }
   },
@@ -256,6 +283,18 @@
     "NavAgent": {
      "speed": 3,
      "radius": 0.4
+    },
+    "AIAgent": {
+     "file": "ai/guards.ignisai",
+     "tree": "guard"
+    },
+    "AIPerception": {
+     "sight_range": 13,
+     "sight_angle": 110,
+     "near_range": 2,
+     "hearing_range": 20,
+     "memory": 3,
+     "interval": 0.1
     }
    }
   },
@@ -274,6 +313,18 @@
     "NavAgent": {
      "speed": 4,
      "radius": 0.4
+    },
+    "AIAgent": {
+     "file": "ai/guards.ignisai",
+     "tree": "guard"
+    },
+    "AIPerception": {
+     "sight_range": 13,
+     "sight_angle": 110,
+     "near_range": 2,
+     "hearing_range": 20,
+     "memory": 3,
+     "interval": 0.1
     }
    }
   }

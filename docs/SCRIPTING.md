@@ -116,6 +116,10 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `nav_find_path`, `nav_nearest_point`, `nav_raycast`, `nav_random_point`, `nav_move_to`, `nav_stop`, `nav_agent_info`, `nav_add_obstacle` and `nav_remove_obstacle` query the navigation mesh and drive `NavAgent`s; members exist only if `size` covers `offsetof(IgnisHost, nav_remove_obstacle)`. See [NAVIGATION.md](NAVIGATION.md); the Pathfinding Demo sample is a Rust script using all of them.
 
+### Game AI
+
+`ai_bb_get`, `ai_bb_set`, `ai_bb_erase`, `ai_emit_sound`, `ai_agent_info` and `ai_set_tree` work on entities with an `AIAgent` (members exist only if `size` covers `offsetof(IgnisHost, ai_set_tree)`), and the plugin may export `ignis_script_ai_action` to implement `action` nodes of behaviour trees (Rust: override `Script::ai_action`). See [AI.md](AI.md).
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,
