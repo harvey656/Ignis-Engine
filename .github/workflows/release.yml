@@ -5,6 +5,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Publish to the release of this existing tag (e.g. v0.0.1); empty = build only"
+        required: false
+        default: ""
 permissions:
   contents: write
 jobs:
@@ -95,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: launcher-windows, path: "dist/*.exe" }
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     needs: [linux, windows, launcher-linux, launcher-windows]
     runs-on: ubuntu-24.04
     steps:
@@ -103,12 +108,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Manifest
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           ls -l dist
-          python3 tools/release/make_manifest.py --version "${GITHUB_REF_NAME#v}" --dir dist
+          python3 tools/release/make_manifest.py --version "${TAG#v}" --dir dist
           cat dist/ignis-manifest.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* --title "Ignis ${GITHUB_REF_NAME#v}" --generate-notes
+          # A release created by hand for the tag (it may be empty, a draft or a pre-release) gets the files attached and keeps its settings.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Ignis ${TAG#v}" --generate-notes
+          fi
