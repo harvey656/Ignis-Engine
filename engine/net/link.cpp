@@ -6,7 +6,12 @@
 #include <cstring>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX   // windows.h's min / max macros break std::min / std::max below
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
