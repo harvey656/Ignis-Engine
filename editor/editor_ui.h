@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include "editor/document.h"
+#include "editor/nav_gizmos.h"
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
 #include "editor/audio_preview.h"
@@ -76,6 +77,11 @@ public:
   void view_preset(int axis);  // 0 top, 1 front, 2 right: looks at the selection (or the origin) from the current distance
   void reset_layout() { reset_layout_ = true; }
   void show_physics(bool colliders, bool joints) { show_colliders_ = colliders; show_joints_ = joints; }
+  // Navigation (docs/NAVIGATION.md): the editor's NavSystem bakes from the document (and runs the agents while the simulation plays).
+  nav::NavSystem& navigation() { return nav_; }
+  bool bake_navmesh();                                    // the Navigation panel's Bake button; false (and a console error) when nothing walkable was found
+  void show_navmesh(bool on) { show_navmesh_ = on; }
+  void set_nav_test(uint64_t from, uint64_t to);          // draw the path between two entities (the panel's path test)
   // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
   bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
   uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
@@ -188,6 +194,8 @@ private:
   void draw_gizmo(const ImVec2& origin, const ImVec2& size);
   void assets_panel();
   void terrain_panel();
+  void nav_panel();
+  void nav_overlays(const Projector& pj, ImDrawList* dl);
   void material_panel();
   uint32_t selected_material() const;
   uint32_t material_sel_ = 0;
@@ -231,6 +239,13 @@ private:
   terrain::WaterSystem water_;
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
+  nav::NavSystem nav_{doc_.nav};
+  bool show_navmesh_ = false, show_nav_gizmos_ = true;
+  uint64_t nav_test_a_ = 0, nav_test_b_ = 0;
+  nav::Path nav_test_path_;
+  std::string nav_error_;
+  double nav_bake_ms_ = 0;
+  void nav_update_test();
   terrain::Brush brush_;
   struct VoxelStroke { std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> cells; };  // flat cell index -> (before, after)
   std::vector<VoxelStroke> vundo_, vredo_;

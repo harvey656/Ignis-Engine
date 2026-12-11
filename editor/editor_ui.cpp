@@ -465,6 +465,8 @@ void EditorUi::play_simulation() {
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     sim_->set_terrain(&terrain_);
     sim_->set_wind(&wind_);
+    sim_->set_nav(&nav_);
+    nav_.forget_entities();   // obstacles / agents of the document are picked up fresh by the simulation
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
     sim_steps_ = 0;
@@ -538,6 +540,7 @@ void EditorUi::step_simulation() {
 void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
   sim_.reset();  // shuts the script down and restores the scene
+  nav_.forget_entities();
   sim_paused_ = false;
   audio_->engine().set_paused(false);
   log("simulation stopped: scene restored");
@@ -659,6 +662,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Particles", bottom);
     ImGui::DockBuilderDockWindow("UI Designer", bottom);
     ImGui::DockBuilderDockWindow("Terrain", bottom);
+    ImGui::DockBuilderDockWindow("Navigation", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -674,6 +678,7 @@ void EditorUi::frame(const FrameInput& in) {
   vfx_panel();
   ui_designer_panel();
   terrain_panel();
+  nav_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -811,6 +816,8 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("All colliders", nullptr, &show_colliders_);
     ImGui::MenuItem("All joints", nullptr, &show_joints_);
     ImGui::MenuItem("All audio ranges", nullptr, &show_audio_);
+    ImGui::MenuItem("Navigation mesh", nullptr, &show_navmesh_);
+    ImGui::MenuItem("Navigation gizmos", nullptr, &show_nav_gizmos_);
     ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
     if (ImGui::BeginMenu("Snap steps")) {
       ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
@@ -1422,6 +1429,18 @@ void EditorUi::inspector_panel() {
 }
 
 // ---- viewport ------------------------------------------------------------------------------------------------------------------------
+void EditorUi::nav_overlays(const Projector& pj, ImDrawList* dl) {
+  if (!(show_navmesh_ && nav_.mesh.valid()) && !nav_test_path_.found()) return;
+  struct Sink : LineSink {
+    const Projector& pj;
+    ImDrawList* dl;
+    Sink(const Projector& p, ImDrawList* d) : pj(p), dl(d) {}
+    void line(const float a[3], const float b[3], const float c[4], float w) override { pj.line(dl, a, b, C(c[0], c[1], c[2], c[3]), w); }
+  } sink(pj, dl);
+  if (show_navmesh_ && nav_.mesh.valid()) draw_navmesh(nav_.mesh, sink);
+  if (nav_test_path_.found()) draw_nav_path(nav_test_path_, sink);
+}
+
 void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
   const ViewSpec v = view();
   if (show_grid_) {
@@ -1441,6 +1460,7 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
       pj.line(dl, b0, b1, axis_z ? C(1.f, 0.3f, 0.3f, 0.8f) : C(0.7f, 0.7f, 0.75f, a));
     }
   }
+  nav_overlays(pj, dl);
   if (!show_overlays_) return;
   const uint64_t prim = doc_.primary();
   for (uint64_t uid : doc_.all_uids()) {
@@ -1457,6 +1477,10 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
       } sink(pj, dl);
       if (doc_.world.has<Collider>(e) && (sel || show_colliders_)) draw_collider(doc_, uid, sink, sel);
       if (doc_.world.has<Joint>(e) && (sel || show_joints_)) draw_joint(doc_, uid, sink, sel);
+      if (sel || show_nav_gizmos_) {
+        if (doc_.world.has<nav::NavMeshVolume>(e) || doc_.world.has<nav::NavObstacle>(e) || doc_.world.has<nav::NavArea>(e) || doc_.world.has<nav::NavLink>(e)) draw_nav_components(doc_, uid, sink, sel);
+        if (doc_.simulating() && doc_.world.has<nav::NavAgent>(e)) draw_nav_agent(nav_, doc_, uid, sink);
+      }
       if ((sel || show_audio_) && (doc_.world.has<audio::AudioSource>(e) || doc_.world.has<audio::ReverbZone>(e) || doc_.world.has<audio::AudioListener>(e)))
         draw_audio(doc_, uid, sink, sel, &audio_->bank());
     }

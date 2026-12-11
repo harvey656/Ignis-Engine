@@ -22,6 +22,7 @@
 #include "nav/crowd.h"
 #include "nav/nav.h"
 #include "physics/physics.h"
+#include "render/scene_assets.h"
 #include "scene/scene.h"
 
 #include "terrain/terrain.h"
@@ -37,6 +38,7 @@ struct NavMeshVolume {
   float cell_size = 0.5f, cell_height = 0.2f;
   uint32_t tile_cells = 32;
   uint32_t use_terrain = 1, use_colliders = 1;
+  uint32_t use_render_meshes = 0;         // 1: the triangles of every MeshRenderer (glTF levels without colliders) count as ground and walls too; needs NavInputs::assets
   uint32_t collider_mask = 0xFFFFFFFFu;   // static colliders whose layer is in this mask are part of the ground / walls
   float area_cost[kNamedAreas] = {1, 1, 1, 1, 1, 1, 1, 1};   // multiplier per area id (index 0 unused)
   char file[128] = {};                    // baked polygons (.ignisnav); empty = bake from the scene at load
@@ -90,6 +92,7 @@ NavComponents register_nav_components(World& world, SceneSchema& schema);
 struct NavInputs {
   terrain::TerrainSystem* terrain = nullptr;   // terrain heightfields (needs the system's built terrains)
   PhysicsWorld* physics = nullptr;             // triangle meshes of static colliders
+  const SceneAssets* assets = nullptr;         // mesh data for NavMesh.use_render_meshes
 };
 
 class NavSystem {
@@ -110,6 +113,8 @@ class NavSystem {
   const std::string& last_error() const { return error_; }
   // Forget everything tied to a World (call when the scene is replaced).
   void reset();
+  // Drop the obstacles / areas / links / agents that came from entities (the baked polygons stay): the editor calls it when a simulation starts or stops.
+  void forget_entities();
   // Agent bookkeeping: crowd handle of an entity (0 if none).
   uint32_t agent_of(Entity e) const;
   uint32_t baked_count() const { return baked_; }

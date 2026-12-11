@@ -72,6 +72,7 @@ void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* poi
   for (HostState::Model& m : host_.models) if (m.graph) m.graph->update(doc_.world, dt);
 #endif
   host_.ik.apply(doc_.world);
+  if (host_.nav) host_.nav->update(doc_.world, dt, nav::NavInputs{host_.terrain, &host_.physics});   // agents walk before the physics step sees them
   host_.physics.update(doc_.world, dt);
   ++ticks_;
   finish_tick();

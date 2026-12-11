@@ -32,6 +32,8 @@ public:
   void set_terrain(terrain::TerrainSystem* t) { host_.terrain = t; }
   // The editor's wind system (not owned): emitters with `wind` > 0 in the scene follow the scene's Wind entity while the simulation runs.
   void set_wind(terrain::WindSystem* w);
+  // The editor's navigation system (not owned): NavAgent components walk while the simulation runs; scripts get the nav_* queries.
+  void set_nav(nav::NavSystem* n) { host_.nav = n; }
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }

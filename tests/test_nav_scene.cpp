@@ -218,6 +218,31 @@ int main() {
     std::filesystem::remove(file);
   }
 
+  // ---- render meshes as ground (no colliders) ----
+  {
+    Scene s;
+    SceneAssets assets;
+    assets.meshes.push_back(make_box_mesh(0.5f, 0.5f, 0.5f, 0));
+    Transform floor_t; floor_t.position[1] = -0.5f; floor_t.scale[0] = 40; floor_t.scale[1] = 1; floor_t.scale[2] = 40;
+    s.world.create(floor_t, MeshRenderer{0, 0});
+    Transform vt; vt.position[1] = 5;
+    NavMeshVolume vol; vol.size[0] = 30; vol.size[1] = 20; vol.size[2] = 30;
+    const Entity ve = s.world.create(vt, vol);
+    propagate_transforms(s.world);
+    NavSystem nav(s.nav);
+    NavInputs in;
+    in.assets = &assets;
+    step(s, nav, in, 0.2f);
+    CHECK(!nav.ready());                                  // meshes are not used unless asked for
+    s.world.get<NavMeshVolume>(ve)->use_render_meshes = 1;
+    s.world.get<NavMeshVolume>(ve)->rebuild = 1;
+    step(s, nav, in, 0.2f);
+    CHECK(nav.ready());
+    const float a[3] = {-10, 0, -10}, b[3] = {10, 0, 10};
+    Path p;
+    CHECK(nav.mesh.find_path(a, b, Filter(), &p) && p.complete);
+  }
+
   // ---- schema round trip and bad input ----
   {
     Scene s;

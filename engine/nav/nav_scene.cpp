@@ -8,7 +8,10 @@
 #include <map>
 
 #include "terrain/terrain.h"
+#include "terrain/scatter.h"
 #include "terrain/terrain_scene.h"
+#include "terrain/voxel.h"
+#include "terrain/water.h"
 
 namespace ignis::nav {
 
@@ -107,7 +110,7 @@ NavComponents register_nav_components(World& world, SceneSchema& schema) {
 #define FA(T, name, type, n) {#name, FieldType::type, uint32_t(offsetof(T, name)), n}
   c.mesh = schema.add<NavMeshVolume>(world, "NavMesh",
       {FA(NavMeshVolume, size, F32, 3), F(NavMeshVolume, agent_radius, F32), F(NavMeshVolume, agent_height, F32), F(NavMeshVolume, max_climb, F32), F(NavMeshVolume, max_slope, F32),
-       F(NavMeshVolume, cell_size, F32), F(NavMeshVolume, cell_height, F32), F(NavMeshVolume, tile_cells, U32), F(NavMeshVolume, use_terrain, U32), F(NavMeshVolume, use_colliders, U32),
+       F(NavMeshVolume, cell_size, F32), F(NavMeshVolume, cell_height, F32), F(NavMeshVolume, tile_cells, U32), F(NavMeshVolume, use_terrain, U32), F(NavMeshVolume, use_colliders, U32), F(NavMeshVolume, use_render_meshes, U32),
        F(NavMeshVolume, collider_mask, U32), FA(NavMeshVolume, area_cost, F32, kNamedAreas), {"file", FieldType::String, uint32_t(offsetof(NavMeshVolume, file)), uint32_t(sizeof(NavMeshVolume::file))},
        F(NavMeshVolume, enabled, U32), F(NavMeshVolume, rebuild, U32), F(NavMeshVolume, ready, U32), F(NavMeshVolume, polygons, U32), F(NavMeshVolume, tiles, U32)});
   c.agent = schema.add<NavAgent>(world, "NavAgent",
@@ -230,6 +233,26 @@ bool NavSystem::bake(World& world, const NavInputs& in, bool use_file, std::stri
       }
     });
   }
+  if (cfg.use_render_meshes && in.assets) {
+    world.each<MeshRenderer, WorldMatrix>([&](Entity e, MeshRenderer& mr, WorldMatrix& m) {
+      if (mr.mesh >= in.assets->meshes.size()) return;
+      if (world.has<terrain::TerrainChunk>(e) || world.has<terrain::VoxelChunk>(e) || world.has<terrain::ScatterCell>(e) || world.has<terrain::WaterSurface>(e) || world.has<NavAgent>(e)) return;
+      const MeshData& md = in.assets->meshes[mr.mesh];
+      for (const SubMesh& sm : md.submeshes) {
+        if (sm.skinned || uint64_t(sm.first_index) + sm.index_count > md.indices.size()) continue;
+        for (uint32_t i = 0; i + 2 < sm.index_count; i += 3) {
+          float w[3][3];
+          bool ok = true;
+          for (int k = 0; k < 3; ++k) {
+            const int64_t vi = int64_t(sm.base_vertex) + int64_t(md.indices[sm.first_index + i + uint32_t(k)]);
+            if (vi < 0 || size_t(vi) >= md.vertices.size()) { ok = false; break; }
+            xform(m.m, md.vertices[size_t(vi)].pos, w[k]);
+          }
+          if (ok) cache_->add_tri(w[0], w[1], w[2]);
+        }
+      }
+    });
+  }
   bind_source(world, cfg, in);
   std::string err;
   bool loaded = false;
@@ -294,6 +317,16 @@ Filter NavSystem::default_filter() const {
   Filter f;
   for (uint32_t i = 1; i < kNamedAreas; ++i) f.cost[i] = std::max(0.01f, baked_cfg_.area_cost[i]);
   return f;
+}
+
+void NavSystem::forget_entities() {
+  for (auto& kv : obstacles_) if (kv.second.handle) mesh.remove_obstacle(kv.second.handle);
+  for (auto& kv : areas_) if (kv.second.handle) mesh.remove_area_volume(kv.second.handle);
+  for (auto& kv : links_) if (kv.second.handle) mesh.remove_link(kv.second.handle);
+  obstacles_.clear(); areas_.clear(); links_.clear();
+  for (auto& kv : agent_rt_) crowd.remove_agent(kv.second.id);
+  agent_rt_.clear();
+  if (mesh.valid()) mesh.update(0);
 }
 
 uint32_t NavSystem::agent_of(Entity e) const {

@@ -27,6 +27,7 @@
 #include "terrain/water.h"
 #include "terrain/scatter.h"
 #include "terrain/wind.h"
+#include "nav/nav_scene.h"
 #include "scene/scene.h"
 #include "scene/transform.h"
 
@@ -131,6 +132,7 @@ public:
   audio::AudioComponents audio{};  // AudioSource / AudioListener / ReverbZone / ImpactSound
   vfx::VfxComponents vfx{};        // ParticleEmitter
   terrain::TerrainComponents terrain{};
+  nav::NavComponents nav{};
   terrain::WindComponents wind{};        // Wind (global wind field) and WindDrag (bodies pushed by it)
   terrain::ScatterComponents scatter{};  // Scatter (foliage / rocks placed by rules) and ScatterCell (generated, never saved)
   terrain::WaterComponents water{};      // Water (a wave-animated surface with a baked shoreline) and WaterSurface (generated, never saved)
