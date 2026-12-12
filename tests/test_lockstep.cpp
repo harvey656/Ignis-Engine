@@ -26,6 +26,21 @@ struct Peer {
   uint32_t bug_at = ~0u;                  // nondeterminism injected at this frame (test of desync detection)
   std::vector<std::tuple<uint32_t, uint32_t, uint64_t, uint64_t>> desyncs;
 
+  std::vector<uint8_t> save() {   // canonical state: per player x and hp, then the generator
+    std::vector<uint8_t> out;
+    auto put = [&](const void* p, size_t n) { out.insert(out.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n); };
+    for (Entity e : players) { put(&side.world.get<Transform>(e)->position[0], 4); put(&side.world.get<Game>(e)->hp, 4); }
+    const uint64_t st = rng.state();
+    put(&st, 8);
+    return out;
+  }
+  void load(const std::vector<uint8_t>& in) {
+    const uint8_t* p = in.data();
+    for (Entity e : players) { std::memcpy(&side.world.get<Transform>(e)->position[0], p, 4); p += 4; std::memcpy(&side.world.get<Game>(e)->hp, p, 4); p += 4; }
+    uint64_t st;
+    std::memcpy(&st, p, 8);
+    rng.set_state(st);
+  }
   uint64_t checksum() { return world_checksum(side.world, side.schema, {side.transform, side.game}); }
   void step(uint32_t frame, const std::vector<PlayerInput>& in) {
     for (size_t p = 0; p < in.size(); ++p) {
@@ -79,6 +94,7 @@ struct Mesh {
       });
       p.ls->set_step([pp](uint32_t f, const std::vector<PlayerInput>& in) { pp->step(f, in); });
       p.ls->set_checksum([pp] { return pp->checksum(); });
+      p.ls->set_state_io([pp] { return pp->save(); }, [pp](const std::vector<uint8_t>& b) { pp->load(b); });
       p.ls->on_desync([pp](uint32_t f, uint32_t who, uint64_t l, uint64_t r) { pp->desyncs.emplace_back(f, who, l, r); });
     }
   }
@@ -117,10 +133,11 @@ struct Mesh {
   void run(double seconds) { for (double t = 0; t < seconds; t += 1.0 / 60) tick(); }
 };
 
-static bool agree(Mesh& m) {   // every frame two peers both simulated has the same checksum
+static bool agree(Mesh& m, uint32_t below = ~0u) {   // every frame two peers both simulated (below `below`) has the same checksum
   for (size_t a = 0; a < m.peers.size(); ++a)
     for (size_t b = a + 1; b < m.peers.size(); ++b)
       for (auto& [f, s] : m.peers[a]->sums) {
+        if (f >= below) break;
         auto it = m.peers[b]->sums.find(f);
         if (it != m.peers[b]->sums.end() && it->second != s) return false;
       }
@@ -307,6 +324,79 @@ int main() {
     for (auto& [f, s] : m.peers[0]->sums) { auto it = m.peers[1]->sums.find(f); if (it != m.peers[1]->sums.end()) CHECK(it->second == s); }
     // Dead player's state froze at hp 0 on both survivors.
     CHECK(m.peers[0]->side.world.get<Game>(m.peers[0]->players[2])->hp == 0);
+  }
+
+  // ---- rollback: slow links do not stall the simulation, mispredictions are replayed, peers still agree on every confirmed frame ----
+  {
+    LockstepConfig c;
+    c.rollback = true;
+    c.max_rollback = 12;
+    c.input_delay = 1;
+    c.checksum_interval = 10;
+    Mesh m(3, c, 21);
+    m.net.conditions().latency = 0.1;      // 6 frames each way, far more than the input delay
+    m.net.conditions().jitter = 0.02;
+    m.net.conditions().loss = 0.05;
+    m.run(15);
+    uint32_t confirmed_min = ~0u;
+    for (auto& p : m.peers) {
+      const LockstepStats st = p->ls->stats();
+      CHECK(!st.desynced);
+      CHECK(p->desyncs.empty());
+      CHECK(st.rollbacks > 5 && st.resimulated >= st.rollbacks);
+      CHECK(st.checks > 30);
+      CHECK(p->ls->frame() > 800);                 // 15 s at 60 Hz minus start-up: no 6-frame stall per frame
+      CHECK(st.confirmed + 40 > p->ls->frame());
+      confirmed_min = std::min(confirmed_min, st.confirmed);
+    }
+    CHECK(agree(m, confirmed_min));
+    std::printf("rollback 3 peers, 100 ms: frame %u, rollbacks %llu, resimulated %llu\n", m.peers[0]->ls->frame(), (unsigned long long)m.peers[0]->ls->stats().rollbacks, (unsigned long long)m.peers[0]->ls->stats().resimulated);
+  }
+  {   // the same game without rollback is slowed by the delay it cannot hide
+    LockstepConfig c;
+    c.input_delay = 1;
+    Mesh m(3, c, 21);
+    m.net.conditions().latency = 0.1;
+    m.run(15);
+    CHECK(m.peers[0]->ls->frame() < 700);
+  }
+  {   // a nondeterministic step is still caught under rollback, and a leaver can be removed in the past
+    LockstepConfig c;
+    c.rollback = true;
+    c.checksum_interval = 10;
+    Mesh m(2, c, 4);
+    m.peers[1]->bug_at = 150;
+    m.net.conditions().latency = 0.05;
+    m.run(8);
+    for (auto& p : m.peers) CHECK(p->ls->stats().desynced);
+    CHECK(m.peers[0]->ls->stats().desync_frame >= 150 && m.peers[0]->ls->stats().desync_frame <= 160);
+  }
+  {
+    LockstepConfig c;
+    c.rollback = true;
+    c.max_rollback = 10;
+    c.checksum_interval = 10;
+    Mesh m(3, c, 8);
+    m.net.conditions().latency = 0.06;
+    m.run(3);
+    // The agreement protocol: freeze the leaver, take the highest position anyone reached, relay what the others lack, remove at that frame.
+    const uint32_t n0 = m.peers[0]->ls->freeze_player(2), n1 = m.peers[1]->ls->freeze_player(2);
+    const uint32_t at = std::max(n0, n1);
+    CHECK(at > 0);
+    LockstepSession& rich = n0 >= n1 ? *m.peers[0]->ls : *m.peers[1]->ls;
+    LockstepSession& poor = n0 >= n1 ? *m.peers[1]->ls : *m.peers[0]->ls;
+    CHECK(poor.provide_inputs(2, std::min(n0, n1), rich.inputs_range(2, std::min(n0, n1), at)));
+    CHECK(poor.received_until(2) >= at);
+    CHECK(m.peers[0]->ls->remove_player(2, at) && m.peers[1]->ls->remove_player(2, at));
+    for (uint32_t other = 0; other < 2; ++other) {
+      Address a2, ao;
+      Address::parse("10.0.0.1:8002", 0, &a2);
+      Address::parse("10.0.0.1:" + std::to_string(8000 + other), 0, &ao);
+      m.net.conditions(a2, ao).loss = 1.0;
+      m.net.conditions(ao, a2).loss = 1.0;
+    }
+    m.run(4);
+    for (uint32_t i = 0; i < 2; ++i) CHECK(!m.peers[i]->ls->stats().desynced && m.peers[i]->ls->frame() > 250);
   }
 
   // ---- garbage in: never crashes, never advances state ----

@@ -1,0 +1,123 @@
+// Peer-to-peer matches on top of LockstepSession (docs/NETWORKING.md). One peer hosts the lobby (slot 0); the others join it with its address. The host hands
+// out slots and the addresses of the peers, every pair of peers then connects directly (one UDP socket per peer), and when the whole mesh is up the host
+// starts the match: everybody gets the same seed, player count and lockstep settings. During play the session notices peers that leave or time out and
+// removes them at one agreed frame on every remaining peer, relaying inputs the others have not received; the match goes on without them.
+//
+//   host:   P2PSession s({.listen = ":7777", .players = 4});          // waits for 3 joiners
+//   joiner: P2PSession s({.listen = ":0", .join = "10.0.0.5:7777"});
+//   each frame: s.set_local_input(bytes); s.update(now);  (the step callback runs inside update once phase() == Running)
+//
+// The lobby host is a rendezvous point and referee for departures, not a simulation server: if it leaves, the match ends. There is no NAT traversal: peers must
+// be reachable at the addresses they see each other at (LAN, VPN, port forwarding); IPv4 only.
+#pragma once
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "net/host.h"
+#include "net/lockstep.h"
+
+namespace ignis::net {
+
+struct P2POptions {
+  std::string listen = ":0";         // "[ip]:port" to bind (ip ignored); port 0 = any
+  std::string join;                  // empty: host the lobby; else "ip:port" of the lobby host
+  uint32_t players = 2;              // host: match size (2 .. 16); joiners learn it from the host
+  bool auto_start = true;            // host: start as soon as the lobby is full and the mesh is up (else call start())
+  uint64_t seed = 0;                 // host: the match's random seed (0 = pick one)
+  LockstepConfig lockstep;           // host's settings are used by everyone (frame_rate, input_delay, rollback, ...); players / local are filled in
+  Config transport;                  // protocol, timeout (a silent peer is dropped after this), ...
+  Link* link = nullptr;              // use this link (tests: SimNetwork); not owned
+};
+
+class P2PSession {
+ public:
+  enum class Phase : uint8_t { Connecting, Lobby, Running, Ended, Failed };
+  explicit P2PSession(const P2POptions& opt);
+  ~P2PSession();
+  bool ok() const { return error_.empty(); }
+  const std::string& error() const { return error_; }   // why the session failed or ended ("" while fine)
+
+  // Callbacks (set before the first update; the lockstep ones are applied when the match starts).
+  void set_step(LockstepSession::StepFn f) { step_ = std::move(f); }
+  void set_checksum(LockstepSession::ChecksumFn f) { checksum_ = std::move(f); }
+  void set_state_io(LockstepSession::SaveFn s, LockstepSession::LoadFn l) { save_ = std::move(s); load_ = std::move(l); }
+  void on_desync(LockstepSession::DesyncFn f) { desync_ = std::move(f); }
+  void on_start(std::function<void(uint32_t slot, uint32_t players, uint64_t seed)> f) { start_cb_ = std::move(f); }
+  void on_peer_left(std::function<void(uint32_t slot, uint32_t frame)> f) { left_cb_ = std::move(f); }   // `frame`: first frame without them
+  void on_end(std::function<void(const std::string& why)> f) { end_cb_ = std::move(f); }
+
+  void update(double now);
+  void set_local_input(const uint8_t* data, size_t size) { input_.assign(data, data + size); if (ls_) ls_->set_local_input(data, size); }
+  void set_local_input(const std::vector<uint8_t>& v) { set_local_input(v.data(), v.size()); }
+  // Host, auto_start off: starts the match once the lobby is full and connected (returns false if not yet possible).
+  bool start();
+  // Leaves the match (the others carry on without you).
+  void leave();
+
+  Phase phase() const { return phase_; }
+  uint32_t slot() const { return slot_; }                // this peer's player slot (valid in the lobby once joined)
+  uint32_t players() const { return players_; }
+  uint32_t joined() const;                               // players in the lobby so far
+  uint64_t seed() const { return seed_; }
+  bool is_host() const { return slot_ == 0 && host_role_; }
+  bool alive(uint32_t slot) const { return slot < members_.size() && members_[slot].alive && members_[slot].used; }
+  Address local_address() const { return link_ ? link_->local() : Address{}; }
+  LockstepSession* lockstep() { return ls_.get(); }
+  Host& transport() { return *host_; }
+  bool rtt_of(uint32_t slot, double* rtt, double* loss = nullptr) const;
+
+ private:
+  struct Member { bool used = false, alive = true, ready = false; Address addr; uint32_t conn = 0; };
+  struct Departure { double started = 0; std::map<uint32_t, uint32_t> reports; bool decided = false; };
+  P2POptions opt_;
+  std::string error_;
+  std::unique_ptr<Link> own_link_;
+  Link* link_ = nullptr;
+  std::unique_ptr<Host> host_;
+  bool host_role_ = false;
+  Phase phase_ = Phase::Connecting;
+  uint32_t slot_ = 0, players_ = 2;
+  uint64_t seed_ = 0;
+  double now_ = 0, last_dial_ = -1e9;
+  std::vector<Member> members_;                          // by slot
+  std::map<uint32_t, uint32_t> slot_of_conn_;            // identified connections
+  std::map<uint32_t, uint32_t> dialled_;                 // connections we opened -> slot (or kHostSlotJoin)
+  Address host_addr_;
+  uint32_t host_conn_ = 0;
+  bool sent_ready_ = false;
+  std::vector<uint8_t> input_;
+  std::unique_ptr<LockstepSession> ls_;
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> early_;   // lockstep messages that arrived before our start
+  std::map<uint32_t, Departure> departing_;              // host: leavers being agreed
+  std::map<uint32_t, double> rejected_;                  // host: refused joiners and when
+  std::map<uint32_t, uint32_t> awaiting_relay_;          // leaver -> frame we wait to be able to remove them at
+  LockstepSession::StepFn step_;
+  LockstepSession::ChecksumFn checksum_;
+  LockstepSession::SaveFn save_;
+  LockstepSession::LoadFn load_;
+  LockstepSession::DesyncFn desync_;
+  std::function<void(uint32_t, uint32_t, uint64_t)> start_cb_;
+  std::function<void(uint32_t, uint32_t)> left_cb_;
+  std::function<void(const std::string&)> end_cb_;
+
+  void on_connected(uint32_t conn);
+  void on_message(uint32_t conn, const std::vector<uint8_t>& data);
+  void on_disconnected(uint32_t conn, DisconnectReason why);
+  void send_ctl(uint32_t conn, const std::vector<uint8_t>& msg) { if (conn) host_->send(conn, Channel::Reliable, msg); }
+  void broadcast_roster();
+  void dial_missing();
+  bool mesh_complete() const;
+  void maybe_ready();
+  void maybe_start();
+  void begin(uint64_t seed, const LockstepConfig& cfg);
+  void gone(uint32_t slot);
+  void start_departure(uint32_t slot);
+  void check_departures();
+  void apply_leave(uint32_t slot, uint32_t frame, uint32_t holder);
+  void finish(Phase p, const std::string& why);
+};
+
+}  // namespace ignis::net

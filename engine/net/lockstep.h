@@ -26,7 +26,11 @@ struct LockstepConfig {
   uint32_t checksum_interval = 30;  // frames between desync checks (0 = never)
   uint32_t max_input_bytes = 64;    // largest input of one player for one frame
   uint32_t max_catchup = 4;         // frames simulated per update when behind (after a stall)
-  uint32_t history = 0;             // frames of past inputs kept (rollback needs them)
+  uint32_t history = 0;             // frames of past inputs kept
+  // Rollback: instead of stalling for a late input, guess it (the player's last input), simulate ahead, and when the real input differs, restore the saved
+  // state of that frame and simulate again. Needs set_state_io(); the simulation must be a pure function of the saved state and the inputs.
+  bool rollback = false;
+  uint32_t max_rollback = 8;        // frames simulated on guessed inputs before the session stalls anyway
 };
 
 struct PlayerInput {
@@ -44,6 +48,8 @@ struct LockstepStats {
   bool desynced = false;
   uint32_t desync_frame = 0, desync_player = 0;
   uint64_t packets_in = 0, packets_out = 0, rejected = 0;
+  uint64_t rollbacks = 0, resimulated = 0;   // rollback mode: restores, and frames simulated again
+  uint32_t confirmed = 0;                    // frames below this have all real inputs
 };
 
 class LockstepSession {
@@ -51,12 +57,19 @@ class LockstepSession {
   using SendFn = std::function<void(uint32_t slot, bool reliable, const uint8_t* data, size_t size)>;
   using StepFn = std::function<void(uint32_t frame, const std::vector<PlayerInput>& inputs)>;
   using ChecksumFn = std::function<uint64_t()>;
+  using SaveFn = std::function<std::vector<uint8_t>()>;                       // the complete simulation state as canonical bytes
+  using LoadFn = std::function<void(const std::vector<uint8_t>&)>;           // restores it
   using DesyncFn = std::function<void(uint32_t frame, uint32_t player, uint64_t local, uint64_t remote)>;
 
   LockstepSession(const LockstepConfig& cfg, SendFn send);
 
   void set_step(StepFn f) { step_ = std::move(f); }
   void set_checksum(ChecksumFn f) { checksum_ = std::move(f); }
+  // Rollback mode: how to snapshot and restore the simulation. Its checksums are hashes of the saved bytes of confirmed frames (set_checksum is not used), so
+  // `save` must be canonical: the same state always gives the same bytes (no padding, no pointers).
+  void set_state_io(SaveFn save, LoadFn load) { save_ = std::move(save); load_ = std::move(load); }
+  // True while the step callback is re-simulating after a rollback (skip one-shot effects such as sounds).
+  bool resimulating() const { return resim_; }
   void on_desync(DesyncFn f) { desync_ = std::move(f); }
   // The input this peer applies to the frame it samples next (hold the latest state of the controls; bytes <= max_input_bytes).
   void set_local_input(const uint8_t* data, size_t size);
@@ -71,6 +84,12 @@ class LockstepSession {
   // frame has been simulated already.
   bool remove_player(uint32_t slot, uint32_t effective);
   bool active(uint32_t slot, uint32_t frame) const;
+  // Leaving agreement (used by P2PSession): freeze_player stops accepting further input from `slot` and returns the first frame of theirs that is missing.
+  // Survivors agree on the highest such frame L, exchange the missing inputs with inputs_range / provide_inputs, and call remove_player(slot, L).
+  // Keep `history` large enough that inputs_range can still serve the frames between peers' positions (a second or two).
+  uint32_t freeze_player(uint32_t slot);
+  std::vector<std::vector<uint8_t>> inputs_range(uint32_t slot, uint32_t from, uint32_t to) const;   // empty if any frame is missing
+  bool provide_inputs(uint32_t slot, uint32_t from, const std::vector<std::vector<uint8_t>>& inputs);
   // Pauses the clock (inputs keep flowing); useful while a peer is joining.
   void set_paused(bool p) { paused_ = p; }
 
@@ -89,6 +108,7 @@ class LockstepSession {
     uint32_t next = 0;                                  // first frame not yet received contiguously
     uint32_t acked = 0;                                 // first frame of ours the peer has not acknowledged
     uint32_t left = ~0u;                                // first frame without this player
+    bool frozen = false;
     std::map<uint32_t, uint64_t> checksums;
     double last_send = -1e9;
     bool dirty = false;
@@ -97,6 +117,8 @@ class LockstepSession {
   SendFn send_;
   StepFn step_;
   ChecksumFn checksum_;
+  SaveFn save_;
+  LoadFn load_;
   DesyncFn desync_;
   std::vector<Peer> peers_;            // indexed by slot (own entry holds local inputs)
   std::vector<uint8_t> local_input_;
@@ -105,13 +127,22 @@ class LockstepSession {
   double last_ = 0, acc_ = 0, stall_ = 0, now_ = 0;
   uint32_t stalled_updates_ = 0, slowest_ = 0;
   std::map<uint32_t, uint64_t> local_sums_;
+  // rollback state
+  bool rollback_ = false, resim_ = false;
+  uint32_t confirmed_ = 0, checked_ = 0, rb_ = ~0u;
+  std::map<uint32_t, std::vector<uint8_t>> snaps_;            // frame -> state before it was simulated
+  std::map<uint32_t, std::vector<PlayerInput>> used_;         // frame -> the inputs it was simulated with
   LockstepStats st_;
 
   bool inputs_ready(uint32_t frame, uint32_t* missing) const;
   void create_local();
   uint32_t min_acked() const;
   void send_inputs(uint32_t slot, bool force);
-  void simulate();
+  void simulate(bool resim = false);
+  void advance_confirmed();
+  void do_rollback();
+  void publish_sum(uint32_t frame, uint64_t sum);
+  void confirm();
   void check_sum(uint32_t player, uint32_t frame, uint64_t sum);
 };
 
