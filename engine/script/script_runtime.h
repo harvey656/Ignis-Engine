@@ -23,6 +23,14 @@ public:
   void net_rpc(IgnisScriptContext* c, const char* name, uint32_t from, const uint8_t* d, uint32_t n) const { if (net_rpc_) net_rpc_(c, name, from, d, n); }
   void net_event(IgnisScriptContext* c, uint32_t kind, uint32_t id, IgnisEntity e) const { if (net_event_) net_event_(c, kind, id, e); }
   void net_step(IgnisScriptContext* c, IgnisEntity e, const uint8_t* in, uint32_t n, float dt) const { if (net_step_) net_step_(c, e, in, n, dt); }
+  bool has_p2p_step() const { return p2p_step_ != nullptr; }
+  bool has_p2p_checksum() const { return p2p_checksum_ != nullptr; }
+  bool has_p2p_state() const { return p2p_save_ && p2p_load_; }
+  void p2p_step(IgnisScriptContext* c, uint32_t f, const IgnisP2PInput* in, uint32_t n) const { if (p2p_step_) p2p_step_(c, f, in, n); }
+  uint64_t p2p_checksum(IgnisScriptContext* c) const { return p2p_checksum_ ? p2p_checksum_(c) : 0; }
+  uint32_t p2p_save(IgnisScriptContext* c, uint8_t* out, uint32_t cap) const { return p2p_save_ ? p2p_save_(c, out, cap) : 0; }
+  void p2p_load(IgnisScriptContext* c, const uint8_t* d, uint32_t n) const { if (p2p_load_) p2p_load_(c, d, n); }
+  void p2p_event(IgnisScriptContext* c, uint32_t kind, uint32_t slot, uint32_t value) const { if (p2p_event_) p2p_event_(c, kind, slot, value); }
 
 private:
   ScriptModule() = default;
@@ -35,6 +43,11 @@ private:
   void (*net_rpc_)(IgnisScriptContext*, const char*, uint32_t, const uint8_t*, uint32_t) = nullptr;
   void (*net_event_)(IgnisScriptContext*, uint32_t, uint32_t, IgnisEntity) = nullptr;
   void (*net_step_)(IgnisScriptContext*, IgnisEntity, const uint8_t*, uint32_t, float) = nullptr;
+  void (*p2p_step_)(IgnisScriptContext*, uint32_t, const IgnisP2PInput*, uint32_t) = nullptr;
+  uint64_t (*p2p_checksum_)(IgnisScriptContext*) = nullptr;
+  uint32_t (*p2p_save_)(IgnisScriptContext*, uint8_t*, uint32_t) = nullptr;
+  void (*p2p_load_)(IgnisScriptContext*, const uint8_t*, uint32_t) = nullptr;
+  void (*p2p_event_)(IgnisScriptContext*, uint32_t, uint32_t, uint32_t) = nullptr;
 };
 
 class ScriptRuntime {
@@ -57,6 +70,14 @@ public:
   void net_rpc(const char* name, uint32_t from, const uint8_t* d, uint32_t n) { if (module_) module_->net_rpc(&ctx_, name, from, d, n); }
   void net_event(uint32_t kind, uint32_t id, IgnisEntity e) { if (module_) module_->net_event(&ctx_, kind, id, e); }
   void net_step(IgnisEntity e, const uint8_t* in, uint32_t n, float dt) { if (module_) module_->net_step(&ctx_, e, in, n, dt); }
+  // Lockstep callbacks into the plugin (ignis_script_p2p_*); no-ops without a plugin or when it lacks the export.
+  bool has_p2p_state() const { return module_ && module_->has_p2p_state(); }
+  bool has_p2p_checksum() const { return module_ && module_->has_p2p_checksum(); }
+  void p2p_step(uint32_t f, const IgnisP2PInput* in, uint32_t n) { if (module_) module_->p2p_step(&ctx_, f, in, n); }
+  uint64_t p2p_checksum() { return module_ ? module_->p2p_checksum(&ctx_) : 0; }
+  uint32_t p2p_save(uint8_t* out, uint32_t cap) { return module_ ? module_->p2p_save(&ctx_, out, cap) : 0; }
+  void p2p_load(const uint8_t* d, uint32_t n) { if (module_) module_->p2p_load(&ctx_, d, n); }
+  void p2p_event(uint32_t kind, uint32_t slot, uint32_t value) { if (module_) module_->p2p_event(&ctx_, kind, slot, value); }
   // Calls stop and unloads.
   void shutdown();
 

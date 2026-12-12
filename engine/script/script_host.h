@@ -22,7 +22,7 @@
 #endif
 
 namespace ignis {
-namespace net { class NetSession; }
+namespace net { class NetSession; class P2PSession; }
 
 // What the script's IgnisHost callbacks act on (hs.assets and hs.cworld are not owned).
 // Particle effects of a host: library, system and the per-frame render data.
@@ -84,6 +84,7 @@ struct HostState {
   nav::NavSystem* nav = nullptr;              // not owned: the runtime's NavSystem, for the nav_* queries and NavAgent control of the script ABI (null = none)
   net::NetSession* net = nullptr;             // not owned: the process's multiplayer session, for the net_* functions of the script ABI (null = offline)
   ScriptRuntime* net_rt = nullptr;            // not owned: receives the RPC / event callbacks of that session
+  net::P2PSession* p2p = nullptr;             // not owned: the process's lockstep match, for the p2p_* functions of the script ABI (null = none)
   ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
 };
@@ -117,6 +118,11 @@ void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt);
 // Connects a multiplayer session to the script: the net_* functions work on `session`, and its events / RPCs / prediction steps go to the plugin's ignis_script_net_*.
 // Call it right after creating the session; both must outlive each other's use.
 void host_bridge_net(HostState& hs, net::NetSession& session, ScriptRuntime& rt);
+
+// Connects a peer-to-peer lockstep match to the script: the p2p_* functions work on `session`, and the match drives the plugin's ignis_script_p2p_* (step, checksum,
+// save / load for rollback, events). Call it before the session's first update (the plugin's callbacks are installed when the match starts); both must outlive each
+// other's use.
+void host_bridge_p2p(HostState& hs, net::P2PSession& session, ScriptRuntime& rt);
 
 // Fills `host` with the callbacks; host.user must be set to &hs by the caller (fill_host does it).
 void fill_host(IgnisHost& host, HostState& hs);

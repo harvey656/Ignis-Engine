@@ -1,5 +1,7 @@
 #include "script/script_host.h"
 #include "ai/ai_scene.h"
+#include "net/determinism.h"
+#include "net/p2p.h"
 #include "net/session.h"
 #include "script/script_runtime.h"
 #ifdef IGNIS_WITH_ASSETS
@@ -1153,6 +1155,103 @@ void host_bridge_ai(HostState& hs, ai::AISystem& sys, ScriptRuntime& rt) {
     return r == 1 ? ai::Status::Success : r == 2 ? ai::Status::Running : ai::Status::Failure;
   });
 }
+// ---- peer-to-peer lockstep ----
+uint32_t host_p2p_stats(void* user, IgnisP2PStats* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.p2p || !out) return 0;
+  net::P2PSession& s = *hs.p2p;
+  std::memset(out, 0, sizeof(*out));
+  using Ph = net::P2PSession::Phase;
+  out->phase = s.phase() == Ph::Connecting ? 1u : s.phase() == Ph::Lobby ? 2u : s.phase() == Ph::Running ? 3u : s.phase() == Ph::Ended ? 4u : 5u;
+  out->slot = s.slot();
+  out->players = s.players();
+  out->joined = s.joined();
+  out->seed = s.seed();
+  if (net::LockstepSession* ls = s.lockstep()) {
+    const net::LockstepStats st = ls->stats();
+    out->frame = st.frame;
+    out->confirmed = st.confirmed;
+    out->desynced = st.desynced ? 1u : 0u;
+    out->desync_frame = st.desync_frame;
+    out->desync_player = st.desync_player;
+    out->stalled = st.stall_seconds > 0 ? 1u : 0u;
+    out->stall_seconds = float(st.stall_seconds);
+    out->rollbacks = st.rollbacks;
+    out->resimulated = st.resimulated;
+  }
+  double sum = 0;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < s.players(); ++i) {
+    double rtt = 0;
+    if (i != s.slot() && s.alive(i) && s.rtt_of(i, &rtt)) { sum += rtt; ++n; }
+  }
+  out->rtt = n ? float(sum / n) : 0.f;
+  return 1;
+}
+IgnisResult host_p2p_input(void* user, const uint8_t* data, uint32_t size) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.p2p || (size && !data) || size > 64) return IGNIS_ERR_INVALID_ARG;
+  static const uint8_t none = 0;
+  hs.p2p->set_local_input(data ? data : &none, size);
+  return IGNIS_OK;
+}
+uint32_t host_p2p_peer(void* user, uint32_t slot, IgnisP2PPeer* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.p2p || !out || slot >= hs.p2p->players()) return 0;
+  std::memset(out, 0, sizeof(*out));
+  out->alive = hs.p2p->alive(slot) ? 1u : 0u;
+  double rtt = 0, loss = 0;
+  if (slot != hs.p2p->slot() && hs.p2p->rtt_of(slot, &rtt, &loss)) { out->connected = 1; out->rtt = float(rtt); out->loss = float(loss); }
+  return 1;
+}
+uint64_t host_p2p_world_checksum(void* user, const char* const* components, uint32_t count) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!components) return 0;
+  const SceneSchema& schema = cpp_schema(hs.cworld);
+  std::vector<ComponentId> ids;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!components[i]) continue;
+    const ComponentId id = schema.find(components[i]);
+    if (id != kInvalidComponent) ids.push_back(id);
+  }
+  return net::world_checksum(cpp_world(hs.cworld), schema, ids);
+}
+IgnisResult host_p2p_leave(void* user) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.p2p) return IGNIS_ERR_INVALID_ARG;
+  hs.p2p->leave();
+  return IGNIS_OK;
+}
+IgnisResult host_p2p_start(void* user) {
+  auto& hs = *static_cast<HostState*>(user);
+  return hs.p2p && hs.p2p->start() ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+
+void host_bridge_p2p(HostState& hs, net::P2PSession& session, ScriptRuntime& rt) {
+  hs.p2p = &session;
+  ScriptRuntime* r = &rt;
+  net::P2PSession* s = &session;
+  session.set_step([r](uint32_t frame, const std::vector<net::PlayerInput>& in) {
+    std::vector<IgnisP2PInput> raw(in.size());
+    for (size_t i = 0; i < in.size(); ++i) raw[i] = IgnisP2PInput{in[i].active ? 1u : 0u, uint32_t(in[i].data.size()), in[i].data.data()};
+    r->p2p_step(frame, raw.data(), uint32_t(raw.size()));
+  });
+  session.set_checksum([r] { return r->p2p_checksum(); });
+  session.set_state_io(
+      [r]() {
+        std::vector<uint8_t> buf(4096);
+        uint32_t need = r->p2p_save(buf.data(), uint32_t(buf.size()));
+        if (need > buf.size()) { buf.resize(need); need = r->p2p_save(buf.data(), uint32_t(buf.size())); }
+        buf.resize(std::min<size_t>(need, buf.size()));
+        return buf;
+      },
+      [r](const std::vector<uint8_t>& b) { r->p2p_load(b.data(), uint32_t(b.size())); });
+  session.on_desync([r](uint32_t frame, uint32_t player, uint64_t, uint64_t) { r->p2p_event(3, player, frame); });
+  session.on_start([r](uint32_t slot, uint32_t players, uint64_t) { r->p2p_event(1, slot, players); });
+  session.on_peer_left([r](uint32_t slot, uint32_t frame) { r->p2p_event(2, slot, frame); });
+  session.on_end([r, s](const std::string&) { r->p2p_event(4, 0, s->phase() == net::P2PSession::Phase::Failed ? 1u : 0u); });
+}
+
 void host_bridge_net(HostState& hs, net::NetSession& session, ScriptRuntime& rt) {
   hs.net = &session;
   hs.net_rt = &rt;
@@ -1266,6 +1365,12 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.net_enable_prediction = host_net_enable_prediction;
   host.net_input = host_net_input;
   host.net_kick = host_net_kick;
+  host.p2p_stats = host_p2p_stats;
+  host.p2p_input = host_p2p_input;
+  host.p2p_peer = host_p2p_peer;
+  host.p2p_world_checksum = host_p2p_world_checksum;
+  host.p2p_leave = host_p2p_leave;
+  host.p2p_start = host_p2p_start;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "check.h"
+#include "net/p2p.h"
 #include "net/session.h"
 #include "script/script_host.h"
 #include "script/script_runtime.h"
@@ -107,6 +108,55 @@ int main() {
   CHECK(sp.host.net_kick(sp.host.user, 9999) != IGNIS_OK && sp.host.net_kick(sp.host.user, me) == IGNIS_OK);
   run(0.5);
   CHECK(sp.host.net_clients(sp.host.user, ids, 4) == 0);
+
+  // ---- peer-to-peer lockstep through the ABI (no plugin: the step / checksum callbacks are no-ops, the session itself runs) ----
+  {
+    Peer ph, pj;
+    IgnisP2PStats ps{};
+    IgnisP2PPeer pp{};
+    CHECK(ph.host.size >= offsetof(IgnisHost, p2p_start) + sizeof(void*));
+    CHECK(ph.host.p2p_stats(ph.host.user, &ps) == 0 && ph.host.p2p_input(ph.host.user, (const uint8_t*)"a", 1) != IGNIS_OK && ph.host.p2p_leave(ph.host.user) != IGNIS_OK);
+    CHECK(ph.host.p2p_start(ph.host.user) != IGNIS_OK && ph.host.p2p_peer(ph.host.user, 0, &pp) == 0);
+    net::SimNetwork n2(5);
+    n2.conditions().latency = 0.02;
+    net::P2POptions ho, jo;
+    ho.listen = ":8000"; ho.players = 2; ho.auto_start = false; ho.link = n2.create(8000);
+    ho.lockstep.checksum_interval = 10;
+    jo.join = "10.0.0.1:8000"; jo.link = n2.create(8001);
+    net::P2PSession hs2(ho), js2(jo);
+    ScriptRuntime r1(ph.cworld, ph.host), r2(pj.cworld, pj.host);
+    host_bridge_p2p(ph.hs, hs2, r1);
+    host_bridge_p2p(pj.hs, js2, r2);
+    double now = 0;
+    auto run = [&](double sec) { for (double t = 0; t < sec; t += 1.0 / 60) { now += 1.0 / 60; n2.advance(now); hs2.update(now); js2.update(now); n2.advance(now); } };
+    run(1.5);
+    CHECK(ph.host.p2p_stats(ph.host.user, &ps) == 1 && ps.phase == 2 && ps.joined == 2 && ps.players == 2 && ps.slot == 0);
+    CHECK(pj.host.p2p_stats(pj.host.user, &ps) == 1 && ps.phase == 2 && ps.slot == 1);
+    CHECK(ph.host.p2p_start(ph.host.user) == IGNIS_OK);
+    const uint8_t in[2] = {1, 2};
+    CHECK(ph.host.p2p_input(ph.host.user, in, 2) == IGNIS_OK && pj.host.p2p_input(pj.host.user, in, 1) == IGNIS_OK);
+    uint8_t big[65] = {};
+    CHECK(ph.host.p2p_input(ph.host.user, big, 65) != IGNIS_OK);
+    run(2);
+    IgnisP2PStats hst{}, jst{};
+    CHECK(ph.host.p2p_stats(ph.host.user, &hst) == 1 && pj.host.p2p_stats(pj.host.user, &jst) == 1);
+    CHECK(hst.phase == 3 && jst.phase == 3 && hst.frame > 40 && jst.frame > 40 && hst.seed == jst.seed && hst.seed != 0 && !hst.desynced && !jst.desynced);
+    CHECK(ph.host.p2p_peer(ph.host.user, 1, &pp) == 1 && pp.alive == 1 && pp.connected == 1 && pp.rtt > 0.02f);
+    CHECK(ph.host.p2p_peer(ph.host.user, 0, &pp) == 1 && pp.alive == 1 && pp.connected == 0 && ph.host.p2p_peer(ph.host.user, 7, &pp) == 0);
+    // the world checksum covers the named components and ignores unknown names
+    const char* names[] = {"Transform", "NoSuchComponent"};
+    const uint64_t c1 = ph.host.p2p_world_checksum(ph.host.user, names, 2), c2 = pj.host.p2p_world_checksum(pj.host.user, names, 2);
+    CHECK(c1 == c2 && c1 != 0 && ph.host.p2p_world_checksum(ph.host.user, nullptr, 0) == 0);
+    {
+      ph.world().each<Transform>([&](Entity, Transform& t) { t.position[0] += 1.f; });
+      CHECK(ph.host.p2p_world_checksum(ph.host.user, names, 2) != c2);
+    }
+    // leaving: our own phase ends, the other side removes us
+    CHECK(pj.host.p2p_leave(pj.host.user) == IGNIS_OK);
+    run(3);
+    CHECK(pj.host.p2p_stats(pj.host.user, &jst) == 1 && jst.phase == 4);
+    CHECK(ph.host.p2p_stats(ph.host.user, &hst) == 1 && hst.phase == 3 && ph.host.p2p_peer(ph.host.user, 1, &pp) == 1 && pp.alive == 0);
+  }
   std::puts("test_net_host: ok");
   return 0;
 }

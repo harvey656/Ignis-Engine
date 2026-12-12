@@ -240,6 +240,8 @@ impl Default for PostSettings {
 
 mod ai_args;
 pub use ai_args::AiArgs;
+mod det_rng;
+pub use det_rng::DetRng;
 #[cfg(feature = "plugin")]
 mod script;
 #[cfg(feature = "plugin")]

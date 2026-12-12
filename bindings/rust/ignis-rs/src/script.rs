@@ -176,7 +176,44 @@ struct RawHost {
     net_enable_prediction: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     net_input: Option<unsafe extern "C" fn(*mut c_void, *const u8, u32, f32) -> u32>,
     net_kick: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    p2p_stats: Option<unsafe extern "C" fn(*mut c_void, *mut P2PStatsRaw) -> u32>,
+    p2p_input: Option<unsafe extern "C" fn(*mut c_void, *const u8, u32) -> i32>,
+    p2p_peer: Option<unsafe extern "C" fn(*mut c_void, u32, *mut P2PPeerRaw) -> u32>,
+    p2p_world_checksum: Option<unsafe extern "C" fn(*mut c_void, *const *const c_char, u32) -> u64>,
+    p2p_leave: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    p2p_start: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
+#[repr(C)] struct P2PStatsRaw { phase: u32, slot: u32, players: u32, joined: u32, frame: u32, confirmed: u32, desynced: u32, desync_frame: u32, desync_player: u32, stalled: u32, stall_seconds: f32, rtt: f32, seed: u64, rollbacks: u64, resimulated: u64 }
+#[repr(C)] struct P2PPeerRaw { alive: u32, connected: u32, rtt: f32, loss: f32 }
+/// Where a peer-to-peer lockstep match stands ([`Context::p2p_stats`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P2PPhase { Connecting, Lobby, Running, Ended, Failed }
+/// State of the lockstep match.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct P2PStats { pub phase: P2PPhase, pub slot: u32, pub players: u32, pub joined: u32, pub frame: u32, pub confirmed: u32, pub desynced: bool, pub desync_frame: u32, pub desync_player: u32,
+                      pub stalled: bool, pub stall_seconds: f32, pub rtt: f32, pub seed: u64, pub rollbacks: u64, pub resimulated: u64 }
+/// Another player of the match ([`Context::p2p_peer`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct P2PPeer { pub alive: bool, pub connected: bool, pub rtt: f32, pub loss: f32 }
+/// One player's input for the frame being simulated ([`Script::p2p_step`]).
+#[derive(Clone, Copy, Debug)]
+pub struct P2PInput<'a> { /// False once the player has left the match.
+    pub active: bool, pub data: &'a [u8] }
+/// Match events handed to [`Script::p2p_event`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P2PEvent {
+    /// The match began: our slot and the number of players (the seed is in [`P2PStats`]).
+    Started { slot: u32, players: u32 },
+    /// A player left; `frame` is the first lockstep frame without them (the same on every peer).
+    PlayerLeft { slot: u32, frame: u32 },
+    /// A checksum mismatch: the simulations of this peer and `player` differ at `frame`.
+    Desync { player: u32, frame: u32 },
+    /// The match is over (we left, the host left, or we were removed).
+    Ended,
+    /// The session failed (could not join, lobby full, ...).
+    Failed,
+}
+
 #[repr(C)] struct NetStatsRaw { mode: u32, connected: u32, client_id: u32, clients: u32, entities: u32, rtt: f32, loss: f32, bytes_in: f32, bytes_out: f32 }
 /// What kind of multiplayer session the process runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +538,8 @@ impl Context<'_> {
     fn has_ik_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, nav_find_path) } }
     fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ai_bb_get) } }
     fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, net_mode) } }
-    fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, p2p_stats) } }
+    fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -713,6 +751,41 @@ impl Context<'_> {
         let h = self.host();
         h.net_input.filter(|_| self.has_net_api()).map_or(0, |f| unsafe { f(h.user, input.as_ptr(), input.len() as u32, dt) })
     }
+    /// The state of the peer-to-peer lockstep match, `None` when the process runs none.
+    pub fn p2p_stats(&self) -> Option<P2PStats> {
+        let h = self.host();
+        let f = h.p2p_stats.filter(|_| self.has_p2p_api())?;
+        let mut r = P2PStatsRaw { phase: 0, slot: 0, players: 0, joined: 0, frame: 0, confirmed: 0, desynced: 0, desync_frame: 0, desync_player: 0, stalled: 0, stall_seconds: 0.0, rtt: 0.0, seed: 0, rollbacks: 0, resimulated: 0 };
+        if unsafe { f(h.user, &mut r) } == 0 { return None; }
+        let phase = match r.phase { 1 => P2PPhase::Connecting, 2 => P2PPhase::Lobby, 3 => P2PPhase::Running, 4 => P2PPhase::Ended, _ => P2PPhase::Failed };
+        Some(P2PStats { phase, slot: r.slot, players: r.players, joined: r.joined, frame: r.frame, confirmed: r.confirmed, desynced: r.desynced != 0, desync_frame: r.desync_frame, desync_player: r.desync_player,
+                        stalled: r.stalled != 0, stall_seconds: r.stall_seconds, rtt: r.rtt, seed: r.seed, rollbacks: r.rollbacks, resimulated: r.resimulated })
+    }
+    /// Sets this peer's input (at most 64 bytes) for the lockstep frame it samples next. Call it every frame; the match sends it and hands it, with everyone else's, to [`Script::p2p_step`].
+    pub fn p2p_input(&mut self, data: &[u8]) -> bool {
+        let h = self.host();
+        h.p2p_input.filter(|_| self.has_p2p_api()).is_some_and(|f| unsafe { f(h.user, data.as_ptr(), data.len() as u32) } == 0)
+    }
+    /// Another player of the match (`None` for an invalid slot or without a match).
+    pub fn p2p_peer(&self, slot: u32) -> Option<P2PPeer> {
+        let h = self.host();
+        let f = h.p2p_peer.filter(|_| self.has_p2p_api())?;
+        let mut r = P2PPeerRaw { alive: 0, connected: 0, rtt: 0.0, loss: 0.0 };
+        if unsafe { f(h.user, slot, &mut r) } == 0 { return None; }
+        Some(P2PPeer { alive: r.alive != 0, connected: r.connected != 0, rtt: r.rtt, loss: r.loss })
+    }
+    /// A checksum of the named components over every entity (for [`Script::p2p_checksum`] when the simulation lives in the ECS). Components without a scene schema are ignored.
+    pub fn p2p_world_checksum(&self, components: &[&str]) -> u64 {
+        let h = self.host();
+        let Some(f) = h.p2p_world_checksum.filter(|_| self.has_p2p_api()) else { return 0 };
+        let owned: Vec<CString> = components.iter().filter_map(|c| CString::new(*c).ok()).collect();
+        let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        unsafe { f(h.user, ptrs.as_ptr(), ptrs.len() as u32) }
+    }
+    /// Leaves the match (the others carry on without us).
+    pub fn p2p_leave(&mut self) -> bool { let h = self.host(); h.p2p_leave.filter(|_| self.has_p2p_api()).is_some_and(|f| unsafe { f(h.user) } == 0) }
+    /// Lobby host with automatic start off: starts the match once everybody is connected (false if not yet).
+    pub fn p2p_start(&mut self) -> bool { let h = self.host(); h.p2p_start.filter(|_| self.has_p2p_api()).is_some_and(|f| unsafe { f(h.user) } == 0) }
     /// A two-bone inverse-kinematics constraint (arm / leg): after animation every frame, `end` is brought to the world-space `target` by rotating `root` and `mid`
     /// (`mid` must descend from `root`, `end` from `mid`). `pole` is a world point the `mid` joint bends toward. `weight` is 0..1. The constraint is solved after the
     /// animated pose is written, so call [`Context::ik_set_target`] every frame to keep it moving. `None` if the host has no IK or an entity is dead.
@@ -1122,6 +1195,17 @@ pub trait Script: Sized + 'static {
     /// One predicted input command (see [`Context::net_enable_prediction`]). It has no `self` on purpose: it runs from inside `update` when you submit an input, and again when the
     /// client replays inputs after a correction, so it may only depend on replicated state, the input and `dt`.
     fn net_step(_ctx: &mut Context, _entity: Entity, _input: &[u8], _dt: f32) {}
+    /// Lockstep: simulate one frame with the inputs of every player (indexed by slot). Runs in the same order on every peer; it must depend only on your state and `inputs`
+    /// (random numbers from a [`DetRng`] seeded with [`P2PStats::seed`], no wall-clock time, no iteration over hash maps).
+    fn p2p_step(&mut self, _ctx: &mut Context, _frame: u32, _inputs: &[P2PInput]) {}
+    /// Lockstep: a checksum of your simulation state (see [`Context::p2p_world_checksum`]); peers compare them every few frames to catch divergence.
+    fn p2p_checksum(&mut self, _ctx: &mut Context) -> u64 { 0 }
+    /// Lockstep with rollback: the whole simulation state as canonical bytes (the same state always gives the same bytes).
+    fn p2p_save(&mut self, _ctx: &mut Context) -> Vec<u8> { Vec::new() }
+    /// Lockstep with rollback: restores a state written by [`Script::p2p_save`].
+    fn p2p_load(&mut self, _ctx: &mut Context, _state: &[u8]) {}
+    /// Match events (started, a player left, desync, ended).
+    fn p2p_event(&mut self, _ctx: &mut Context, _event: P2PEvent) {}
 }
 
 #[doc(hidden)]
@@ -1137,6 +1221,17 @@ pub mod rt {
         AiCall { name, args, agent: a.agent.into(), phase: if a.phase == 1 { AiPhase::Abort } else { AiPhase::Update }, first: a.first != 0, dt: a.dt, time: a.time }
     }
     pub type RawEntity = ffi::IgnisEntity;
+    #[repr(C)] pub struct P2PInputRaw { active: u32, size: u32, data: *const u8 }
+    /// Builds the safe inputs from the host's `IgnisP2PInput` array.
+    pub unsafe fn p2p_inputs<'a>(raw: *const P2PInputRaw, count: u32) -> Vec<P2PInput<'a>> {
+        if raw.is_null() || count == 0 { return Vec::new(); }
+        std::slice::from_raw_parts(raw, count as usize).iter().map(|r| P2PInput { active: r.active != 0, data: if r.size == 0 || r.data.is_null() { &[] } else { std::slice::from_raw_parts(r.data, r.size as usize) } }).collect()
+    }
+    /// Maps the host's `ignis_script_p2p_event` arguments to a [`P2PEvent`].
+    pub fn p2p_event(kind: u32, slot: u32, value: u32) -> Option<P2PEvent> {
+        Some(match kind { 1 => P2PEvent::Started { slot, players: value }, 2 => P2PEvent::PlayerLeft { slot, frame: value }, 3 => P2PEvent::Desync { player: slot, frame: value },
+                          4 => if value == 0 { P2PEvent::Ended } else { P2PEvent::Failed }, _ => return None })
+    }
     /// Maps the host's `ignis_script_net_event` arguments to a [`NetEvent`].
     pub fn net_event(kind: u32, id: u32, e: ffi::IgnisEntity) -> Option<NetEvent> {
         Some(match kind { 1 => NetEvent::ClientConnected(id), 2 => NetEvent::ClientDisconnected(id), 3 => NetEvent::Joined(id), 4 => NetEvent::Left,
@@ -1210,9 +1305,39 @@ macro_rules! export_script {
                 <$ty as $crate::Script>::net_step(ctx, e.into(), d, dt)
             }) }, ())
         }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_p2p_step(c: *mut ::std::ffi::c_void, frame: u32, inputs: *const $crate::rt::P2PInputRaw, count: u32) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let v = $crate::rt::p2p_inputs(inputs, count);
+                if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::p2p_step(s, ctx, frame, &v) }
+            }) }, ())
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_p2p_checksum(c: *mut ::std::ffi::c_void) -> u64 {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                match IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { Some(s) => <$ty as $crate::Script>::p2p_checksum(s, ctx), None => 0 }
+            }) }, 0)
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_p2p_save(c: *mut ::std::ffi::c_void, out: *mut u8, capacity: u32) -> u32 {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let bytes = match IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { Some(s) => <$ty as $crate::Script>::p2p_save(s, ctx), None => Vec::new() };
+                if !out.is_null() && bytes.len() <= capacity as usize { ::std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()); }
+                bytes.len() as u32
+            }) }, 0)
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_p2p_load(c: *mut ::std::ffi::c_void, data: *const u8, size: u32) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                let d: &[u8] = if size == 0 || data.is_null() { &[] } else { ::std::slice::from_raw_parts(data, size as usize) };
+                if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::p2p_load(s, ctx, d) }
+            }) }, ())
+        }
+        #[no_mangle] pub unsafe extern "C" fn ignis_script_p2p_event(c: *mut ::std::ffi::c_void, kind: u32, slot: u32, value: u32) {
+            $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |ctx| {
+                if let Some(ev) = $crate::rt::p2p_event(kind, slot, value) {
+                    if let Some(s) = IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { <$ty as $crate::Script>::p2p_event(s, ctx, ev) }
+                }
+            }) }, ())
+        }
         #[no_mangle] pub unsafe extern "C" fn ignis_script_stop(c: *mut ::std::ffi::c_void) {
             $crate::rt::guard(|| unsafe { $crate::rt::with_context(c, |_| { *IGNIS_SCRIPT.lock().unwrap_or_else(|e| e.into_inner()) = None; }) }, ())
         }
     };
 }
-

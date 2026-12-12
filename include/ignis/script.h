@@ -199,6 +199,39 @@ typedef struct IgnisNetStats {
   float bytes_out;
 } IgnisNetStats;
 
+/* Peer-to-peer lockstep match state (p2p_stats). */
+typedef struct IgnisP2PStats {
+  uint32_t phase;        /* 1 connecting, 2 lobby, 3 running, 4 ended, 5 failed (0 = no session) */
+  uint32_t slot;         /* our player slot, 0 .. players-1 (slot 0 hosts the lobby) */
+  uint32_t players;      /* match size */
+  uint32_t joined;       /* players in the lobby so far */
+  uint32_t frame;        /* next lockstep frame to simulate */
+  uint32_t confirmed;    /* frames below this have every real input (differs from `frame` only with rollback) */
+  uint32_t desynced;     /* 1 once a checksum mismatch was found */
+  uint32_t desync_frame;
+  uint32_t desync_player;
+  uint32_t stalled;      /* 1 while waiting for a peer's input */
+  float stall_seconds;
+  float rtt;             /* seconds, mean over the live peers */
+  uint64_t seed;         /* the match's shared random seed (valid once running) */
+  uint64_t rollbacks;
+  uint64_t resimulated;
+} IgnisP2PStats;
+
+typedef struct IgnisP2PPeer {
+  uint32_t alive;        /* still in the match */
+  uint32_t connected;    /* we have a direct connection to it (always 0 for ourselves) */
+  float rtt;
+  float loss;
+} IgnisP2PPeer;
+
+/* One player's input for one lockstep frame (ignis_script_p2p_step). */
+typedef struct IgnisP2PInput {
+  uint32_t active;       /* 0 once the player has left (data is empty) */
+  uint32_t size;
+  const uint8_t* data;
+} IgnisP2PInput;
+
 typedef struct IgnisHost {
   uint32_t size;
   void* user;
@@ -393,6 +426,19 @@ typedef struct IgnisHost {
   IgnisResult (*net_enable_prediction)(void* user);
   uint32_t (*net_input)(void* user, const uint8_t* data, uint32_t size, float dt);
   IgnisResult (*net_kick)(void* user, uint32_t client);
+  /* Peer-to-peer lockstep (members below exist only if `size` covers them: offsetof(IgnisHost, p2p_start) + sizeof(void*)). They work when the process runs a match
+   * (ignis_run --p2p-host / --p2p-join, or the editor's lockstep play) and otherwise report phase 0 / fail. The match calls the plugin's ignis_script_p2p_step once per
+   * frame, in the same order on every peer, with every player's input; the simulation must be a pure function of its state and those inputs (use the shared seed from
+   * p2p_stats for random numbers; Rust has DetRng).
+   * p2p_stats fills `out` (1 = there is a session). p2p_input sets the bytes of this peer's input for the frame it samples next (max 64 bytes; call it every frame).
+   * p2p_peer describes another slot. p2p_world_checksum hashes the given components over all entities (use it in ignis_script_p2p_checksum). p2p_leave leaves the
+   * match; p2p_start (lobby host, auto start off) starts it once everyone is connected. */
+  uint32_t (*p2p_stats)(void* user, IgnisP2PStats* out);
+  IgnisResult (*p2p_input)(void* user, const uint8_t* data, uint32_t size);
+  uint32_t (*p2p_peer)(void* user, uint32_t slot, IgnisP2PPeer* out);
+  uint64_t (*p2p_world_checksum)(void* user, const char* const* components, uint32_t count);
+  IgnisResult (*p2p_leave)(void* user);
+  IgnisResult (*p2p_start)(void* user);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {
@@ -426,6 +472,17 @@ IGNIS_SCRIPT_EXPORT void ignis_script_net_rpc(IgnisScriptContext*, const char* n
 IGNIS_SCRIPT_EXPORT void ignis_script_net_event(IgnisScriptContext*, uint32_t kind, uint32_t id, IgnisEntity e);
 /* Optional (multiplayer prediction): applies one input command to the entity `e` (the player's own); must depend only on replicated state, the input and dt. */
 IGNIS_SCRIPT_EXPORT void ignis_script_net_step(IgnisScriptContext*, IgnisEntity e, const uint8_t* input, uint32_t size, float dt);
+/* Optional (lockstep): simulate frame `frame` with the inputs of all `count` players (indexed by slot). Called identically on every peer. */
+IGNIS_SCRIPT_EXPORT void ignis_script_p2p_step(IgnisScriptContext*, uint32_t frame, const IgnisP2PInput* inputs, uint32_t count);
+/* Optional (lockstep): a checksum of the simulation state, compared between peers every few frames to detect divergence. */
+IGNIS_SCRIPT_EXPORT uint64_t ignis_script_p2p_checksum(IgnisScriptContext*);
+/* Optional (lockstep rollback; both or neither): the complete simulation state as canonical bytes. save writes up to `capacity` bytes and returns the size it needs
+ * (call again with a bigger buffer if the result exceeds `capacity`); load restores it. */
+IGNIS_SCRIPT_EXPORT uint32_t ignis_script_p2p_save(IgnisScriptContext*, uint8_t* out, uint32_t capacity);
+IGNIS_SCRIPT_EXPORT void ignis_script_p2p_load(IgnisScriptContext*, const uint8_t* data, uint32_t size);
+/* Optional (lockstep): match events. kind: 1 started (slot = ours, value = players), 2 a player left (slot; value = the first frame without them),
+ * 3 desync detected (slot = the player whose checksum differs; value = the frame), 4 the match ended (value 0) or the session failed (value 1). */
+IGNIS_SCRIPT_EXPORT void ignis_script_p2p_event(IgnisScriptContext*, uint32_t kind, uint32_t slot, uint32_t value);
 
 #ifdef __cplusplus
 }

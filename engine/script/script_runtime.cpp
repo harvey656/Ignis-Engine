@@ -79,6 +79,11 @@ std::unique_ptr<ScriptModule> ScriptModule::load(const std::string& path, std::s
   m->net_rpc_ = reinterpret_cast<void (*)(IgnisScriptContext*, const char*, uint32_t, const uint8_t*, uint32_t)>(symbol(m->handle_, "ignis_script_net_rpc"));
   m->net_event_ = reinterpret_cast<void (*)(IgnisScriptContext*, uint32_t, uint32_t, IgnisEntity)>(symbol(m->handle_, "ignis_script_net_event"));
   m->net_step_ = reinterpret_cast<void (*)(IgnisScriptContext*, IgnisEntity, const uint8_t*, uint32_t, float)>(symbol(m->handle_, "ignis_script_net_step"));
+  m->p2p_step_ = reinterpret_cast<void (*)(IgnisScriptContext*, uint32_t, const IgnisP2PInput*, uint32_t)>(symbol(m->handle_, "ignis_script_p2p_step"));
+  m->p2p_checksum_ = reinterpret_cast<uint64_t (*)(IgnisScriptContext*)>(symbol(m->handle_, "ignis_script_p2p_checksum"));
+  m->p2p_save_ = reinterpret_cast<uint32_t (*)(IgnisScriptContext*, uint8_t*, uint32_t)>(symbol(m->handle_, "ignis_script_p2p_save"));
+  m->p2p_load_ = reinterpret_cast<void (*)(IgnisScriptContext*, const uint8_t*, uint32_t)>(symbol(m->handle_, "ignis_script_p2p_load"));
+  m->p2p_event_ = reinterpret_cast<void (*)(IgnisScriptContext*, uint32_t, uint32_t, uint32_t)>(symbol(m->handle_, "ignis_script_p2p_event"));
   if (!abi || !m->start_ || !m->update_) { err = path + ": missing ignis_script_abi / ignis_script_start / ignis_script_update"; return nullptr; }
   if (abi() != IGNIS_SCRIPT_ABI_VERSION) {
     err = path + ": script ABI " + std::to_string(abi()) + ", host expects " + std::to_string(IGNIS_SCRIPT_ABI_VERSION);
