@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(IgnisEngine VERSION 0.0.4 LANGUAGES C CXX)
+project(IgnisEngine VERSION 0.0.5 LANGUAGES C CXX)
 add_compile_definitions(IGNIS_VERSION="${PROJECT_VERSION}")   # `--version` of the tools and the launcher's version check
 
 set(CMAKE_CXX_STANDARD 23)

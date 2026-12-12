@@ -1,6 +1,6 @@
 [package]
 name = "ignis-launcher"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2021"
 description = "The Ignis launcher: engine versions, projects and samples"
 license = "MIT OR Apache-2.0"
