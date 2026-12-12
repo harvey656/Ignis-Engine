@@ -15,6 +15,9 @@
 //                                           with --headless this is how to hear a scripted scene without a window (docs/AUDIO.md)
 //   --serve [:PORT]                         run a multiplayer server (default port 7777): entities with a NetIdentity are replicated to the clients (docs/NETWORKING.md)
 //   --connect HOST[:PORT]                   join a server as a client (the scene's own NetIdentity entities are replaced by the server's)
+//   --p2p-host [:PORT]                      host a peer-to-peer lockstep match (default port 7777); starts when --p2p-players (default 2) players have joined
+//   --p2p-join HOST[:PORT]                  join a lockstep match; the script's ignis_script_p2p_step then runs every frame with all players' inputs (docs/NETWORKING.md)
+//   --p2p-rollback / --p2p-delay N          host only: rollback netcode (the script must save / load its state) / input delay in frames (default 3)
 //   --net-rules FILE.json                   replication rules (default: net.json in the project folder if present, else Transform only)
 //   --mixer FILE.json                       use a project mixer file instead of the default mixer
 //   --binaural                              headphone spatialisation (parametric head model) instead of speaker panning
@@ -69,6 +72,7 @@
 #include "terrain/wind.h"
 #include "nav/nav_scene.h"
 #include "ai/ai_scene.h"
+#include "net/p2p.h"
 #include "net/session.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
@@ -97,7 +101,9 @@ struct Options {
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
-  std::string graph, serve, connect, net_rules;
+  std::string graph, serve, connect, net_rules, p2p_host, p2p_join;
+  uint32_t p2p_players = 2, p2p_delay = 3;
+  bool p2p_rollback = false;
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
@@ -279,6 +285,21 @@ int run(const Options& opt) {
     if (session->is_server()) std::printf("net: serving on port %u\n", unsigned(session->local_address().port));
     else std::printf("net: connecting to %s\n", opt.connect.c_str());
   }
+  // peer-to-peer lockstep: the script simulates, the match feeds it every player's input once per frame
+  std::unique_ptr<net::P2PSession> p2p;
+  if (!opt.p2p_host.empty() || !opt.p2p_join.empty()) {
+    net::P2POptions po;
+    po.listen = opt.p2p_host.empty() ? ":0" : opt.p2p_host;
+    po.join = opt.p2p_join;
+    po.players = opt.p2p_players;
+    po.lockstep.rollback = opt.p2p_rollback;
+    po.lockstep.input_delay = opt.p2p_delay;
+    p2p = std::make_unique<net::P2PSession>(po);
+    if (!p2p->ok()) { std::fprintf(stderr, "p2p: %s\n", p2p->error().c_str()); return 1; }
+    host_bridge_p2p(hs, *p2p, rt);
+    if (opt.p2p_join.empty()) std::printf("p2p: hosting on port %u, waiting for %u players\n", unsigned(p2p->local_address().port), opt.p2p_players);
+    else std::printf("p2p: joining %s\n", opt.p2p_join.c_str());
+  }
   hs.collide_gltf = opt.collide;
   if (!opt.gltf.empty() && host_load_gltf(hs, opt.gltf.c_str()) != IGNIS_OK) return 1;
   hs.collide_gltf = false;
@@ -405,6 +426,7 @@ int run(const Options& opt) {
   double sync_ms_total = 0.0, sync_ms_max = 0.0;      // CPU time in renderer sync() per frame
   const Entity cam{rt.context().camera.index, rt.context().camera.generation};
   double net_now = 0;
+  net::P2PSession::Phase p2p_phase = net::P2PSession::Phase::Connecting;
   const auto net_start = std::chrono::steady_clock::now();
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
@@ -438,6 +460,16 @@ int run(const Options& opt) {
       ptr.x = ps.x; ptr.y = ps.y; ptr.wheel = ps.wheel; ptr.buttons = ps.buttons;
       ptr.inside = ps.inside && !(hs.ui && hs.ui->system.pointer_over_ui()) ? 1u : 0u;
       if (hs.ui && hs.ui->system.wants_text_input()) ptr.buttons = 0;
+    }
+    if (p2p) {
+      if (!session) net_now += dt;
+      p2p->update(net_now);
+      if (p2p->phase() != p2p_phase) {
+        p2p_phase = p2p->phase();
+        if (p2p_phase == net::P2PSession::Phase::Running) std::printf("p2p: match started: slot %u of %u, seed %llu\n", p2p->slot(), p2p->players(), (unsigned long long)p2p->seed());
+        else if (p2p_phase == net::P2PSession::Phase::Ended || p2p_phase == net::P2PSession::Phase::Failed) std::printf("p2p: %s (%s)\n", p2p_phase == net::P2PSession::Phase::Ended ? "match ended" : "failed", p2p->error().c_str());
+      }
+      if (headless && !session) std::this_thread::sleep_until(net_start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(net_now)));
     }
     if (session) {
       net_now += dt;
@@ -541,6 +573,17 @@ int run(const Options& opt) {
     std::printf("ai: %u agents: %u running, %u succeeded, %u failed\n", ai_sys.agent_count(), running, ok, bad);
     for (const std::string& m : ai_sys.log) std::printf("ai log: %s\n", m.c_str());
   }
+  if (p2p) {
+    const char* ph[] = {"connecting", "lobby", "running", "ended", "failed"};
+    std::printf("p2p: %s, slot %u of %u", ph[unsigned(p2p->phase())], p2p->slot(), p2p->players());
+    if (const net::LockstepSession* ls = p2p->lockstep()) {
+      const net::LockstepStats st = ls->stats();
+      std::printf(", frame %u, %llu checks, %s, %llu rollbacks, %u stalls", st.frame, (unsigned long long)st.checks, st.desynced ? "DESYNC" : "in sync", (unsigned long long)st.rollbacks, st.frames_stalled);
+    }
+    if (!p2p->error().empty()) std::printf(" (%s)", p2p->error().c_str());
+    std::printf("\n");
+    p2p->leave();   // tell the other peers now instead of letting them time out
+  }
   if (session) {
     const net::SessionStats ns = session->stats();
     if (session->is_server()) std::printf("net: server: %u clients, %u entities, %llu snapshots sent, %.0f B/s out\n", ns.clients, ns.entities, (unsigned long long)ns.snapshots, ns.bytes_out_per_second);
@@ -608,6 +651,11 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--project") && i + 1 < argc) opt.project = argv[++i];
     else if (!std::strncmp(argv[i], "--serve", 7) && (argv[i][7] == 0 || argv[i][7] == '=')) opt.serve = argv[i][7] == '=' ? argv[i] + 8 : (i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : ":7777");
     else if (!std::strcmp(argv[i], "--connect") && i + 1 < argc) opt.connect = argv[++i];
+    else if (!std::strncmp(argv[i], "--p2p-host", 10) && (argv[i][10] == 0 || argv[i][10] == '=')) opt.p2p_host = argv[i][10] == '=' ? argv[i] + 11 : (i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : ":7777");
+    else if (!std::strcmp(argv[i], "--p2p-join") && i + 1 < argc) opt.p2p_join = argv[++i];
+    else if (!std::strcmp(argv[i], "--p2p-players") && i + 1 < argc) opt.p2p_players = uint32_t(std::atoi(argv[++i]));
+    else if (!std::strcmp(argv[i], "--p2p-delay") && i + 1 < argc) opt.p2p_delay = uint32_t(std::atoi(argv[++i]));
+    else if (!std::strcmp(argv[i], "--p2p-rollback")) opt.p2p_rollback = true;
     else if (!std::strcmp(argv[i], "--net-rules") && i + 1 < argc) opt.net_rules = argv[++i];
     else if (!std::strcmp(argv[i], "--script") && i + 1 < argc) opt.script = argv[++i];
     else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) opt.scene = argv[++i];

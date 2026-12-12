@@ -1,0 +1,9 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "Lockstep Demo",
+  "description": "A peer-to-peer deterministic lockstep game for 2-8 players: everyone simulates the same arena from the same inputs, picks up the same random coins, and the match notices a desync or a player dropping out. Supports rollback.",
+  "engine": "0.0.5",
+  "main_scene": "scenes/main.json",
+  "script": "script/target/release/{lib:lockstep_demo}"
+}

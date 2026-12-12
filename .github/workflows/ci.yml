@@ -69,6 +69,33 @@ jobs:
           grep -q "mpdemo: joined as client" mp_client.log
           grep -q "mpdemo: coin collected, score 8" mp_client.log
           grep -q "net: client .*: connected" mp_client.log
+          rm -rf ls_demo && cp -r samples/projects/lockstep-demo ls_demo
+          sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" ls_demo/script/Cargo.toml
+          cargo build --release --manifest-path ls_demo/script/Cargo.toml
+          # peer-to-peer lockstep over real UDP sockets: a host and a bot joiner, then a three-peer rollback match; the peers must agree on the state at frame 300
+          build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-host :47780 --p2p-players 2 --headless ls_host.png --frames 700 --validation > ls_host.log 2>&1 &
+          host=$!
+          sleep 2
+          IGNIS_LS_BOT=1 build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-join 127.0.0.1:47780 --headless ls_join.png --frames 600 --validation > ls_join.log 2>&1
+          wait $host
+          cat ls_host.log ls_join.log
+          grep -q "lsdemo: match started, slot 1 of 2" ls_join.log
+          a=$(grep -o "checkpoint frame 300 sum [0-9a-f]*" ls_host.log | head -1)
+          b=$(grep -o "checkpoint frame 300 sum [0-9a-f]*" ls_join.log | head -1)
+          test -n "$a" && test "$a" = "$b"
+          grep -q "in sync" ls_host.log && grep -q "in sync" ls_join.log
+          ! grep -q "DESYNC" ls_host.log ls_join.log
+          IGNIS_LS_BOT=1 build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-host :47781 --p2p-players 3 --p2p-rollback --p2p-delay 2 --headless ls_r0.png --frames 700 --validation > ls_r0.log 2>&1 &
+          h0=$!
+          sleep 1
+          IGNIS_LS_BOT=1 build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-join 127.0.0.1:47781 --headless ls_r1.png --frames 640 --validation > ls_r1.log 2>&1 &
+          h1=$!
+          sleep 0.5
+          build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-join 127.0.0.1:47781 --headless ls_r2.png --frames 620 --validation > ls_r2.log 2>&1
+          wait $h1 $h0
+          grep -h "p2p: running" ls_r0.log ls_r1.log ls_r2.log
+          test "$(grep -l 'p2p: running.*in sync' ls_r0.log ls_r1.log ls_r2.log | wc -l)" = 3
+          ! grep -q "DESYNC" ls_r0.log ls_r1.log ls_r2.log
           cargo build --release --manifest-path bindings/rust/examples/menu/Cargo.toml
           build/ignis_run --api vulkan --scene samples/assets/ui_scene.json --script bindings/rust/examples/menu/target/release/libmenu.so --headless menu.png --frames 20 --validation > menu.log
           cat menu.log
