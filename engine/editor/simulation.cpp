@@ -30,6 +30,7 @@ bool Simulation::start_script(const std::string& path, std::string* error) {
   fill_host(host, host_);
   rt_ = std::make_unique<ScriptRuntime>(cworld_, host);
   if (host_.net) host_bridge_net(host_, *host_.net, *rt_);   // before the script's start: it registers RPCs there
+  if (host_.p2p) host_bridge_p2p(host_, *host_.p2p, *rt_);
   std::string err;
   if (!rt_->load(path, &err)) {
     if (error) *error = err;

@@ -90,6 +90,8 @@ class LockstepSession {
   uint32_t freeze_player(uint32_t slot);
   std::vector<std::vector<uint8_t>> inputs_range(uint32_t slot, uint32_t from, uint32_t to) const;   // empty if any frame is missing
   bool provide_inputs(uint32_t slot, uint32_t from, const std::vector<std::vector<uint8_t>>& inputs);
+  // Test aid: the next checksum this peer computes (and reports) is wrong, as if its simulation had diverged; every peer then reports a desync for that frame.
+  void corrupt_next_checksum() { corrupt_next_ = true; }
   // Pauses the clock (inputs keep flowing); useful while a peer is joining.
   void set_paused(bool p) { paused_ = p; }
 
@@ -123,7 +125,7 @@ class LockstepSession {
   std::vector<Peer> peers_;            // indexed by slot (own entry holds local inputs)
   std::vector<uint8_t> local_input_;
   uint32_t frame_ = 0, created_ = 0;
-  bool paused_ = false, started_ = false;
+  bool paused_ = false, started_ = false, corrupt_next_ = false;
   double last_ = 0, acc_ = 0, stall_ = 0, now_ = 0;
   uint32_t stalled_updates_ = 0, slowest_ = 0;
   std::map<uint32_t, uint64_t> local_sums_;

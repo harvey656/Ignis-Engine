@@ -239,6 +239,7 @@ void LockstepSession::simulate(bool resim) {
 }
 
 void LockstepSession::publish_sum(uint32_t f, uint64_t sum) {
+  if (corrupt_next_) { sum ^= 0x5A5A5A5A5A5A5A5AULL; corrupt_next_ = false; }
   local_sums_[f] = sum;
   std::vector<uint8_t> out;
   out.push_back(kChecksum);

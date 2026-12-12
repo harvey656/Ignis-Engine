@@ -480,6 +480,17 @@ void EditorUi::play_simulation() {
         error(std::string("multiplayer: ") + e.what());
       }
     }
+    ls_error_.clear();
+    if (ls_enabled_ && !net_enabled_) {
+      try {
+        lockstep_ = std::make_unique<LockstepPlay>(doc_, ls_cfg_, doc_.script_path());
+        sim_->set_p2p(&lockstep_->local());
+        log("lockstep: " + std::to_string(ls_cfg_.peers) + " peers" + std::string(ls_cfg_.rollback ? ", rollback" : ""));
+      } catch (const std::exception& e) {
+        ls_error_ = e.what();
+        error(std::string("lockstep: ") + e.what());
+      }
+    }
     nav_.forget_entities();   // obstacles / agents of the document are picked up fresh by the simulation
     if (sim_->audio()) sim_->audio()->system.cfg.use_camera = false;  // the viewport camera listens; an AudioListener entity in the scene overrides it
     audio_->stop_audition();
@@ -547,6 +558,7 @@ void EditorUi::step_simulation() {
   }
   if (sim_paused_ && sim_) {
     if (netplay_) netplay_->update(1.0 / 60.0);
+    if (lockstep_) lockstep_->update(1.0 / 60.0);
     { const IgnisPointer ptr = script_pointer(); sim_->step(script_input(), &ptr); }
     ++sim_steps_;
   }
@@ -555,6 +567,7 @@ void EditorUi::step_simulation() {
 void EditorUi::stop_simulation() {
   if (!doc_.simulating()) return;
   netplay_.reset();  // its sessions point into the document's world and the script's runtime
+  lockstep_.reset();
   sim_.reset();  // shuts the script down and restores the scene
   nav_.forget_entities();
   ai_.forget();
@@ -570,6 +583,7 @@ void EditorUi::tick_simulation(float dt) {
   if (!doc_.simulating() || sim_paused_ || !sim_) return;
   const IgnisPointer ptr = script_pointer();
   if (netplay_) netplay_->update(dt);
+  if (lockstep_) lockstep_->update(dt);
   sim_->tick(dt, script_input(), &ptr);
   ++sim_steps_;
   if (sim_->quit_requested()) stop_simulation();
@@ -701,6 +715,7 @@ void EditorUi::frame(const FrameInput& in) {
   nav_panel();
   ai_panel();
   net_panel();
+  lockstep_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
   modals();
@@ -828,6 +843,7 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Clear script", nullptr, false, !on && !sp.empty())) doc_.set_script_path("");
     ImGui::Separator();
     ImGui::MenuItem("Multiplayer test (server + virtual clients)", nullptr, &net_enabled_, !on);
+    ImGui::MenuItem("Lockstep test (peer-to-peer, virtual peers)", nullptr, &ls_enabled_, !on);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Prefab")) {

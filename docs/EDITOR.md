@@ -78,6 +78,8 @@ the `editor_terrain_*` ctests use it.
 
 *Simulate > Multiplayer test* makes Play start a listen server on the scene with virtual clients over a simulated network (adjustable latency, jitter and loss); the *Network* panel shows server and per-client traffic and how far each client's copy is from the server's, and *View > Network ghosts* draws a client's view over the scene. Entities with a `NetIdentity` component replicate. See [NETWORKING.md](NETWORKING.md).
 
+*Simulate > Lockstep test* makes Play start a peer-to-peer lockstep match with the editor as peer 0 and hidden peers (a copy of the scene and the project's script each) over a simulated network; the *Lockstep* panel compares every peer's frame, stalls and rollbacks, flags a desync, and can corrupt a peer's checksum or drop a peer to test your game's handling. It needs a script plugin that implements `ignis_script_p2p_step`. See [NETWORKING.md](NETWORKING.md#lockstep-and-peer-to-peer).
+
 ## Materials
 
 The **Materials** panel (bottom tabs) lists every material of the project (the built-ins and what imported glTF files bring) and edits the selected one: base colour, metallic, roughness,

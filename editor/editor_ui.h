@@ -16,6 +16,7 @@
 #include "editor/document.h"
 #include "editor/nav_gizmos.h"
 #include "editor/ai_gizmos.h"
+#include "editor/lockstep_play.h"
 #include "editor/net_play.h"
 #include "editor/physics_gizmos.h"
 #include "editor/animation_preview.h"
@@ -92,6 +93,9 @@ public:
   // Multiplayer testing (docs/NETWORKING.md): with it on, Play makes the scene a server and adds virtual clients over a simulated network; the Network panel shows their traffic.
   void set_multiplayer(bool on, int clients = 2) { net_enabled_ = on; net_cfg_.clients = clients; }
   NetPlay* netplay() { return netplay_.get(); }
+  // Lockstep (peer-to-peer) testing (docs/NETWORKING.md): with it on, Play makes the scene peer 0 of a match with hidden peers over a simulated network; the project script simulates.
+  void set_lockstep(bool on, int peers = 3) { ls_enabled_ = on; ls_cfg_.peers = peers; }
+  LockstepPlay* lockstep() { return lockstep_.get(); }
   // Prefabs (see docs/EDITOR.md): the selection's primary entity becomes / is replaced by prefab files.
   bool make_prefab(const std::string& path);         // the primary selection becomes an instance of a new prefab file
   uint64_t instantiate_prefab(const std::string& path);  // places an instance in front of the camera and selects it
@@ -208,6 +212,7 @@ private:
   void nav_overlays(const Projector& pj, ImDrawList* dl);
   void ai_panel();
   void net_panel();
+  void lockstep_panel();
   void net_overlays(const Projector& pj, ImDrawList* dl);
   void ai_overlays(const Projector& pj, ImDrawList* dl);
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
@@ -311,6 +316,10 @@ private:
   bool net_enabled_ = false, show_net_ghosts_ = true;
   int net_ghost_client_ = 0;
   std::string net_error_;
+  std::unique_ptr<LockstepPlay> lockstep_;   // declared after sim_: destroyed first (its local session feeds the simulation's script)
+  LockstepPlayConfig ls_cfg_;
+  bool ls_enabled_ = false;
+  std::string ls_error_;
   std::unique_ptr<AnimationPreview> anim_;
   std::unique_ptr<AudioPreview> audio_;
   std::unique_ptr<VfxPreview> vfxp_;

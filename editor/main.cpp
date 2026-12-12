@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -54,7 +54,7 @@ struct Options {
   int vfx_emitter = 0;
   bool vfx_open_all = false;
   bool copy_paste = false;
-  bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false, net_demo = false;
+  bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false, net_demo = false, lockstep_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
   int simulate = 0;
   std::string script;
@@ -100,6 +100,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--nav-demo")) o->nav_demo = true;
     else if (!std::strcmp(argv[i], "--ai-demo")) o->ai_demo = true;
     else if (!std::strcmp(argv[i], "--net-demo")) o->net_demo = true;
+    else if (!std::strcmp(argv[i], "--lockstep-demo")) o->lockstep_demo = true;
     else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
     else if (!std::strcmp(argv[i], "--script")) { const char* v = next(); if (!v) return false; o->script = v; }
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
@@ -717,6 +718,17 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Network");
   }
+  if (opt.lockstep_demo) {  // three peers (this editor and two hidden ones) of a lockstep match over a lossy simulated network; give a script plugin with --script (add --simulate N to run it; the Lockstep panel is open)
+    Document& d = doc;
+    Transform gt; gt.position[1] = -0.5f; gt.scale[0] = 20; gt.scale[1] = 1; gt.scale[2] = 20;
+    d.create_mesh_entity("Ground", Document::kBuiltinCube, 0, &gt);
+    d.update();
+    ui.set_lockstep(true, 3);
+    ui.camera().position[0] = 0; ui.camera().position[1] = 8; ui.camera().position[2] = 14;
+    const float look[3] = {0, 0, 0};
+    ui.camera().look_at(look);
+    ui.focus_panel("Lockstep");
+  }
   if (opt.ai_demo) {  // a guard that patrols between two markers and chases the hero it sees; the guard is selected, the AI panel open (add --simulate N to watch it run)
     Document& d = doc;
     auto block = [&](const char* name, float x, float y, float z, float sx, float sy, float sz) {
@@ -787,6 +799,17 @@ int run(const Options& opt) {
     const ai::Blackboard* bb = ui.ai().blackboard(g);
     const ai::AIAgent* a = g.valid() ? doc.world.get<ai::AIAgent>(g) : nullptr;
     std::printf("ai: guard state=%s ticks=%u\n", bb ? bb->text("state", "?").c_str() : "(not simulated)", a ? a->ticks : 0u);
+  }
+  if (opt.lockstep_demo) {
+    if (LockstepPlay* lp = ui.lockstep()) {
+      const auto ps = lp->peers();
+      bool sync = true;
+      std::string frames;
+      for (const auto& p : ps) { sync = sync && !p.desynced; frames += (frames.empty() ? "" : " / ") + std::to_string(p.frame); }
+      std::printf("lockstep: %zu peers, %s, frames %s\n", ps.size(), sync ? "in sync" : "DESYNC", frames.c_str());
+    } else {
+      std::printf("lockstep: not simulated\n");
+    }
   }
   if (opt.net_demo) {
     if (NetPlay* np = ui.netplay()) {

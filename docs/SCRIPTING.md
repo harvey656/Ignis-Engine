@@ -122,6 +122,8 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `net_mode`, `net_stats`, `net_client_id`, `net_replicate`, `net_id_of`, `net_entity`, `net_owner`, `net_rpc_on`, `net_rpc`, `net_clients`, `net_enable_prediction`, `net_input` and `net_kick` work when the process runs a multiplayer session (`ignis_run --serve` / `--connect`, the editor's multiplayer test; members exist only if `size` covers `offsetof(IgnisHost, net_kick)`); the plugin may export `ignis_script_net_rpc`, `ignis_script_net_event` and `ignis_script_net_step` (Rust: `Script::net_rpc`, `net_event`, `net_step`). See [NETWORKING.md](NETWORKING.md); the Multiplayer Demo sample is a Rust script using all of them.
 
+`p2p_stats`, `p2p_input`, `p2p_peer`, `p2p_world_checksum`, `p2p_leave` and `p2p_start` work when the process runs a peer-to-peer lockstep match (`ignis_run --p2p-host` / `--p2p-join`, the editor's lockstep test; members exist only if `size` covers `offsetof(IgnisHost, p2p_start)`); the plugin may export `ignis_script_p2p_step`, `ignis_script_p2p_checksum`, `ignis_script_p2p_save`, `ignis_script_p2p_load` and `ignis_script_p2p_event` (Rust: `Script::p2p_step`, `p2p_checksum`, `p2p_save`, `p2p_load`, `p2p_event`, and `DetRng`). See [NETWORKING.md](NETWORKING.md#lockstep-and-peer-to-peer); the Lockstep Demo sample is a Rust script using all of them.
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,

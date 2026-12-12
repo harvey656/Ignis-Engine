@@ -40,6 +40,9 @@ public:
   // A multiplayer session on the document's world (not owned; it must be destroyed before the simulation): scripts get the net_* functions and its events / RPCs.
   // Call before start_script so a script's `start` can register RPCs and enable prediction.
   void set_net(net::NetSession* s) { host_.net = s; }
+  // A peer-to-peer lockstep session (not owned; it must be destroyed before the simulation): scripts get the p2p_* functions and the match drives their ignis_script_p2p_*.
+  // Call before start_script.
+  void set_p2p(net::P2PSession* s) { host_.p2p = s; }
   bool has_script() const { return rt_ != nullptr; }
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }
