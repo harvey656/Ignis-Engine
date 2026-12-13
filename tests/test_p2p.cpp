@@ -250,7 +250,7 @@ int main() {
     CHECK(agree(*w, {0, 2}));
   }
 
-  // ---- the host leaves: the match is over; a peer leaving politely is removed too ----
+  // ---- a peer leaving politely is removed; the host leaving hands the match to the next slot, which plays on ----
   {
     auto w = match(3, 0.0);
     w->run(3);
@@ -258,9 +258,84 @@ int main() {
     w->run(4);
     CHECK(w->nodes[2]->s->phase() == P2PSession::Phase::Ended);
     for (size_t i : {0u, 1u}) { CHECK(w->nodes[i]->s->phase() == P2PSession::Phase::Running && w->nodes[i]->left.size() == 1); CHECK(w->nodes[i]->desyncs == 0); }
-    w->nodes[0]->s->leave();
+    w->nodes[0]->s->leave();   // the last two: the host says goodbye, the other one carries on alone
     w->run(3);
-    CHECK(w->nodes[1]->s->phase() == P2PSession::Phase::Ended && !w->nodes[1]->ended.empty());
+    CHECK(w->nodes[0]->s->phase() == P2PSession::Phase::Ended);
+    CHECK(w->nodes[1]->s->phase() == P2PSession::Phase::Running && w->nodes[1]->left.size() == 2 && w->nodes[1]->s->is_host());
+  }
+  {   // with migration off the match ends with the host, as before
+    World2 w(5);
+    P2POptions h, j;
+    h.listen = ":8000"; h.players = 3; h.host_migration = false;
+    j.join = "10.0.0.1:8000"; j.host_migration = false;
+    w.add(h, 8000, 3); w.add(j, 8001); w.add(j, 8002);
+    w.run(3);
+    CHECK(w.all_running(3));
+    w.nodes[0]->s->leave();
+    w.run(3);
+    for (size_t i : {1u, 2u}) CHECK(w.nodes[i]->s->phase() == P2PSession::Phase::Ended && !w.nodes[i]->ended.empty());
+  }
+
+  // ---- host migration: the host crashes (or is cut off) and the match goes on, in both lockstep modes and under loss; then the new host goes too ----
+  for (int rollback = 0; rollback < 2; ++rollback) {
+    auto w = match(4, 0.03, rollback != 0);
+    w->run(3);
+    CHECK(w->all_running(4));
+    auto by_slot = [&](uint32_t slot) { for (size_t i = 0; i < w->nodes.size(); ++i) if (w->nodes[i]->s->slot() == slot) return i; return size_t(99); };
+    auto port_of = [&](size_t i) { return uint16_t(8000 + i); };
+    const size_t n1 = by_slot(1), n2 = by_slot(2), n3 = by_slot(3);
+    std::vector<uint32_t> hosts;
+    for (auto& n : w->nodes) n->s->on_host_change([&hosts](uint32_t s) { hosts.push_back(s); });
+    const uint32_t f0 = w->nodes[0]->s->lockstep()->frame();
+    w->cut(8000);   // the lobby host drops off the network
+    w->run(10);
+    for (size_t i : {n1, n2, n3}) {
+      Node& n = *w->nodes[i];
+      CHECK(n.s->phase() == P2PSession::Phase::Running && n.desyncs == 0);
+      CHECK(n.s->coordinator() == 1);
+      CHECK(n.left.size() == 1 && n.left[0].first == 0);
+      CHECK(n.s->lockstep()->frame() > f0 + 300);
+      CHECK(!n.s->alive(0));
+    }
+    CHECK(w->nodes[n1]->left[0] == w->nodes[n2]->left[0] && w->nodes[n1]->left[0] == w->nodes[n3]->left[0]);
+    CHECK(agree(*w, {n1, n2, n3}));
+    CHECK(w->nodes[n1]->s->is_host() && !w->nodes[n2]->s->is_host() && !w->nodes[n3]->s->is_host() && !hosts.empty());
+    // the new host goes too: slot 2 takes over and removes it, slot 3 is still with us
+    w->cut(port_of(n1));
+    w->run(10);
+    for (size_t i : {n2, n3}) { Node& n = *w->nodes[i]; CHECK(n.s->phase() == P2PSession::Phase::Running && n.s->coordinator() == 2 && n.left.size() == 2 && n.desyncs == 0); }
+    CHECK(w->nodes[n2]->left == w->nodes[n3]->left && agree(*w, {n2, n3}));
+    // and a departure refereed by that one: the last other player drops, the host plays on alone
+    w->cut(port_of(n3));
+    w->run(8);
+    CHECK(w->nodes[n2]->s->phase() == P2PSession::Phase::Running && w->nodes[n2]->left.size() == 3 && w->nodes[n2]->desyncs == 0);
+    std::printf("p2p host migration (%s): new host slot %u, survivor at frame %u\n", rollback ? "rollback" : "lockstep", w->nodes[n2]->s->coordinator(), w->nodes[n2]->s->lockstep()->frame());
+  }
+  {   // the host and another player vanish together: the next in line removes both
+    auto w = match(4, 0.0);
+    w->run(3);
+    size_t n2 = 0;
+    for (size_t i = 0; i < 4; ++i) if (w->nodes[i]->s->slot() == 2) n2 = i;
+    w->cut(8000);
+    w->cut(uint16_t(8000 + n2));
+    w->run(12);
+    std::vector<size_t> live;
+    for (size_t i = 1; i < 4; ++i) if (i != n2) live.push_back(i);
+    for (size_t i : live) { Node& n = *w->nodes[i]; CHECK(n.s->phase() == P2PSession::Phase::Running && n.left.size() == 2 && n.desyncs == 0); }
+    auto l0 = w->nodes[live[0]]->left, l1 = w->nodes[live[1]]->left;
+    std::sort(l0.begin(), l0.end()); std::sort(l1.begin(), l1.end());
+    CHECK(l0 == l1);
+    CHECK(agree(*w, live));
+  }
+  {   // a peer that merely loses its network does not make itself the host of a one-man match
+    auto w = match(4, 0.0);
+    w->run(3);
+    size_t n1 = 0;
+    for (size_t i = 0; i < 4; ++i) if (w->nodes[i]->s->slot() == 1) n1 = i;
+    w->cut(uint16_t(8000 + n1));
+    w->run(12);
+    CHECK(w->nodes[n1]->s->phase() == P2PSession::Phase::Ended);
+    for (size_t i = 0; i < 4; ++i) if (i != n1) CHECK(w->nodes[i]->s->phase() == P2PSession::Phase::Running && w->nodes[i]->s->coordinator() == 0);
   }
 
   // ---- a real UDP match over the loopback interface ----

@@ -7,7 +7,7 @@
 //   joiner: P2PSession s({.listen = ":0", .join = "10.0.0.5:7777"});
 //   each frame: s.set_local_input(bytes); s.update(now);  (the step callback runs inside update once phase() == Running)
 //
-// The lobby host is a rendezvous point and referee for departures, not a simulation server: if it leaves, the match ends. Peers must be reachable at the
+// The lobby host is a rendezvous point and referee for departures, not a simulation server: if it leaves, the next slot takes over that role (P2POptions::host_migration) and the match goes on. Peers must be reachable at the
 // addresses they see each other at (LAN, VPN, port forwarding), or go through an ignis_relay server (P2POptions::relay: NAT hole punching with relay fallback);
 // IPv4 only.
 #pragma once
@@ -30,6 +30,7 @@ struct P2POptions {
   bool auto_start = true;            // host: start as soon as the lobby is full and the mesh is up (else call start())
   uint64_t seed = 0;                 // host: the match's random seed (0 = pick one)
   LockstepConfig lockstep;           // host's settings are used by everyone (frame_rate, input_delay, rollback, ...); players / local are filled in
+  bool host_migration = true;        // when the lobby host (or a later coordinator) leaves mid-match, the next slot takes over refereeing departures and the match goes on
   Config transport;                  // protocol, timeout (a silent peer is dropped after this), ...
   Link* link = nullptr;              // use this link (tests: SimNetwork); not owned
   std::string relay;                 // "host:port" of an ignis_relay server: peers behind NATs reach each other (hole punching, relay fallback). `join` is then the host's room code
@@ -50,6 +51,7 @@ class P2PSession {
   void on_desync(LockstepSession::DesyncFn f) { desync_ = std::move(f); }
   void on_start(std::function<void(uint32_t slot, uint32_t players, uint64_t seed)> f) { start_cb_ = std::move(f); }
   void on_peer_left(std::function<void(uint32_t slot, uint32_t frame)> f) { left_cb_ = std::move(f); }   // `frame`: first frame without them
+  void on_host_change(std::function<void(uint32_t slot)> f) { host_cb_ = std::move(f); }   // a new coordinator took over (also called on the new one itself)
   void on_end(std::function<void(const std::string& why)> f) { end_cb_ = std::move(f); }
 
   void update(double now);
@@ -65,7 +67,9 @@ class P2PSession {
   uint32_t players() const { return players_; }
   uint32_t joined() const;                               // players in the lobby so far
   uint64_t seed() const { return seed_; }
-  bool is_host() const { return slot_ == 0 && host_role_; }
+  // The peer that referees departures: the lobby host (slot 0) at first, then the lowest slot still in the match once it has left.
+  bool is_host() const { return is_coord(); }
+  uint32_t coordinator() const { return coord_; }
   bool alive(uint32_t slot) const { return slot < members_.size() && members_[slot].alive && members_[slot].used; }
   Address local_address() const { return link_ ? link_->local() : Address{}; }
   // With a relay: the code others pass as `join` to reach this peer ("" until the relay has answered).
@@ -84,7 +88,12 @@ class P2PSession {
   std::unique_ptr<NatLink> nat_;
   Link* link_ = nullptr;
   std::unique_ptr<Host> host_;
-  bool host_role_ = false;
+  bool host_role_ = false;                               // started as the lobby host
+  uint32_t coord_ = 0;                                   // who referees departures (see is_host)
+  uint32_t coord_wait_ = 0xFFFFFFFFu;                    // the successor we are waiting on to take over
+  double suspect_since_ = -1;                            // we alone saw the coordinator go and are next in line: waiting for another peer to say so too
+  std::function<void(uint32_t)> host_cb_;
+  bool is_coord() const { return phase_ == Phase::Running || phase_ == Phase::Ended ? slot_ == coord_ : host_role_; }
   Phase phase_ = Phase::Connecting;
   uint32_t slot_ = 0, players_ = 2;
   uint64_t seed_ = 0;
@@ -125,6 +134,8 @@ class P2PSession {
   void check_departures();
   void apply_leave(uint32_t slot, uint32_t frame, uint32_t holder);
   void finish(Phase p, const std::string& why);
+  uint32_t next_coordinator(uint32_t after) const;
+  void coordinator_lost(uint32_t old, uint32_t reporter, bool confirmed);
 };
 
 }  // namespace ignis::net

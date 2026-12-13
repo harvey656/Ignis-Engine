@@ -23,6 +23,7 @@ enum : uint8_t {
   kRelayReq = 11,  // {u8 slot, u32 from, u32 to}
   kRelay = 12,     // {u8 slot, u32 from, u32 count, count * (u8 len, bytes)}
   kKick = 13,      // host -> removed peer
+  kCoordLost = 14, // peer -> next in line {u8 old coordinator}
 };
 enum : uint8_t { kRejectFull = 1, kRejectStarted = 2 };
 constexpr uint32_t kJoin = 0xFFFFFFFFu;   // marks the connection to the lobby host in dialled_
@@ -38,6 +39,7 @@ struct Reader {
   uint64_t u64() { uint64_t lo = u32(); return lo | (uint64_t(u32()) << 32); }
 };
 double kDepartureTimeout = 5.0;
+double kTakeoverGrace = 3.0;   // a successor that nobody backs up gives up after this
 }  // namespace
 
 P2PSession::P2PSession(const P2POptions& opt) : opt_(opt) {
@@ -137,7 +139,7 @@ void P2PSession::update(double now) {
   }
   if (phase_ == Phase::Running && ls_) {
     ls_->update(now);
-    if (host_role_ && !departing_.empty()) {
+    if (is_coord() && !departing_.empty()) {
       for (auto& [s, d] : departing_) {
         if (d.decided || now - d.started < kDepartureTimeout) continue;
         // Survivors that never answered are gone as well.
@@ -147,6 +149,7 @@ void P2PSession::update(double now) {
       check_departures();
     }
   }
+  if (suspect_since_ >= 0 && phase_ == Phase::Running && now - suspect_since_ > kTakeoverGrace) { finish(Phase::Ended, "the host left"); return; }   // nobody else saw it: we are the one that dropped out
   host_->update(now);   // flush what the callbacks above queued
 }
 
@@ -254,22 +257,33 @@ void P2PSession::on_message(uint32_t conn, const std::vector<uint8_t>& data) {
       break;
     }
     case kGone: {
-      if (!host_role_ || phase_ != Phase::Running || !known) return;
+      if (!is_coord() || phase_ != Phase::Running || !known) return;
       const uint32_t s = r.u8();
-      if (!r.bad && s < members_.size() && s != 0) gone(s);
+      if (!r.bad && s < members_.size()) gone(s);
+      break;
+    }
+    case kCoordLost: {   // a peer lost the coordinator and thinks we are next in line
+      if (!known || phase_ != Phase::Running || !opt_.host_migration) return;
+      const uint32_t c = r.u8();
+      if (!r.bad) coordinator_lost(c, from, true);
       break;
     }
     case kFreezeReq: {
-      if (from != 0 || !ls_) return;
+      if (!ls_ || !known) return;
       const uint32_t s = r.u8();
       if (r.bad || s >= members_.size()) return;
+      if (from != coord_) {   // the coordinator is gone and the next in line has taken over: it announces itself by asking us to freeze the old one
+        if (!opt_.host_migration || s != coord_ || from != next_coordinator(coord_)) return;
+        coord_ = from;
+        if (host_cb_) host_cb_(coord_);
+      }
       std::vector<uint8_t> rep{kReport, uint8_t(s)};
       put32(rep, ls_->freeze_player(s));
-      send_ctl(members_[0].conn, rep);
+      send_ctl(members_[coord_].conn, rep);
       break;
     }
     case kReport: {
-      if (!host_role_ || !known) return;
+      if (!is_coord() || !known) return;
       const uint32_t s = r.u8(), next = r.u32();
       if (r.bad) return;
       auto d = departing_.find(s);
@@ -278,7 +292,7 @@ void P2PSession::on_message(uint32_t conn, const std::vector<uint8_t>& data) {
       break;
     }
     case kLeave: {
-      if (host_role_ || from != 0 || !ls_) return;
+      if (is_coord() || from != coord_ || !ls_) return;
       const uint32_t s = r.u8(), frame = r.u32(), holder = r.u8();
       if (!r.bad && s < members_.size()) apply_leave(s, frame, holder);
       break;
@@ -315,7 +329,7 @@ void P2PSession::on_message(uint32_t conn, const std::vector<uint8_t>& data) {
       break;
     }
     case kKick:
-      if (from == 0) finish(Phase::Ended, "removed from the match by the host");
+      if (from == coord_) finish(Phase::Ended, "removed from the match by the host");
       break;
     default: break;
   }
@@ -340,14 +354,19 @@ void P2PSession::on_disconnected(uint32_t conn, DisconnectReason why) {
     return;
   }
   if (phase_ != Phase::Running) return;
-  if (slot == 0 && !host_role_) { finish(Phase::Ended, "the host left"); return; }
+  if (slot == coord_ && !is_coord()) {
+    if (!opt_.host_migration) { finish(Phase::Ended, "the host left"); return; }
+    coordinator_lost(slot, slot_, why == DisconnectReason::Remote);   // (a host that says goodbye needs no second opinion)
+    return;
+  }
   if (slot < members_.size() && members_[slot].alive) {
-    if (host_role_) gone(slot);
+    if (is_coord()) gone(slot);
     else {
       std::vector<uint8_t> g{kGone, uint8_t(slot)};
-      send_ctl(members_[0].conn, g);
+      send_ctl(members_[coord_].conn, g);
     }
   }
+  if (coord_wait_ != kJoin && slot == coord_wait_) coordinator_lost(coord_, slot_, false);   // the one we were waiting on to take over has gone as well
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -442,7 +461,7 @@ void P2PSession::begin(uint64_t seed, const LockstepConfig& cfg) {
 
 // Host: a player is gone (connection lost, reported by a peer, or silent past the departure timeout).
 void P2PSession::gone(uint32_t slot) {
-  if (!host_role_ || phase_ != Phase::Running || slot == 0 || slot >= members_.size() || !members_[slot].used) return;
+  if (!is_coord() || phase_ != Phase::Running || slot == slot_ || slot >= members_.size() || !members_[slot].used) return;
   if (!members_[slot].alive || departing_.count(slot)) return;
   start_departure(slot);
 }
@@ -450,17 +469,17 @@ void P2PSession::gone(uint32_t slot) {
 void P2PSession::start_departure(uint32_t slot) {
   Departure d;
   d.started = now_;
-  d.reports[0] = ls_->freeze_player(slot);
+  d.reports[slot_] = ls_->freeze_player(slot);
   departing_[slot] = d;
   std::vector<uint8_t> req{kFreezeReq, uint8_t(slot)};
-  for (uint32_t s = 1; s < members_.size(); ++s)
-    if (s != slot && members_[s].used && members_[s].alive && !departing_.count(s) && members_[s].conn) send_ctl(members_[s].conn, req);
+  for (uint32_t s = 0; s < members_.size(); ++s)
+    if (s != slot && s != slot_ && members_[s].used && members_[s].alive && !departing_.count(s) && members_[s].conn) send_ctl(members_[s].conn, req);
   if (members_[slot].conn) { send_ctl(members_[slot].conn, {kKick}); }
   check_departures();
 }
 
 void P2PSession::check_departures() {
-  if (!host_role_ || !ls_) return;
+  if (!is_coord() || !ls_) return;
   for (auto& [slot, d] : departing_) {
     if (d.decided) continue;
     uint32_t newest = 0, holder = 0;
@@ -476,8 +495,8 @@ void P2PSession::check_departures() {
     std::vector<uint8_t> m{kLeave, uint8_t(slot)};
     put32(m, newest);
     m.push_back(uint8_t(holder));
-    for (uint32_t s = 1; s < members_.size(); ++s)
-      if (s != slot && members_[s].used && members_[s].alive && !departing_.count(s) && members_[s].conn) send_ctl(members_[s].conn, m);
+    for (uint32_t s = 0; s < members_.size(); ++s)
+      if (s != slot && s != slot_ && members_[s].used && members_[s].alive && !departing_.count(s) && members_[s].conn) send_ctl(members_[s].conn, m);
     apply_leave(slot, newest, holder);
   }
 }
@@ -498,6 +517,41 @@ void P2PSession::apply_leave(uint32_t slot, uint32_t frame, uint32_t holder) {
   put32(req, have);
   put32(req, frame);
   send_ctl(members_[holder].conn, req);
+}
+
+// ---- host migration -------------------------------------------------------------------------------------------------------------------------------------------
+
+// The slot that referees departures after `after` is gone: the lowest slot behind it that is alive and that we can still reach (ourselves included).
+uint32_t P2PSession::next_coordinator(uint32_t after) const {
+  for (uint32_t s = after + 1; s < members_.size(); ++s)
+    if (members_[s].used && members_[s].alive && (s == slot_ || members_[s].conn)) return s;
+  return kJoin;
+}
+
+// The coordinator `old` is gone as far as `reporter` can tell. Whoever is next in line takes over and removes it like any other leaver; the rest wait for that.
+// A peer only takes over when another peer confirms the loss (or it is told so): one that has lost everybody is the one that dropped out, not the host.
+void P2PSession::coordinator_lost(uint32_t old, uint32_t reporter, bool confirmed) {
+  if (phase_ != Phase::Running || !ls_ || old != coord_ || old == slot_) return;
+  const uint32_t next = next_coordinator(old);
+  if (next == kJoin) { finish(Phase::Ended, "the host left"); return; }
+  if (next != slot_) {   // not us: tell the one who is (it may not have noticed yet)
+    if (reporter != slot_ && next <= reporter) return;   // (views differ: do not bounce it back)
+    coord_wait_ = next;
+    send_ctl(members_[next].conn, {kCoordLost, uint8_t(old)});
+    return;
+  }
+  if (reporter == slot_ && !confirmed) {   // only we noticed so far (and it was not an announced departure): wait for company
+    if (suspect_since_ < 0) suspect_since_ = now_;
+    return;
+  }
+  coord_ = slot_;
+  coord_wait_ = kJoin;
+  suspect_since_ = -1;
+  members_[old].conn = 0;
+  if (host_cb_) host_cb_(coord_);
+  gone(old);
+  for (uint32_t s = 0; s < members_.size(); ++s)   // anyone else we cannot reach goes too
+    if (s != slot_ && members_[s].used && members_[s].alive && !members_[s].conn && !departing_.count(s)) gone(s);
 }
 
 }  // namespace ignis::net
