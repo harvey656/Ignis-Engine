@@ -30,6 +30,10 @@ struct P2POptions {
   bool auto_start = true;            // host: start as soon as the lobby is full and the mesh is up (else call start())
   uint64_t seed = 0;                 // host: the match's random seed (0 = pick one)
   LockstepConfig lockstep;           // host's settings are used by everyone (frame_rate, input_delay, rollback, ...); players / local are filled in
+  // Late join: a peer that joins a match that is already running gets a snapshot of the simulation (the state callbacks set_state_io are required on every
+  // peer) and enters at an agreed frame; everybody else pauses for about a round trip while they agree. Slots that are empty, or whose player left, can be filled.
+  bool late_join = false;            // host: let peers join while the match runs
+  uint32_t min_players = 0;          // host: start the match when this many have joined (0 = all `players`); the other slots stay empty until somebody joins
   bool host_migration = true;        // when the lobby host (or a later coordinator) leaves mid-match, the next slot takes over refereeing departures and the match goes on
   Config transport;                  // protocol, timeout (a silent peer is dropped after this), ...
   Link* link = nullptr;              // use this link (tests: SimNetwork); not owned
@@ -52,6 +56,7 @@ class P2PSession {
   void on_start(std::function<void(uint32_t slot, uint32_t players, uint64_t seed)> f) { start_cb_ = std::move(f); }
   void on_peer_left(std::function<void(uint32_t slot, uint32_t frame)> f) { left_cb_ = std::move(f); }   // `frame`: first frame without them
   void on_host_change(std::function<void(uint32_t slot)> f) { host_cb_ = std::move(f); }   // a new coordinator took over (also called on the new one itself)
+  void on_peer_joined(std::function<void(uint32_t slot, uint32_t frame)> f) { joined_cb_ = std::move(f); }   // `frame`: the first frame with them
   void on_end(std::function<void(const std::string& why)> f) { end_cb_ = std::move(f); }
 
   void update(double now);
@@ -93,6 +98,31 @@ class P2PSession {
   uint32_t coord_wait_ = 0xFFFFFFFFu;                    // the successor we are waiting on to take over
   double suspect_since_ = -1;                            // we alone saw the coordinator go and are next in line: waiting for another peer to say so too
   std::function<void(uint32_t)> host_cb_;
+  std::function<void(uint32_t, uint32_t)> joined_cb_;
+  // Late join. Every peer tracks the join in progress (so a new coordinator can finish it); the coordinator drives it, and sends the snapshot.
+  struct JoinOp {
+    bool active = false, go = false, have_blob = false;
+    uint32_t slot = 0, frame = 0, conn = 0;
+    double started = 0, go_at = 0;
+    std::map<uint32_t, bool> acks;
+    std::vector<uint8_t> blob;
+    size_t sent = 0;
+    uint64_t hash = 0;
+  };
+  JoinOp join_;
+  bool late_join_ = false;                               // the match takes late joiners (the host's setting, told to everybody)
+  bool joining_ = false;                                 // joiner: waiting for the snapshot
+  uint32_t join_frame_ = 0, join_mask_ = 0;
+  LockstepConfig join_cfg_;
+  std::vector<uint8_t> state_;
+  size_t state_have_ = 0;
+  uint64_t state_hash_ = 0;
+  double joining_since_ = 0;
+  void begin_join(uint32_t conn);
+  void cancel_join(const char* why);
+  void apply_join(uint32_t slot, uint32_t frame);
+  void join_tick();
+  void finish_join();
   bool is_coord() const { return phase_ == Phase::Running || phase_ == Phase::Ended ? slot_ == coord_ : host_role_; }
   Phase phase_ = Phase::Connecting;
   uint32_t slot_ = 0, players_ = 2;
@@ -128,7 +158,7 @@ class P2PSession {
   bool mesh_complete() const;
   void maybe_ready();
   void maybe_start();
-  void begin(uint64_t seed, const LockstepConfig& cfg);
+  void begin(uint64_t seed, const LockstepConfig& cfg, const std::vector<uint8_t>* state = nullptr);
   void gone(uint32_t slot);
   void start_departure(uint32_t slot);
   void check_departures();

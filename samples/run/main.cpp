@@ -17,6 +17,8 @@
 //   --connect HOST[:PORT]                   join a server as a client (the scene's own NetIdentity entities are replaced by the server's)
 //   --p2p-host [:PORT]                      host a peer-to-peer lockstep match (default port 7777); starts when --p2p-players (default 2) players have joined
 //   --p2p-join HOST[:PORT]                  join a lockstep match; the script's ignis_script_p2p_step then runs every frame with all players' inputs (docs/NETWORKING.md)
+//   --p2p-late-join [--p2p-min N]           host: let players join while the match runs (every script then needs ignis_script_p2p_save / load); with --p2p-min N the match starts
+//                                           as soon as N players are in
 //   --p2p-rollback / --p2p-delay N          host only: rollback netcode (the script must save / load its state) / input delay in frames (default 3)
 //   --relay HOST[:PORT]                     NAT traversal through an ignis_relay server (default port 47778) for --serve/--connect/--p2p-*: a host prints its room code, and the
 //                                           joiners pass it where the address goes (--connect CODE, --p2p-join CODE)
@@ -108,7 +110,8 @@ struct Options {
   std::string graph, serve, connect, net_rules, p2p_host, p2p_join, relay, net_password, net_identity, net_pin;
   bool net_secure = false;
   uint32_t p2p_players = 2, p2p_delay = 3;
-  bool p2p_rollback = false;
+  bool p2p_rollback = false, p2p_late_join = false;
+  uint32_t p2p_min = 0;
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
@@ -325,6 +328,8 @@ int run(const Options& opt) {
     po.lockstep.rollback = opt.p2p_rollback;
     po.lockstep.input_delay = opt.p2p_delay;
     po.relay = opt.relay;
+    po.late_join = opt.p2p_late_join;
+    po.min_players = opt.p2p_min;
     apply_security(&po.transport.security, opt, false);
     p2p = std::make_unique<net::P2PSession>(po);
     if (!p2p->ok()) { std::fprintf(stderr, "p2p: %s\n", p2p->error().c_str()); return 1; }
@@ -695,6 +700,8 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--p2p-players") && i + 1 < argc) opt.p2p_players = uint32_t(std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--p2p-delay") && i + 1 < argc) opt.p2p_delay = uint32_t(std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--p2p-rollback")) opt.p2p_rollback = true;
+    else if (!std::strcmp(argv[i], "--p2p-late-join")) opt.p2p_late_join = true;
+    else if (!std::strcmp(argv[i], "--p2p-min") && i + 1 < argc) opt.p2p_min = uint32_t(std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--net-rules") && i + 1 < argc) opt.net_rules = argv[++i];
     else if (!std::strcmp(argv[i], "--script") && i + 1 < argc) opt.script = argv[++i];
     else if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) opt.scene = argv[++i];

@@ -1249,6 +1249,7 @@ void host_bridge_p2p(HostState& hs, net::P2PSession& session, ScriptRuntime& rt)
   session.on_desync([r](uint32_t frame, uint32_t player, uint64_t, uint64_t) { r->p2p_event(3, player, frame); });
   session.on_start([r](uint32_t slot, uint32_t players, uint64_t) { r->p2p_event(1, slot, players); });
   session.on_peer_left([r](uint32_t slot, uint32_t frame) { r->p2p_event(2, slot, frame); });
+  session.on_peer_joined([r](uint32_t slot, uint32_t frame) { r->p2p_event(5, slot, frame); });
   session.on_end([r, s](const std::string&) { r->p2p_event(4, 0, s->phase() == net::P2PSession::Phase::Failed ? 1u : 0u); });
 }
 

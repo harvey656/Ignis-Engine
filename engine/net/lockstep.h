@@ -31,6 +31,10 @@ struct LockstepConfig {
   // state of that frame and simulate again. Needs set_state_io(); the simulation must be a pure function of the saved state and the inputs.
   bool rollback = false;
   uint32_t max_rollback = 8;        // frames simulated on guessed inputs before the session stalls anyway
+  // Late join: a session for a player who enters a running match starts at `start_frame` (the frame its state snapshot belongs to) and `absent` lists the
+  // slots that are not in the match at that frame (bit n = slot n). Players added later with add_player.
+  uint32_t start_frame = 0;
+  uint32_t absent = 0;
 };
 
 struct PlayerInput {
@@ -83,6 +87,14 @@ class LockstepSession {
   // Player `slot` is gone from frame `effective` on (inactive, empty input). Every peer must use the same frame (P2PSession agrees on it). False if that
   // frame has been simulated already.
   bool remove_player(uint32_t slot, uint32_t effective);
+  // Player `slot` (absent, or gone) is in the match from frame `effective` on, with empty inputs for the first `input_delay` frames. Every peer must use the
+  // same frame, and none may have simulated it yet (set_barrier keeps them from it while the others agree). False if it is too late.
+  bool add_player(uint32_t slot, uint32_t effective);
+  // Frames from `frame` on are not simulated until the barrier is lifted (~0u). Inputs keep flowing.
+  void set_barrier(uint32_t frame) { barrier_ = frame; }
+  // The complete state before frame `frame`, if the simulation stands exactly there with every real input below it in (needs set_state_io). The snapshot a
+  // late joiner starts from; false while it is not available (yet).
+  bool snapshot_at(uint32_t frame, std::vector<uint8_t>* out);
   bool active(uint32_t slot, uint32_t frame) const;
   // Leaving agreement (used by P2PSession): freeze_player stops accepting further input from `slot` and returns the first frame of theirs that is missing.
   // Survivors agree on the highest such frame L, exchange the missing inputs with inputs_range / provide_inputs, and call remove_player(slot, L).
@@ -110,6 +122,7 @@ class LockstepSession {
     uint32_t next = 0;                                  // first frame not yet received contiguously
     uint32_t acked = 0;                                 // first frame of ours the peer has not acknowledged
     uint32_t left = ~0u;                                // first frame without this player
+    uint32_t joined = 0;                                // first frame with this player (~0u: not in the match)
     bool frozen = false;
     std::map<uint32_t, uint64_t> checksums;
     double last_send = -1e9;
@@ -126,6 +139,7 @@ class LockstepSession {
   std::vector<uint8_t> local_input_;
   uint32_t frame_ = 0, created_ = 0;
   bool paused_ = false, started_ = false, corrupt_next_ = false;
+  uint32_t barrier_ = ~0u;
   double last_ = 0, acc_ = 0, stall_ = 0, now_ = 0;
   uint32_t stalled_updates_ = 0, slowest_ = 0;
   std::map<uint32_t, uint64_t> local_sums_;

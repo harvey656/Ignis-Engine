@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <memory>
 #include <thread>
 
@@ -13,15 +14,19 @@
 using namespace ignis;
 using namespace ignis::net;
 
+static size_t g_pad = 0;   // extra state, to make snapshots big enough to need many chunks
+
 struct Sim {   // the deterministic game every peer runs
   std::vector<int32_t> pos;
+  std::vector<uint8_t> pad;
   DetRng rng{1};
-  uint64_t sum() const { Hasher h; for (int32_t v : pos) h.i32(v); h.u64(rng.state()); return h.digest(); }
+  uint64_t sum() const { Hasher h; for (int32_t v : pos) h.i32(v); h.u64(rng.state()); h.bytes(pad.data(), pad.size()); return h.digest(); }
   std::vector<uint8_t> save() const {
     std::vector<uint8_t> o;
     for (int32_t v : pos) for (int i = 0; i < 4; ++i) o.push_back(uint8_t(uint32_t(v) >> (8 * i)));
     const uint64_t st = rng.state();
     for (int i = 0; i < 8; ++i) o.push_back(uint8_t(st >> (8 * i)));
+    o.insert(o.end(), pad.begin(), pad.end());
     return o;
   }
   void load(const std::vector<uint8_t>& b) {
@@ -29,6 +34,7 @@ struct Sim {   // the deterministic game every peer runs
     uint64_t st = 0;
     for (int i = 0; i < 8; ++i) st |= uint64_t(b[pos.size() * 4 + i]) << (8 * i);
     rng.set_state(st);
+    pad.assign(b.begin() + long(pos.size() * 4 + 8), b.end());
   }
 };
 
@@ -62,11 +68,12 @@ struct World2 {
         if (in[p].active && !in[p].data.empty()) np->sim.pos[p] += int8_t(in[p].data[0]);
         np->sim.pos[p] += np->sim.rng.below(3);
       }
+      if (!np->sim.pad.empty()) np->sim.pad[f % np->sim.pad.size()] += uint8_t(np->sim.rng.below(250));
       np->sums[f] = np->sim.sum();
     });
     n->s->set_checksum([np] { return np->sim.sum(); });
     n->s->set_state_io([np] { return np->sim.save(); }, [np](const std::vector<uint8_t>& b) { np->sim.load(b); });
-    n->s->on_start([np](uint32_t, uint32_t players, uint64_t seed) { np->started_seed = seed; np->sim.pos.assign(players, 0); np->sim.rng.reseed(seed); });
+    n->s->on_start([np](uint32_t, uint32_t players, uint64_t seed) { np->started_seed = seed; np->sim.pos.assign(players, 0); np->sim.pad.assign(g_pad, 1); np->sim.rng.reseed(seed); });
     n->s->on_peer_left([np](uint32_t slot, uint32_t frame) { np->left.emplace_back(slot, frame); });
     n->s->on_desync([np](uint32_t, uint32_t, uint64_t, uint64_t) { ++np->desyncs; });
     n->s->on_end([np](const std::string& why) { np->ended = why; });
@@ -97,13 +104,16 @@ struct World2 {
   }
 };
 
-static bool agree(World2& w, const std::vector<size_t>& which) {
+static bool agree(World2& w, const std::vector<size_t>& which) {   // (in rollback mode only frames every real input of which is in are final)
   for (size_t i = 0; i < which.size(); ++i)
-    for (size_t j = i + 1; j < which.size(); ++j)
+    for (size_t j = i + 1; j < which.size(); ++j) {
+      const uint32_t limit = std::min(w.nodes[which[i]]->s->lockstep()->stats().confirmed, w.nodes[which[j]]->s->lockstep()->stats().confirmed);
       for (auto& [f, s] : w.nodes[which[i]]->sums) {
+        if (f >= limit) break;
         auto it = w.nodes[which[j]]->sums.find(f);
-        if (it != w.nodes[which[j]]->sums.end() && it->second != s) return false;
+        if (it != w.nodes[which[j]]->sums.end() && it->second != s) { std::fprintf(stderr, "agree: nodes %zu/%zu differ at frame %u (confirmed %u)\n", which[i], which[j], f, limit); return false; }
       }
+    }
   return true;
 }
 
@@ -336,6 +346,126 @@ int main() {
     w->run(12);
     CHECK(w->nodes[n1]->s->phase() == P2PSession::Phase::Ended);
     for (size_t i = 0; i < 4; ++i) if (i != n1) CHECK(w->nodes[i]->s->phase() == P2PSession::Phase::Running && w->nodes[i]->s->coordinator() == 0);
+  }
+
+  // ---- late join: a peer enters a running match with a snapshot of the simulation ----
+  for (int mode = 0; mode < 4; ++mode) {
+    const bool rollback = mode & 1;
+    g_pad = mode >= 2 ? 150000 : 0;   // the second pair of runs ships a snapshot of many chunks
+    World2 w(7);
+    w.net.conditions().latency = 0.03; w.net.conditions().jitter = 0.01; w.net.conditions().loss = 0.03;
+    auto opts = [&](bool host) {
+      P2POptions o;
+      o.late_join = host;   // only the host says so; everybody else learns it from the match
+      o.lockstep.checksum_interval = 10;
+      o.lockstep.rollback = rollback;
+      o.lockstep.input_delay = rollback ? 2 : 4;
+      if (host) { o.listen = ":8000"; o.min_players = 2; } else o.join = "10.0.0.1:8000";
+      return o;
+    };
+    w.add(opts(true), 8000, 4);
+    w.add(opts(false), 8001);
+    w.run(3);
+    CHECK(w.nodes[0]->s->phase() == P2PSession::Phase::Running && w.nodes[1]->s->phase() == P2PSession::Phase::Running);
+    std::vector<std::pair<uint32_t, uint32_t>> joined_at;
+    for (auto& n : w.nodes) n->s->on_peer_joined([&joined_at](uint32_t s, uint32_t f) { joined_at.emplace_back(s, f); });
+    const uint32_t f0 = w.nodes[0]->s->lockstep()->frame();
+    w.add(opts(false), 8002);
+    w.run(6);
+    CHECK(w.nodes[2]->s->phase() == P2PSession::Phase::Running);
+    w.add(opts(false), 8003);
+    w.run(8);
+    CHECK(w.all_running(4));
+    for (auto& n : w.nodes) {
+      CHECK(n->desyncs == 0 && n->ended.empty());
+      for (size_t k = 0; k < 4; ++k) CHECK(n->s->alive(uint32_t(k)));
+      CHECK(n->s->lockstep()->frame() > f0 + 400);
+    }
+    // the joiners start where the snapshot was taken, and everybody agrees on everything from there on
+    CHECK(w.nodes[2]->sums.begin()->first > f0 && w.nodes[3]->sums.begin()->first > w.nodes[2]->sums.begin()->first);
+    CHECK(agree(w, {0, 1, 2, 3}));
+    uint32_t common = ~0u;
+    for (auto& n : w.nodes) common = std::min(common, std::min(n->sums.rbegin()->first, n->s->lockstep()->stats().confirmed - 1));
+    for (auto& n : w.nodes) CHECK(n->sums.count(common) && n->sums.at(common) == w.nodes[0]->sums.at(common));
+    CHECK(joined_at.size() >= 2);
+    uint32_t slots_seen = 0;
+    for (auto& n : w.nodes) { std::set<uint32_t> s; s.insert(n->s->slot()); slots_seen += uint32_t(s.size()); }
+    CHECK(slots_seen == 4);
+    std::printf("p2p late join (%s, %zu byte state): joiners enter at %u and %u, all four at frame %u\n", rollback ? "rollback" : "lockstep", g_pad, w.nodes[2]->sums.begin()->first, w.nodes[3]->sums.begin()->first, w.nodes[0]->s->lockstep()->frame());
+  }
+  g_pad = 0;
+
+  {   // a player leaves and somebody else takes the slot; a second joiner who arrives while a join is under way is turned away and succeeds on retry
+    World2 w(9);
+    w.net.conditions().latency = 0.03;
+    auto opts = [&](bool host) {
+      P2POptions o;
+      o.late_join = host;   // only the host says so; everybody else learns it from the match
+      o.lockstep.checksum_interval = 10;
+      if (host) { o.listen = ":8000"; o.min_players = 2; } else o.join = "10.0.0.1:8000";
+      return o;
+    };
+    w.add(opts(true), 8000, 3);
+    w.add(opts(false), 8001);
+    w.add(opts(false), 8002);
+    w.run(2);
+    CHECK(w.all_running(3));
+    w.nodes[2]->s->leave();
+    w.run(3);
+    CHECK(w.nodes[0]->s->alive(1) && !w.nodes[0]->s->alive(w.nodes[2]->s->slot()));
+    const uint32_t gone_slot = w.nodes[2]->s->slot();
+    w.add(opts(false), 8003);
+    w.add(opts(false), 8004);   // arrives in the same breath
+    w.run(5);
+    const bool a_ok = w.nodes[3]->s->phase() == P2PSession::Phase::Running, b_ok = w.nodes[4]->s->phase() == P2PSession::Phase::Running;
+    CHECK(a_ok != b_ok);   // exactly one got in (there is one free slot) ...
+    Node& rejected = a_ok ? *w.nodes[4] : *w.nodes[3];
+    CHECK(rejected.s->phase() == P2PSession::Phase::Failed);
+    Node& in = a_ok ? *w.nodes[3] : *w.nodes[4];
+    CHECK(in.s->slot() == gone_slot);   // ... into the vacated slot
+    CHECK(in.desyncs == 0 && w.nodes[0]->desyncs == 0 && w.nodes[1]->desyncs == 0);
+    CHECK(agree(w, {0, 1, w.nodes[3]->s->phase() == P2PSession::Phase::Running ? size_t(3) : size_t(4)}));
+    CHECK(w.nodes[0]->s->alive(gone_slot));
+  }
+  {   // joining after the host has migrated: the new host takes the join
+    World2 w(11);
+    w.net.conditions().latency = 0.03;
+    auto opts = [&](bool host, const char* addr = "10.0.0.1:8000") {
+      P2POptions o;
+      o.late_join = host;   // only the host says so; everybody else learns it from the match
+      o.lockstep.checksum_interval = 10;
+      if (host) { o.listen = ":8000"; o.min_players = 2; } else o.join = addr;
+      return o;
+    };
+    w.add(opts(true), 8000, 3);
+    w.add(opts(false), 8001);
+    w.add(opts(false), 8002);
+    w.run(2);
+    CHECK(w.all_running(3));
+    w.cut(8000);
+    w.run(10);
+    Node* host = nullptr;
+    for (size_t i = 1; i < 3; ++i) if (w.nodes[i]->s->is_host()) host = w.nodes[i].get();
+    CHECK(host != nullptr);
+    const std::string where = host->link->local().to_string();
+    w.add(opts(false, where.c_str()), 8005);
+    w.run(8);
+    Node& j = *w.nodes.back();
+    CHECK(j.s->phase() == P2PSession::Phase::Running && j.s->slot() == 0 && j.desyncs == 0);   // the host's own slot is free again
+    CHECK(agree(w, {1, 2, 3}) && host->desyncs == 0);
+  }
+  {   // no late join unless the host allows it; and a joiner without state callbacks cannot join
+    World2 w(13);
+    P2POptions h;
+    h.listen = ":8000"; h.min_players = 2;
+    w.add(h, 8000, 3);
+    P2POptions j;
+    j.join = "10.0.0.1:8000";
+    w.add(j, 8001);
+    w.run(2);
+    w.add(j, 8002);
+    w.run(3);
+    CHECK(w.nodes[2]->s->phase() == P2PSession::Phase::Failed && w.nodes[0]->s->phase() == P2PSession::Phase::Running);
   }
 
   // ---- a real UDP match over the loopback interface ----

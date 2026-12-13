@@ -96,6 +96,20 @@ jobs:
           grep -h "p2p: running" ls_r0.log ls_r1.log ls_r2.log
           test "$(grep -l 'p2p: running.*in sync' ls_r0.log ls_r1.log ls_r2.log | wc -l)" = 3
           ! grep -q "DESYNC" ls_r0.log ls_r1.log ls_r2.log
+          # late join: two peers start a three-player rollback match, the third enters it mid-way with a snapshot of the simulation; all three must agree on frame 300
+          IGNIS_LS_BOT=1 build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-host :47783 --p2p-players 3 --p2p-min 2 --p2p-late-join --p2p-rollback --p2p-delay 2 --headless lj0.png --frames 900 --validation > lj0.log 2>&1 &
+          l0=$!
+          sleep 1
+          IGNIS_LS_BOT=1 build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-join 127.0.0.1:47783 --headless lj1.png --frames 780 --validation > lj1.log 2>&1 &
+          l1=$!
+          sleep 3
+          build/ignis_run --api vulkan --project ls_demo/.ignisproject --p2p-join 127.0.0.1:47783 --headless lj2.png --frames 600 --validation > lj2.log 2>&1
+          wait $l1 $l0
+          grep -h "p2p: running\|joined at" lj0.log lj1.log lj2.log
+          test "$(grep -l 'p2p: running.*in sync' lj0.log lj1.log lj2.log | wc -l)" = 3
+          ! grep -q "DESYNC" lj0.log lj1.log lj2.log
+          grep -q "player 2 joined at frame" lj0.log
+          for f in lj0 lj1 lj2; do grep -o "checkpoint frame 300 sum [0-9a-f]*" $f.log | tail -1; done | sort -u | wc -l | grep -qx 1
           cargo build --release --manifest-path bindings/rust/examples/menu/Cargo.toml
           build/ignis_run --api vulkan --scene samples/assets/ui_scene.json --script bindings/rust/examples/menu/target/release/libmenu.so --headless menu.png --frames 20 --validation > menu.log
           cat menu.log

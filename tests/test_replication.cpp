@@ -118,6 +118,21 @@ int main() {
     CHECK(mirrored(rig, c1));
     ReplicationStats st;
     CHECK(rig.server.client_stats(c0.rc->client_id(), &st) && st.snapshots_sent > 100);
+    // a client that joins now, after 15 s of edits and under the same bad network, catches up with the whole world; a second one reconnects after dropping
+    auto& late = rig.add_client();
+    rig.run(6.0);
+    CHECK(late.rc->welcomed() && late.rc->entity_count() == c0.rc->entity_count());
+    CHECK(mirrored(rig, late) && mirrored(rig, c0));
+    late.host->disconnect_all(rig.now);
+    rig.run(1.0);
+    for (int k = 0; k < 120; ++k) {   // the world keeps changing while it is away
+      Entity e = list[rng() % list.size()];
+      if (rig.sw.world.alive(e)) rig.sw.world.get<Transform>(e)->position[1] = float(k);
+      rig.step();
+    }
+    auto& back = rig.add_client();
+    rig.run(6.0);
+    CHECK(back.rc->welcomed() && mirrored(rig, back) && mirrored(rig, c1));
   }
 
   // ---- relevancy: radius around the client's owned entity; leaving and entering ----

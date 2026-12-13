@@ -481,7 +481,9 @@ IGNIS_SCRIPT_EXPORT uint64_t ignis_script_p2p_checksum(IgnisScriptContext*);
 IGNIS_SCRIPT_EXPORT uint32_t ignis_script_p2p_save(IgnisScriptContext*, uint8_t* out, uint32_t capacity);
 IGNIS_SCRIPT_EXPORT void ignis_script_p2p_load(IgnisScriptContext*, const uint8_t* data, uint32_t size);
 /* Optional (lockstep): match events. kind: 1 started (slot = ours, value = players), 2 a player left (slot; value = the first frame without them),
- * 3 desync detected (slot = the player whose checksum differs; value = the frame), 4 the match ended (value 0) or the session failed (value 1). */
+ * 3 desync detected (slot = the player whose checksum differs; value = the frame), 4 the match ended (value 0) or the session failed (value 1),
+ * 5 a player joined the running match (slot; value = the first frame with them; needs late join, see ignis_run --p2p-late-join: the simulation state is then sent with
+ * save / load above, which are required). */
 IGNIS_SCRIPT_EXPORT void ignis_script_p2p_event(IgnisScriptContext*, uint32_t kind, uint32_t slot, uint32_t value);
 
 #ifdef __cplusplus

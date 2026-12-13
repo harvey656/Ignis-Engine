@@ -199,6 +199,7 @@ impl Script for Demo {
                 ctx.log(&format!("lsdemo: match started, slot {slot} of {players}"));
             }
             P2PEvent::PlayerLeft { slot, frame } => ctx.log(&format!("lsdemo: player {slot} left at frame {frame}")),
+            P2PEvent::PlayerJoined { slot, frame } => ctx.log(&format!("lsdemo: player {slot} joined at frame {frame}")),
             P2PEvent::Desync { player, frame } => ctx.log(&format!("lsdemo: DESYNC with player {player} at frame {frame}")),
             P2PEvent::Ended => ctx.log("lsdemo: match ended"),
             P2PEvent::Failed => ctx.log("lsdemo: could not start the match"),

@@ -31,6 +31,24 @@ LockstepSession::LockstepSession(const LockstepConfig& cfg, SendFn send) : cfg_(
     p.next = p.acked = cfg_.input_delay;
   }
   created_ = cfg_.input_delay;
+  for (uint32_t s = 0; s < cfg_.players && s < 32; ++s)
+    if (cfg_.absent >> s & 1u) { peers_[s].joined = ~0u; peers_[s].inputs.clear(); }
+  if (cfg_.start_frame) {   // a late joiner: the frames before the snapshot are not ours to simulate; the others' inputs from there on are on their way
+    const uint32_t j = cfg_.start_frame;
+    frame_ = confirmed_ = checked_ = j;
+    created_ = j + cfg_.input_delay;
+    for (uint32_t s = 0; s < peers_.size(); ++s) {
+      Peer& p = peers_[s];
+      p.inputs.clear();
+      if (s == cfg_.local) {
+        for (uint32_t f = j; f < created_; ++f) p.inputs[f] = {};
+        p.next = created_;
+      } else {
+        p.next = j;
+        p.acked = created_;
+      }
+    }
+  }
   rollback_ = cfg_.rollback;
   if (cfg_.max_rollback == 0) cfg_.max_rollback = 1;
 }
@@ -40,7 +58,7 @@ void LockstepSession::set_local_input(const uint8_t* data, size_t size) {
   local_input_.assign(data, data + size);
 }
 
-bool LockstepSession::active(uint32_t slot, uint32_t frame) const { return slot < peers_.size() && frame < peers_[slot].left; }
+bool LockstepSession::active(uint32_t slot, uint32_t frame) const { return slot < peers_.size() && frame >= peers_[slot].joined && frame < peers_[slot].left; }
 
 uint32_t LockstepSession::freeze_player(uint32_t slot) {
   if (slot >= peers_.size() || slot == cfg_.local) return 0;
@@ -87,9 +105,29 @@ bool LockstepSession::remove_player(uint32_t slot, uint32_t effective) {
   return true;
 }
 
+bool LockstepSession::add_player(uint32_t slot, uint32_t effective) {
+  if (slot >= peers_.size() || slot == cfg_.local || effective < frame_) return false;
+  Peer& p = peers_[slot];
+  if (p.joined != ~0u && p.left > effective) return false;   // still (or still going to be) in the match
+  p = Peer();
+  p.joined = effective;
+  for (uint32_t f = effective; f < effective + cfg_.input_delay; ++f) p.inputs[f] = {};
+  p.next = effective + cfg_.input_delay;
+  p.acked = effective;   // our inputs from there on are what it needs
+  p.dirty = true;
+  return true;
+}
+
+bool LockstepSession::snapshot_at(uint32_t frame, std::vector<uint8_t>* out) {
+  if (!save_ || frame_ != frame) return false;
+  if (rollback_ && (confirmed_ < frame || rb_ != ~0u)) return false;
+  *out = save_();
+  return true;
+}
+
 bool LockstepSession::inputs_ready(uint32_t f, uint32_t* missing) const {
   for (uint32_t s = 0; s < peers_.size(); ++s) {
-    if (f >= peers_[s].left) continue;
+    if (f >= peers_[s].left || f < peers_[s].joined) continue;
     if (!peers_[s].inputs.count(f)) { if (missing) *missing = s; return false; }
   }
   return true;
@@ -109,7 +147,7 @@ uint32_t LockstepSession::ready_frame() const {
 uint32_t LockstepSession::min_acked() const {
   uint32_t m = created_;
   for (uint32_t s = 0; s < peers_.size(); ++s)
-    if (s != cfg_.local && peers_[s].left > frame_) m = std::min(m, peers_[s].acked);
+    if (s != cfg_.local && peers_[s].left > frame_ && peers_[s].joined != ~0u) m = std::min(m, peers_[s].acked);
   return m;
 }
 
@@ -125,7 +163,7 @@ void LockstepSession::create_local() {
 
 void LockstepSession::send_inputs(uint32_t slot, bool force) {
   Peer& p = peers_[slot];
-  if (p.left != ~0u && p.left <= frame_) return;
+  if ((p.left != ~0u && p.left <= frame_) || p.joined == ~0u) return;
   const uint32_t first = p.acked;
   const uint32_t total = created_ > first ? created_ - first : 0;
   const double interval = 1.0 / cfg_.frame_rate;
@@ -155,6 +193,7 @@ bool LockstepSession::on_message(uint32_t slot, const uint8_t* data, size_t size
   Reader r{data, size};
   const uint8_t type = r.u8();
   Peer& p = peers_[slot];
+  if (p.joined == ~0u) { ++st_.rejected; return false; }   // not in the match (yet)
   if (type == kInputs) {
     const uint32_t first = r.u32();
     const uint32_t count = r.u8();
@@ -210,7 +249,7 @@ void LockstepSession::simulate(bool resim) {
   const uint32_t f = frame_;
   std::vector<PlayerInput> in(peers_.size());
   for (uint32_t s = 0; s < peers_.size(); ++s) {
-    in[s].active = f < peers_[s].left;
+    in[s].active = f >= peers_[s].joined && f < peers_[s].left;
     if (!in[s].active) continue;
     auto it = peers_[s].inputs.find(f);
     if (it != peers_[s].inputs.end()) in[s].data = it->second;
@@ -246,7 +285,7 @@ void LockstepSession::publish_sum(uint32_t f, uint64_t sum) {
   put32(out, f);
   put64(out, sum);
   for (uint32_t s = 0; s < peers_.size(); ++s)
-    if (s != cfg_.local && !(peers_[s].left <= frame_)) { send_(s, true, out.data(), out.size()); ++st_.packets_out; }
+    if (s != cfg_.local && !(peers_[s].left <= frame_) && peers_[s].joined != ~0u) { send_(s, true, out.data(), out.size()); ++st_.packets_out; }
   for (uint32_t s = 0; s < peers_.size(); ++s) {
     if (s == cfg_.local) continue;
     auto it = peers_[s].checksums.find(f);
@@ -305,7 +344,7 @@ uint32_t LockstepSession::update(double now) {
   uint32_t done = 0;
   bool stalled = false;
   if (rollback_ && rb_ != ~0u) do_rollback();
-  while (!paused_ && acc_ >= step && done < cfg_.max_catchup) {
+  while (!paused_ && acc_ >= step && done < cfg_.max_catchup && frame_ < barrier_) {
     while (created_ <= frame_ + cfg_.input_delay && created_ - min_acked() < kMaxPerPacket) create_local();
     uint32_t missing = 0;
     if (rollback_) {

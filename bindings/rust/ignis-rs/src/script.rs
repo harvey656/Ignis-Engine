@@ -206,6 +206,9 @@ pub enum P2PEvent {
     Started { slot: u32, players: u32 },
     /// A player left; `frame` is the first lockstep frame without them (the same on every peer).
     PlayerLeft { slot: u32, frame: u32 },
+    /// A player joined the running match (late join); `frame` is the first lockstep frame with them. A joiner itself gets [`P2PEvent::Started`] and then its state through
+    /// [`Script::p2p_load`](crate::Script).
+    PlayerJoined { slot: u32, frame: u32 },
     /// A checksum mismatch: the simulations of this peer and `player` differ at `frame`.
     Desync { player: u32, frame: u32 },
     /// The match is over (we left, the host left, or we were removed).
@@ -1230,7 +1233,7 @@ pub mod rt {
     /// Maps the host's `ignis_script_p2p_event` arguments to a [`P2PEvent`].
     pub fn p2p_event(kind: u32, slot: u32, value: u32) -> Option<P2PEvent> {
         Some(match kind { 1 => P2PEvent::Started { slot, players: value }, 2 => P2PEvent::PlayerLeft { slot, frame: value }, 3 => P2PEvent::Desync { player: slot, frame: value },
-                          4 => if value == 0 { P2PEvent::Ended } else { P2PEvent::Failed }, _ => return None })
+                          4 => if value == 0 { P2PEvent::Ended } else { P2PEvent::Failed }, 5 => P2PEvent::PlayerJoined { slot, frame: value }, _ => return None })
     }
     /// Maps the host's `ignis_script_net_event` arguments to a [`NetEvent`].
     pub fn net_event(kind: u32, id: u32, e: ffi::IgnisEntity) -> Option<NetEvent> {
