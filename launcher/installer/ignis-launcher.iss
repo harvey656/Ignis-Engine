@@ -16,6 +16,10 @@ AppVersion={#AppVersion}
 AppPublisher=Ignis
 DefaultDirName={userpf}\Ignis Launcher
 DefaultGroupName=Ignis
+; always ask where to install (the default would hide the page when upgrading); the previous folder is pre-filled
+DisableDirPage=no
+UsePreviousAppDir=yes
+DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutDir}
 OutputBaseFilename=ignis-launcher-{#AppVersion}-windows-x64-setup
