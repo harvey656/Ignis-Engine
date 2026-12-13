@@ -12,6 +12,8 @@ Everything runs from one `update(now)` per frame: there are no threads and no cl
 |---|---|---|
 | Link | `link.h` | `UdpLink` (a non-blocking IPv4 UDP socket, Winsock / POSIX) and `SimNetwork` (an in-memory network with per-path latency, jitter, loss, duplicates, reordering, MTU and bandwidth). Both implement `Link`. |
 | Host | `host.h` | Connections: a handshake with a challenge (spoofed addresses cannot connect or be used for amplification; the request is padded so the reply is never bigger than it), `Unreliable`, `Sequenced` and `Reliable` (ordered, fragmented, with backpressure) channels, RTT and loss estimates, keepalive and timeout, an optional per-connection byte rate. `send_tracked` tells you when an unreliable datagram was acknowledged or lost. |
+| Security | `host.h` (`Security`) | Optional encryption and authentication of the whole transport; see [Security](#security). |
+| NAT traversal | `nat.h` | `RelayServer` (`ignis_relay`) and `NatLink`, a `Link` that reaches peers behind NATs; see [NAT traversal](#nat-traversal). |
 | Replication | `replication.h` | `ReplicationServer` / `ReplicationClient`: entities with a `NetIdentity` are mirrored from the server's `World` into every client's. |
 | Gameplay | `rpc.h`, `prediction.h`, `lagcomp.h` | Named RPCs, prediction + reconciliation, server-side rewinding for hit tests. |
 | Session | `session.h` | `NetSession`: one object that owns a link, host, replication and the helpers above for a server or a client; also the replication rules from JSON. |
@@ -115,12 +117,36 @@ A script runs on the server *and* on every client, and decides what to do from `
 
 Replicated `MeshRenderer` ids are indices into each process's own asset tables: they only mean the same on both sides if both create meshes and materials in the same order, which a script that runs on both does. Otherwise replicate a small id of your own and attach the visuals in `EntitySpawned`.
 
+## Security
+
+Set `Config::security.enabled` on both ends (`SessionOptions::host`, `P2POptions::transport`) and the transport becomes encrypted and authenticated (Monocypher, vendored in `third_party/monocypher`): an X25519 key exchange (done only after the address-validating round trip, so a spoofed address costs the server nothing), then every datagram is sealed with XChaCha20-Poly1305 and carries a counter checked against a 1024-packet replay window. The connection token stays readable in the datagram header but is authenticated, so a forged or replayed packet, or a forged disconnect, is simply dropped (`rejected_packets()` counts them). Both ends must agree: a secure and a plain peer are refused (`BadProtocol`).
+
+| Setting | Effect |
+|---|---|
+| `auth_secret` | A shared password. The client proves it knows it with a MAC over the handshake (the password never travels); a wrong one is `Rejected`. |
+| `identity_secret` | The server's long-term key (make one with `make_identity`, keep the secret). The server signs the handshake with it. Left zero, the server makes a new key every run. |
+| `server_public` | Client side: only talk to a server with this public key (`Host::public_key()`, hex with `key_to_hex`). A wrong server is dropped with `Rejected`; this is what stops a man in the middle. Without it the connection is encrypted but the server is not verified. |
+
+Encryption costs 43 bytes per datagram (header, counter, tag); the MTU budget accounts for it. With peer-to-peer matches every peer is both ends, so use a shared `auth_secret`. `ignis_run`: `--net-secure`, `--net-password`, `--net-identity`, `--net-pin`.
+
+## NAT traversal
+
+Most players sit behind a NAT and cannot be reached at their address. Run `ignis_relay [--port 47778] [--max-kbps 256]` on a machine with a public UDP port and give every peer its address (`SessionOptions::relay`, `P2POptions::relay`, `ignis_run --relay HOST[:PORT]`):
+
+* each peer registers with the server and gets a **peer id**; a host's id is its **room code** (`NetSession::room_code()`, `P2PSession::room_code()`), and clients pass it where the address goes (`--connect 482913`, `--p2p-join 482913`);
+* the first datagram to a peer goes through the server, so connecting is instant; at the same time the server introduces the two peers and they punch holes in their NATs. When a punch is acknowledged the traffic moves to the direct path. If the NATs do not allow it (symmetric against symmetric or port-restricted) it stays relayed, and a direct path that goes silent falls back to the relay by itself;
+* the server only forwards datagrams, and with `security.enabled` it forwards ciphertext. It limits each client's relayed bandwidth, ignores forged senders and never answers with more bytes than it received.
+
+`NatLink` is an ordinary `Link`, so it works under anything: pass your own `Link` plus `NatConfig` if you build the stack by hand, and call `update(now)` every frame (sessions do it for you). Peers on the relay have virtual addresses (`254.x.y.z:1`, `virtual_address(id)`).
+
 ## ignis_run
 
 | Option | |
 |---|---|
 | `--serve [:PORT]` | Run as a server (default port 7777). The scene's entities with `NetIdentity` replicate. |
 | `--connect HOST[:PORT]` | Join a server. |
+| `--relay HOST[:PORT]` | NAT traversal through an `ignis_relay` server; hosts print a room code, joiners pass it as the address (also for `--p2p-*`). |
+| `--net-secure`, `--net-password PW`, `--net-identity HEX`, `--net-pin HEX` | Encrypt the transport; a server prints its public key, clients may pin it. |
 | `--net-rules FILE` | The rules (default: `net.json` in the project folder, else Transform only). |
 
 A headless session runs in real time (it sleeps to keep the frame pace) so a server and a client started a few seconds apart can find each other; `net:` lines at the end of the run summarise the session. The CI starts a server and a bot client from the Multiplayer Demo this way.
@@ -164,13 +190,13 @@ match.set_checksum([&] { return world_checksum(world, schema, {transform, game})
 
 ## Testing
 
-`ctest` covers the transport under loss, duplication and reordering (`net`), replication with random edits and reverts under 25% loss until both ends match (`replication`), prediction, speed limit, RPC and lag compensation (`netplay`), sessions over `SimNetwork` and real loopback sockets (`net_session`), the script host functions including the lockstep ones (`net_host`), and the editor (`net_editor`, `editor_net_*`). Lockstep: the determinism toolkit, 2-4 peers under loss / jitter / duplication, rollback, desync detection, stalls and departures (`lockstep`); lobby, mesh, start, drops and a real-UDP loopback match (`p2p`); the editor's hidden peers (`lockstep_editor`, `editor_lockstep_*`). CI also runs two real-UDP lockstep matches of the Lockstep Demo (two peers, then three with rollback) and requires the peers to agree.
+`ctest` covers the secure transport (`net_secure`: handshake, password, pinned key, tampering, replay, forged disconnects, fuzz), NAT traversal (`nat`: every NAT behaviour pair, relay fallback, a dying path, a four-player match behind mixed NATs, limits and hostile input, real loopback sockets) and the transport under loss, duplication and reordering (`net`), replication with random edits and reverts under 25% loss until both ends match (`replication`), prediction, speed limit, RPC and lag compensation (`netplay`), sessions over `SimNetwork` and real loopback sockets (`net_session`), the script host functions including the lockstep ones (`net_host`), and the editor (`net_editor`, `editor_net_*`). Lockstep: the determinism toolkit, 2-4 peers under loss / jitter / duplication, rollback, desync detection, stalls and departures (`lockstep`); lobby, mesh, start, drops and a real-UDP loopback match (`p2p`); the editor's hidden peers (`lockstep_editor`, `editor_lockstep_*`). CI also runs two real-UDP lockstep matches of the Lockstep Demo (two peers, then three with rollback) and requires the peers to agree.
 
 ## Limits
 
-* IPv4 only; no encryption or authentication beyond the connection handshake: do not treat it as secure against a determined attacker.
-* One server, no NAT traversal or relay; players need a reachable address (forward the UDP port).
+* IPv4 only. Encryption is opt-in (see Security); plain mode has no encryption or authentication beyond the handshake. No user accounts or tokens: authentication is one shared password, and pinning the server key is how clients know the server.
+* One server. Behind a NAT you need an `ignis_relay` server (or a forwarded UDP port); it is a single process with no clustering, and hole punching does not work between two symmetric NATs, which stay on the relay (bandwidth limited).
 * A snapshot record is at most one datagram, so a replicated component set that exceeds roughly 1.1 kB per entity cannot replicate (the entity is skipped).
 * At most 31 replicated components of at most 32 replicated fields each.
 * Physics is not replicated as such: replicate the bodies' `Transform`s, run physics on the server only. The server's world is the only simulated one, so client-side physics needs prediction code of your own.
-* Lockstep: at most 16 players; the lobby host leaving ends the match (no host migration); no NAT traversal, peers must reach each other's addresses; the step must be deterministic across the peers' builds (see above); inputs are at most 64 bytes per player per frame; a late joiner cannot enter a running match.
+* Lockstep: at most 16 players; the lobby host leaving ends the match (no host migration); behind NATs peers need `ignis_relay` (or reachable addresses); the step must be deterministic across the peers' builds (see above); inputs are at most 64 bytes per player per frame; a late joiner cannot enter a running match.

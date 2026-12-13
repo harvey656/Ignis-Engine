@@ -50,13 +50,19 @@ P2PSession::P2PSession(const P2POptions& opt) : opt_(opt) {
     port = pt.empty() ? 0 : uint16_t(std::strtoul(pt.c_str(), nullptr, 10));
   } else if (!port_text.empty()) port = uint16_t(std::strtoul(port_text.c_str(), nullptr, 10));
   host_role_ = opt.join.empty();
-  if (!host_role_ && !Address::parse(opt.join, 47777, &host_addr_)) { error_ = "bad join address: " + opt.join; phase_ = Phase::Failed; return; }
+  if (!host_role_ && !(opt.relay.empty() ? Address::parse(opt.join, 47777, &host_addr_) : parse_peer(opt.join, &host_addr_))) { error_ = "bad join address: " + opt.join; phase_ = Phase::Failed; return; }
   if (opt.link) link_ = opt.link;
   else {
     auto udp = std::make_unique<UdpLink>(port);
     if (!udp->valid()) { error_ = "cannot bind UDP port " + std::to_string(port); phase_ = Phase::Failed; return; }
     link_ = udp.get();
     own_link_ = std::move(udp);
+  }
+  if (!opt.relay.empty()) {
+    NatConfig nc;
+    if (!Address::parse(opt.relay, 47778, &nc.server)) { error_ = "bad relay address: " + opt.relay; phase_ = Phase::Failed; return; }
+    nat_ = std::make_unique<NatLink>(link_, nc);
+    link_ = nat_.get();
   }
   Config tc = opt.transport;
   if (host_role_) players_ = std::clamp<uint32_t>(opt.players, 2, 16);
@@ -108,6 +114,7 @@ void P2PSession::leave() {
 void P2PSession::update(double now) {
   if (phase_ == Phase::Failed || !host_) return;
   now_ = now;
+  if (nat_) nat_->update(now);
   if (!host_role_ && !host_conn_ && phase_ == Phase::Connecting) {
     host_conn_ = host_->connect(host_addr_, now);
     if (!host_conn_) { finish(Phase::Failed, "cannot reach the lobby host"); return; }

@@ -7,8 +7,9 @@
 //   joiner: P2PSession s({.listen = ":0", .join = "10.0.0.5:7777"});
 //   each frame: s.set_local_input(bytes); s.update(now);  (the step callback runs inside update once phase() == Running)
 //
-// The lobby host is a rendezvous point and referee for departures, not a simulation server: if it leaves, the match ends. There is no NAT traversal: peers must
-// be reachable at the addresses they see each other at (LAN, VPN, port forwarding); IPv4 only.
+// The lobby host is a rendezvous point and referee for departures, not a simulation server: if it leaves, the match ends. Peers must be reachable at the
+// addresses they see each other at (LAN, VPN, port forwarding), or go through an ignis_relay server (P2POptions::relay: NAT hole punching with relay fallback);
+// IPv4 only.
 #pragma once
 #include <functional>
 #include <map>
@@ -18,6 +19,7 @@
 
 #include "net/host.h"
 #include "net/lockstep.h"
+#include "net/nat.h"
 
 namespace ignis::net {
 
@@ -30,6 +32,7 @@ struct P2POptions {
   LockstepConfig lockstep;           // host's settings are used by everyone (frame_rate, input_delay, rollback, ...); players / local are filled in
   Config transport;                  // protocol, timeout (a silent peer is dropped after this), ...
   Link* link = nullptr;              // use this link (tests: SimNetwork); not owned
+  std::string relay;                 // "host:port" of an ignis_relay server: peers behind NATs reach each other (hole punching, relay fallback). `join` is then the host's room code
 };
 
 class P2PSession {
@@ -65,6 +68,9 @@ class P2PSession {
   bool is_host() const { return slot_ == 0 && host_role_; }
   bool alive(uint32_t slot) const { return slot < members_.size() && members_[slot].alive && members_[slot].used; }
   Address local_address() const { return link_ ? link_->local() : Address{}; }
+  // With a relay: the code others pass as `join` to reach this peer ("" until the relay has answered).
+  std::string room_code() const { return nat_ && nat_->registered() ? std::to_string(nat_->id()) : std::string(); }
+  NatLink* nat() { return nat_.get(); }
   LockstepSession* lockstep() { return ls_.get(); }
   Host& transport() { return *host_; }
   bool rtt_of(uint32_t slot, double* rtt, double* loss = nullptr) const;
@@ -75,6 +81,7 @@ class P2PSession {
   P2POptions opt_;
   std::string error_;
   std::unique_ptr<Link> own_link_;
+  std::unique_ptr<NatLink> nat_;
   Link* link_ = nullptr;
   std::unique_ptr<Host> host_;
   bool host_role_ = false;

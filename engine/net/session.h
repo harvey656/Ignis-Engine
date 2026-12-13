@@ -10,6 +10,7 @@
 #include <string>
 
 #include "net/lagcomp.h"
+#include "net/nat.h"
 #include "net/prediction.h"
 #include "net/replication.h"
 #include "net/rpc.h"
@@ -31,6 +32,7 @@ struct SessionOptions {
   Rules rules = default_rules();
   Config host;                      // transport settings (protocol, max_clients, timeout, ...)
   Link* link = nullptr;             // use this link instead of a UDP socket (tests: SimNetwork); not owned
+  std::string relay;                // "host:port" of an ignis_relay server: NAT traversal with relay fallback. A client's `address` is then the server's room code (see room_code())
   double lag_history = 1.0;         // server: seconds of positions kept for lag compensation (0 = off)
 };
 
@@ -55,6 +57,8 @@ class NetSession {
   uint32_t client_id() const { return client_ ? client_->client_id() : 0; }
   bool connected() const;
   Address local_address() const;
+  std::string room_code() const { return nat_ && nat_->registered() ? std::to_string(nat_->id()) : std::string(); }   // with a relay: what clients connect to
+  NatLink* nat() { return nat_.get(); }
 
   ReplicationServer* server() { return server_.get(); }
   ReplicationClient* client() { return client_.get(); }
@@ -79,6 +83,7 @@ class NetSession {
   World& world_;
   std::string error_;
   std::unique_ptr<Link> own_link_;
+  std::unique_ptr<NatLink> nat_;
   Link* link_ = nullptr;
   std::unique_ptr<Host> host_;
   std::unique_ptr<ReplicationServer> server_;

@@ -80,7 +80,7 @@ NetSession::NetSession(World& world, const SceneSchema& schema, const SessionOpt
       const size_t colon = text.rfind(':');
       port = uint16_t(std::atoi(colon == std::string::npos ? text.c_str() : text.c_str() + colon + 1));
     } else {
-      if (!Address::parse(opt.address, 7777, &addr)) throw std::runtime_error("bad server address '" + opt.address + "'");
+      if (!(opt.relay.empty() ? Address::parse(opt.address, 7777, &addr) : parse_peer(opt.address, &addr))) throw std::runtime_error("bad server address '" + opt.address + "'");
       target_ = addr;
     }
     if (opt.link) link_ = opt.link;
@@ -88,6 +88,12 @@ NetSession::NetSession(World& world, const SceneSchema& schema, const SessionOpt
       own_link_ = std::make_unique<UdpLink>(port, false);
       if (!static_cast<UdpLink*>(own_link_.get())->valid()) throw std::runtime_error("cannot open a UDP socket" + (port ? " on port " + std::to_string(port) : std::string()));
       link_ = own_link_.get();
+    }
+    if (!opt.relay.empty()) {
+      NatConfig nc;
+      if (!Address::parse(opt.relay, 47778, &nc.server)) throw std::runtime_error("bad relay address '" + opt.relay + "'");
+      nat_ = std::make_unique<NatLink>(link_, nc);
+      link_ = nat_.get();
     }
     host_ = std::make_unique<Host>(link_, opt.host);
     if (opt.mode == SessionOptions::Mode::Server) {
@@ -101,13 +107,13 @@ NetSession::NetSession(World& world, const SceneSchema& schema, const SessionOpt
     }
   } catch (const std::exception& e) {
     error_ = e.what();
-    server_.reset(); client_.reset(); srpc_.reset(); crpc_.reset(); lag_.reset(); host_.reset();
+    server_.reset(); client_.reset(); srpc_.reset(); crpc_.reset(); lag_.reset(); host_.reset(); nat_.reset();
   }
 }
 
 NetSession::~NetSession() {
   // the replication objects hold references to the host: they go first
-  lag_.reset(); pclient_.reset(); pserver_.reset(); srpc_.reset(); crpc_.reset(); server_.reset(); client_.reset(); host_.reset();
+  lag_.reset(); pclient_.reset(); pserver_.reset(); srpc_.reset(); crpc_.reset(); server_.reset(); client_.reset(); host_.reset(); nat_.reset();
 }
 
 bool NetSession::connected() const { return server_ ? true : client_ && client_->welcomed(); }
@@ -123,6 +129,7 @@ void NetSession::update(double now) {
   if (!ok()) return;
   const double dt = last_ < 0 ? 0.0 : now - last_;
   last_ = now;
+  if (nat_) nat_->update(now);
   if (server_) {
     if (pserver_) pserver_->update(now);
     server_->update(now);

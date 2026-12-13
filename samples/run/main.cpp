@@ -18,6 +18,10 @@
 //   --p2p-host [:PORT]                      host a peer-to-peer lockstep match (default port 7777); starts when --p2p-players (default 2) players have joined
 //   --p2p-join HOST[:PORT]                  join a lockstep match; the script's ignis_script_p2p_step then runs every frame with all players' inputs (docs/NETWORKING.md)
 //   --p2p-rollback / --p2p-delay N          host only: rollback netcode (the script must save / load its state) / input delay in frames (default 3)
+//   --relay HOST[:PORT]                     NAT traversal through an ignis_relay server (default port 47778) for --serve/--connect/--p2p-*: a host prints its room code, and the
+//                                           joiners pass it where the address goes (--connect CODE, --p2p-join CODE)
+//   --net-secure [--net-password PW]        encrypt and authenticate the multiplayer transport (every peer of a session must agree); a server prints its public key
+//   --net-identity HEX / --net-pin HEX      server: use this long-term secret key (64 hex digits) so the public key stays the same; client: only talk to a server with this public key
 //   --net-rules FILE.json                   replication rules (default: net.json in the project folder if present, else Transform only)
 //   --mixer FILE.json                       use a project mixer file instead of the default mixer
 //   --binaural                              headphone spatialisation (parametric head model) instead of speaker panning
@@ -101,7 +105,8 @@ struct Options {
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
-  std::string graph, serve, connect, net_rules, p2p_host, p2p_join;
+  std::string graph, serve, connect, net_rules, p2p_host, p2p_join, relay, net_password, net_identity, net_pin;
+  bool net_secure = false;
   uint32_t p2p_players = 2, p2p_delay = 3;
   bool p2p_rollback = false;
   std::vector<std::pair<std::string, float>> params;
@@ -155,6 +160,24 @@ SceneRenderOptions to_options(const IgnisRenderSettings& r, const IgnisPostSetti
   o.exposure = p.exposure; o.contrast = p.contrast; o.saturation = p.saturation; o.vignette = p.vignette;
   o.dof = p.dof != 0; o.dof_focus = p.dof_focus; o.dof_range = p.dof_range; o.dof_blur = p.dof_blur;
   return o;
+}
+
+// Transport security from the command line (--net-secure, --net-password, --net-identity, --net-pin).
+static void apply_security(net::Security* sec, const Options& opt, bool client) {
+  if (!opt.net_secure) return;
+  sec->enabled = true;
+  sec->auth_secret = opt.net_password;
+  if (!opt.net_identity.empty() && !net::key_from_hex(opt.net_identity, &sec->identity_secret)) std::fprintf(stderr, "net: --net-identity must be 64 hex digits\n");
+  if (client && !opt.net_pin.empty() && !net::key_from_hex(opt.net_pin, &sec->server_public)) std::fprintf(stderr, "net: --net-pin must be 64 hex digits\n");
+}
+
+// Gives the relay a moment to answer so a host can print its room code.
+static void wait_registered(net::NatLink& nat) {
+  const auto t0 = std::chrono::steady_clock::now();
+  while (!nat.registered() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3)) {
+    nat.update(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
 }
 
 template <class App>
@@ -268,6 +291,8 @@ int run(const Options& opt) {
       net::SessionOptions so;
       so.mode = opt.serve.empty() ? net::SessionOptions::Mode::Client : net::SessionOptions::Mode::Server;
       so.address = opt.serve.empty() ? opt.connect : opt.serve;
+      so.relay = opt.relay;
+      apply_security(&so.host.security, opt, opt.serve.empty());
       if (!opt.net_rules.empty()) so.rules = net::rules_from_file(opt.net_rules);
       else if (std::filesystem::exists("net.json")) so.rules = net::rules_from_file("net.json");
       session = std::make_unique<net::NetSession>(world, cpp_schema(cworld), so);
@@ -282,7 +307,12 @@ int run(const Options& opt) {
       for (Entity e : own) world.destroy(e);
     }
     host_bridge_net(hs, *session, rt);
-    if (session->is_server()) std::printf("net: serving on port %u\n", unsigned(session->local_address().port));
+    if (!opt.relay.empty() && session->nat()) wait_registered(*session->nat());
+    if (session->is_server()) {
+      std::printf("net: serving on port %u\n", unsigned(session->local_address().port));
+      if (!opt.relay.empty()) std::printf("net: room code %s\n", session->room_code().c_str());
+      if (opt.net_secure) std::printf("net: server public key %s\n", net::key_to_hex(session->host().public_key()).c_str());
+    }
     else std::printf("net: connecting to %s\n", opt.connect.c_str());
   }
   // peer-to-peer lockstep: the script simulates, the match feeds it every player's input once per frame
@@ -294,10 +324,14 @@ int run(const Options& opt) {
     po.players = opt.p2p_players;
     po.lockstep.rollback = opt.p2p_rollback;
     po.lockstep.input_delay = opt.p2p_delay;
+    po.relay = opt.relay;
+    apply_security(&po.transport.security, opt, false);
     p2p = std::make_unique<net::P2PSession>(po);
     if (!p2p->ok()) { std::fprintf(stderr, "p2p: %s\n", p2p->error().c_str()); return 1; }
     host_bridge_p2p(hs, *p2p, rt);
-    if (opt.p2p_join.empty()) std::printf("p2p: hosting on port %u, waiting for %u players\n", unsigned(p2p->local_address().port), opt.p2p_players);
+    if (!opt.relay.empty() && p2p->nat()) wait_registered(*p2p->nat());
+    if (opt.p2p_join.empty() && !opt.relay.empty()) std::printf("p2p: hosting through the relay, room code %s, waiting for %u players\n", p2p->room_code().c_str(), opt.p2p_players);
+    else if (opt.p2p_join.empty()) std::printf("p2p: hosting on port %u, waiting for %u players\n", unsigned(p2p->local_address().port), opt.p2p_players);
     else std::printf("p2p: joining %s\n", opt.p2p_join.c_str());
   }
   hs.collide_gltf = opt.collide;
@@ -653,6 +687,11 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--connect") && i + 1 < argc) opt.connect = argv[++i];
     else if (!std::strncmp(argv[i], "--p2p-host", 10) && (argv[i][10] == 0 || argv[i][10] == '=')) opt.p2p_host = argv[i][10] == '=' ? argv[i] + 11 : (i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : ":7777");
     else if (!std::strcmp(argv[i], "--p2p-join") && i + 1 < argc) opt.p2p_join = argv[++i];
+    else if (!std::strcmp(argv[i], "--relay") && i + 1 < argc) opt.relay = argv[++i];
+    else if (!std::strcmp(argv[i], "--net-secure")) opt.net_secure = true;
+    else if (!std::strcmp(argv[i], "--net-password") && i + 1 < argc) { opt.net_password = argv[++i]; opt.net_secure = true; }
+    else if (!std::strcmp(argv[i], "--net-identity") && i + 1 < argc) { opt.net_identity = argv[++i]; opt.net_secure = true; }
+    else if (!std::strcmp(argv[i], "--net-pin") && i + 1 < argc) { opt.net_pin = argv[++i]; opt.net_secure = true; }
     else if (!std::strcmp(argv[i], "--p2p-players") && i + 1 < argc) opt.p2p_players = uint32_t(std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--p2p-delay") && i + 1 < argc) opt.p2p_delay = uint32_t(std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--p2p-rollback")) opt.p2p_rollback = true;
