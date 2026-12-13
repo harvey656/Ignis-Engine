@@ -1,0 +1,84 @@
+name: launcher-release
+# Pushing a tag launcher-vX.Y.Z builds the launcher's installers (Windows: Inno Setup, Linux: tarball with install.sh), writes ignis-launcher-manifest.json (sizes and SHA-256,
+# read by the launcher's self-updater) and publishes a GitHub release. The launcher has its own version, independent of the engine's (releases of the engine are tagged vX.Y.Z,
+# see release.yml). Run by hand (workflow_dispatch) it builds and uploads the installers as workflow artifacts only, or publishes to an existing tag.
+on:
+  push:
+    tags: ['launcher-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Publish to the release of this existing tag (e.g. launcher-v0.1.0); empty = build only"
+        required: false
+        default: ""
+permissions:
+  contents: write
+jobs:
+  launcher-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev
+      - name: Test, build, package
+        working-directory: launcher
+        run: |
+          cargo test --release -p ignis-launcher-core
+          cargo build --release -p ignis-launcher
+          v=$(target/release/ignis-launcher --version | awk '{print $2}')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "launcher-v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          d=ignis-launcher-$v-linux-x64
+          mkdir -p ../dist/$d
+          cp target/release/ignis-launcher installer/icon.png installer/linux/install.sh installer/linux/ignis-launcher.desktop ../dist/$d/
+          tar -czf ../dist/$d.tar.gz -C ../dist $d
+          rm -rf ../dist/$d
+      - uses: actions/upload-artifact@v4
+        with: { name: launcher-linux, path: "dist/*.tar.gz" }
+  launcher-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build
+        shell: bash
+        working-directory: launcher
+        run: |
+          cargo test --release -p ignis-launcher-core
+          cargo build --release -p ignis-launcher
+          v=$(target/release/ignis-launcher.exe --version | awk '{print $2}')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "launcher-v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          echo "LAUNCHER_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:LAUNCHER_VERSION" "/DSourceExe=$PWD\launcher\target\release\ignis-launcher.exe" "/DOutDir=$PWD\dist" launcher\installer\ignis-launcher.iss
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with: { name: launcher-windows, path: "dist/*.exe" }
+  publish:
+    if: startsWith(github.ref, 'refs/tags/launcher-v') || inputs.tag != ''
+    needs: [launcher-linux, launcher-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Manifest
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          ls -l dist
+          python3 tools/release/make_launcher_manifest.py --version "${TAG#launcher-v}" --dir dist
+          cat dist/ignis-launcher-manifest.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          # A release created by hand for the tag (it may be empty, a draft or a pre-release) gets the files attached and keeps its settings.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Ignis Launcher ${TAG#launcher-v}" --generate-notes
+          fi

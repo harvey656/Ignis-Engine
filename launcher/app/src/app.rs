@@ -11,13 +11,15 @@ use ignis_launcher_core::http::UreqHttp;
 use ignis_launcher_core::install::{self, Installed};
 use ignis_launcher_core::paths::{platform, Dirs};
 use ignis_launcher_core::projects::{self, Project, Sample};
+use ignis_launcher_core::self_update::{self, Update};
 use ignis_launcher_core::version::Version;
 use ignis_launcher_core::{launch, Result};
 
 use crate::style::{self, ACCENT, BAD, CARD, CARD_HOVER, OK, TEXT_DIM, WARN};
 
 #[derive(Default)]
-pub struct Options { pub screenshot: Option<PathBuf>, pub tab: Option<String> }
+pub struct Options { pub screenshot: Option<PathBuf>, pub tab: Option<String>, /// Test aid: show the update banner for this version without asking GitHub.
+    pub fake_update: Option<String> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab { Library, Samples, Engine, Settings }
@@ -27,6 +29,8 @@ enum Msg {
     Updates(Result<(Vec<Available>, Vec<String>)>),
     Installed(Result<Installed>),
     Built { dir: PathBuf, ok: bool, log: String },
+    LauncherCheck(Result<(Option<Update>, Vec<String>)>, bool),   // (result, asked by the user)
+    LauncherDownloaded(Result<(PathBuf, Update)>),
 }
 
 #[derive(Default)]
@@ -43,6 +47,7 @@ enum Action {
     OpenEditor(PathBuf), Play(PathBuf), BuildScript(PathBuf), Reveal(PathBuf), Remove(PathBuf), SetEngine(PathBuf, Version),
     Install(Available), Uninstall(Version), CancelInstall, CheckUpdates, InstallFile(String), AddProject(String), MakeDefault(Version),
     ChooseSample(String), Create,
+    CheckLauncher, UpdateLauncher, SkipLauncher, ToggleLauncherNotes, CancelLauncher,
 }
 
 pub struct LauncherApp {
@@ -57,6 +62,11 @@ pub struct LauncherApp {
     checked: bool,
     checking: bool,
     install_job: Option<(Version, Arc<Progress>)>,
+    launcher_update: Option<Update>,
+    launcher_checking: bool,
+    launcher_checked: bool,
+    launcher_job: Option<Arc<Progress>>,
+    launcher_notes: bool,
     building: HashSet<PathBuf>,
     tab: Tab,
     status: Option<(String, Color32)>,
@@ -68,6 +78,7 @@ pub struct LauncherApp {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     frame: u32,
+    quit_for_update: bool,
 }
 
 impl LauncherApp {
@@ -81,11 +92,16 @@ impl LauncherApp {
         let tab = match opts.tab.as_deref() { Some("samples") => Tab::Samples, Some("engine") => Tab::Engine, Some("settings") => Tab::Settings, _ => Tab::Library };
         let mut app = LauncherApp {
             opts, dirs, config, installs: Vec::new(), entries: Vec::new(), samples: Vec::new(), available: Vec::new(), skipped: Vec::new(), checked: false, checking: false,
-            install_job: None, building: HashSet::new(), tab, status, add_path: String::new(), file_path: String::new(), expanded_notes: HashSet::new(),
-            create: CreateDialog::default(), textures: HashMap::new(), tx, rx, frame: 0,
+            install_job: None, launcher_update: None, launcher_checking: false, launcher_checked: false, launcher_job: None, launcher_notes: false, building: HashSet::new(), tab, status, add_path: String::new(), file_path: String::new(), expanded_notes: HashSet::new(),
+            create: CreateDialog::default(), textures: HashMap::new(), tx, rx, frame: 0, quit_for_update: false,
         };
         app.refresh();
+        self_update::clean_downloads(&app.dirs);   // leftovers of an earlier update (the installer has finished with them by now)
         if app.config.check_on_start && app.opts.screenshot.is_none() { app.check_updates(&cc.egui_ctx); }
+        if let Some(v) = app.opts.fake_update.clone().and_then(|v| Version::parse(&v)) {
+            let file = self_update::File { platform: platform().into(), kind: "installer".into(), file: "fake".into(), size: 1, sha256: "0".repeat(64) };
+            app.launcher_update = Some(Update { version: v, notes: "A test banner: nothing is downloaded.".into(), date: String::new(), file, url: String::new(), prerelease: false });
+        } else if app.config.check_launcher && app.opts.screenshot.is_none() { app.check_launcher(&cc.egui_ctx, false); }
         app
     }
 
@@ -124,6 +140,35 @@ impl LauncherApp {
         self.checking = true;
         let (tx, ctx, repo) = (self.tx.clone(), ctx.clone(), self.config.repo.clone());
         std::thread::spawn(move || { let _ = tx.send(Msg::Updates(github::available(&UreqHttp::new(), &repo, platform()))); ctx.request_repaint(); });
+    }
+    fn check_launcher(&mut self, ctx: &egui::Context, asked: bool) {
+        if self.launcher_checking { return; }
+        self.launcher_checking = true;
+        let (tx, ctx, repo, pre) = (self.tx.clone(), ctx.clone(), self.config.launcher_repo().to_string(), self.config.launcher_prereleases);
+        std::thread::spawn(move || {
+            let r = self_update::find(&UreqHttp::new(), &repo, platform(), self_update::current_version(), pre);
+            let _ = tx.send(Msg::LauncherCheck(r, asked));
+            ctx.request_repaint();
+        });
+    }
+    /// Downloads and verifies the installer; when it is ready the launcher starts it and quits (see `poll`).
+    fn update_launcher(&mut self, ctx: &egui::Context) {
+        let Some(u) = self.launcher_update.clone() else { return };
+        if self.launcher_job.is_some() { return; }
+        if self.opts.fake_update.is_some() { return self.say("this is a test banner: there is nothing to download", WARN); }
+        let progress = Arc::new(Progress::default());
+        self.launcher_job = Some(progress.clone());
+        let (tx, ctx, dirs) = (self.tx.clone(), ctx.clone(), self.dirs.clone());
+        std::thread::spawn(move || {
+            let r = self_update::download(&UreqHttp::new(), &dirs, &u, &mut |done, total| {
+                progress.done.store(done, Ordering::Relaxed);
+                progress.total.store(total.unwrap_or(u.file.size), Ordering::Relaxed);
+                ctx.request_repaint();
+                !progress.cancel.load(Ordering::Relaxed)
+            }).map(|p| (p, u));
+            let _ = tx.send(Msg::LauncherDownloaded(r));
+            ctx.request_repaint();
+        });
     }
     fn start_install(&mut self, ctx: &egui::Context, a: Available) {
         if self.install_job.is_some() { return; }
@@ -187,6 +232,36 @@ impl LauncherApp {
                     match r {
                         Ok(i) => { self.say(format!("Ignis {} is installed", i.version), OK); self.refresh(); }
                         Err(e) => self.say(format!("install failed: {e}"), BAD),
+                    }
+                }
+                Msg::LauncherCheck(r, asked) => {
+                    self.launcher_checking = false;
+                    self.launcher_checked = true;
+                    match r {
+                        Ok((u, skipped)) => {
+                            let skipped_version = Version::parse(&self.config.skipped_launcher);
+                            self.launcher_update = u.filter(|u| asked || Some(u.version) != skipped_version);
+                            if asked {
+                                match &self.launcher_update {
+                                    Some(u) => self.say(format!("launcher {} is available", u.version), OK),
+                                    None => self.say(format!("the launcher is up to date ({})", self_update::current_version()), OK),
+                                }
+                            }
+                            if let Some(s) = skipped.first() { self.say(format!("skipped a launcher release — {s}"), WARN); }
+                        }
+                        Err(e) => if asked { self.say(format!("could not check for a launcher update: {e}"), WARN) },
+                    }
+                }
+                Msg::LauncherDownloaded(r) => {
+                    self.launcher_job = None;
+                    let started = r.and_then(|(path, u)| {
+                        let cmd = self_update::install_command(&self.dirs, &path, &u)?;
+                        self_update::start_install(cmd)?;
+                        Ok(u)
+                    });
+                    match started {
+                        Ok(u) => { self.say(format!("installing launcher {} — the launcher restarts", u.version), OK); self.quit_for_update = true; }
+                        Err(e) => self.say(format!("the launcher update failed: {e}"), BAD),
                     }
                 }
                 Msg::Built { dir, ok, log } => {
@@ -282,6 +357,13 @@ impl LauncherApp {
                 };
             }
             Action::Create => self.create_project(),
+            Action::CheckLauncher => self.check_launcher(ctx, true),
+            Action::UpdateLauncher => self.update_launcher(ctx),
+            Action::SkipLauncher => {
+                if let Some(u) = self.launcher_update.take() { self.config.skipped_launcher = u.version.to_string(); self.save_config(); self.say(format!("launcher {} will not be offered again (Settings > Check now still shows it)", u.version), TEXT_DIM); }
+            }
+            Action::ToggleLauncherNotes => self.launcher_notes = !self.launcher_notes,
+            Action::CancelLauncher => if let Some(p) = &self.launcher_job { p.cancel.store(true, Ordering::Relaxed); },
         }
     }
 
@@ -603,25 +685,72 @@ impl LauncherApp {
         });
     }
 
-    fn settings_tab(&mut self, ui: &mut egui::Ui) {
+    /// "A new launcher is available": shown above every tab until it is installed or skipped.
+    fn launcher_banner(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(u) = self.launcher_update.clone() else { return };
+        egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1.0_f32, ACCENT)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Launcher {} is available", u.version)).size(16.0).strong().color(ACCENT));
+                ui.label(RichText::new(format!("you have {}", self_update::current_version())).small().color(TEXT_DIM));
+                if u.prerelease { ui.label(RichText::new("pre-release").small().color(WARN)); }
+                ui.label(RichText::new(format!("{:.1} MB", u.file.size as f64 / 1e6)).small().color(TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match &self.launcher_job {
+                        Some(p) => {
+                            if ui.button("Cancel").clicked() { actions.push(Action::CancelLauncher); }
+                            let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+                            ui.add(egui::ProgressBar::new(if total > 0 { done as f32 / total as f32 } else { 0.0 }).desired_width(220.0).text("downloading…"));
+                        }
+                        None => {
+                            if ui.add(egui::Button::new(RichText::new("Update and restart").strong()).fill(ACCENT)).clicked() { actions.push(Action::UpdateLauncher); }
+                            if ui.button("Skip this version").clicked() { actions.push(Action::SkipLauncher); }
+                            if !u.notes.is_empty() && ui.button(if self.launcher_notes { "Hide notes" } else { "Notes" }).clicked() { actions.push(Action::ToggleLauncherNotes); }
+                        }
+                    }
+                });
+            });
+            if self.launcher_notes { ui.label(RichText::new(&u.notes).small().color(TEXT_DIM)); }
+        });
+        ui.add_space(10.0);
+    }
+
+    fn settings_tab(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.heading("Settings");
         let mut changed = false;
         egui::Grid::new("settings").num_columns(2).spacing([14.0, 12.0]).show(ui, |ui| {
-            ui.label("Check for updates on start");
+            ui.label("Check for engine updates on start");
             changed |= ui.checkbox(&mut self.config.check_on_start, "").changed();
             ui.end_row();
             ui.label("New projects go in");
             let mut dir = self.config.projects_dir(&self.dirs).to_string_lossy().into_owned();
             if ui.add(egui::TextEdit::singleline(&mut dir).desired_width(420.0)).changed() { self.config.projects_dir = dir; changed = true; }
             ui.end_row();
-            ui.label("Releases come from");
+            ui.label("Engine releases come from");
             if ui.add(egui::TextEdit::singleline(&mut self.config.repo).desired_width(420.0).hint_text("owner/name on GitHub")).changed() { changed = true; }
+            ui.end_row();
+            ui.label("Check for a new launcher on start");
+            changed |= ui.checkbox(&mut self.config.check_launcher, "").changed();
+            ui.end_row();
+            ui.label("Launcher updates come from");
+            if ui.add(egui::TextEdit::singleline(&mut self.config.launcher_repo).desired_width(420.0).hint_text(format!("owner/name on GitHub (default {})", ignis_launcher_core::config::DEFAULT_LAUNCHER_REPO))).changed() { changed = true; }
+            ui.end_row();
+            ui.label("Launcher pre-releases");
+            changed |= ui.checkbox(&mut self.config.launcher_prereleases, "also offer pre-releases").changed();
+            ui.end_row();
+            ui.label(format!("Launcher {}", self_update::current_version()));
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.launcher_checking && self.launcher_job.is_none(), egui::Button::new("Check now")).clicked() { actions.push(Action::CheckLauncher); }
+                if self.launcher_checking { ui.label(RichText::new("looking…").color(TEXT_DIM)); }
+                else if self.launcher_update.is_none() && self.launcher_checked { ui.label(RichText::new("up to date").color(OK)); }
+            });
             ui.end_row();
             ui.label("Launcher data");
             ui.label(RichText::new(self.dirs.root.display().to_string()).color(TEXT_DIM));
             ui.end_row();
         });
-        if !github::valid_repo(&self.config.repo) { ui.label(RichText::new("that is not a GitHub repository (owner/name)").color(BAD)); }
+        let launcher_repo_ok = self.config.launcher_repo.trim().is_empty() || github::valid_repo(self.config.launcher_repo.trim());
+        if !github::valid_repo(&self.config.repo) || !launcher_repo_ok { ui.label(RichText::new("that is not a GitHub repository (owner/name)").color(BAD)); }
         else if changed { self.save_config(); }
         ui.add_space(14.0);
         ui.label(RichText::new("Projects are folders you choose; the launcher only reads their .ignisproject file and never writes inside them except when it creates one from a sample or changes its engine version.").small().color(TEXT_DIM));
@@ -663,14 +792,19 @@ impl eframe::App for LauncherApp {
             if clear { self.status = None; }
         });
         egui::SidePanel::left("sidebar").exact_width(210.0).resizable(false).frame(egui::Frame::new().fill(style::SIDEBAR)).show(ctx, |ui| self.sidebar(ui, &mut actions));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(style::BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| match self.tab {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(style::BG).inner_margin(egui::Margin::same(24))).show(ctx, |ui| {
+            self.launcher_banner(ui, &mut actions);
+            match self.tab {
             Tab::Library => self.library(ui, &mut actions),
             Tab::Samples => self.samples_tab(ui, &mut actions),
             Tab::Engine => self.engine_tab(ui, &mut actions),
-            Tab::Settings => self.settings_tab(ui),
+            Tab::Settings => self.settings_tab(ui, &mut actions),
+            }
         });
         self.create_window(ctx, &mut actions);
         for a in actions { self.apply(ctx, a); }
+
+        if self.quit_for_update { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
 
         // --screenshot: let the first frames settle, ask for one, save it, quit
         if let Some(path) = self.opts.screenshot.clone() {

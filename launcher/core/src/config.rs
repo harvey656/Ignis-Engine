@@ -8,6 +8,8 @@ use crate::paths::Dirs;
 use crate::Result;
 
 pub const DEFAULT_REPO: &str = "harvey656/ignis-engine";
+/// Where launcher releases (tags `launcher-vX.Y.Z`) come from unless `launcher_repo` says otherwise. Engine and launcher releases may live in one repository or in two.
+pub const DEFAULT_LAUNCHER_REPO: &str = DEFAULT_REPO;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectRef {
@@ -27,11 +29,19 @@ pub struct Config {
     #[serde(default = "yes")] pub check_on_start: bool,
     /// The engine version new projects are made with ("" = the newest installed).
     #[serde(default)] pub default_engine: String,
+    /// The GitHub repository launcher updates are read from ("" = DEFAULT_LAUNCHER_REPO).
+    #[serde(default)] pub launcher_repo: String,
+    /// Check for a new launcher when the launcher starts.
+    #[serde(default = "yes")] pub check_launcher: bool,
+    /// Offer launcher pre-releases too.
+    #[serde(default)] pub launcher_prereleases: bool,
+    /// A launcher version the user chose not to be told about again.
+    #[serde(default)] pub skipped_launcher: String,
 }
 fn default_repo() -> String { DEFAULT_REPO.to_string() }
 fn yes() -> bool { true }
 impl Default for Config {
-    fn default() -> Self { Config { projects: Vec::new(), projects_dir: String::new(), repo: default_repo(), check_on_start: true, default_engine: String::new() } }
+    fn default() -> Self { Config { projects: Vec::new(), projects_dir: String::new(), repo: default_repo(), check_on_start: true, default_engine: String::new(), launcher_repo: String::new(), check_launcher: true, launcher_prereleases: false, skipped_launcher: String::new() } }
 }
 
 impl Config {
@@ -50,6 +60,7 @@ impl Config {
         fs::rename(&tmp, dirs.config_file())?;
         Ok(())
     }
+    pub fn launcher_repo(&self) -> &str { if self.launcher_repo.trim().is_empty() { DEFAULT_LAUNCHER_REPO } else { self.launcher_repo.trim() } }
     pub fn projects_dir(&self, dirs: &Dirs) -> PathBuf { if self.projects_dir.is_empty() { dirs.default_projects_dir() } else { PathBuf::from(&self.projects_dir) } }
     /// Adds a project folder (no duplicates); returns false if it was already listed.
     pub fn add_project(&mut self, dir: &Path) -> bool {

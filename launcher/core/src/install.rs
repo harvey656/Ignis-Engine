@@ -75,7 +75,7 @@ fn safe_entry_path(p: &Path) -> Option<PathBuf> {
     if out.as_os_str().is_empty() { None } else { Some(out) }
 }
 
-fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
     let gz = flate2::read::GzDecoder::new(fs::File::open(archive)?);
     let mut tar = tar::Archive::new(gz);
     let (mut total, mut count) = (0u64, 0usize);

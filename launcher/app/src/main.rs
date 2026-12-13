@@ -1,7 +1,7 @@
 //! The Ignis launcher: pick an engine version, keep projects, start from a sample. All the logic lives in `ignis-launcher-core`; this is the window.
 //!
 //!   ignis-launcher                         open the launcher
-//!   ignis-launcher --screenshot OUT.png    render a few frames, save a screenshot and exit (used by tests; add --tab library|samples|engine|settings)
+//!   ignis-launcher --screenshot OUT.png    render a few frames, save a screenshot and exit (used by tests; add --tab library|samples|engine|settings; --fake-update 9.9.9 shows the launcher-update banner without asking GitHub)
 //!   IGNIS_HOME=DIR ignis-launcher          keep installs, downloads and the project list in DIR instead of the per-user folder
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
@@ -14,8 +14,9 @@ fn main() -> eframe::Result {
         match a.as_str() {
             "--screenshot" => opts.screenshot = args.next().map(Into::into),
             "--tab" => opts.tab = args.next(),
+            "--fake-update" => opts.fake_update = args.next(),
             "--version" => { println!("ignis-launcher {}", env!("CARGO_PKG_VERSION")); return Ok(()); }
-            other => { eprintln!("unknown argument: {other}\nusage: ignis-launcher [--screenshot OUT.png] [--tab library|samples|engine|settings] [--version]"); std::process::exit(2); }
+            other => { eprintln!("unknown argument: {other}\nusage: ignis-launcher [--screenshot OUT.png] [--tab library|samples|engine|settings] [--fake-update VERSION] [--version]"); std::process::exit(2); }
         }
     }
     let native = eframe::NativeOptions {

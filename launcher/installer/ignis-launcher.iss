@@ -1,5 +1,5 @@
 ; Inno Setup script for the Ignis launcher (per-user install, no administrator rights needed).
-; Built by .github/workflows/release.yml:  iscc /DAppVersion=0.0.1 /DSourceExe=<path to ignis-launcher.exe> /DOutDir=<dir> ignis-launcher.iss
+; Built by .github/workflows/launcher-release.yml:  iscc /DAppVersion=0.0.1 /DSourceExe=<path to ignis-launcher.exe> /DOutDir=<dir> ignis-launcher.iss
 #ifndef AppVersion
   #define AppVersion "0.0.1"
 #endif
@@ -23,6 +23,9 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; the launcher's own updater runs this installer silently: close the running launcher, replace it, start it again
+CloseApplications=yes
+RestartApplications=no
 UninstallDisplayIcon={app}\ignis-launcher.exe
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -33,3 +36,4 @@ Name: "{userdesktop}\Ignis Launcher"; Filename: "{app}\ignis-launcher.exe"; Task
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [Run]
 Filename: "{app}\ignis-launcher.exe"; Description: "Start the launcher"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ignis-launcher.exe"; Flags: nowait; Check: WizardSilent
