@@ -97,6 +97,26 @@ int main() {
     for (const auto& p : ps) { CHECK(p.frame > 400 && !p.desynced && p.checks > 20); }
     CHECK(ps[0].rollbacks > 0 && ps[0].resimulated >= ps[0].rollbacks);
   }
+  // a late joiner enters the running match with a snapshot and the three agree
+  for (int rollback = 0; rollback < 2; ++rollback) {
+    LockstepPlayConfig cfg;
+    cfg.peers = 2; cfg.latency_ms = 25; cfg.jitter_ms = 3; cfg.loss_percent = 2; cfg.checksum_interval = 10; cfg.late_join = true; cfg.rollback = rollback != 0; cfg.input_delay = rollback ? 2 : 3;
+    LockstepPlay lp(d, cfg, plugin);
+    Simulation sim(d);
+    sim.set_p2p(&lp.local());
+    std::string err;
+    CHECK(sim.start_script(plugin, &err));
+    CHECK(!lp.add_late_joiner());   // not running yet
+    run(lp, sim, 240, true);
+    CHECK(lp.peers().size() == 2);
+    CHECK(lp.add_late_joiner());
+    run(lp, sim, 600, true);
+    const auto ps = lp.peers();
+    CHECK(ps.size() == 3);
+    for (const auto& p : ps) { CHECK(p.phase == net::P2PSession::Phase::Running && !p.desynced && p.checks > 10); }
+    CHECK(ps[2].frame > 300 && ps[0].frame > 600);
+    CHECK(lp.add_late_joiner() && !lp.add_late_joiner());   // two spare slots, no more
+  }
   std::puts("test_lockstep_editor: ok");
   return 0;
 }

@@ -21,6 +21,7 @@ struct LockstepPlayConfig {
   int input_delay = 3;            // frames
   int checksum_interval = 30;     // frames between desync checks
   bool bots = true;               // hidden peers press random movement keys
+  bool late_join = false;         // two more slots stay open and add_late_joiner() fills them while the match runs (the script must implement p2p_save / p2p_load)
 };
 
 class LockstepPlay {
@@ -53,6 +54,8 @@ class LockstepPlay {
   void corrupt_checksum(uint32_t slot);
   // Cuts peer `slot` off the network (hidden peers only); the others remove it after the transport timeout.
   void drop(uint32_t slot);
+  // A new hidden peer joins the running match (needs `late_join`); false if the match is not running or no slot is free.
+  bool add_late_joiner();
   double time() const { return now_; }
 
  private:
@@ -78,6 +81,9 @@ class LockstepPlay {
   double now_ = 0;
   std::string script_;
   void build_hidden();
+  void make_hidden(int index);
+  std::string scene_;
+  int next_index_ = 1;
   Hidden* hidden_at(uint32_t slot) const;
 };
 

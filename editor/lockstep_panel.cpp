@@ -22,6 +22,7 @@ void EditorUi::lockstep_panel() {
     ImGui::SliderInt("Checksum every (frames)", &ls_cfg_.checksum_interval, 1, 120);
     ImGui::Checkbox("Rollback (the script must implement p2p_save / p2p_load)", &ls_cfg_.rollback);
     ImGui::Checkbox("Hidden peers press random movement keys", &ls_cfg_.bots);
+    ImGui::Checkbox("Allow late joiners (two spare slots; the script must implement p2p_save / p2p_load)", &ls_cfg_.late_join);
     ImGui::EndDisabled();
     if (!ls_error_.empty()) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", ls_error_.c_str());
     if (doc_.script_path().empty()) ImGui::TextColored(ImVec4(1.f, 0.8f, 0.4f, 1.f), "Choose a script plugin first: the simulation runs in the script.");
@@ -37,6 +38,12 @@ void EditorUi::lockstep_panel() {
   changed |= ImGui::SliderFloat("Jitter (ms)", &jit, 0.f, 150.f);
   changed |= ImGui::SliderFloat("Packet loss (%)", &loss, 0.f, 50.f);
   if (changed) lp.set_conditions(lat, jit, loss);
+  if (lp.config().late_join) {
+    ImGui::SameLine();
+    if (ImGui::Button("Add a late joiner") && !lp.add_late_joiner()) ImGui::OpenPopup("##nojoin");
+    if (ImGui::BeginPopup("##nojoin")) { ImGui::TextUnformatted("No free slot, or the match is not running yet."); ImGui::EndPopup(); }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("A new hidden peer joins the running match with a snapshot of the simulation");
+  }
   const auto ps = lp.peers();
   bool any_desync = false;
   for (const auto& p : ps) any_desync |= p.desynced;

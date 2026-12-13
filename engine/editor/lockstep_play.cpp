@@ -38,7 +38,9 @@ LockstepPlay::LockstepPlay(Document& doc, const LockstepPlayConfig& cfg, const s
   set_conditions(cfg_.latency_ms, cfg_.jitter_ms, cfg_.loss_percent);
   net::P2POptions po;
   po.listen = ":8000";
-  po.players = uint32_t(cfg_.peers);
+  po.players = uint32_t(std::min(8, cfg_.peers + (cfg_.late_join ? 2 : 0)));
+  po.min_players = uint32_t(cfg_.peers);
+  po.late_join = cfg_.late_join;
   po.link = net_->create(8000);
   po.lockstep.rollback = cfg_.rollback;
   po.lockstep.input_delay = uint32_t(cfg_.input_delay);
@@ -63,9 +65,14 @@ void LockstepPlay::build_hidden() {
   SaveOptions so;
   so.allow_unschematized = true;
   so.skip_entities_with.push_back(doc_.terrain.chunk);
-  std::string scene;
-  try { scene = scene_to_string(doc_.world, doc_.schema, 0, so); } catch (const std::exception&) { scene.clear(); }
-  for (int i = 1; i < cfg_.peers; ++i) {
+  try { scene_ = scene_to_string(doc_.world, doc_.schema, 0, so); } catch (const std::exception&) { scene_.clear(); }
+  for (int i = 1; i < cfg_.peers; ++i) make_hidden(i);
+  next_index_ = cfg_.peers;
+}
+
+void LockstepPlay::make_hidden(int i) {
+  const std::string& scene = scene_;
+  {
     auto h = std::make_unique<Hidden>();
     h->rng = uint32_t(i) * 2654435761u + 1;
     h->cworld = ignis_world_create();
@@ -90,6 +97,12 @@ void LockstepPlay::build_hidden() {
     if (!h->rt->load(script_, &err)) throw std::runtime_error("peer " + std::to_string(i) + ": " + err);
     hidden_.push_back(std::move(h));
   }
+}
+
+bool LockstepPlay::add_late_joiner() {
+  if (!cfg_.late_join || !local_ || local_->phase() != net::P2PSession::Phase::Running || next_index_ >= 8 || hidden_.size() + 1 >= local_->players()) return false;
+  make_hidden(next_index_++);
+  return true;
 }
 
 void LockstepPlay::update(double dt) {
@@ -135,7 +148,7 @@ std::vector<LockstepPlay::PeerInfo> LockstepPlay::peers() const {
     out.push_back(p);
   };
   if (local_) fill(*local_, true, false);
-  for (auto& h : hidden_) fill(*h->session, false, h->cut);
+  for (auto& h : hidden_) if (h->session->phase() != net::P2PSession::Phase::Connecting) fill(*h->session, false, h->cut);
   std::sort(out.begin() + (out.empty() ? 0 : 1), out.end(), [](const PeerInfo& a, const PeerInfo& b) { return a.slot < b.slot; });
   for (PeerInfo& p : out) p.alive = local_ ? local_->alive(p.slot) || p.local : true;
   return out;
