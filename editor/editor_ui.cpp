@@ -1,4 +1,6 @@
 #include "editor_ui.h"
+#include "editor_icons.h"
+#include "theme.h"
 #include "physics/physics.h"
 
 #include <algorithm>
@@ -14,19 +16,8 @@ namespace ignis::editor {
 namespace fs = std::filesystem;
 
 namespace {
-bool g_srgb = true;
-
-float srgb_to_linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-ImVec4 lin(ImVec4 c) {
-  if (g_srgb) {
-    c.x = srgb_to_linear(c.x);
-    c.y = srgb_to_linear(c.y);
-    c.z = srgb_to_linear(c.z);
-  }
-  return c;
-}
-ImU32 C(float r, float g, float b, float a = 1.f) { return ImGui::ColorConvertFloat4ToU32(lin(ImVec4(r, g, b, a))); }
-
+using theme::lin;
+ImU32 C(float r, float g, float b, float a = 1.f) { return theme::col(r, g, b, a); }
 }  // namespace
 ImU32 overlay_color(float r, float g, float b, float a) { return C(r, g, b, a); }
 namespace {
@@ -99,65 +90,22 @@ EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
 
 // ---- style ----------------------------------------------------------------------------------------------------------------------
 void EditorUi::setup_style(bool srgb_target, float dpi) {
-  g_srgb = srgb_target;
+  srgb_target_ = srgb_target;
+  dpi_ = dpi;
   ImGuiIO& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigDragClickToInputText = true;
   io.ConfigWindowsMoveFromTitleBarOnly = true;
-  ImGuiStyle& s = ImGui::GetStyle();
-  ImGui::StyleColorsDark(&s);
-  s.WindowRounding = 3;
-  s.FrameRounding = 3;
-  s.GrabRounding = 3;
-  s.TabRounding = 3;
-  s.PopupRounding = 3;
-  s.ScrollbarRounding = 3;
-  s.FrameBorderSize = 0;
-  s.WindowBorderSize = 1;
-  s.WindowPadding = ImVec2(8, 8);
-  s.FramePadding = ImVec2(6, 4);
-  s.ItemSpacing = ImVec2(6, 5);
-  s.IndentSpacing = 16;
-  ImVec4* c = s.Colors;
-  const ImVec4 accent(0.95f, 0.55f, 0.15f, 1.f);
-  c[ImGuiCol_WindowBg] = ImVec4(0.13f, 0.13f, 0.14f, 1);
-  c[ImGuiCol_ChildBg] = ImVec4(0.11f, 0.11f, 0.12f, 1);
-  c[ImGuiCol_PopupBg] = ImVec4(0.15f, 0.15f, 0.16f, 0.98f);
-  c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.10f, 0.11f, 1);
-  c[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.10f, 0.11f, 1);
-  c[ImGuiCol_MenuBarBg] = ImVec4(0.10f, 0.10f, 0.11f, 1);
-  c[ImGuiCol_FrameBg] = ImVec4(0.20f, 0.20f, 0.22f, 1);
-  c[ImGuiCol_FrameBgHovered] = ImVec4(0.26f, 0.26f, 0.29f, 1);
-  c[ImGuiCol_FrameBgActive] = ImVec4(0.30f, 0.30f, 0.34f, 1);
-  c[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
-  c[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
-  c[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.60f);
-  c[ImGuiCol_Tab] = ImVec4(0.14f, 0.14f, 0.15f, 1);
-  c[ImGuiCol_TabHovered] = ImVec4(accent.x, accent.y, accent.z, 0.55f);
-  c[ImGuiCol_TabSelected] = ImVec4(0.24f, 0.24f, 0.27f, 1);
-  c[ImGuiCol_TabDimmed] = ImVec4(0.12f, 0.12f, 0.13f, 1);
-  c[ImGuiCol_TabDimmedSelected] = ImVec4(0.18f, 0.18f, 0.20f, 1);
-  c[ImGuiCol_Button] = ImVec4(0.26f, 0.26f, 0.29f, 1);
-  c[ImGuiCol_ButtonHovered] = ImVec4(0.34f, 0.34f, 0.38f, 1);
-  c[ImGuiCol_ButtonActive] = ImVec4(accent.x, accent.y, accent.z, 0.7f);
-  c[ImGuiCol_CheckMark] = accent;
-  c[ImGuiCol_SliderGrab] = accent;
-  c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 0.7f, 0.3f, 1);
-  c[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.5f);
-  c[ImGuiCol_NavCursor] = accent;
-  c[ImGuiCol_Separator] = ImVec4(0.25f, 0.25f, 0.28f, 1);
-  c[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
-  for (int i = 0; i < ImGuiCol_COUNT; ++i) c[i] = lin(c[i]);  // colours are authored in sRGB
-  s.ScaleAllSizes(dpi);
-  // Prefer a real UI font over the built-in bitmap one.
-  const char* fonts[] = {"C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                         "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/SFNS.ttf"};
-  for (const char* f : fonts) {
-    std::error_code ec;
-    if (fs::exists(f, ec) && io.Fonts->AddFontFromFileTTF(f, 15.f * dpi)) break;
-  }
-  if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();
+  io.IniFilename = nullptr;   // panel layouts live in the editor settings file, per workspace
+  theme::load_fonts();
+  theme::apply(settings_.accent, settings_.ui_scale, dpi_, srgb_target_);
   ImGuizmo::AllowAxisFlip(false);
+}
+
+void EditorUi::before_frame() {
+  if (!style_dirty_) return;
+  style_dirty_ = false;
+  theme::apply(settings_.accent, settings_.ui_scale, dpi_, srgb_target_);
 }
 
 // ---- helpers --------------------------------------------------------------------------------------------------------------------
@@ -369,6 +317,8 @@ bool EditorUi::open_project(const std::string& path) {
     return false;
   }
   log("opened " + path);
+  settings_.add_recent(fs::absolute(path).lexically_normal().string());
+  settings_dirty_ = true;
   for (const auto& w : doc_.warnings()) log("warning: " + w);
   files_.set_dir(fs::path(path).parent_path());
   return true;
@@ -388,6 +338,8 @@ bool EditorUi::save_project(const std::string& path) {
     return false;
   }
   log("saved " + target);
+  settings_.add_recent(fs::absolute(target).lexically_normal().string());
+  settings_dirty_ = true;
   files_.refresh();
   return true;
 }
@@ -697,6 +649,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Navigation", bottom);
     ImGui::DockBuilderDockWindow("AI", bottom);
     ImGui::DockBuilderDockWindow("Network", bottom);
+    ImGui::DockBuilderDockWindow("Lockstep", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
   }
@@ -718,64 +671,280 @@ void EditorUi::frame(const FrameInput& in) {
   lockstep_panel();
   if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
   shortcuts();
+  preferences_window();
+  sync_settings(in.dt);
   modals();
   dialog_.draw();
 }
 
+// ---- shortcuts: every chord comes from the settings (Preferences > Shortcuts), see editor_actions() ---------------------------------
+namespace {
+ImGuiKey key_named(const std::string& name) {
+  static std::unordered_map<std::string, ImGuiKey> keys;
+  if (keys.empty())
+    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) keys.emplace(ImGui::GetKeyName(ImGuiKey(k)), ImGuiKey(k));
+  const auto it = keys.find(name);
+  return it == keys.end() ? ImGuiKey_None : it->second;
+}
+bool is_modifier_key(ImGuiKey k) {
+  return k == ImGuiKey_LeftCtrl || k == ImGuiKey_RightCtrl || k == ImGuiKey_LeftShift || k == ImGuiKey_RightShift || k == ImGuiKey_LeftAlt ||
+         k == ImGuiKey_RightAlt || k == ImGuiKey_LeftSuper || k == ImGuiKey_RightSuper || k == ImGuiKey_ReservedForModCtrl ||
+         k == ImGuiKey_ReservedForModShift || k == ImGuiKey_ReservedForModAlt || k == ImGuiKey_ReservedForModSuper;
+}
+bool is_mouse_key(ImGuiKey k) { return k >= ImGuiKey_MouseLeft && k <= ImGuiKey_MouseWheelY; }
+uint8_t current_mods() {
+  const ImGuiIO& io = ImGui::GetIO();
+  return uint8_t((io.KeyCtrl ? Shortcut::kCtrl : 0) | (io.KeyShift ? Shortcut::kShift : 0) | (io.KeyAlt ? Shortcut::kAlt : 0) | (io.KeySuper ? Shortcut::kSuper : 0));
+}
+}  // namespace
+
+bool EditorUi::action(const char* id) const {
+  const Shortcut s = settings_.shortcut(id);
+  if (!s.bound() || s.mods != current_mods()) return false;
+  const ImGuiKey k = key_named(s.key);
+  return k != ImGuiKey_None && ImGui::IsKeyPressed(k, false);
+}
+
+std::string EditorUi::chord(const char* id) const { return format_shortcut(settings_.shortcut(id)); }
+
 void EditorUi::shortcuts() {
   ImGuiIO& io = ImGui::GetIO();
-  if (io.WantTextInput || looking_) return;
-  const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
-  if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) { if (shift) stop_simulation(); else play_simulation(); }
-  if (ImGui::IsKeyPressed(ImGuiKey_F6, false)) pause_simulation();
-  if (ImGui::IsKeyPressed(ImGuiKey_F10, false)) step_simulation();
+  if (io.WantTextInput || looking_ || !capture_action_.empty()) return;
+  if (action("sim.play")) play_simulation();
+  if (action("sim.stop")) stop_simulation();
+  if (action("sim.pause")) pause_simulation();
+  if (action("sim.step")) step_simulation();
   const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && (selected_terrain().valid() || selected_voxel().valid() || selected_scatter().valid());  // sculpt strokes have their own history
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-    if (terrain_keys) {
-      const bool vx = selected_voxel().valid(), sx = selected_scatter().valid();
-      if (shift) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo());
-    }
-    else if (shift) doc_.redo(); else doc_.undo();
-  }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (terrain_keys) { if (selected_voxel().valid()) voxel_redo(); else if (selected_scatter().valid()) scatter_redo(); else terrain_redo(); } else doc_.redo(); }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-    if (shift) dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
-    else save_project();
-  }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) guard_unsaved([this] { new_project(); });
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
+  const bool vx = selected_voxel().valid(), sx = selected_scatter().valid();
+  if (action("edit.undo")) { if (terrain_keys) (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo()); else doc_.undo(); }
+  if (action("edit.redo") || action("edit.redo_alt")) { if (terrain_keys) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else doc_.redo(); }
+  if (action("file.save")) save_project();
+  if (action("file.save_as"))
+    dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
+  if (action("file.new")) guard_unsaved([this] { new_project(); });
+  if (action("file.open"))
     guard_unsaved([this] { dialog_.open(FileDialog::Mode::Open, "Open Project", files_.dir(), {kProjectExt}, "", [this](const std::string& p) { open_project(p); }); });
-  if (io.KeyAlt) {   // bookmarks: Alt+1..9 recall, Alt+Shift+1..9 store; Alt+F aligns the view to the selection, Ctrl+Alt+F the selection to the view
+  if (io.KeyAlt) {   // bookmarks (fixed chords): Alt+1..9 recall, Alt+Shift+1..9 store
     for (int i = 0; i < 9; ++i)
-      if (ImGui::IsKeyPressed(ImGuiKey(int(ImGuiKey_1) + i), false)) { if (shift) save_bookmark(size_t(i) < doc_.bookmarks.size() ? size_t(i) : ~size_t(0)); else recall_bookmark(size_t(i)); }
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) { if (ctrl) align_selection_to_view(); else align_view_to_selection(); }
+      if (ImGui::IsKeyPressed(ImGuiKey(int(ImGuiKey_1) + i), false)) { if (io.KeyShift) save_bookmark(size_t(i) < doc_.bookmarks.size() ? size_t(i) : ~size_t(0)); else recall_bookmark(size_t(i)); }
   }
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicate_selection();
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy_selection();
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) copy_selection(true);
-  if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste(shift);
-  if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) delete_selection();
-  if (!ctrl && !io.KeyAlt && (vp_hovered_ || vp_focused_)) {
-    if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmo_op_ = 0;
-    if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmo_op_ = 1;
-    if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmo_op_ = 2;
-    if (ImGui::IsKeyPressed(ImGuiKey_X, false)) gizmo_local_ = !gizmo_local_;
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) { if (shift) frame_all(); else frame_selection(); }
-    if (ImGui::IsKeyPressed(ImGuiKey_Keypad7, false)) view_preset(0);
-    if (ImGui::IsKeyPressed(ImGuiKey_Keypad1, false)) view_preset(1);
-    if (ImGui::IsKeyPressed(ImGuiKey_Keypad3, false)) view_preset(2);
+  if (action("view.align_view")) align_view_to_selection();
+  if (action("view.align_selection")) align_selection_to_view();
+  if (action("edit.duplicate")) duplicate_selection();
+  if (action("edit.copy")) copy_selection();
+  if (action("edit.cut")) copy_selection(true);
+  if (action("edit.paste")) paste(false);
+  if (action("edit.paste_under")) paste(true);
+  if (action("edit.delete")) delete_selection();
+  if (vp_hovered_ || vp_focused_) {   // viewport tools: only while the pointer or the focus is in the viewport
+    if (action("tool.translate")) gizmo_op_ = 0;
+    if (action("tool.rotate")) gizmo_op_ = 1;
+    if (action("tool.scale")) gizmo_op_ = 2;
+    if (action("tool.space")) gizmo_local_ = !gizmo_local_;
+    if (action("view.frame_selection")) frame_selection();
+    if (action("view.frame_all")) frame_all();
+    if (action("view.top")) view_preset(0);
+    if (action("view.front")) view_preset(1);
+    if (action("view.right")) view_preset(2);
   }
+}
+
+// ---- settings ------------------------------------------------------------------------------------------------------------------
+void EditorUi::load_settings(const std::string& path) {
+  settings_path_ = path;
+  std::vector<std::string> warnings;
+  if (!path.empty() && !::ignis::editor::load_settings(path, &settings_, &warnings)) {
+    std::error_code ec;   // unreadable or not JSON: keep a copy before this run writes defaults over it
+    fs::copy_file(path, path + ".bad", fs::copy_options::overwrite_existing, ec);
+    if (!ec) log("settings: kept a copy of the unreadable file in " + path + ".bad");
+  }
+  for (const std::string& w : warnings) log(w);
+  if (!path.empty()) log("settings: " + path);
+  fly_.speed = settings_.camera_speed;
+  const auto it = settings_.layouts.find(settings_.workspace);
+  if (it != settings_.layouts.end() && !it->second.empty() && ImGui::GetCurrentContext()) ImGui::LoadIniSettingsFromMemory(it->second.c_str(), it->second.size());
+  style_dirty_ = true;
+}
+
+bool EditorUi::save_settings() {
+  settings_dirty_ = false;
+  settings_save_timer_ = 0.f;
+  if (ImGui::GetCurrentContext()) {
+    size_t n = 0;
+    const char* ini = ImGui::SaveIniSettingsToMemory(&n);
+    settings_.layouts[settings_.workspace] = std::string(ini, n);
+  }
+  settings_.camera_speed = fly_.speed;
+  if (settings_path_.empty()) return true;
+  std::string err;
+  if (!::ignis::editor::save_settings(settings_path_, settings_, &err)) { log("settings: " + err); return false; }
+  return true;
+}
+
+void EditorUi::sync_settings(float dt) {
+  ImGuiIO& io = ImGui::GetIO();
+  if (io.WantSaveIniSettings) { io.WantSaveIniSettings = false; settings_dirty_ = true; }   // a panel moved, docked or resized
+  if (std::fabs(fly_.speed - settings_.camera_speed) > 1e-4f && !looking_) { settings_.camera_speed = fly_.speed; settings_dirty_ = true; }
+  if (!settings_dirty_) return;
+  settings_save_timer_ += dt;
+  if (settings_save_timer_ >= 1.5f) save_settings();   // a moment after the last change: dragging a slider does not write the file every frame
+}
+
+void EditorUi::recent_menu() {
+  if (!ImGui::BeginMenu("Open Recent", !settings_.recent_projects.empty())) return;
+  std::string open, forget;
+  for (const std::string& p : settings_.recent_projects) {
+    std::error_code ec;
+    const bool there = fs::exists(p, ec);
+    const std::string label = fs::path(p).filename().string() + (there ? "" : "  (missing)") + "##" + p;
+    if (ImGui::MenuItem(label.c_str(), nullptr, false, there)) open = p;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", p.c_str());
+    if (!there && ImGui::IsItemClicked(ImGuiMouseButton_Right)) forget = p;
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem("Clear list")) { settings_.recent_projects.clear(); settings_dirty_ = true; }
+  ImGui::EndMenu();
+  if (!forget.empty()) { settings_.remove_recent(forget); settings_dirty_ = true; }
+  if (!open.empty()) guard_unsaved([this, open] { open_project(open); });
+}
+
+void EditorUi::preferences_window() {
+  if (!prefs_open_) { capture_action_.clear(); return; }
+  { const float f = ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi; ImGui::SetNextWindowSize(ImVec2(620 * f, 560 * f), ImGuiCond_FirstUseEver); }
+  if (!ImGui::Begin(ICON_SETTINGS "  Preferences###Preferences", &prefs_open_, ImGuiWindowFlags_NoDocking)) { ImGui::End(); return; }
+  bool changed = false;
+  if (ImGui::BeginTabBar("prefs")) {
+    if (ImGui::BeginTabItem(ICON_PALETTE "  Appearance")) {
+      ImGui::SeparatorText("Accent colour");
+      struct Preset { const char* name; float c[3]; };
+      static const Preset presets[] = {{"Ember", {0.949f, 0.549f, 0.157f}}, {"Azure", {0.247f, 0.596f, 0.953f}}, {"Jade", {0.180f, 0.769f, 0.561f}},
+                                       {"Violet", {0.616f, 0.427f, 0.957f}}, {"Rose", {0.925f, 0.353f, 0.490f}}, {"Gold", {0.929f, 0.765f, 0.239f}}};
+      for (const Preset& p : presets) {
+        ImGui::PushID(p.name);
+        if (ImGui::ColorButton(p.name, ImVec4(lin(ImVec4(p.c[0], p.c[1], p.c[2], 1.f))), ImGuiColorEditFlags_NoTooltip, ImVec2(26 * ImGui::GetStyle().FontScaleDpi, 26 * ImGui::GetStyle().FontScaleDpi))) {
+          for (int i = 0; i < 3; ++i) settings_.accent[i] = p.c[i];
+          changed = style_dirty_ = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.name);
+        ImGui::PopID();
+        ImGui::SameLine();
+      }
+      ImGui::NewLine();
+      {  // the swatch is converted like the presets (the accent is stored as sRGB, the target may be sRGB); the picker edits the stored values
+        const float sz = 26 * ImGui::GetStyle().FontScaleDpi;
+        if (ImGui::ColorButton("##custom", lin(ImVec4(settings_.accent[0], settings_.accent[1], settings_.accent[2], 1.f)), ImGuiColorEditFlags_NoTooltip, ImVec2(sz, sz)))
+          ImGui::OpenPopup("accent_picker");
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Custom");
+        if (ImGui::BeginPopup("accent_picker")) {
+          if (ImGui::ColorPicker3("##accent", settings_.accent, ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoSidePreview)) changed = style_dirty_ = true;
+          ImGui::EndPopup();
+        }
+      }
+      ImGui::SeparatorText("Size");
+      static float scale_edit = 1.f;   // applied on release: resizing everything while dragging would move the slider under the pointer
+      static bool scale_dragging = false;
+      if (!scale_dragging) scale_edit = settings_.ui_scale;
+      ImGui::SetNextItemWidth(220);
+      ImGui::SliderFloat("UI scale", &scale_edit, EditorSettings::kMinScale, EditorSettings::kMaxScale, "%.2fx");
+      scale_dragging = ImGui::IsItemActive();
+      if (ImGui::IsItemDeactivatedAfterEdit()) { settings_.ui_scale = scale_edit; changed = style_dirty_ = true; }
+      ImGui::TextDisabled("On top of the display's own scale (%.2fx).", dpi_);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem(ICON_MOVE_3D "  Viewport")) {
+      ImGui::SeparatorText("Gizmo snapping");
+      changed |= ImGui::Checkbox("Snap by default (Ctrl inverts while dragging)", &settings_.snap);
+      changed |= ImGui::DragFloat("Move step (m)", &settings_.snap_move, 0.01f, 0.001f, 100.f, "%.3f");
+      changed |= ImGui::DragFloat("Rotate step (deg)", &settings_.snap_rotate, 0.1f, 0.1f, 180.f, "%.1f");
+      changed |= ImGui::DragFloat("Scale step", &settings_.snap_scale, 0.01f, 0.001f, 10.f, "%.3f");
+      ImGui::SeparatorText("Camera");
+      if (ImGui::DragFloat("Fly speed (m/s)", &fly_.speed, 0.1f, 0.2f, 200.f, "%.1f")) { settings_.camera_speed = fly_.speed; changed = true; }
+      ImGui::TextDisabled("The mouse wheel changes it while flying (right mouse button held).");
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem(ICON_KEYBOARD "  Shortcuts")) {
+      const auto conflicts = settings_.conflicts();
+      for (const auto& [a, b] : conflicts)
+        ImGui::TextColored(ImVec4(lin(ImVec4(0.95f, 0.65f, 0.25f, 1))), ICON_TRIANGLE_ALERT "  %s and %s share %s", find_action(a)->label, find_action(b)->label, chord(a.c_str()).c_str());
+      if (!capture_action_.empty()) ImGui::TextColored(ImVec4(lin(ImVec4(0.95f, 0.55f, 0.16f, 1))), "Press the new chord for \"%s\" (Esc cancels, Backspace unbinds)", find_action(capture_action_)->label);
+      else ImGui::TextDisabled("Click a chord to change it.");
+      if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(0, -ImGui::GetFrameHeightWithSpacing()))) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthFixed, 170 * ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi);
+        ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+        const char* category = "";
+        for (const EditorAction& a : editor_actions()) {
+          if (std::strcmp(category, a.category) != 0) {
+            category = a.category;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushFont(theme::bold(), 0.f);
+            ImGui::TextUnformatted(category);
+            ImGui::PopFont();
+          }
+          ImGui::PushID(a.id);
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          ImGui::Indent();
+          ImGui::AlignTextToFramePadding();
+          ImGui::TextUnformatted(a.label);
+          ImGui::Unindent();
+          ImGui::TableNextColumn();
+          const bool capturing = capture_action_ == a.id;
+          const std::string c = chord(a.id);
+          const std::string label = (capturing ? std::string("...") : c.empty() ? std::string("(none)") : c) + "##chord";
+          if (capturing) ImGui::PushStyleColor(ImGuiCol_Button, theme::accent(0.35f));
+          if (ImGui::Button(label.c_str(), ImVec2(-1, 0))) capture_action_ = a.id;
+          if (capturing) ImGui::PopStyleColor();
+          ImGui::TableNextColumn();
+          if (settings_.shortcuts.count(a.id)) {
+            if (theme::icon_button(ICON_ROTATE_CCW, "Back to the default")) { settings_.shortcuts.erase(a.id); changed = true; }
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndTable();
+      }
+      if (ImGui::Button("Restore all default shortcuts")) { settings_.shortcuts.clear(); capture_action_.clear(); changed = true; }
+      ImGui::EndTabItem();
+    } else {
+      capture_action_.clear();
+    }
+    ImGui::EndTabBar();
+  }
+  // chord capture: the first non-modifier key pressed, with the modifiers held
+  if (!capture_action_.empty()) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) capture_action_.clear();
+    else if (ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) { settings_.set_shortcut(capture_action_, Shortcut{}); capture_action_.clear(); changed = true; }
+    else
+      for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
+        const ImGuiKey key = ImGuiKey(k);
+        if (is_modifier_key(key) || is_mouse_key(key) || !ImGui::IsKeyPressed(key, false)) continue;
+        Shortcut sc;
+        sc.mods = current_mods();
+        sc.key = ImGui::GetKeyName(key);
+        settings_.set_shortcut(capture_action_, sc);
+        capture_action_.clear();
+        changed = true;
+        break;
+      }
+  }
+  if (changed) { settings_.clamp(); settings_dirty_ = true; }
+  ImGui::End();
 }
 
 void EditorUi::main_menu() {
   if (!ImGui::BeginMainMenuBar()) return;
   if (ImGui::BeginMenu("File")) {
-    if (ImGui::MenuItem("New", "Ctrl+N")) guard_unsaved([this] { new_project(); });
-    if (ImGui::MenuItem("Open...", "Ctrl+O"))
+    if (ImGui::MenuItem(ICON_FILE_PLUS "  New", chord("file.new").c_str())) guard_unsaved([this] { new_project(); });
+    if (ImGui::MenuItem(ICON_FOLDER_OPEN "  Open...", chord("file.open").c_str()))
       guard_unsaved([this] { dialog_.open(FileDialog::Mode::Open, "Open Project", files_.dir(), {kProjectExt}, "", [this](const std::string& p) { open_project(p); }); });
-    if (ImGui::MenuItem("Save", "Ctrl+S")) save_project();
-    if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S"))
+    if (ImGui::MenuItem(ICON_SAVE "  Save", chord("file.save").c_str())) save_project();
+    if (ImGui::MenuItem("Save As...", chord("file.save_as").c_str()))
       dialog_.open(FileDialog::Mode::Save, "Save Project As", files_.dir(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
+    recent_menu();
     ImGui::Separator();
     if (ImGui::MenuItem("Import glTF..."))
       dialog_.open(FileDialog::Mode::Open, "Import glTF", files_.dir(), {".gltf", ".glb"}, "", [this](const std::string& p) { import_gltf(p); });
@@ -785,18 +954,20 @@ void EditorUi::main_menu() {
   }
   if (ImGui::BeginMenu("Edit")) {
     const std::string u = doc_.can_undo() ? "Undo " + doc_.undo_label() : "Undo", r = doc_.can_redo() ? "Redo " + doc_.redo_label() : "Redo";
-    if (ImGui::MenuItem(u.c_str(), "Ctrl+Z", false, doc_.can_undo())) doc_.undo();
-    if (ImGui::MenuItem(r.c_str(), "Ctrl+Y", false, doc_.can_redo())) doc_.redo();
+    if (ImGui::MenuItem(u.c_str(), chord("edit.undo").c_str(), false, doc_.can_undo())) doc_.undo();
+    if (ImGui::MenuItem(r.c_str(), chord("edit.redo").c_str(), false, doc_.can_redo())) doc_.redo();
     ImGui::Separator();
     const bool has = !doc_.selection().empty();
-    if (ImGui::MenuItem("Cut", "Ctrl+X", false, has)) copy_selection(true);
-    if (ImGui::MenuItem("Copy", "Ctrl+C", false, has)) copy_selection();
-    if (ImGui::MenuItem("Paste", "Ctrl+V")) paste();
-    if (ImGui::MenuItem("Paste as child", "Ctrl+Shift+V", false, has)) paste(true);
-    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has)) duplicate_selection();
-    if (ImGui::MenuItem("Delete", "Del", false, has)) delete_selection();
-    if (ImGui::MenuItem("Frame Selected", "F", false, has)) frame_selection();
-    if (ImGui::MenuItem("Frame All", "Shift+F")) frame_all();
+    if (ImGui::MenuItem("Cut", chord("edit.cut").c_str(), false, has)) copy_selection(true);
+    if (ImGui::MenuItem("Copy", chord("edit.copy").c_str(), false, has)) copy_selection();
+    if (ImGui::MenuItem("Paste", chord("edit.paste").c_str())) paste();
+    if (ImGui::MenuItem("Paste as child", chord("edit.paste_under").c_str(), false, has)) paste(true);
+    if (ImGui::MenuItem("Duplicate", chord("edit.duplicate").c_str(), false, has)) duplicate_selection();
+    if (ImGui::MenuItem("Delete", chord("edit.delete").c_str(), false, has)) delete_selection();
+    if (ImGui::MenuItem("Frame Selected", chord("view.frame_selection").c_str(), false, has)) frame_selection();
+    if (ImGui::MenuItem("Frame All", chord("view.frame_all").c_str())) frame_all();
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_SETTINGS "  Preferences...")) prefs_open_ = true;
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Create")) {
@@ -831,10 +1002,10 @@ void EditorUi::main_menu() {
   }
   if (ImGui::BeginMenu("Simulate")) {
     const bool on = doc_.simulating();
-    if (ImGui::MenuItem(on && !sim_paused_ ? "Running" : on ? "Resume" : "Play", "F5", false, !on || sim_paused_)) play_simulation();
-    if (ImGui::MenuItem("Pause", "F6", false, on && !sim_paused_)) pause_simulation();
-    if (ImGui::MenuItem("Step", "F10")) step_simulation();
-    if (ImGui::MenuItem("Stop (restore scene)", "Shift+F5", false, on)) stop_simulation();
+    if (ImGui::MenuItem(on && !sim_paused_ ? "Running" : on ? "Resume" : "Play", chord("sim.play").c_str(), false, !on || sim_paused_)) play_simulation();
+    if (ImGui::MenuItem("Pause", chord("sim.pause").c_str(), false, on && !sim_paused_)) pause_simulation();
+    if (ImGui::MenuItem("Step", chord("sim.step").c_str())) step_simulation();
+    if (ImGui::MenuItem("Stop (restore scene)", chord("sim.stop").c_str(), false, on)) stop_simulation();
     ImGui::Separator();
     const std::string& sp = doc_.script_path();
     ImGui::TextDisabled("Script: %s", sp.empty() ? "(none)" : fs::path(sp).filename().string().c_str());
@@ -861,17 +1032,17 @@ void EditorUi::main_menu() {
     ImGui::MenuItem("AI gizmos (sight, hearing)", nullptr, &show_ai_gizmos_);
     ImGui::MenuItem("AI state labels", nullptr, &show_ai_labels_);
     ImGui::MenuItem("Network ghosts (a client's view)", nullptr, &show_net_ghosts_);
-    ImGui::MenuItem("Snap (rounded steps)", nullptr, &snap_);
+    if (ImGui::MenuItem("Snap (rounded steps)", nullptr, &settings_.snap)) settings_dirty_ = true;
     if (ImGui::BeginMenu("Snap steps")) {
-      ImGui::DragFloat("Move (m)", &snap_move_, 0.01f, 0.001f, 100.f, "%.3f");
-      ImGui::DragFloat("Rotate (deg)", &snap_rot_, 0.1f, 0.1f, 180.f, "%.1f");
-      ImGui::DragFloat("Scale", &snap_scale_, 0.01f, 0.001f, 10.f, "%.3f");
+      if (ImGui::DragFloat("Move (m)", &settings_.snap_move, 0.01f, 0.001f, 100.f, "%.3f")) settings_dirty_ = true;
+      if (ImGui::DragFloat("Rotate (deg)", &settings_.snap_rotate, 0.1f, 0.1f, 180.f, "%.1f")) settings_dirty_ = true;
+      if (ImGui::DragFloat("Scale", &settings_.snap_scale, 0.01f, 0.001f, 10.f, "%.3f")) settings_dirty_ = true;
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View from")) {
-      if (ImGui::MenuItem("Top", "Numpad 7")) view_preset(0);
-      if (ImGui::MenuItem("Front", "Numpad 1")) view_preset(1);
-      if (ImGui::MenuItem("Right", "Numpad 3")) view_preset(2);
+      if (ImGui::MenuItem("Top", chord("view.top").c_str())) view_preset(0);
+      if (ImGui::MenuItem("Front", chord("view.front").c_str())) view_preset(1);
+      if (ImGui::MenuItem("Right", chord("view.right").c_str())) view_preset(2);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Bookmarks")) {
@@ -1668,8 +1839,8 @@ void EditorUi::draw_gizmo(const ImVec2& origin, const ImVec2& size) {
       ImGuizmo::SetRect(origin.x, origin.y, size.x, size.y);
       ImGuizmo::OPERATION op = gizmo_op_ == 0 ? ImGuizmo::TRANSLATE : gizmo_op_ == 1 ? ImGuizmo::ROTATE : ImGuizmo::SCALE;
       ImGuizmo::MODE mode = (gizmo_local_ || gizmo_op_ == 2) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
-      const bool snap = snap_ != ImGui::GetIO().KeyCtrl;
-      const float snaps[3][3] = {{snap_move_, snap_move_, snap_move_}, {snap_rot_, snap_rot_, snap_rot_}, {snap_scale_, snap_scale_, snap_scale_}};
+      const bool snap = settings_.snap != ImGui::GetIO().KeyCtrl;
+      const float snaps[3][3] = {{settings_.snap_move, settings_.snap_move, settings_.snap_move}, {settings_.snap_rotate, settings_.snap_rotate, settings_.snap_rotate}, {settings_.snap_scale, settings_.snap_scale, settings_.snap_scale}};
       Mat4 m = wm->m, delta;
       const bool changed = ImGuizmo::Manipulate(v.view.m, gl_p.m, op, mode, m.m, delta.m, snap ? snaps[gizmo_op_] : nullptr);
       using_now = ImGuizmo::IsUsing();
@@ -1737,8 +1908,8 @@ void EditorUi::joint_handles_ui(const Projector& pj, ImDrawList* dl, const ViewS
           const float* hp = hs[size_t(hot)].pos;
           const float t = ((hp[0] - ray.origin[0]) * f[0] + (hp[1] - ray.origin[1]) * f[1] + (hp[2] - ray.origin[2]) * f[2]) / denom;
           float p[3] = {ray.origin[0] + ray.dir[0] * t, ray.origin[1] + ray.dir[1] * t, ray.origin[2] + ray.dir[2] * t};
-          if (snap_ != io.KeyCtrl)
-            for (float& c : p) c = std::round(c / snap_move_) * snap_move_;
+          if (settings_.snap != io.KeyCtrl)
+            for (float& c : p) c = std::round(c / settings_.snap_move) * settings_.snap_move;
           drag_joint_handle(doc_, uid, handle_kind_, p);
           doc_.update();
         }
@@ -1863,7 +2034,7 @@ void EditorUi::viewport_panel() {
       // status overlay
       char txt[160];
       std::snprintf(txt, sizeof txt, "%s  %s%s  cam speed %.1f", gizmo_op_ == 0 ? "Move (W)" : gizmo_op_ == 1 ? "Rotate (E)" : "Scale (R)",
-                    (gizmo_local_ || gizmo_op_ == 2) ? "local" : "world", snap_ ? "  snap" : "", fly_.speed);
+                    (gizmo_local_ || gizmo_op_ == 2) ? "local" : "world", settings_.snap ? "  snap" : "", fly_.speed);
       dl->AddText(ImVec2(origin.x + 8, origin.y + 6), C(1, 1, 1, 0.8f), txt);
       // accept dropped glTF files from the assets panel
       if (ImGui::BeginDragDropTarget()) {

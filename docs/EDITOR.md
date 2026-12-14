@@ -9,6 +9,26 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
 * Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
+## Preferences
+
+Edit > Preferences... (or `--preferences` on the command line) sets the accent colour, the UI scale (on top of the display's own scale), the
+snap steps and fly speed, and every keyboard shortcut. In the Shortcuts tab click a chord and press the new one: Esc cancels, Backspace unbinds,
+the arrow button puts the default back, and two actions on one chord are flagged. Menus show the chords in force.
+
+The preferences, the recent projects (File > Open Recent; right-click one to forget it) and the window layout are kept in one JSON file,
+written 1.5 s after a change and on exit:
+
+| Platform | File |
+|---|---|
+| Windows | `%APPDATA%\Ignis\editor.json` |
+| Linux | `$XDG_CONFIG_HOME/ignis/editor.json`, else `~/.config/ignis/editor.json` |
+
+`--settings FILE` or the `IGNIS_EDITOR_SETTINGS` environment variable picks another file; headless runs use none unless given one. A file that
+is not valid JSON is copied to `editor.json.bad` before defaults replace it, unknown fields are ignored with a note in the Console, and deleting
+the file resets everything. The old `ignis_editor.ini` next to the executable is no longer read.
+
+The editor's text is Inter and its icons are Lucide, both built into the executable (licences under `licenses/`).
+
 ## Camera bookmarks and aligning
 
 * **Bookmarks** (*View > Bookmarks*): *Save current view* stores the viewport camera (up to nine); click one to fly back to it, right-click for *Replace with current view* / *Remove*.

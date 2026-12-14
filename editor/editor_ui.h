@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include "editor/document.h"
+#include "editor/editor_settings.h"
 #include "editor/nav_gizmos.h"
 #include "editor/ai_gizmos.h"
 #include "editor/lockstep_play.h"
@@ -43,8 +44,18 @@ public:
   explicit EditorUi(Document& doc);
 
   // Style, fonts. Call once after the ImGui context exists. `srgb_target`: the framebuffer applies sRGB encoding, so
-  // colours are converted to linear. `dpi_scale` scales sizes.
+  // colours are converted to linear. `dpi_scale` scales sizes. The accent colour and UI scale come from settings().
   void setup_style(bool srgb_target, float dpi_scale);
+  // Call before every ImGui::NewFrame(): applies a changed accent or UI scale (the style cannot change inside a frame).
+  void before_frame();
+
+  // ---- editor settings (engine/editor/editor_settings.h): one file per user, not per project ------------------------------------------
+  // `path` empty: settings stay in memory (headless runs). Loading applies them: look, snap steps, camera speed, the workspace layout.
+  void load_settings(const std::string& path);
+  bool save_settings();                         // writes now (if a path is set); also happens on its own a moment after any change, and at exit
+  EditorSettings& settings() { return settings_; }
+  void settings_changed() { settings_dirty_ = true; }   // after editing settings() from outside (scripted runs)
+  void open_preferences() { prefs_open_ = true; }
 
   void set_viewport_texture(ImTextureID id) { vp_tex_ = id; }
   void frame(const FrameInput& in);  // between ImGui::NewFrame() and ImGui::Render()
@@ -178,6 +189,11 @@ private:
   void build_default_scene();
   void main_menu();
   void shortcuts();
+  bool action(const char* id) const;            // the action's shortcut was pressed this frame (editor_actions(); exact modifiers)
+  std::string chord(const char* id) const;      // its shortcut as menu text ("" when unbound)
+  void preferences_window();
+  void recent_menu();
+  void sync_settings(float dt);                 // layout and camera speed into settings_, debounced save
   void hierarchy_panel();
   void hierarchy_node(const Hierarchy& h, uint64_t uid);
   void hierarchy_filtered();
@@ -254,6 +270,11 @@ private:
   void paste(bool as_child = false);
 
   Document& doc_;
+  EditorSettings settings_;
+  std::string settings_path_;
+  bool settings_dirty_ = false, style_dirty_ = false, prefs_open_ = false, srgb_target_ = true;
+  float settings_save_timer_ = 0.f, dpi_ = 1.f;
+  std::string capture_action_;                  // Preferences: the action waiting for a key chord
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;
@@ -307,7 +328,6 @@ private:
   ImVec2 click_pos_{0, 0};
   bool gizmo_was_using_ = false;
   int gizmo_op_ = 0;      // 0 translate, 1 rotate, 2 scale
-  float snap_move_ = 0.5f, snap_rot_ = 15.f, snap_scale_ = 0.1f;  // gizmo snap steps (metres, degrees, factor)
   char filter_[64] = {};                                           // hierarchy name filter
   bool show_colliders_ = false, show_joints_ = false;  // draw every collider / joint (selected ones are always drawn)
   std::unique_ptr<Simulation> sim_;
@@ -351,7 +371,7 @@ private:
   bool handle_hover_ = false, handle_drag_ = false;
   uint64_t handle_uid_ = 0;
   HandleKind handle_kind_ = HandleKind::AnchorA;
-  bool gizmo_local_ = false, snap_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
+  bool gizmo_local_ = false, show_grid_ = true, show_overlays_ = true, shadows_ = true;
   RenderSettings render_;
   float fov_deg_ = 60.f;
 

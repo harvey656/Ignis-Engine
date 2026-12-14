@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -47,6 +47,8 @@ struct Options {
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
+  std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
+  bool preferences = false;  // --preferences: open the Preferences window
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
@@ -104,6 +106,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--animate") && i + 1 < argc) o->animate = argv[++i];
     else if (!std::strcmp(argv[i], "--script")) { const char* v = next(); if (!v) return false; o->script = v; }
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
+    else if (!std::strcmp(argv[i], "--settings")) { const char* v = next(); if (!v) return false; o->settings = v; }
+    else if (!std::strcmp(argv[i], "--preferences")) o->preferences = true;
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--size")) {
       const char* v = next();
@@ -520,7 +524,6 @@ int run(const Options& opt) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = headless ? nullptr : "ignis_editor.ini";
   float dpi = 1.f;
   if (window) {
     dpi = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(window->sdl_window()));
@@ -531,6 +534,11 @@ int run(const Options& opt) {
 
   EditorUi ui(doc);
   ui.setup_style(host.srgb_backbuffer(), dpi);
+  {
+    const std::string sp = !opt.settings.empty() ? opt.settings : (headless ? std::string() : default_settings_path());
+    if (!sp.empty()) ui.load_settings(sp);
+  }
+  if (opt.preferences) ui.open_preferences();
   ui.set_backend_name(std::string(host.name()) + ": " + host.device_name());
   std::unique_ptr<AudioDevice> audio_device;  // pulls from the editor's audio engine on its own thread (declared after `ui`'s engine's owner: closed first)
   if (!headless && !opt.no_audio) {
@@ -1003,6 +1011,7 @@ int run(const Options& opt) {
         if (frame == f0 + 8) io.AddMouseButtonEvent(0, false);
       }
     }
+    ui.before_frame();
     ImGui::NewFrame();
     ui.set_viewport_texture(host.viewport_texture());
     ui.set_render_stats(stats, fps);
@@ -1112,6 +1121,7 @@ int run(const Options& opt) {
       if (host.validation_messages() != 0) rc = 2;
     }
   }
+  if (!headless) ui.save_settings();
   host.shutdown(window.get());
   ImGui::DestroyContext();
   return rc;
