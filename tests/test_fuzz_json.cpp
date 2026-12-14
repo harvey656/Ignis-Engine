@@ -2,9 +2,11 @@
 // scatter, wind, nav, AI, transforms), `.ui` assets (built and laid out), `.vfx`, `.sound`, AI documents, prefabs and project manifests. Each sample file
 // is mutated as text (bytes, structure) and as a JSON tree (values swapped for extreme numbers, NaN, wrong types, empty or huge containers), then loaded.
 // Errors must come back as errors, never as crashes, hangs or runaway allocations. Deterministic; run it under ASan/UBSan for the real value.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>

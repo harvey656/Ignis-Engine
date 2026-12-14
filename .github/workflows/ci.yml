@@ -122,7 +122,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF -DIGNIS_D3D12=OFF
-      - run: cmake --build build --config Release
+      - name: Build (compiler errors become annotations on the check run)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release 2>&1 | tee build.log || { grep -E "error C[0-9]|error LNK|fatal error" build.log | sort -u | head -20 | sed 's/^/::error::/'; exit 1; }
       - run: ctest --test-dir build -C Release --output-on-failure
   windows-d3d12:
     # Direct3D 12 backend + SDL3 window, MSVC. GitHub-hosted runners have no GPU, so the backend runs on the WARP

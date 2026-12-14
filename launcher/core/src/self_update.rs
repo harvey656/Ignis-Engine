@@ -167,6 +167,7 @@ pub fn clean_downloads(dirs: &Dirs) { let _ = fs::remove_dir_all(work_dir(dirs))
 mod tests {
     use super::*;
     use crate::http::fake::FakeHttp;
+    #[cfg(unix)]
     use crate::install::testutil::make_tar_gz;
     use sha2::{Digest, Sha256};
 
