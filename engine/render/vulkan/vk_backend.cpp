@@ -889,7 +889,7 @@ void VulkanBackend::transition(uint32_t resource, Usage from, Usage to) {
     b.newLayout = d.layout;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img.image;
-    b.subresourceRange = {is_depth_vk(img.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b.subresourceRange = {VkImageAspectFlags(is_depth_vk(img.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, 1};
     pending_.push_back(b);
   }
   ++stats_.barriers;
