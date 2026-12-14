@@ -33,7 +33,8 @@ struct OcclusionDepth {
   Mat4 view_proj;                 // the matrix the pyramid was rasterised with (world -> clip)
   uint32_t width = 0, height = 0; // level 0
   uint32_t levels = 0;
-  std::vector<float> data;        // levels one after the other, each row-major, clip-space depth (1 = empty); each level is the max of 2x2 texels of the one before
+  std::vector<float> data;        // levels one after the other, each row-major, clip-space depth (1 = empty); level l is max(width >> l, 1) x max(height >> l, 1) and each
+                                  // texel is the max of 2x2 texels of the level before, the last one of a row / column also of the odd leftover texel(s)
 };
 
 class OcclusionCuller {

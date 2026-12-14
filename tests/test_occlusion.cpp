@@ -1,5 +1,6 @@
 // Occlusion culling (render/occlusion.h): a wall hides what is behind it and nothing else; random scenes checked against a brute-force high-resolution z-buffer (anything culled
 // must have no visible samples); the pipeline / function cullers; shadow casters are untouched.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -119,8 +120,12 @@ int main() {
     occ.cull(&d2, inside.assets, 1280, 720);
     CHECK(d2.opaque.size() == n2);  // never culls because of a surface seen from inside
   }
-  // ---- random scenes against the brute-force reference ----
-  {
+  // ---- random scenes against the brute-force reference, also with odd pyramid sizes (a level is rounded down; its last texel holds the leftover) ----
+  const std::array<std::array<uint32_t, 2>, 3> sizes = {{{256, 144}, {255, 143}, {97, 61}}};
+  for (const auto& size : sizes) {
+    SoftwareOcclusionOptions so;
+    so.width = size[0]; so.height = size[1];
+    so.min_occluder_pixels = 400.f * float(so.width * so.height) / (256.f * 144.f);
     std::mt19937 rng(7);
     auto rnd = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };
     size_t total_culled = 0, total_items = 0;
@@ -134,8 +139,20 @@ int main() {
       DrawList dl = build_draw_list(sc.world, sc.assets, sc.camera, 16.f / 9.f);
       const DrawList all = dl;
       const std::vector<uint32_t> vis = visible_samples(all, sc.assets, 1280, 720);
-      SoftwareOcclusion occ;
+      SoftwareOcclusion occ(so);
       occ.cull(&dl, sc.assets, 1280, 720);
+      // every texel of every level is the max over the level-0 texels it stands for (the leftover row / column included)
+      for (uint32_t l = 1; l < occ.levels(); ++l) {
+        const uint32_t w = std::max(so.width >> l, 1u), h = std::max(so.height >> l, 1u), s = 1u << l;
+        for (uint32_t y = 0; y < h; ++y)
+          for (uint32_t x = 0; x < w; ++x) {
+            float m = 0.f;
+            const uint32_t xe = x + 1 == w ? so.width : std::min((x + 1) * s, so.width), ye = y + 1 == h ? so.height : std::min((y + 1) * s, so.height);
+            for (uint32_t yy = std::min(y * s, so.height - 1); yy < ye; ++yy)
+              for (uint32_t xx = std::min(x * s, so.width - 1); xx < xe; ++xx) m = std::max(m, occ.level(0)[size_t(yy) * so.width + xx]);
+            if (occ.level(l)[size_t(y) * w + x] != m) { std::printf("%ux%u level %u texel %u,%u: %g, expected %g\n", so.width, so.height, l, x, y, occ.level(l)[size_t(y) * w + x], m); CHECK(false); }
+          }
+      }
       total_items += all.opaque.size();
       for (size_t n = 0; n < all.opaque.size(); ++n) {
         const bool kept = [&] { for (const DrawItem& it : dl.opaque) if (it.key == all.opaque[n].key) return true; return false; }();
@@ -145,7 +162,7 @@ int main() {
         }
       }
     }
-    std::printf("random: %zu of %zu items culled, none visible\n", total_culled, total_items);
+    std::printf("random %ux%u: %zu of %zu items culled, none visible\n", so.width, so.height, total_culled, total_items);
     CHECK(total_culled > total_items / 20);  // it does cull
   }
   // ---- pipeline + function cullers ----

@@ -14,7 +14,7 @@ sharp at any scale.
   `revision()` / `take_dirty()` drive uploads.
 * `layout_text` takes UTF-8 and yields positioned glyph quads, per-character pen positions (carets / picking), lines and the measured extent.
   Wrapping at spaces (and inside over-long words), `\n`, tab = 4 spaces, alignment, vertical alignment, line spacing, letter spacing, pair kerning, `max_lines`.
-* **Limits:** left-to-right only, one codepoint per glyph, no complex shaping (Arabic, Indic), no bidi, no colour glyphs, no ligatures. A codepoint the font
+* **Limits:** left-to-right only, one codepoint per glyph, no complex shaping (Arabic, Indic), no bidi, no colour glyphs, no ligatures. Glyphs are rasterised at most 512 px tall (bigger text keeps its layout but draws 512 px glyphs). A codepoint the font
   lacks draws as U+FFFD or `?`.
 
 ## Tree and layout (`ui/ui.h`)

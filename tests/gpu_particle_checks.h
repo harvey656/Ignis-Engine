@@ -67,7 +67,7 @@ inline vfx::EffectDef gpu_effect(const vfx::EmitterDef& e, bool gpu) {
   return d;
 }
 
-inline void check_gpu_particles(ParticleTestScene& scene, const GpuParticleHarness& H) {
+inline void check_gpu_particles([[maybe_unused]] ParticleTestScene& scene, const GpuParticleHarness& H) {
   using namespace vfx;
   std::vector<GpuCase> cases;
   {

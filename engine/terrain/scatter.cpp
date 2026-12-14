@@ -203,13 +203,16 @@ void ScatterSystem::place(World& world, SceneAssets& assets, const TerrainSystem
   const TerrainData* d = terrain && te.valid() ? terrain->data(te) : nullptr;
   if (!d || !d->hf.valid()) return;
   const Heightfield& hf = d->hf;
-  const float cell = std::max(p.cell, 4.f);
-  const int ncx = int(std::ceil(hf.extent_x() / cell)), ncz = int(std::ceil(hf.extent_z() / cell));
+  // values straight from a scene file: a NaN or tiny cell, or an absurd count, must not hang or blow up (at most 4096 x 4096 cells, kMaxScatterCount candidates)
+  float cell = std::isfinite(p.cell) ? std::max(p.cell, 4.f) : 48.f;
+  cell = std::max(cell, std::max(hf.extent_x(), hf.extent_z()) / 4096.f);
+  const uint32_t count = std::min(p.count, kMaxScatterCount);
+  const int ncx = std::max(1, int(std::ceil(hf.extent_x() / cell))), ncz = std::max(1, int(std::ceil(hf.extent_z() / cell)));
   std::map<int, std::vector<Instance::Spot>> cells;  // key = cz * ncx + cx
   uint32_t s = hash32(p.seed * 2654435761u + 7u);
   const float cos_max = std::cos(std::clamp(p.max_slope, 0.f, 90.f) * 3.14159265f / 180.f), cos_min = std::cos(std::clamp(p.min_slope, 0.f, 90.f) * 3.14159265f / 180.f);
   const bool use_mask = p.use_mask && in.mask.valid();
-  for (uint32_t i = 0; i < p.count; ++i) {
+  for (uint32_t i = 0; i < count; ++i) {
     const float x = rnd(s) * hf.extent_x(), z = rnd(s) * hf.extent_z(), r_size = rnd(s), r_yaw = rnd(s), r_gate = rnd(s);  // always draw the same numbers per candidate
     const float y = hf.height_at(x, z);
     if (y < p.min_height || y > p.max_height) continue;

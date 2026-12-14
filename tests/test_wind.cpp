@@ -188,6 +188,7 @@ int main() {
     CHECK(world.get<RigidBody>(pushed)->linear_velocity[0] > 8.f);
     CHECK(world.get<RigidBody>(plain)->linear_velocity[0] == 0.f);
   }
+  ignis_world_destroy(cworld);
   std::puts("wind OK");
   return 0;
 }

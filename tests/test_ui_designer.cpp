@@ -16,7 +16,6 @@ static std::shared_ptr<ui::Font> load(const char* file) {
   CHECK(f);
   return f;
 }
-static bool near(float a, float b, float eps = 0.01f) { return std::fabs(a - b) <= eps; }
 static std::string types(const UiDesigner& d, const UiPath& parent) {
   std::string s;
   for (size_t i = 0; i < d.child_count(parent); ++i) { UiPath p = parent; p.push_back(uint32_t(i)); s += d.type_of(p)[0]; }

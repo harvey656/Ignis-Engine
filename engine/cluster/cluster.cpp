@@ -393,7 +393,7 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
     MeshData part;
     part.vertices = mesh->vertices;
     part.indices = mesh->indices;
-    part.submeshes = {sm};
+    part.submeshes.assign(1, sm);
     const ClusterMesh cm = build_cluster_mesh(part, opt);
     const uint32_t base = uint32_t(indices.size());
     sm.cluster_first = uint32_t(infos.size());

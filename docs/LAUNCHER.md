@@ -41,8 +41,9 @@ dedicated repository later is a one-field change). The newest `launcher-v…` re
 *Update and restart*, *Notes*, or *Skip this version*. Pre-releases are offered only if you opt in; a broken newest release is skipped in favour of the previous good one.
 
 *Update and restart* downloads the installer for your platform, checks its size and SHA-256 against the manifest (a mismatch deletes it), starts it detached and quits:
-Windows runs the Inno Setup installer silently (`/SILENT /CLOSEAPPLICATIONS`, then starts the new launcher); Linux unpacks the tarball and runs `install.sh --run`, which replaces
-`~/.local/opt/ignis-launcher` atomically and starts it. Trust is the same as for engine archives: https plus the GitHub account that owns the repository; the installers are not code-signed.
+Windows runs the Inno Setup installer silently (`/SILENT /CLOSEAPPLICATIONS`, then starts the new launcher) into the folder it was installed in; Linux unpacks the tarball and runs
+`install.sh --run`, which replaces `~/.local/opt/ignis-launcher` atomically and starts it. A Linux launcher unpacked somewhere else (a folder with `ignis-launcher` and `icon.png`) is
+updated where it is, with `install.sh --into <that folder> --run`, which leaves the menu entry alone. CI installs, updates and uninstalls both installers on every push. Trust is the same as for engine archives: https plus the GitHub account that owns the repository; the installers are not code-signed.
 
 ## Releasing
 
@@ -50,9 +51,11 @@ Two independent streams:
 
 * **Engine**: `git tag v0.0.1 && git push origin v0.0.1` runs `.github/workflows/release.yml`: engine archives for Windows and Linux (`ignis-0.0.1-windows-x64.zip`,
   `ignis-0.0.1-linux-x64.tar.gz`) and `ignis-manifest.json`. The workflow refuses a tag that differs from the engine's version (`CMakeLists.txt` `project(... VERSION)`).
+  Bump the `"engine"` of every sample project (`samples/projects/*/.ignisproject`) with the version: `test_project_manifest` fails until they match. Add the release to `CHANGELOG.md`.
 * **Launcher**: `git tag launcher-v0.1.0 && git push origin launcher-v0.1.0` runs `.github/workflows/launcher-release.yml`: the Windows installer (`ignis-launcher-0.1.0-windows-x64-setup.exe`),
   the Linux tarball (`ignis-launcher-0.1.0-linux-x64.tar.gz`, with `install.sh`) and `ignis-launcher-manifest.json` (`tools/release/make_launcher_manifest.py`: format
   `ignis-launcher-manifest`, version 1, per platform `kind` installer/tarball, file, size, sha256). The tag must equal the launcher's version in `launcher/Cargo.toml`.
+* A workflow started by hand (*Run workflow*) with a tag builds that tag's commit, checks the version the same way and attaches to that release.
 
 The engine listing ignores `launcher-v…` tags and the launcher ignores engine tags.
 

@@ -131,10 +131,23 @@ pub fn install_command(dirs: &Dirs, downloaded: &Path, u: &Update) -> Result<Com
             let Some(script) = script else { let _ = fs::remove_dir_all(&unpack); return err("the tarball has no install.sh") };
             let mut c = Command::new("sh");
             c.arg(&script).arg("--run").current_dir(script.parent().unwrap_or(&unpack));
+            if let Some(dir) = std::env::current_exe().ok().and_then(|exe| update_in_place(&exe)) { c.arg("--into").arg(dir); }
             Ok(c)
         }
         other => err(format!("unknown update kind '{other}'")),
     }
+}
+
+/// Where a Linux update goes: `install.sh` installs into `~/.local/opt/ignis-launcher` by default, which is right for a launcher installed there and for a
+/// development build. A launcher run from another launcher folder (an unpacked release tarball: the binary with `icon.png` next to it) is updated where it is,
+/// so the copy the user starts is the one that gets newer.
+pub fn update_in_place(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if !dir.join("icon.png").is_file() { return None; }
+    let default = std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/opt/ignis-launcher"));
+    let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    if default.as_deref().is_some_and(|d| same(dir, d)) { return None; }
+    Some(dir.to_path_buf())
 }
 
 /// Starts the installer and returns at once: the caller quits so the installer can replace the launcher's files.
@@ -264,5 +277,56 @@ mod tests {
         assert!(install_command(&dirs, &tar, &u).unwrap_err().0.contains("install.sh"));
         assert!(install_command(&dirs, &tar, &update_for("s.exe", b"x", "installer")).is_err());
         assert!(install_command(&dirs, &tar, &update_for("s", b"x", "script")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn updates_in_place_only_from_a_launcher_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dev = tmp.path().join("target/release");
+        fs::create_dir_all(&dev).unwrap();
+        fs::write(dev.join("ignis-launcher"), b"x").unwrap();
+        assert_eq!(update_in_place(&dev.join("ignis-launcher")), None);   // a development build: the default install
+        let unpacked = tmp.path().join("ignis-launcher-0.1.0-linux-x64");
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(unpacked.join("ignis-launcher"), b"x").unwrap();
+        fs::write(unpacked.join("icon.png"), b"x").unwrap();
+        assert_eq!(update_in_place(&unpacked.join("ignis-launcher")), Some(unpacked.clone()));
+    }
+
+    /// The real install.sh: a default install (menu entry included), then an update of a copy kept elsewhere (`--into`), which leaves the menu entry alone.
+    #[cfg(unix)]
+    #[test]
+    fn install_sh_installs_and_updates_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let pkg = tmp.path().join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("install.sh"), include_str!("../../installer/linux/install.sh")).unwrap();
+        fs::write(pkg.join("ignis-launcher.desktop"), include_str!("../../installer/linux/ignis-launcher.desktop")).unwrap();
+        fs::write(pkg.join("ignis-launcher"), b"new binary").unwrap();
+        fs::write(pkg.join("icon.png"), b"icon").unwrap();
+        let run = |args: &[&str]| std::process::Command::new("sh").arg(pkg.join("install.sh")).args(args).env("HOME", &home).output().unwrap();
+        let out = run(&[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let prefix = home.join(".local/opt/ignis-launcher");
+        assert_eq!(fs::read(prefix.join("ignis-launcher")).unwrap(), b"new binary");
+        use std::os::unix::fs::PermissionsExt;
+        assert!(fs::metadata(prefix.join("ignis-launcher")).unwrap().permissions().mode() & 0o100 != 0);
+        let desktop = home.join(".local/share/applications/ignis-launcher.desktop");
+        let entry = fs::read_to_string(&desktop).unwrap();
+        assert!(entry.contains(prefix.to_str().unwrap()) && !entry.contains("@PREFIX@"), "{entry}");
+        // an unpacked copy elsewhere is updated where it is; the menu keeps pointing at the default install
+        let other = tmp.path().join("my launcher");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("ignis-launcher"), b"old").unwrap();
+        let out = run(&["--into", other.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read(other.join("ignis-launcher")).unwrap(), b"new binary");
+        assert_eq!(fs::read_to_string(&desktop).unwrap(), entry);
+        assert!(!other.join("ignis-launcher.new").exists());
+        // bad arguments
+        assert!(!run(&["--into"]).status.success());
+        assert!(!run(&["--bogus"]).status.success());
     }
 }

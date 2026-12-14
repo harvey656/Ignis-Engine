@@ -32,7 +32,7 @@ LockstepSession::LockstepSession(const LockstepConfig& cfg, SendFn send) : cfg_(
   }
   created_ = cfg_.input_delay;
   for (uint32_t s = 0; s < cfg_.players && s < 32; ++s)
-    if (cfg_.absent >> s & 1u) { peers_[s].joined = ~0u; peers_[s].inputs.clear(); }
+    if (s != cfg_.local && (cfg_.absent >> s & 1u)) { peers_[s].joined = ~0u; peers_[s].inputs.clear(); }
   if (cfg_.start_frame) {   // a late joiner: the frames before the snapshot are not ours to simulate; the others' inputs from there on are on their way
     const uint32_t j = cfg_.start_frame;
     frame_ = confirmed_ = checked_ = j;
@@ -133,14 +133,15 @@ bool LockstepSession::inputs_ready(uint32_t f, uint32_t* missing) const {
   return true;
 }
 
+// Both loops stop at `created_`: no frame past our own newest input can be ready (this also bounds them if the peer table is ever left with nobody in it).
 void LockstepSession::advance_confirmed() {
-  while (inputs_ready(confirmed_, nullptr)) ++confirmed_;
+  while (confirmed_ < created_ && inputs_ready(confirmed_, nullptr)) ++confirmed_;
 }
 
 uint32_t LockstepSession::ready_frame() const {
   if (rollback_) return confirmed_;
   uint32_t f = frame_;
-  while (inputs_ready(f, nullptr)) ++f;
+  while (f < created_ && inputs_ready(f, nullptr)) ++f;
   return f;
 }
 

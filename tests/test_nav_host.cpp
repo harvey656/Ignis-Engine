@@ -102,6 +102,7 @@ int main() {
   const float cyl_c[3] = {0, 1, 12}, cyl_h[3] = {2.5f, 1.f, 2.5f};
   CHECK(host.nav_add_obstacle(host.user, cyl_c, cyl_h, nullptr, 1) != 0);
 
+  ignis_world_destroy(cworld);
   std::printf("nav_host ok\n");
   return 0;
 }

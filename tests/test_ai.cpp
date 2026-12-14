@@ -202,7 +202,7 @@ int main() {
     CHECK(r.tick() == Status::Running && r.joined() == "ok,start after,");
     r.reset();
     CHECK(r.log.back() == "abort after");
-    CHECK(r.tick() == Status::Running && r.log.back() == "ok" == false);   // restarts: ok, start after
+    CHECK(r.tick() == Status::Running && r.log.back() != "ok");   // restarts: ok, start after
     CHECK(r.joined().find("ok,start after,abort after,ok,start after,") != std::string::npos);
   }
 

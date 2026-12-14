@@ -94,6 +94,7 @@ struct MaterialLook {
   uint32_t unlit = 0, double_sided = 0;
   bool operator==(const MaterialLook& o) const;
 };
+static_assert(sizeof(MaterialLook) == 15 * 4, "MaterialLook must stay free of padding: operator== compares its bytes");
 MaterialLook look_of(const MaterialData& m);
 void apply_look(const MaterialLook& l, MaterialData* m);
 

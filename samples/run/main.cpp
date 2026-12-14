@@ -8,7 +8,7 @@
 //   --collide                               also give every --gltf model a static triangle-mesh collider (physics)
 //   --play                                  start every animation clip of the --gltf model (looping) without a script
 //   --fly                                   free-fly camera (WASD, Q/E, mouse with the right button) before the script runs
-//   --api vulkan|d3d12                      backend (default: vulkan, or d3d12 in a build without Vulkan)
+//   --api vulkan|d3d12                      backend (default: d3d12 on Windows, vulkan elsewhere)
 //   --headless OUT.png --frames N           offscreen: run N frames at a fixed 1/60 s step and write the last as a PNG
 //   --hdr FILE.hdr                          image-based lighting from a Radiance HDR map
 //   --audio-out OUT.wav                     render the game's audio offline (no device, exactly in step with the frames) and write it as a 32-bit float WAV;
@@ -770,6 +770,9 @@ int main(int argc, char** argv) {
     }
     std::printf("project: %s (Ignis %s)\n", pm.name.c_str(), pm.engine.c_str());
   }
+#if defined(_WIN32) && defined(IGNIS_WITH_D3D12_BACKEND)
+  if (opt.api.empty()) opt.api = "d3d12";   // Windows: D3D12 unless asked (the Vulkan backend is built too, but has not drawn on Windows hardware yet)
+#endif
 #if defined(IGNIS_WITH_VULKAN_BACKEND)
   if (opt.api.empty() || opt.api == "vulkan") return run<VulkanApp>(opt);
 #endif

@@ -632,6 +632,7 @@ struct ReplicationClient::Impl {
   std::unordered_map<uint32_t, CEnt> ents;
   std::unordered_map<uint64_t, uint32_t> net_of_entity;
   std::unordered_map<uint32_t, uint32_t> tombstones;   // net id -> despawn tick
+  uint32_t last_prune = 0;
   std::unordered_map<uint8_t, TypeHandler> handlers;
   bool owned_applied = false;
   std::vector<PendingRef> pending;
@@ -661,7 +662,7 @@ struct ReplicationClient::Impl {
   void clear() {
     if (C.on_despawn) for (auto& kv : ents) C.on_despawn(kv.second.e);
     for (auto& kv : ents) if (C.world_.alive(kv.second.e)) C.world_.destroy(kv.second.e);
-    ents.clear(); net_of_entity.clear(); tombstones.clear(); pending.clear();
+    ents.clear(); net_of_entity.clear(); tombstones.clear(); pending.clear(); last_prune = 0;
     have_clock = false;
   }
 
@@ -695,8 +696,24 @@ struct ReplicationClient::Impl {
     }
   }
 
+  // A despawn is remembered this long so that records older than it (late or reordered snapshots) cannot bring the entity back; snapshots older than that are
+  // dropped whole, which makes forgetting safe. Without the limit the client would keep every despawn of a session.
+  static constexpr double kTombstoneSeconds = 10.0;
+  uint32_t tombstone_ticks() const { return std::max<uint32_t>(2, uint32_t(kTombstoneSeconds * C.rules_.tick_rate)); }
+
+  void prune_tombstones() {
+    if (C.server_tick_ <= tombstone_ticks()) return;
+    const uint32_t oldest = C.server_tick_ - tombstone_ticks();
+    for (auto it = tombstones.begin(); it != tombstones.end();) {
+      if (it->second < oldest) it = tombstones.erase(it);
+      else ++it;
+    }
+  }
+
   void apply_snapshot(ByteR& r, size_t bytes) {
     const uint32_t tick = r.u32(), input_ack = r.u32();
+    if (r.bad) return;
+    if (uint64_t(tick) + tombstone_ticks() < C.server_tick_) { C.stats_.snapshots_too_old++; return; }
     const uint32_t nd = r.u16();
     C.stats_.snapshots_received++;
     C.stats_.bytes_received += bytes;
@@ -716,6 +733,8 @@ struct ReplicationClient::Impl {
     if (r.bad) return;
     const bool newest = tick >= C.server_tick_;
     if (newest) { C.server_tick_ = tick; C.input_ack_ = input_ack; }
+    if (newest && tick - last_prune >= 64) { prune_tombstones(); last_prune = tick; }   // every 64 ticks is plenty
+    C.stats_.tombstones = uint32_t(tombstones.size());
     resolve_pending();
     // clock: follow the newest snapshot's time
     const double target = tick / C.rules_.tick_rate;

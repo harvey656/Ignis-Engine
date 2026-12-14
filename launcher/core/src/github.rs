@@ -51,7 +51,7 @@ pub fn available(http: &dyn Http, repo: &str, platform: &str) -> Result<(Vec<Ava
         };
         match one() { Ok(Some(a)) => out.push(a), Ok(None) => {}, Err(e) => skipped.push(format!("{}: {}", r.tag_name, e)) }
     }
-    out.sort_by(|a, b| b.version.cmp(&a.version));
+    out.sort_by_key(|a| std::cmp::Reverse(a.version));
     Ok((out, skipped))
 }
 

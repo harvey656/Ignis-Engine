@@ -69,6 +69,8 @@ struct Rules {
 struct ReplicationStats {
   uint64_t snapshots_sent = 0, snapshot_bytes = 0, records_sent = 0, spawns_sent = 0, despawns_sent = 0;
   uint64_t snapshots_received = 0, bytes_received = 0, records_applied = 0, records_stale = 0;
+  uint64_t snapshots_too_old = 0;   // client: snapshots older than the despawn memory (kTombstoneSeconds), dropped whole
+  uint32_t tombstones = 0;          // client: despawned entities still remembered (so late records cannot bring them back)
   uint32_t entities = 0;       // server: replicated entities; client: mirrored entities
   uint32_t known = 0;          // server (per client): entities the client has
   double bytes_per_second = 0; // smoothed

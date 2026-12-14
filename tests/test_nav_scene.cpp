@@ -12,7 +12,6 @@ using namespace ignis;
 using namespace ignis::nav;
 
 static bool near(float a, float b, float e = 0.05f) { return std::fabs(a - b) <= e; }
-static float dxz(const float a[3], const float b[3]) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2])); }
 
 struct Scene {
   World world;

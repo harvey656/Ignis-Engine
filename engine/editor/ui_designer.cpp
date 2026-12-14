@@ -9,12 +9,6 @@
 namespace ignis::editor {
 namespace {
 
-json::Value arr(std::initializer_list<double> v) {
-  json::Value a = json::Value::array();
-  for (double d : v) a.push(json::Value(d));
-  return a;
-}
-
 void collect_names(const json::Value& n, std::set<std::string>* out) {
   if (!n.is_object()) return;
   if (const auto* nm = n.find("name"); nm && nm->is_string()) out->insert(nm->as_string());

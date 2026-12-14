@@ -31,6 +31,8 @@ jobs:
         run: |
           cargo test --manifest-path bindings/rust/ignis-rs/Cargo.toml
           cargo build --manifest-path bindings/rust/ignis-rs/Cargo.toml --features plugin --lib
+          cargo clippy --manifest-path bindings/rust/ignis-rs/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path bindings/rust/ignis-rs/Cargo.toml --features plugin --lib -- -D warnings
       - name: Rust script plugin, run by ignis_run (software Vulkan, validation on)
         run: |
           cargo build --release --manifest-path bindings/rust/examples/spinner/Cargo.toml
@@ -169,6 +171,47 @@ jobs:
         with:
           name: ignis-windows
           path: dist/*.zip
+  linux-sanitize:
+    # The engine core under AddressSanitizer + UndefinedBehaviorSanitizer (leaks included), with every warning of -Wall -Wextra shown. No GPU backends:
+    # the GPU suites run in the linux job, and the graphics driver's own allocations would only be noise here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DIGNIS_SANITIZE=ON -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF -DIGNIS_D3D12=OFF
+      - run: cmake --build build
+      - name: Tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          IGNIS_FUZZ_ITER: "20"  # half the default mutations per file: the JSON fuzz test is ~10x slower under the sanitizers
+        run: ctest --test-dir build --output-on-failure --timeout 900
+  windows-vulkan:
+    # The Vulkan backend and the editor built with MSVC next to D3D12, as the Windows engine download is built (release.yml). The runner has no Vulkan driver, so only
+    # the suites that need no GPU run; Vulkan rendering itself is tested in the linux job.
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: glslangValidator (from vcpkg, which the runner carries)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "glslang[tools]:x64-windows"
+          $g = Get-ChildItem -Recurse "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools" -Filter glslangValidator.exe | Select-Object -First 1
+          if (-not $g) { throw "glslangValidator.exe not found" }
+          & $g.FullName --version
+          "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
+      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}"
+      - run: cmake --build build --config Release
+      - name: Tests that need no GPU
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300 -E "vulkan|d3d12"
+      - name: The tools start
+        shell: bash
+        run: |
+          ./build/Release/ignis_run.exe --version
+          ./build/Release/ignis_relay.exe --version
+          test -f ./build/Release/ignis_editor.exe
   launcher-linux:
     # The launcher (Rust + egui): core logic tests, the app builds, and a screenshot of each tab renders under Xvfb (software GL).
     runs-on: ubuntu-24.04
@@ -184,6 +227,21 @@ jobs:
       - name: Build
         working-directory: launcher
         run: cargo build --release -p ignis-launcher
+      - name: Lint
+        working-directory: launcher
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Install from the release tarball (install.sh, then an update of a copy kept elsewhere)
+        working-directory: launcher
+        run: |
+          d=../out/pkg/ignis-launcher-test-linux-x64
+          mkdir -p $d
+          cp target/release/ignis-launcher installer/icon.png installer/linux/install.sh installer/linux/ignis-launcher.desktop $d/
+          export HOME=$PWD/../out/fakehome
+          sh $d/install.sh
+          "$HOME/.local/opt/ignis-launcher/ignis-launcher" --version
+          grep -q "$HOME/.local/opt/ignis-launcher/ignis-launcher" "$HOME/.local/share/applications/ignis-launcher.desktop"
+          mkdir -p ../out/elsewhere && sh $d/install.sh --into "$PWD/../out/elsewhere"
+          ../out/elsewhere/ignis-launcher --version
       - name: Screenshots
         working-directory: launcher
         run: |
@@ -205,3 +263,38 @@ jobs:
         run: |
           cargo test --release -p ignis-launcher-core
           cargo build --release -p ignis-launcher
+          cargo clippy --release --all-targets -- -D warnings
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.0.0" "/DSourceExe=$PWD\launcher\target\release\ignis-launcher.exe" "/DOutDir=$PWD\dist" launcher\installer\ignis-launcher.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - name: Silent install, relaunch, reinstall into the same folder, uninstall (what the self-updater relies on)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "Ignis Launcher Test"
+          $env:IGNIS_HOME = Join-Path $env:RUNNER_TEMP "ignis-home"
+          # first install into a folder of our choosing, silently, as the updater runs it (/SILENT; /VERYSILENT also hides the progress window)
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "install failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\ignis-launcher.exe")) { throw "not installed into $dir" }
+          # a silent install starts the launcher again
+          for ($i = 0; $i -lt 30 -and -not (Get-Process ignis-launcher -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Get-Process ignis-launcher -ErrorAction SilentlyContinue)) { throw "the launcher was not started after the silent install" }
+          # an update while it runs: closed, replaced, started again; no /DIR, so it must go where the first install went
+          $p = Start-Process $setup -ArgumentList "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "update failed: $($p.ExitCode)" }
+          $default = Join-Path $env:LOCALAPPDATA "Programs\Ignis Launcher"
+          if (Test-Path "$default\ignis-launcher.exe") { throw "the update went to $default instead of the previous folder" }
+          for ($i = 0; $i -lt 30 -and -not (Get-Process ignis-launcher -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Get-Process ignis-launcher -ErrorAction SilentlyContinue)) { throw "the launcher was not started after the update" }
+          Get-Process ignis-launcher -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          # the uninstaller hands over to a copy of itself in %TEMP% and returns at once: wait for the files to go
+          for ($i = 0; $i -lt 60 -and (Test-Path "$dir\ignis-launcher.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$dir\ignis-launcher.exe") { throw "uninstall left the launcher behind" }

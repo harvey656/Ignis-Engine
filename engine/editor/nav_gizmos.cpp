@@ -72,8 +72,6 @@ void draw_nav_components(const Document& d, uint64_t uid, LineSink& out, bool se
   Entity e = d.find(uid);
   const WorldMatrix* wm = const_cast<World&>(d.world).get<WorldMatrix>(e);
   if (!wm) return;
-  const float sel[4] = {1.f, 0.7f, 0.2f, 1.f}, dim[4] = {0.55f, 0.85f, 1.f, 0.8f};
-  const float* col = selected ? sel : dim;
   const float centre[3] = {wm->m.m[12], wm->m.m[13], wm->m.m[14]};
   float q[4];
   quat_of(wm->m, q);

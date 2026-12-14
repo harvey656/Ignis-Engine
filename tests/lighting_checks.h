@@ -280,7 +280,7 @@ void check_lighting(Backend& be, const char* dump_prefix) {
       const int y = 135;
       const float sky = lum(px, kW / 2 - 40, y), box = lum(px, kW / 2, y), span = std::fabs(box - sky);
       int n = 0;
-      for (int x = kW / 2 - 30; x <= kW / 2 + 30; ++x) {
+      for (int x = int(kW / 2) - 30; x <= int(kW / 2) + 30; ++x) {
         const float v = lum(px, x, y), t = std::fabs(v - sky) / std::max(span, 1.f);
         if (t > 0.06f && t < 0.94f) ++n;
       }
@@ -312,7 +312,7 @@ void check_lighting(Backend& be, const char* dump_prefix) {
       const int y = 135;
       const float sky = lum(px, kW / 2 - 40, y), box = lum(px, kW / 2, y), span = std::fabs(box - sky);
       int n = 0;
-      for (int x = kW / 2 - 30; x <= kW / 2 + 30; ++x) {
+      for (int x = int(kW / 2) - 30; x <= int(kW / 2) + 30; ++x) {
         const float v = lum(px, x, y), t = std::fabs(v - sky) / std::max(span, 1.f);
         if (t > 0.06f && t < 0.94f) ++n;
       }

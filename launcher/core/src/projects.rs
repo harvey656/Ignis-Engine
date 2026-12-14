@@ -261,10 +261,15 @@ mod real_samples {
     #[test]
     fn every_shipped_sample_can_be_created() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // the samples are pinned to the engine version of the same commit (CMakeLists.txt `project(... VERSION x.y.z)`; test_project_manifest checks it too)
+        let cmake = fs::read_to_string(repo.join("CMakeLists.txt")).unwrap();
+        let engine = cmake.lines().find_map(|l| l.trim().strip_prefix("project(").and_then(|r| r.split_whitespace().skip_while(|w| *w != "VERSION").nth(1)))
+            .map(|v| v.trim_end_matches(')').to_string()).expect("project(... VERSION x.y.z) in CMakeLists.txt");
+        let version = Version::parse(&engine).expect("engine version");
         let fake = Installed {
-            version: Version(0, 0, 1),
+            version,
             dir: repo.clone(),
-            info: InstallInfo { format: "ignis-install".into(), version: 1, engine: "0.0.1".into(), platform: crate::paths::platform().into(), editor: format!("ignis_editor{EXE_SUFFIX}"),
+            info: InstallInfo { format: "ignis-install".into(), version: 1, engine: engine.clone(), platform: crate::paths::platform().into(), editor: format!("ignis_editor{EXE_SUFFIX}"),
                                 runner: format!("ignis_run{EXE_SUFFIX}"), rust_bindings: "bindings/rust/ignis-rs".into(), sample_projects: "samples/projects".into() },
         };
         let samples = list_samples(&fake);
@@ -272,9 +277,10 @@ mod real_samples {
         for want in ["beacon-hunt", "terrain-sandbox", "physics-playground", "ui-audio-demo", "pathfinding-demo", "multiplayer-demo", "lockstep-demo"] { assert!(ids.contains(&want), "missing sample {want}: {ids:?}"); }
         let tmp = tempfile::tempdir().unwrap();
         for s in &samples {
-            assert_eq!(s.project.manifest.engine, "0.0.1", "{}", s.id);
+            assert_eq!(s.project.manifest.engine, engine, "{}", s.id);
             if !s.project.manifest.thumbnail.is_empty() { assert!(s.project.thumbnail().is_some(), "{} names a missing thumbnail", s.id); }
             let p = create_from_sample(&fake, &s.id, tmp.path(), &s.id, None).unwrap();
+            assert_eq!(p.manifest.engine, engine);
             assert!(p.dir.join(&p.manifest.main_scene).is_file(), "{}: main scene missing", s.id);
             if p.has_script() {
                 let cargo = fs::read_to_string(p.dir.join("script/Cargo.toml")).unwrap();

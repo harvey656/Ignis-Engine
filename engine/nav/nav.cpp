@@ -166,6 +166,10 @@ struct NavMesh::Impl {
     gw = int(gwd); gh = int(ghd);
     tw = (gw + T - 1) / T; th = (gh + T - 1) / T;
     if (double(tw) * th > 60000) return fail("too many tiles");
+    // every size below becomes a voxel count in int arithmetic
+    if (!(double(s.bmax[1] - s.bmin[1]) / ch <= 60000)) return fail("bake bounds too tall for the cell height");
+    if (!(double(s.agent_radius) / cs <= 1000)) return fail("agent radius too large for the cell size");
+    if (!(double(s.agent_height) / ch <= 60000) || !(double(s.max_climb) / ch <= 60000)) return fail("agent height / climb too large for the cell height");
     const int r = int(std::ceil(s.agent_radius / cs));
     pad = r + 2;
     h_vox = int(std::ceil(s.agent_height / ch));

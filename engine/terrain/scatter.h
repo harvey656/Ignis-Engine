@@ -19,10 +19,12 @@ namespace ignis::terrain {
 
 enum class ScatterKind : uint32_t { Conifer = 0, Broadleaf = 1, Rock = 2, Bush = 3 };
 
+constexpr uint32_t kMaxScatterCount = 1000000;
+
 struct Scatter {
   Entity terrain;                       // the terrain to cover (invalid = the first one)
   uint32_t kind = 0;                    // ScatterKind
-  uint32_t count = 2000;                // candidate positions (the rules below keep some of them)
+  uint32_t count = 2000;                // candidate positions (the rules below keep some of them); at most kMaxScatterCount
   uint32_t seed = 1;
   int32_t layer = 0;                    // paint layer (0 ground, 1 rock, 2 sand, 3 snow) that has to weigh at least layer_min; -1 = any
   float layer_min = 0.5f;

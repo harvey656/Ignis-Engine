@@ -51,7 +51,7 @@ pub fn list_installed(dirs: &Dirs) -> Vec<Installed> {
             if Version::parse(&info.engine) == Some(v) { out.push(Installed { version: v, dir: e.path(), info }); }
         }
     }
-    out.sort_by(|a, b| b.version.cmp(&a.version));
+    out.sort_by_key(|a| std::cmp::Reverse(a.version));
     out
 }
 pub fn find_installed(dirs: &Dirs, v: Version) -> Option<Installed> { list_installed(dirs).into_iter().find(|i| i.version == v) }

@@ -138,6 +138,10 @@ void GlyphAtlas::grow_or_reset() {
 }
 
 const GlyphInfo* GlyphAtlas::get(const Font& font, float px, uint32_t cp) {
+  // sizes come from .ui files and scripts: a NaN or absurd size must not rasterise a glyph of gigabytes. Glyphs are rasterised at most kMaxGlyphPx; text asked
+  // for bigger is laid out at its size but drawn with those glyphs (docs/UI.md)
+  if (!(px > 0.f)) return nullptr;
+  px = std::min(px, kMaxGlyphPx);
   const Key key{font.id(), uint32_t(std::lround(px * 4.f)), cp};
   auto it = map_.find(key);
   if (it != map_.end()) return &it->second;

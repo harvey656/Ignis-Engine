@@ -20,10 +20,11 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&](double def) { return i + 1 < argc ? std::atof(argv[++i]) : def; };
-    if (a == "--port") port = uint16_t(next(port));
+    if (a == "--version") { std::printf("ignis_relay %s\n", IGNIS_VERSION); return 0; }
+    else if (a == "--port") port = uint16_t(next(port));
     else if (a == "--max-kbps") cfg.max_bytes_per_second = next(256) * 1024.0;
     else if (a == "--timeout") cfg.peer_timeout = next(30);
-    else { std::fprintf(stderr, "usage: ignis_relay [--port N] [--max-kbps N] [--timeout SECONDS]\n"); return a == "--help" ? 0 : 2; }
+    else { std::fprintf(stderr, "usage: ignis_relay [--port N] [--max-kbps N] [--timeout SECONDS] [--version]\n"); return a == "--help" ? 0 : 2; }
   }
   UdpLink link(port, false);
   if (!link.valid()) { std::fprintf(stderr, "ignis_relay: cannot bind UDP port %u\n", unsigned(port)); return 1; }

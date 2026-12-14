@@ -27,10 +27,12 @@ void main() {
       for (uint x = x0; x < max(x1, x0 + 1u); ++x)
         m = max(m, texelFetch(textures[nonuniformEXT(pc.depth)], ivec2(int(pc.src_x + x), int(pc.src_y + pc.src_h - 1u - y)), 0).r);
   } else {
-    for (uint k = 0u; k < 4u; ++k) {
-      const uvec2 s = min(t * 2u + uvec2(k & 1u, k >> 1u), uvec2(pc.src_w - 1u, pc.src_h - 1u));
-      m = max(m, uintBitsToFloat(bufs[nonuniformEXT(pc.pyramid)].d[pc.src_offset + s.y * pc.src_w + s.x]));
-    }
+    // 2x2 texels of the level before; the last texel of a row / column also takes an odd leftover one (a level is src >> 1 wide, rounded down)
+    const uint xe = t.x + 1u == pc.dst_w ? pc.src_w - 1u : min(t.x * 2u + 1u, pc.src_w - 1u);
+    const uint ye = t.y + 1u == pc.dst_h ? pc.src_h - 1u : min(t.y * 2u + 1u, pc.src_h - 1u);
+    for (uint y = min(t.y * 2u, pc.src_h - 1u); y <= ye; ++y)
+      for (uint x = min(t.x * 2u, pc.src_w - 1u); x <= xe; ++x)
+        m = max(m, uintBitsToFloat(bufs[nonuniformEXT(pc.pyramid)].d[pc.src_offset + y * pc.src_w + x]));
   }
   bufs[nonuniformEXT(pc.pyramid)].d[pc.dst_offset + t.y * pc.dst_w + t.x] = floatBitsToUint(m);
 }

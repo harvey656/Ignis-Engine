@@ -18,15 +18,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.tag || github.ref }}" }
       - name: Dependencies
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev
       - name: Test, build, package
         working-directory: launcher
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           cargo test --release -p ignis-launcher-core
           cargo build --release -p ignis-launcher
           v=$(target/release/ignis-launcher --version | awk '{print $2}')
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "launcher-v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          if [ -n "$TAG" ]; then [ "launcher-v$v" = "$TAG" ] || { echo "tag $TAG does not match the launcher version $v"; exit 1; }; fi
           d=ignis-launcher-$v-linux-x64
           mkdir -p ../dist/$d
           cp target/release/ignis-launcher installer/icon.png installer/linux/install.sh installer/linux/ignis-launcher.desktop ../dist/$d/
@@ -38,14 +41,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.tag || github.ref }}" }
       - name: Test and build
         shell: bash
         working-directory: launcher
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           cargo test --release -p ignis-launcher-core
           cargo build --release -p ignis-launcher
           v=$(target/release/ignis-launcher.exe --version | awk '{print $2}')
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then [ "launcher-v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the launcher version $v"; exit 1; }; fi
+          if [ -n "$TAG" ]; then [ "launcher-v$v" = "$TAG" ] || { echo "tag $TAG does not match the launcher version $v"; exit 1; }; fi
           echo "LAUNCHER_VERSION=$v" >> "$GITHUB_ENV"
       - name: Installer (Inno Setup)
         shell: pwsh
@@ -62,6 +68,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.tag || github.ref }}" }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Manifest

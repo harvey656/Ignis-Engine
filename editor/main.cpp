@@ -1144,6 +1144,9 @@ int main(int argc, char** argv) {
     opt.project = std::filesystem::exists(ep) ? ep : (!pm.main_scene.empty() && std::filesystem::exists(pm.main_scene) ? pm.main_scene : std::string());
     if (opt.script.empty() && !pm.script.empty() && std::filesystem::exists(expand_script_path(pm.script))) opt.script = expand_script_path(pm.script);
   }
+#if defined(_WIN32) && defined(IGNIS_WITH_D3D12_BACKEND)
+  if (opt.api.empty()) opt.api = "d3d12";   // Windows: D3D12 unless asked (the Vulkan backend is built too, but has not drawn on Windows hardware yet)
+#endif
 #ifdef IGNIS_WITH_VULKAN_BACKEND
   if (opt.api.empty() || opt.api == "vulkan") return run<VulkanHost>(opt);
 #endif

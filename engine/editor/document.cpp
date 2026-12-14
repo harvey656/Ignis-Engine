@@ -972,8 +972,7 @@ void Document::clear_environment_map() {
 
 bool MaterialLook::operator==(const MaterialLook& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
 MaterialLook look_of(const MaterialData& m) {
-  MaterialLook l;
-  std::memset(&l, 0, sizeof l);
+  MaterialLook l;   // no padding (all 4-byte fields), so operator== may compare bytes
   for (int i = 0; i < 4; ++i) l.base_color[i] = m.base_color[i];
   for (int i = 0; i < 3; ++i) l.emissive[i] = m.emissive[i];
   l.metallic = m.metallic; l.roughness = m.roughness; l.normal_scale = m.normal_scale; l.occlusion_strength = m.occlusion_strength; l.alpha_cutoff = m.alpha_cutoff;

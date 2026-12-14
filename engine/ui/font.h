@@ -46,6 +46,8 @@ struct GlyphInfo {
   bool empty = true;                        // nothing to draw (space)
 };
 
+constexpr float kMaxGlyphPx = 512.f;   // the largest size a glyph is rasterised at (see GlyphAtlas::get)
+
 // Shelf-packed R8 atlas. Glyphs are keyed by (font, size in quarter pixels, codepoint). When it is full it grows (up to max_size), and at the maximum it is
 // emptied: `generation()` changes and everything is re-rasterised on demand (glyph quads built earlier in the same frame are then stale for one frame).
 class GlyphAtlas {

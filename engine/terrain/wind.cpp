@@ -35,11 +35,12 @@ void wind_field(const Wind& w, float x, float z, float t, const float shelter[2]
 
 // ---- flow grid ------------------------------------------------------------------------------------------------------------------------
 void wind_grid_build(WindGrid* g, float x0, float z0, float x1, float z1, float y0, float y1, float cell, const std::function<float(float, float)>& ground) {
-  cell = std::max(cell, 0.25f);
+  cell = std::isfinite(cell) ? std::max(cell, 0.25f) : 4.f;
   g->cell = cell;
-  g->nx = std::clamp(uint32_t(std::ceil((x1 - x0) / cell)), 2u, 256u);
-  g->nz = std::clamp(uint32_t(std::ceil((z1 - z0) / cell)), 2u, 256u);
-  g->ny = std::clamp(uint32_t(std::ceil((y1 - y0) / cell)), 2u, 96u);
+  auto cells = [&](float extent) { const float c = std::ceil(extent / cell); return c >= 1.f ? uint32_t(std::min(c, 65536.f)) : 0u; };   // NaN / negative -> 0, then the clamp
+  g->nx = std::clamp(cells(x1 - x0), 2u, 256u);
+  g->nz = std::clamp(cells(z1 - z0), 2u, 256u);
+  g->ny = std::clamp(cells(y1 - y0), 2u, 96u);
   g->origin[0] = x0; g->origin[1] = y0; g->origin[2] = z0;
   const size_t n = size_t(g->nx) * g->ny * g->nz;
   g->solid.assign(n, 0);
@@ -160,7 +161,7 @@ void WindSystem::solve(World& world, const TerrainSystem* terrain, const Wind& w
     }
     return best;
   };
-  const float cell = std::max(w.grid_cell, 0.5f);
+  const float cell = std::isfinite(w.grid_cell) ? std::max(w.grid_cell, 0.5f) : 4.f;   // (a NaN from a file must not reach the grid's size casts)
   WindGrid g;
   wind_grid_build(&g, x0, z0, x1, z1, ymin - cell, ymax + 40.f, cell, world_ground);
   const float a = w.direction * 3.14159265f / 180.f;

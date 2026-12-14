@@ -416,6 +416,20 @@ int main() {
     CHECK(!ls.on_message(0, nullptr, 0));   // own slot / empty
   }
 
+  // ---- a start message that marks every slot absent, ours included (forged, or corrupt): we stay in our own match and nothing spins ----
+  {
+    for (const uint32_t start : {0u, 4000000000u})
+    for (const bool rollback : {false, true}) {
+      LockstepConfig c;
+      c.players = 3; c.local = 1; c.absent = ~0u; c.start_frame = start; c.rollback = rollback;
+      uint32_t steps = 0;
+      LockstepSession ls(c, [](uint32_t, bool, const uint8_t*, size_t) {});
+      ls.set_step([&](uint32_t, const std::vector<PlayerInput>&) { ++steps; });
+      for (int i = 1; i <= 60; ++i) ls.update(i / 60.0);
+      CHECK(steps > 40);   // alone in the match: it runs on our input
+    }
+  }
+
   std::printf("lockstep ok\n");
   return 0;
 }

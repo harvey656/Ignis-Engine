@@ -133,7 +133,7 @@ Encryption costs 43 bytes per datagram (header, counter, tag); the MTU budget ac
 
 ## NAT traversal
 
-Most players sit behind a NAT and cannot be reached at their address. Run `ignis_relay [--port 47778] [--max-kbps 256]` on a machine with a public UDP port and give every peer its address (`SessionOptions::relay`, `P2POptions::relay`, `ignis_run --relay HOST[:PORT]`):
+Most players sit behind a NAT and cannot be reached at their address. Run `ignis_relay [--port 47778] [--max-kbps 256]` (it ships next to `ignis_run` in the engine download; `ignis_relay --version` prints the engine version) on a machine with a public UDP port and give every peer its address (`SessionOptions::relay`, `P2POptions::relay`, `ignis_run --relay HOST[:PORT]`):
 
 * each peer registers with the server and gets a **peer id**; a host's id is its **room code** (`NetSession::room_code()`, `P2PSession::room_code()`), and clients pass it where the address goes (`--connect 482913`, `--p2p-join 482913`);
 * the first datagram to a peer goes through the server, so connecting is instant; at the same time the server introduces the two peers and they punch holes in their NATs. When a punch is acknowledged the traffic moves to the direct path. If the NATs do not allow it (symmetric against symmetric or port-restricted) it stays relayed, and a direct path that goes silent falls back to the relay by itself;

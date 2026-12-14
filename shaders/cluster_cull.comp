@@ -102,10 +102,11 @@ void main() {
         while (l + 1u < plevels && (((x1.x >> l) - (x0.x >> l)) > 1 || ((x1.y >> l) - (x0.y >> l)) > 1)) ++l;
         uint lofs = poff;
         for (uint k = 0u; k < l; ++k) lofs += max(pw >> k, 1u) * max(ph >> k, 1u);
-        const uint lw = max(pw >> l, 1u);
+        const uint lw = max(pw >> l, 1u), lh = max(ph >> l, 1u);
+        const int ye = min(x1.y >> l, int(lh) - 1), xe = min(x1.x >> l, int(lw) - 1);   // the last texel of a level also covers an odd leftover row / column
         bool hidden = true;
-        for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
-          for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
+        for (int y = min(x0.y >> l, ye); y <= ye && hidden; ++y)
+          for (int x = min(x0.x >> l, xe); x <= xe; ++x)
             if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
         if (hidden) {
           if (!late && (flags & 2u) != 0u) {   // only the old pyramid hides it: queue it for the second look

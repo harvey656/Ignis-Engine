@@ -65,10 +65,12 @@ void HizBuildCS(uint3 t : SV_DispatchThreadID) {
       for (uint x = x0; x < max(x1, x0 + 1); ++x)
         m = max(m, gTextures[NonUniformResourceIndex(c0.y)].Load(int3(int(c3 + x), int(c4 + src_h - 1 - y), 0)).r);
   } else {
-    for (uint k = 0; k < 4; ++k) {
-      const uint2 s = min(t.xy * 2 + uint2(k & 1, k >> 1), uint2(src_w - 1, src_h - 1));
-      m = max(m, asfloat(gBuf[NonUniformResourceIndex(c0.x)].Load((c1.x + s.y * src_w + s.x) * 4)));
-    }
+    // 2x2 texels of the level before; the last texel of a row / column also takes an odd leftover one (a level is src >> 1 wide, rounded down)
+    const uint xe = t.x + 1 == dst_w ? src_w - 1 : min(t.x * 2 + 1, src_w - 1);
+    const uint ye = t.y + 1 == dst_h ? src_h - 1 : min(t.y * 2 + 1, src_h - 1);
+    for (uint y = min(t.y * 2, src_h - 1); y <= ye; ++y)
+      for (uint x = min(t.x * 2, src_w - 1); x <= xe; ++x)
+        m = max(m, asfloat(gBuf[NonUniformResourceIndex(c0.x)].Load((c1.x + y * src_w + x) * 4)));
   }
   gBuf[NonUniformResourceIndex(c0.x)].Store((c0.w + t.y * dst_w + t.x) * 4, asuint(m));
 }
@@ -165,10 +167,11 @@ void ClusterCullCS(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         while (l + 1 < plevels && (((x1.x >> l) - (x0.x >> l)) > 1 || ((x1.y >> l) - (x0.y >> l)) > 1)) ++l;
         uint lofs = poff;
         for (uint k2 = 0; k2 < l; ++k2) lofs += max(pw >> k2, 1u) * max(ph >> k2, 1u);
-        const uint lw = max(pw >> l, 1u);
+        const uint lw = max(pw >> l, 1u), lh = max(ph >> l, 1u);
+        const int ye = min(x1.y >> l, int(lh) - 1), xe = min(x1.x >> l, int(lw) - 1);   // the last texel of a level also covers an odd leftover row / column
         bool hidden = true;
-        for (int y = x0.y >> l; y <= (x1.y >> l) && hidden; ++y)
-          for (int x = x0.x >> l; x <= (x1.x >> l); ++x)
+        for (int y = min(x0.y >> l, ye); y <= ye && hidden; ++y)
+          for (int x = min(x0.x >> l, xe); x <= xe; ++x)
             if (!(F(pslot, lofs + uint(y) * lw + uint(x)) < zmin - bias)) { hidden = false; break; }
         if (hidden) {
           if (!late && (flags & 2) != 0) {   // only the old pyramid hides it: queue it for the second look

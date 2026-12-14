@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.tag || github.ref }}" }
       - name: Dependencies
         run: |
           sudo apt-get update
@@ -26,15 +27,18 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - name: Check the tag matches the version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           v=$(build/ignis_run --version | awk '{print $2}')
-          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match the engine version $v"; exit 1; }
+          [ "v$v" = "$TAG" ] || { echo "tag $TAG does not match the engine version $v"; exit 1; }
       - run: cpack --config build/CPackConfig.cmake -G TGZ -B dist
       - name: Smoke test the unpacked archive
         run: |
           mkdir unpacked && tar -xzf dist/ignis-*-linux-x64.tar.gz -C unpacked
           unpacked/ignis_run --version
+          unpacked/ignis_relay --version
           cat unpacked/ignis-install.json
       - uses: actions/upload-artifact@v4
         with: { name: engine-linux, path: "dist/*.tar.gz" }
@@ -42,7 +46,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON
+        with: { ref: "${{ inputs.tag || github.ref }}" }
+      - name: glslangValidator (from vcpkg, which the runner carries)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "glslang[tools]:x64-windows"
+          $g = Get-ChildItem -Recurse "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools" -Filter glslangValidator.exe | Select-Object -First 1
+          if (-not $g) { throw "glslangValidator.exe not found" }
+          "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
+      # both backends: D3D12 is the default on Windows, Vulkan is there for --api vulkan (built and tested the same way by the windows-vulkan CI job)
+      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}"
       - run: cmake --build build --config Release
       - name: Package
         shell: bash
@@ -54,6 +67,7 @@ jobs:
         run: |
           mkdir unpacked && cd unpacked && 7z x ../dist/ignis-*-windows-x64.zip > /dev/null
           ./ignis_run.exe --version
+          ./ignis_relay.exe --version
           cat ignis-install.json
       - uses: actions/upload-artifact@v4
         with: { name: engine-windows, path: "dist/*.zip" }
@@ -63,6 +77,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.tag || github.ref }}" }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Manifest

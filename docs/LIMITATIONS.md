@@ -1,6 +1,6 @@
 # Known limitations and what is untested
 
-Kept honest on purpose; update it when something changes.
+Kept honest on purpose; update it when something changes. Each area's own document has the details (linked below); this page is the summary.
 
 ## Verification
 
@@ -8,15 +8,31 @@ Kept honest on purpose; update it when something changes.
 * `ignis_hwcheck` ([docs/HARDWARE.md](HARDWARE.md)) is the one-command hardware validation; until it has been run on a real GPU, everything below stays unverified. A lost device (`VK_ERROR_DEVICE_LOST`, `DXGI_ERROR_DEVICE_REMOVED`) ends the program with an error: there is no recovery path.
 * Async compute: only the *shared* single-queue mode has been exercised. The separate-queue and dedicated-family paths (and `CONCURRENT` sharing) are untested on hardware.
 * The SDL3 window layer is verified on X11 only.
-* Windows and Linux are built in CI (linux, windows-core, windows-d3d12); there is no macOS or Android target.
+* CI builds Linux (everything, the Vulkan tests on lavapipe) and Windows three ways: core only, with D3D12 (tests on WARP), and with Vulkan + D3D12 + the window layer. The Windows Vulkan build is compiled and its CPU tests run, but the
+  hosted Windows machines have no Vulkan device, so no Vulkan frame has been drawn on Windows. There is no macOS or Android target.
+* A sanitizer job (ASan + UBSan, leak checking on) runs every CPU test on Linux. The fuzz tests (`fuzz_files`, `fuzz_json`, `net_fuzz`) are deterministic mutation runs over the sample content and captured traffic, not
+  coverage-guided fuzzing; they have found and fixed real bugs, which says there are probably more.
+* Nothing has been profiled at scale: no measurements of large worlds, thousands of networked entities or long play sessions.
 
 ## Rendering
 
-* Forward renderer only; no deferred path, no GI (Lumina), no meshlets.
+* Forward renderer only; no deferred path and no global illumination (Lumina is not started).
+* Cluster geometry ([docs/CLUSTERS.md](CLUSTERS.md)) is for static, unskinned, unmorphed meshes; seam vertices are never moved, which limits how far heavily split meshes reduce.
+* Occlusion culling ([docs/OCCLUSION.md](OCCLUSION.md)) is conservative and one frame late for items without history; whole-item tests cannot hide parts of big meshes (clusters can).
+* Streaming ([docs/STREAMING.md](STREAMING.md)) swaps whole mip chains and whole mesh buffers; there are no sparse or partially resident GPU resources.
 * Shaders are GLSL (compiled to SPIR-V) plus an embedded HLSL twin for D3D12; they are maintained by hand in two places.
 * Morph targets: tangents are ignored, at most 32 targets per mesh (24 on D3D12, where the weights ride in the 32 root constants; larger meshes fall back to the CPU path). The GPU path widens culling bounds conservatively.
 * Editor animation preview: preview only (no clip authoring or timeline). Morph weights are per mesh, not per entity, for imported models, and clips are re-read from the glTF file on disk (a moved or missing file hides its clips).
 * `PoseBlender` and the animation graph ignore morph weights channels; play such clips with an `Animator` or set weights from a script.
+
+## Terrain, VFX and UI
+
+* Terrain ([docs/TERRAIN.md](TERRAIN.md)): no geomorphing (a level change pops by at most `lod_error_px` pixels); chunk meshes are append-only on the GPU, so rebuilding a terrain after a parameter change
+  keeps the old uploads until the renderer is recreated. Ground detail is limited by the one baked splat texture.
+* VFX ([docs/VFX.md](VFX.md)): particles are not in the TAA motion vectors and receive no shadows; the GPU simulation has no sub-emitters, events, sounds, physics collisions, ribbons, mesh particles or
+  sorting. The D3D12 particle code is validated on WARP only.
+* UI ([docs/UI.md](UI.md)): left-to-right text only (no shaping, bidi, colour glyphs or ligatures); single-line text fields without IME or undo; vertical scrolling only; world-space panels are drawn after
+  tone mapping without a depth test.
 
 ## Physics
 
@@ -26,19 +42,38 @@ Kept honest on purpose; update it when something changes.
 * Gear: needs the two bodies to be hinged separately; the angle error is measured and fed back, but a gear train under heavy load can still lag.
 * No joint-only entities without colliders, no dynamic triangle meshes (use compounds), no triggers that are triangle meshes, no per-pair collision callbacks.
 
+## Navigation and AI
+
+* Navigation ([docs/NAVIGATION.md](NAVIGATION.md)): axis-aligned rectangle polygons; one navmesh per world (per-agent-size meshes need separate bakes); erosion is brute force, so large volumes with
+  small cells bake slowly; crowd avoidance is 2D.
+* AI ([docs/AI.md](AI.md)): decisions are per agent (no shared squad blackboard); sight is one ray to the target's aim point and hearing ignores walls; trees are edited as JSON, with no node graph editor.
+
+## Networking
+
+Details in [docs/NETWORKING.md](NETWORKING.md#limits). In short:
+
+* IPv4 only. Encryption is opt-in; authentication is one shared password plus a pinned server key, with no user accounts or tokens.
+* One server process, no clustering; `ignis_relay` is a single process too, and peers behind two symmetric NATs stay on the (bandwidth-limited) relay.
+* A replicated entity's records must fit one datagram (about 1.1 kB); at most 31 replicated components of 32 fields each. Physics is simulated on the server only.
+* Lockstep: at most 16 players, the simulation must be deterministic across the peers' builds, and there is no protection against a network split into two groups that each carry on.
+  A malicious lobby host can feed a joiner anything it likes (the state snapshot is hash-checked against the host's own claim, not against the other peers).
+* Real-network behaviour (packet loss, NAT kinds, MTU) is tested on the in-memory simulator and the loopback interface only.
+
 ## Audio
 
 Details in [docs/AUDIO.md](AUDIO.md#limits). In short:
 
 * **Nothing audible has been verified**: the tests render offline and assert on samples; the SDL device ran only with the `dummy` driver. How it sounds has not been judged by a person (`ignis_audiocheck`, `ignis_run --audio-out`).
 * Binaural mode is a parametric head model, not an HRTF. No device-loss recovery. Streams cannot seek during playback. Occlusion is one all-or-nothing ray per source; reverb zones are placed by hand.
-* Scene files now start components from their C++ defaults (typed registrations); components registered from the C ABI or Rust by size alone still load omitted fields as zero.
+* Scene files start components from their C++ defaults (typed registrations); components registered from the C ABI or Rust by size alone still load omitted fields as zero.
 
 ## Engine core and tooling
 
 * Jobs are work-stealing threads, not stackful fibers. ECS components must be trivially copyable.
-* The Rust bindings wrap only part of the C ABI (jobs, ECS, core components, scripting, physics, scenes).
+* The C ABI (`include/ignis/ignis.h`, `script.h`) and the Rust bindings cover jobs, the ECS, scenes, physics and the scripting host API; the renderer, editor and launcher have no C API. There is no C# host.
+* Scripts are trusted native code with no sandbox ([docs/SCRIPTING.md](SCRIPTING.md)).
 * Joint structs are passed to scripts by pointer without a size, so the layout of `IgnisJointDesc` can never change; new joint features reuse existing fields.
 * Prefabs: an entity remembers at most four removed and four added components relative to its prefab; reparenting inside a prefab file by hand is not picked up by existing instances;
   references from a prefab to entities outside it are cleared; undo after *Apply* restores the instances but not the prefab file; prefab paths are relative to the project, so move them together.
-* Not started: audio, netcode, Lumina GI, a C# host.
+* Launcher ([docs/LAUNCHER.md](LAUNCHER.md)): downloads are checked against the release's SHA-256 manifest, but releases are not signed, so the trust is in the GitHub repository. The installers are not
+  code-signed (Windows SmartScreen warns on first run). The self-update has an end-to-end test of both installers in CI, not against a real published release.

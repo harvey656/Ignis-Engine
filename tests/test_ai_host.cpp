@@ -111,6 +111,7 @@ int main() {
     sys.update(world, 0.05f, ai::AIInputs{});
     CHECK(world.get<ai::AIAgent>(shooter)->status == 0 && !rt.running());
   }
+  ignis_world_destroy(cworld);
   std::puts("test_ai_host: ok");
   return 0;
 }

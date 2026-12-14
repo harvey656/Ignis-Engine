@@ -82,6 +82,27 @@ int main() {
     CHECK(rig.server.stats().snapshots_sent > 5 && c.rc->stats().snapshots_received > 5);
   }
 
+  // ---- despawn memory is bounded: a minute of short-lived entities (projectiles) under reordering keeps only ~10 s of tombstones ----
+  {
+    Rig rig(make_rules(), 9);
+    rig.net.conditions().reorder = 0.3; rig.net.conditions().latency = 0.04; rig.net.conditions().jitter = 0.03;
+    auto& c = rig.add_client();
+    rig.run(0.5);
+    std::vector<Entity> live;
+    uint32_t made = 0, peak = 0;
+    for (int step = 0; step < 600; ++step) {   // 60 s in steps of 0.1 s: 5 spawns per step, each lives about a second
+      for (int k = 0; k < 5; ++k) { live.push_back(spawn(rig.sw, float(step % 50), float(k), 0)); ++made; }
+      while (live.size() > 50) { rig.sw.world.destroy(live.front()); live.erase(live.begin()); }
+      rig.run(0.1);
+      peak = std::max(peak, c.rc->stats().tombstones);
+    }
+    rig.run(1.0);
+    const double rate = make_rules().tick_rate;
+    // 50 despawns a second; remembered for 10 s plus up to 64 ticks between prunes
+    CHECK(made == 3000 && peak > 100 && double(peak) < 50.0 * (10.0 + 64.0 / rate) + 50.0);
+    CHECK(mirrored(rig, c));
+  }
+
   // ---- delta correctness under 25% loss, duplication, reordering: random edits, then everything must match ----
   {
     Rig rig(make_rules(), 5);

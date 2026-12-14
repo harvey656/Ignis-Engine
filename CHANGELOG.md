@@ -1,0 +1,80 @@
+# Changelog
+
+The engine (tags `vX.Y.Z`) and the launcher (tags `launcher-vX.Y.Z`) are released separately; see [docs/LAUNCHER.md](docs/LAUNCHER.md#releasing).
+Every version so far is verified on software rasterisers only (Mesa lavapipe, WARP); see [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+## Engine
+
+### Unreleased
+
+* Fixes from a full review:
+  * Software occlusion pyramid: odd-sized depth buffers read past the end of a level (found by the new sanitizer job); the GPU pyramid build and cull shaders (GLSL and HLSL) also missed the leftover row and column.
+  * Lockstep: a start or join message that marked every slot absent, our own included, made a rollback session spin forever (found by the new network fuzz test).
+  * Scatter: a NaN or tiny `cell` crashed the placement, and a huge `count` hung it; `count` is now capped at 1 million.
+  * UI: an absurd font size rasterised glyphs of gigabytes; glyphs are now rasterised at most 512 px tall.
+  * Navigation: a collider hundreds of kilometres wide made the scene geometry cache take seconds and gigabytes; such triangles now go in one shared list.
+  * Navmesh bake: an agent radius, height or bake height far bigger than the cell size overflowed the voxel arithmetic; such settings are now refused.
+  * Wind: a NaN or negative grid cell no longer turns into an undefined integer conversion.
+  * Replication clients forgot nothing they had despawned: tombstones are now pruned after 10 s, and snapshots older than that are dropped.
+* `ignis_relay` ships in the engine download (`ignis_relay --version`).
+* Windows: the download is built with Vulkan next to D3D12; `ignis_run` and the editor still start on D3D12 unless given `--api vulkan`.
+* Sample projects are pinned to the engine version they ship with (a test enforces it).
+* Release workflows started by hand with a tag now build that tag's commit and check its version.
+* Rust bindings: the AI argument parser handles `\u` escapes and surrogate pairs and refuses nesting deeper than 64.
+* CI: sanitizer job (ASan + UBSan), Windows Vulkan build, clippy for the Rust code, end-to-end tests of both launcher installers.
+* New tests: `net_fuzz` (replication, RPC, prediction and P2P decoders under a rogue peer), `fuzz_json` (scenes, `.ui`, `.vfx`, `.sound`, AI documents, prefabs and project files, mutated and loaded).
+
+### 0.0.6 (2026-12-13)
+
+* Networking security: encrypted and authenticated transport (X25519 key exchange, XChaCha20-Poly1305), password, pinned server key.
+* NAT traversal: the `ignis_relay` rendezvous and relay server, hole punching with relay fallback, `relay` option for client/server and peer-to-peer sessions.
+* Lockstep host migration: when the host leaves mid-match, the next slot takes over refereeing and the match goes on.
+* Late join: a peer enters a running lockstep match with a snapshot of the simulation; editor support for late joiners.
+
+### 0.0.5 (2026-12-12)
+
+* Deterministic lockstep: `DetRng`, state hasher and world checksums; `LockstepSession` with input delay, redundant input exchange and desync detection.
+* Rollback mode (save/load state, guessed inputs, replay) and agreed removal of players who leave.
+* `P2PSession`: lobby, full mesh, start agreement.
+* Script ABI (C and Rust); `ignis_run --p2p-host` / `--p2p-join` / `--p2p-rollback`; the Lockstep Demo sample; editor lockstep test with hidden peers and a Lockstep panel.
+
+### 0.0.4 (2026-12-11)
+
+* Network transport: UDP, simulated network, handshake with challenge, unreliable / sequenced / reliable channels with fragmentation.
+* Replication: `NetIdentity` entities as delta snapshots with per-client acknowledged state, quantisation, relevancy, priority and byte budgets, snapshot interpolation.
+* RPCs, client-side prediction with reconciliation, lag compensation; `NetSession`; script ABI (C and Rust).
+* `ignis_run --serve` / `--connect`, the Multiplayer Demo sample, editor multiplayer test with virtual clients and a Network panel.
+
+### 0.0.3 (2026-12-11)
+
+* Navigation: tiled navmesh with areas, obstacles and off-mesh links, agent crowd with ORCA avoidance, ECS components, scene bake, script ABI, editor panel and gizmos.
+* Game AI: blackboard, behaviour trees and state machines from JSON, perception (sight, hearing, memory), built-in and script-made actions, editor AI panel.
+* The Pathfinding Demo sample (guards that patrol, investigate and chase).
+
+### 0.0.2 (2026-12-11)
+
+* The editor opens sample projects from their `.ignisproject`.
+* Release workflow fixes (attach to an existing release, publish from a manual run).
+
+### 0.0.1 (2026-12-10)
+
+The first release: the `.ignisproject` format, `--project` / `--version` for the editor and `ignis_run`, the sample projects, and per-platform release archives with a SHA-256
+manifest. Everything built before it ships in it: jobs, ECS, render graph, Vulkan and D3D12 backends, the forward renderer with cluster geometry, occlusion and
+streaming, glTF and animation, physics, terrain, VFX, UI, audio, scripting and the editor.
+
+## Launcher
+
+### Unreleased
+
+* Linux: a launcher unpacked outside `~/.local/opt` updates where it is (`install.sh --into DIR`).
+* Release lists are sorted with `sort_by_key` (no behaviour change); clippy clean.
+
+### 0.1.1 (2026-12-13)
+
+* The Windows installer always shows the folder page.
+
+### 0.1.0 (2026-12-13)
+
+* Self-update: separate launcher releases (`launcher-vX.Y.Z`) with their own manifest, checked download, silent installer apply, update banner and settings.
+
+Before 0.1.0 the launcher was versioned with the engine (0.0.1: library, samples, engine versions, settings, Windows installer and Linux tarball).

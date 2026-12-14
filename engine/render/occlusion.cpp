@@ -77,10 +77,11 @@ bool SoftwareOcclusion::box_hidden(const float bmin[3], const float bmax[3]) con
   }
   uint32_t l = 0;
   while (l + 1 < pyramid_.size() && ((x1 >> l) - (x0 >> l) > 1 || (y1 >> l) - (y0 >> l) > 1)) ++l;
-  const uint32_t lw = level_width(l);
+  const uint32_t lw = level_width(l), lh = level_height(l);
+  const int ye = std::min(y1 >> l, int(lh) - 1), xe = std::min(x1 >> l, int(lw) - 1);   // the last texel of a level also covers an odd leftover row / column
   const std::vector<float>& lv = pyramid_[l];
-  for (int y = y0 >> l; y <= (y1 >> l); ++y)
-    for (int x = x0 >> l; x <= (x1 >> l); ++x)
+  for (int y = std::min(y0 >> l, ye); y <= ye; ++y)
+    for (int x = std::min(x0 >> l, xe); x <= xe; ++x)
       if (!(lv[size_t(y) * lw + size_t(x)] < zmin)) return false;  // something here is empty or farther than the box's nearest point
   return true;
 }
@@ -160,12 +161,11 @@ void SoftwareOcclusion::cull(DrawList* list, const SceneAssets& assets, uint32_t
     const std::vector<float>& prev = pyramid_[l - 1];
     for (uint32_t y = 0; y < h; ++y)
       for (uint32_t x = 0; x < w; ++x) {
+        // 2x2 texels of the level before; the last texel of a row / column also takes an odd leftover one (levels are rounded down)
         float m = 0.f;
-        for (uint32_t dy = 0; dy < 2; ++dy)
-          for (uint32_t dx = 0; dx < 2; ++dx) {
-            const uint32_t sx = std::min(x * 2 + dx, pw - 1), sy = std::min(y * 2 + dy, ph - 1);
-            m = std::max(m, prev[size_t(sy) * pw + sx]);
-          }
+        const uint32_t xe = x + 1 == w ? pw - 1 : std::min(x * 2 + 1, pw - 1), ye = y + 1 == h ? ph - 1 : std::min(y * 2 + 1, ph - 1);
+        for (uint32_t sy = std::min(y * 2, ph - 1); sy <= ye; ++sy)
+          for (uint32_t sx = std::min(x * 2, pw - 1); sx <= xe; ++sx) m = std::max(m, prev[size_t(sy) * pw + sx]);
         next[size_t(y) * w + x] = m;
       }
     pyramid_.push_back(std::move(next));

@@ -210,6 +210,7 @@ int main() {
   const size_t with = assets.meshes.size();
   ss.detach(world, assets);
   CHECK(assets.meshes.size() < with);
+  ignis_world_destroy(cworld);
   std::printf("scatter OK\n");
   return 0;
 }

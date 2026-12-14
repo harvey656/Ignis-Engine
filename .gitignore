@@ -7,3 +7,7 @@ build*/
 
 # the launcher is an application: keep its lock file
 !launcher/Cargo.lock
+
+# outputs of local test and hardware-check runs
+/run_*.png
+/ignis_hwcheck_report.txt

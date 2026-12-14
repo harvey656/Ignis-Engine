@@ -547,7 +547,7 @@ IgnisPointer EditorUi::script_pointer() const {
   p.y = m.y - vp_origin_.y;
   p.inside = p.x >= 0 && p.y >= 0 && p.x < vp_size_.x && p.y < vp_size_.y ? 1u : 0u;
   p.wheel = ImGui::GetIO().MouseWheel;
-  p.buttons = (ImGui::IsMouseDown(0) ? IGNIS_BUTTON_LEFT : 0u) | (ImGui::IsMouseDown(1) ? IGNIS_BUTTON_RIGHT : 0u) | (ImGui::IsMouseDown(2) ? IGNIS_BUTTON_MIDDLE : 0u);
+  p.buttons = (ImGui::IsMouseDown(0) ? uint32_t(IGNIS_BUTTON_LEFT) : 0u) | (ImGui::IsMouseDown(1) ? uint32_t(IGNIS_BUTTON_RIGHT) : 0u) | (ImGui::IsMouseDown(2) ? uint32_t(IGNIS_BUTTON_MIDDLE) : 0u);
   return p;
 }
 

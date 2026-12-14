@@ -27,6 +27,9 @@ struct Peer {
     fill_host(host, hs);
   }
   World& world() { return cpp_world(cworld); }
+  ~Peer() { ignis_world_destroy(cworld); }
+  Peer(const Peer&) = delete;
+  Peer& operator=(const Peer&) = delete;
 };
 
 int main() {

@@ -27,7 +27,7 @@ int main() {
   std::filesystem::create_directories(tmp);
 
   Document d;
-  const ComponentId link = d.schema.add<Link>(d.world, "Link", {{"target", FieldType::Entity, 0}});
+  d.schema.add<Link>(d.world, "Link", {{"target", FieldType::Entity, 0}});
 
   // ---- create / undo / redo ------------------------------------------------------------------------------------------------
   CHECK(!d.dirty() && !d.can_undo());

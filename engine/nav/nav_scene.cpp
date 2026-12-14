@@ -74,13 +74,17 @@ Volume volume_of(const WorldMatrix& wm, uint32_t shape, const float size[3], uin
 struct NavSystem::GeoCache {
   std::vector<float> v;                 // 9 floats per triangle
   std::map<std::pair<int, int>, std::vector<uint32_t>> bins;
+  std::vector<uint32_t> big;            // triangles too large (or too far out) to bin: every query looks at them
   static constexpr float kBin = 16.f;
   void add_tri(const float a[3], const float b[3], const float c[3]) {
+    for (const float* p : {a, b, c}) if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return;   // a broken collider adds nothing
     const uint32_t id = uint32_t(v.size() / 9);
     for (const float* p : {a, b, c}) v.insert(v.end(), p, p + 3);
     const float lox = std::min({a[0], b[0], c[0]}), hix = std::max({a[0], b[0], c[0]}), loz = std::min({a[2], b[2], c[2]}), hiz = std::max({a[2], b[2], c[2]});
-    for (int z = int(std::floor(loz / kBin)); z <= int(std::floor(hiz / kBin)); ++z)
-      for (int x = int(std::floor(lox / kBin)); x <= int(std::floor(hix / kBin)); ++x) bins[{x, z}].push_back(id);
+    const double x0 = std::floor(lox / kBin), x1 = std::floor(hix / kBin), z0 = std::floor(loz / kBin), z1 = std::floor(hiz / kBin);
+    if (std::max({std::fabs(x0), std::fabs(x1), std::fabs(z0), std::fabs(z1)}) > 1e8 || (x1 - x0 + 1) * (z1 - z0 + 1) > 4096) { big.push_back(id); return; }
+    for (int z = int(z0); z <= int(z1); ++z)
+      for (int x = int(x0); x <= int(x1); ++x) bins[{x, z}].push_back(id);
   }
   void add_box(const float c[3], const float h[3], const float q[4]) {
     Geometry g;
@@ -88,7 +92,7 @@ struct NavSystem::GeoCache {
     for (size_t t = 0; t < g.triangle_count(); ++t) add_tri(&g.vertices[g.indices[t * 3] * 3], &g.vertices[g.indices[t * 3 + 1] * 3], &g.vertices[g.indices[t * 3 + 2] * 3]);
   }
   void query(const float lo[3], const float hi[3], Geometry* out) const {
-    std::vector<uint32_t> ids;
+    std::vector<uint32_t> ids = big;
     for (int z = int(std::floor(lo[2] / kBin)); z <= int(std::floor(hi[2] / kBin)); ++z)
       for (int x = int(std::floor(lo[0] / kBin)); x <= int(std::floor(hi[0] / kBin)); ++x) {
         auto it = bins.find({x, z});

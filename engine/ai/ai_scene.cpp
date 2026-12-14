@@ -349,7 +349,7 @@ void AISystem::install_actions() {
       }
     }
     (void)point;
-    uint32_t rng = uint32_t(c.agent * 2654435761u) ^ uint32_t(time_ * 1000.0) ^ (frame_ * 97u) | 1u;
+    uint32_t rng = (uint32_t(c.agent * 2654435761u) ^ uint32_t(time_ * 1000.0) ^ (frame_ * 97u)) | 1u;
     nav::PolyRef ref; float out[3];
     if (!in_.nav->mesh.random_point(centre, static_cast<float>(arg_num(c, "radius", 10)), &rng, in_.nav->default_filter(), &ref, out)) return Status::Failure;
     c.bb.set_vec3(kv->as_string(), out);

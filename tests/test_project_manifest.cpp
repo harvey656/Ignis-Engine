@@ -1,5 +1,6 @@
 // The .ignisproject manifest: parsing, validation (the sandbox path rules), the script-name template and round-tripping.
 #include <cstdio>
+#include <filesystem>
 
 #include "check.h"
 #include "scene/project_manifest.h"
@@ -62,5 +63,20 @@ int main() {
   CHECK(bad(R"({"format":"ignis-project","version":1,"name":"x","engine":"0.0.1","thumbnail":"C:/x.png"})", "thumbnail"));
   CHECK(bad(R"({"format":"ignis-project","version":1,"name":"x","engine":"0.0.1","editor_project":"a\\b"})", "editor_project"));
   std::puts("project manifest ok");
+  // the sample projects shipped with the engine are pinned to this engine version (bump them together with project(... VERSION))
+  {
+    int n = 0;
+    for (const auto& d : std::filesystem::directory_iterator(IGNIS_SAMPLE_PROJECTS)) {
+      const auto f = d.path() / ".ignisproject";
+      if (!std::filesystem::exists(f)) continue;
+      ProjectManifest m;
+      std::string err;
+      CHECK(load_project_manifest(f.string(), &m, &err));
+      if (m.engine != IGNIS_VERSION) std::fprintf(stderr, "%s is pinned to %s, the engine is %s\n", f.string().c_str(), m.engine.c_str(), IGNIS_VERSION);
+      CHECK(m.engine == IGNIS_VERSION);
+      ++n;
+    }
+    CHECK(n >= 7);
+  }
   return 0;
 }
