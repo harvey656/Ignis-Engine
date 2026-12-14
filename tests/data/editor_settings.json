@@ -3,11 +3,9 @@
   "version": 1,
   "accent": [0.25, 0.55, 0.95],
   "ui_scale": 1.25,
-  "snap": true,
-  "snap_move": 0.5,
-  "snap_rotate": 15,
-  "snap_scale": 0.25,
+  "snap": { "enabled": true, "move": 0.5, "rotate": 15, "scale": 0.25 },
   "camera_speed": 6,
+  "custom_title_bar": true,
   "shortcuts": { "tool.translate": "G", "edit.duplicate": "Ctrl+Shift+D" },
   "recent_projects": ["/nonexistent/demo/.ignisproject"]
 }

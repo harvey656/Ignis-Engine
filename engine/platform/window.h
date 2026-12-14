@@ -47,6 +47,15 @@ public:
   PointerState consume_pointer();
   void minimize();  // asks the window system to iconify / restore; a window manager may ignore it (pixel_size() reports what happened)
   void restore();
+  void maximize();
+  bool maximized() const;
+  // Custom frame (the editor draws its own title bar): no system border; the window system asks `hit` what lies under a point (window
+  // coordinates, as SDL and Dear ImGui use them: not pixels on a HiDPI display). Edges `border` wide resize the window while it is not
+  // maximized, whatever `hit` says.
+  // Off again restores the system frame. The window system may ignore the request (some Wayland compositors draw their own frame anyway).
+  enum class HitArea { Normal, Drag };
+  void set_custom_frame(bool on, std::function<HitArea(float x, float y)> hit = {}, float border = 6.f);
+  bool custom_frame() const;
   void resize(uint32_t w, uint32_t h);              // request a new client size
   void pixel_size(uint32_t& w, uint32_t& h) const;  // drawable size in pixels (HiDPI aware)
 

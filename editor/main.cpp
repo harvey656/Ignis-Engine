@@ -956,6 +956,9 @@ int run(const Options& opt) {
     if (window) {
       if (!window->pump()) break;
       if (window->consume_close_request()) ui.request_quit();
+      if (window->custom_frame() != ui.settings().custom_title_bar)
+        window->set_custom_frame(ui.settings().custom_title_bar, [&ui](float x, float y) { return ui.title_bar_drag_at(x, y) ? Window::HitArea::Drag : Window::HitArea::Normal; });
+      ui.set_window_state({true, window->custom_frame(), window->maximized()});
     } else if (frame >= opt.frames) {
       break;
     }
@@ -1017,7 +1020,14 @@ int run(const Options& opt) {
     ui.set_render_stats(stats, fps);
     ui.frame(in);
     ImGui::Render();
-    if (window) window->set_looking(ui.wants_look());
+    if (window) {
+      window->set_looking(ui.wants_look());
+      switch (ui.take_window_command()) {
+        case EditorUi::WindowCommand::Minimize: window->minimize(); break;
+        case EditorUi::WindowCommand::ToggleMaximize: if (window->maximized()) window->restore(); else window->maximize(); break;
+        case EditorUi::WindowCommand::None: break;
+      }
+    }
     if (ui.wants_quit()) break;
     if (opt.terrain_demo && headless) {
       if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
@@ -1116,6 +1126,12 @@ int run(const Options& opt) {
           std::printf("terrain-roundtrip: before=%.3f after=%.3f %s\n", hmax_before, hmax, same && !edited ? "ok" : "MISMATCH");
           if (!same || edited) rc = 4;
         }
+      }
+      {  // the drawn title bar: draggable in its empty middle, not over the window buttons (headless: window coordinates are pixels)
+        const float W = float(host.width());
+        const bool mid = ui.title_bar_drag_at(W * 0.25f, 8.f), close = ui.title_bar_drag_at(W - 6.f, 8.f), below = ui.title_bar_drag_at(W * 0.25f, 200.f);
+        std::printf("title-bar: drag middle=%d close=%d below=%d\n", mid, close, below);
+        if (!mid || close || below) { std::fprintf(stderr, "title bar drag regions are wrong\n"); rc = 5; }
       }
       if (differing < size_t(w) * h / 4) { std::fprintf(stderr, "output looks empty\n"); rc = 3; }
       if (host.validation_messages() != 0) rc = 2;

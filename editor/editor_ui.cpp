@@ -624,7 +624,10 @@ void EditorUi::frame(const FrameInput& in) {
     const float db = audio::gain_to_db(audio_stats_.peak[c]);
     meter_hold_db_[c] = std::max(db, meter_hold_db_[c] - 24.f * in.dt);  // falls 24 dB per second
   }
+  title_bar();   // side bars stack in call order: title, menus, toolbar (top); status (bottom); the dock space takes the rest
   main_menu();
+  toolbar();
+  status_bar();
   ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
   if (reset_layout_ || !ImGui::DockBuilderGetNode(dock) || ImGui::DockBuilderGetNode(dock)->IsEmpty()) {
     reset_layout_ = false;
@@ -652,6 +655,7 @@ void EditorUi::frame(const FrameInput& in) {
     ImGui::DockBuilderDockWindow("Lockstep", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dock);
+    if (focus_panel_.empty()) focus_panel_ = "Assets";   // the bottom tabs open on the first one, not the last one docked
   }
   viewport_panel();
   hierarchy_panel();
@@ -841,6 +845,10 @@ void EditorUi::preferences_window() {
           ImGui::EndPopup();
         }
       }
+      ImGui::SeparatorText("Window");
+      if (ImGui::Checkbox("Draw the editor's own title bar", &settings_.custom_title_bar)) changed = true;
+      ImGui::SameLine();
+      ImGui::TextDisabled("(off: the system's)");
       ImGui::SeparatorText("Size");
       static float scale_edit = 1.f;   // applied on release: resizing everything while dragging would move the slider under the pointer
       static bool scale_dragging = false;

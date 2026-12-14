@@ -9,6 +9,17 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
 * Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
+## Window
+
+The editor draws its own title bar: the project name in the middle (a dot marks unsaved changes), minimise / maximise / close on the right;
+drag the empty part to move the window and its edges to resize it (Windows also maximises on a double-click). Preferences > Appearance >
+"Draw the editor's own title bar" switches back to the system's frame, for window managers that do not play along.
+
+Under the menus, the toolbar holds Save, Undo / Redo (hover for what they would undo), Simulate (the arrow beside it picks the script
+plugin and the multiplayer / lockstep tests), Pause, Step and Stop, and on the right the frame rate, CPU frame time, draw calls (hover for
+how many were culled), entity count and the GPU. The status bar shows the last Console line (click it to open the Console), the selection,
+whether the project is saved and its file.
+
 ## Preferences
 
 Edit > Preferences... (or `--preferences` on the command line) sets the accent colour, the UI scale (on top of the display's own scale), the

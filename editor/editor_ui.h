@@ -68,6 +68,13 @@ public:
   bool wants_look() const { return looking_; }
   bool wants_quit() const { return quit_; }
   void request_quit();  // asks about unsaved changes first
+  // Window frame (docs/EDITOR.md#window): main.cpp reports the window's state, carries out what the title bar's buttons ask for and asks
+  // title_bar_drag_at() where the window may be dragged (window coordinates, from the last frame drawn).
+  enum class WindowCommand { None, Minimize, ToggleMaximize };
+  struct WindowState { bool real = false, custom_frame = false, maximized = false; };   // real = false: headless (the title bar is drawn anyway)
+  void set_window_state(const WindowState& s) { win_state_ = s; }
+  WindowCommand take_window_command() { const WindowCommand c = win_cmd_; win_cmd_ = WindowCommand::None; return c; }
+  bool title_bar_drag_at(float x, float y) const;
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
@@ -192,6 +199,9 @@ private:
   bool action(const char* id) const;            // the action's shortcut was pressed this frame (editor_actions(); exact modifiers)
   std::string chord(const char* id) const;      // its shortcut as menu text ("" when unbound)
   void preferences_window();
+  void title_bar();     // editor/chrome.cpp: the bars around the dock space
+  void toolbar();
+  void status_bar();
   void recent_menu();
   void sync_settings(float dt);                 // layout and camera speed into settings_, debounced save
   void hierarchy_panel();
@@ -275,6 +285,11 @@ private:
   bool settings_dirty_ = false, style_dirty_ = false, prefs_open_ = false, srgb_target_ = true;
   float settings_save_timer_ = 0.f, dpi_ = 1.f;
   std::string capture_action_;                  // Preferences: the action waiting for a key chord
+  WindowState win_state_;
+  WindowCommand win_cmd_ = WindowCommand::None;
+  float title_rect_[4] = {0, 0, 0, 0};              // x0 y0 x1 y1 of the title bar (empty when hidden)
+  std::vector<std::array<float, 4>> title_items_;   // its buttons: not draggable
+  float frame_ms_ = 0.f;                            // smoothed frame time for the toolbar
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;

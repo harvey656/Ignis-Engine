@@ -13,7 +13,12 @@ struct Window::Impl {
   bool looking = false;
   bool quit_on_escape = true, auto_look = true, intercept_close = false, close_requested = false;
   std::function<void(const void*)> hook;
+  bool custom_frame = false;
+  float border = 6.f;
+  std::function<Window::HitArea(float, float)> hit;
 };
+
+
 
 std::unique_ptr<Window> Window::create(const std::string& title, uint32_t w, uint32_t h, std::string* error, WindowApi api) {
   if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -144,6 +149,37 @@ bool Window::looking() const { return impl_->looking; }
 
 void Window::minimize() { SDL_MinimizeWindow(impl_->win); }
 void Window::restore() { SDL_RestoreWindow(impl_->win); }
+void Window::maximize() { SDL_MaximizeWindow(impl_->win); }
+bool Window::maximized() const { return (SDL_GetWindowFlags(impl_->win) & SDL_WINDOW_MAXIMIZED) != 0; }
+
+void Window::set_custom_frame(bool on, std::function<HitArea(float, float)> hit, float border) {
+  static const SDL_HitTest hit_test = [](SDL_Window* win, const SDL_Point* pt, void* data) -> SDL_HitTestResult {  // a lambda: it may see Impl
+    auto* impl = static_cast<Window::Impl*>(data);
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(win, &ww, &wh);
+    const float x = float(pt->x), y = float(pt->y), b = impl->border, pw = float(ww), ph = float(wh);
+    const bool maxed = (SDL_GetWindowFlags(win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) != 0;
+    if (!maxed && b > 0.f) {
+      const bool l = x < b, r = x >= pw - b, t = y < b, bo = y >= ph - b;
+      if (t && l) return SDL_HITTEST_RESIZE_TOPLEFT;
+      if (t && r) return SDL_HITTEST_RESIZE_TOPRIGHT;
+      if (bo && l) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+      if (bo && r) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+      if (t) return SDL_HITTEST_RESIZE_TOP;
+      if (bo) return SDL_HITTEST_RESIZE_BOTTOM;
+      if (l) return SDL_HITTEST_RESIZE_LEFT;
+      if (r) return SDL_HITTEST_RESIZE_RIGHT;
+    }
+    if (impl->hit && impl->hit(x, y) == Window::HitArea::Drag) return SDL_HITTEST_DRAGGABLE;
+    return SDL_HITTEST_NORMAL;
+  };
+  impl_->hit = on ? std::move(hit) : std::function<HitArea(float, float)>();
+  impl_->border = border;
+  impl_->custom_frame = on;
+  SDL_SetWindowBordered(impl_->win, !on);
+  SDL_SetWindowHitTest(impl_->win, on ? hit_test : nullptr, on ? impl_.get() : nullptr);
+}
+bool Window::custom_frame() const { return impl_->custom_frame; }
 
 void Window::resize(uint32_t w, uint32_t h) { SDL_SetWindowSize(impl_->win, int(w), int(h)); }
 
