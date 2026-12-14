@@ -13,6 +13,9 @@ set(VOLK_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(volk GIT_REPOSITORY https://github.com/zeux/volk.git
                      GIT_TAG vulkan-sdk-1.4.328.0 GIT_SHALLOW ON)
 FetchContent_MakeAvailable(volk)
+# with VOLK_PULL_IN_VULKAN off volk takes its headers from the include path: give it the ones fetched above (Linux would also find
+# /usr/include/vulkan, Windows without the Vulkan SDK has nothing)
+target_link_libraries(volk PUBLIC Vulkan::Headers)
 
 # --- Vulkan Memory Allocator (header-only; implementation compiled in vk_vma.cpp) ---
 FetchContent_Declare(vma GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
