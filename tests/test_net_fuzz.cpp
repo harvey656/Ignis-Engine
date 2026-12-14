@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -166,7 +167,7 @@ int main() {
             m = {17, uint8_t(r.below(4) ? r.below(8) : r())};
             for (uint32_t c = r.below(8); c; --c) {
               put_u32(m, r.below(3) ? r.below(5000) : r());
-              const float dts[] = {1.f / 60, 0.f, -1.f, 1e30f, 0.0f / 0.0f, 5.f};
+              const float dts[] = {1.f / 60, 0.f, -1.f, 1e30f, std::numeric_limits<float>::quiet_NaN(), 5.f};
               uint32_t bits;
               std::memcpy(&bits, &dts[r.below(6)], 4);
               put_u32(m, bits);

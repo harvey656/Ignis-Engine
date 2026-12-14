@@ -262,12 +262,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test and build
+      # bash, so a failing command fails the step; failures are also written as annotations on the check run
+      - name: Test
         working-directory: launcher
+        shell: bash
         run: |
-          cargo test --release -p ignis-launcher-core
-          cargo build --release -p ignis-launcher
-          cargo clippy --release --all-targets -- -D warnings
+          set -o pipefail
+          cargo test --release -p ignis-launcher-core 2>&1 | tee test.log || { grep -E "^error|panicked|^test .* FAILED|^---- " test.log | head -20 | sed 's/^/::error::/'; exit 1; }
+      - name: Build
+        working-directory: launcher
+        run: cargo build --release -p ignis-launcher
+      - name: Lint
+        working-directory: launcher
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --release --all-targets -- -D warnings 2>&1 | tee clippy.log || { grep -E -A3 "^error" clippy.log | grep -E "^error|-->" | head -20 | sed 's/^/::error::/'; exit 1; }
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
