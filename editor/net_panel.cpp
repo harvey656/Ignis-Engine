@@ -7,7 +7,7 @@
 namespace ignis::editor {
 
 void EditorUi::net_panel() {
-  ImGui::Begin("Network");
+  ImGui::Begin(panel_id("Network").c_str());
   ImGui::Checkbox("Multiplayer test when playing", &net_enabled_);
   ImGui::SameLine();
   ImGui::TextDisabled("(Simulate > Multiplayer test)");

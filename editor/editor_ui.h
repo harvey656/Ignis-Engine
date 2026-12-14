@@ -15,6 +15,7 @@
 
 #include "editor/document.h"
 #include "editor/editor_settings.h"
+#include "workspaces.h"
 #include "editor/nav_gizmos.h"
 #include "editor/ai_gizmos.h"
 #include "editor/lockstep_play.h"
@@ -75,6 +76,10 @@ public:
   void set_window_state(const WindowState& s) { win_state_ = s; }
   WindowCommand take_window_command() { const WindowCommand c = win_cmd_; win_cmd_ = WindowCommand::None; return c; }
   bool title_bar_drag_at(float x, float y) const;
+  // Workspaces (editor/workspaces.h): switching keeps each one's layout. Unknown ids are ignored.
+  void set_workspace(const std::string& id);
+  const Workspace& current_workspace() const;
+  std::string check_workspace() const;   // scripted runs: "" when every panel of the current workspace exists and is docked, else what is wrong
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
@@ -202,6 +207,12 @@ private:
   void title_bar();     // editor/chrome.cpp: the bars around the dock space
   void toolbar();
   void status_bar();
+  void workspace_tabs();                          // in the menu row, right-aligned
+  void stub_panel(const Workspace& ws);           // placeholder of a workspace whose tool comes later
+  void build_layout(const Workspace& ws, ImGuiID dock);
+  void draw_workspace_panels(const Workspace& ws);
+  std::string panel_id(const char* name) const;   // "Name###workspace/Name": a panel shown by several workspaces is one window per workspace
+  bool shows(const char* panel) const { return workspace_has(current_workspace(), panel); }
   void recent_menu();
   void sync_settings(float dt);                 // layout and camera speed into settings_, debounced save
   void hierarchy_panel();
@@ -290,6 +301,8 @@ private:
   float title_rect_[4] = {0, 0, 0, 0};              // x0 y0 x1 y1 of the title bar (empty when hidden)
   std::vector<std::array<float, 4>> title_items_;   // its buttons: not draggable
   float frame_ms_ = 0.f;                            // smoothed frame time for the toolbar
+  std::vector<std::string> pending_focus_;          // panels to bring to the front after a layout was built
+  int pending_focus_frames_ = 0;
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;

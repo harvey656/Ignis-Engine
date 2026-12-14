@@ -9,6 +9,31 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
 * Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
+## Workspaces
+
+The tabs on the right of the menu row (also View > Workspace) switch between workspaces: each shows the panels for one job, in its own
+arrangement, and remembers how you rearranged it. View > Reset layout puts the current workspace's panels back.
+
+| Workspace | Panels |
+|---|---|
+| Level Design | Viewport, Hierarchy, Inspector, Assets, Meshes, Materials, Console |
+| Material Graph *(preview)* | Materials, Viewport, Console; the node editor comes in a later version |
+| IgnisFX Particle | Viewport, Hierarchy, Particles, Inspector, Console, Assets |
+| Sequencer *(preview)* | Viewport, Hierarchy, Inspector, Animation; timelines come in a later version |
+| UI Designer | UI Designer, Viewport (live preview), Assets, Console |
+| Lighting *(preview)* | Viewport, Hierarchy, Inspector, Console; baking and probes come in a later version |
+| Scripting *(preview)* | Assets, Console; an in-editor script editor comes in a later version |
+| Terrain | Viewport, Hierarchy, Terrain, Inspector, Assets, Console |
+| Nav & AI | Viewport, Hierarchy, Navigation, AI, Inspector, Console |
+| Networking | Viewport, Hierarchy, Network, Lockstep, Inspector, Console |
+| Animation | Viewport, Hierarchy, Inspector, Animation, Console |
+| Audio | Viewport, Hierarchy, Inspector, Audio, Assets, Console |
+
+Panels in several workspaces (the Viewport, Hierarchy, Inspector...) show the same thing everywhere; only their placement differs. The
+editor starts in the workspace you used last; `--workspace ID` (the ids are `level_design`, `material_graph`, `particles`, `sequencer`,
+`ui_designer`, `lighting`, `scripting`, `terrain`, `nav_ai`, `networking`, `animation`, `audio`) picks one, and `--workspace-tour` (headless)
+visits them all and checks every panel is docked (the `editor_workspaces_*` CTest).
+
 ## Window
 
 The editor draws its own title bar: the project name in the middle (a dot marks unsaved changes), minimise / maximise / close on the right;

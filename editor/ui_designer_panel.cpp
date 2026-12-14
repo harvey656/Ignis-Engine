@@ -359,7 +359,7 @@ void EditorUi::designer_properties() {
 }
 
 void EditorUi::ui_designer_panel() {
-  if (!ImGui::Begin("UI Designer")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("UI Designer").c_str())) { ImGui::End(); return; }
   designer_ensure_fonts();
   UiDesigner& d = *uid_;
   if (ImGui::Button("New")) { d.new_document(); designer_on_ = true; }

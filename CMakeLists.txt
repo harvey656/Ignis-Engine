@@ -712,7 +712,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/theme.cpp editor/terrain_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/theme.cpp editor/terrain_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -743,6 +743,9 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
                  --settings ${CMAKE_BINARY_DIR}/editor_settings_test_${api}.json --preferences --click 390,114 --frames 12 --validation)  # opens the Shortcuts tab
         set_tests_properties(editor_prefs_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
         configure_file(tests/data/editor_settings.json ${CMAKE_BINARY_DIR}/editor_settings_test_${api}.json COPYONLY)  # a copy: the editor may write its file back
+        add_test(NAME editor_workspaces_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_workspaces_${api}.png
+                 --workspace-tour --frames 37 --validation)
+        set_tests_properties(editor_workspaces_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "workspaces: 12 / 12 ok")
         add_test(NAME editor_ui_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_ui_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --select Cube --click 760,350 --validation)
         set_tests_properties(editor_ui_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

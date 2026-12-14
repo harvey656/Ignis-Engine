@@ -276,7 +276,7 @@ void EditorUi::terrain_viewport(ImDrawList* dl, const ViewSpec& v) {
 
 // ---- panel ------------------------------------------------------------------------------------------------------------------------------
 void EditorUi::terrain_panel() {
-  if (!ImGui::Begin("Terrain")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("Terrain").c_str())) { ImGui::End(); return; }
   if (ImGui::Button("New terrain")) create_terrain();
   ImGui::SameLine();
   ImGui::TextDisabled("Select a terrain entity to sculpt it; its parameters are in the Inspector.");

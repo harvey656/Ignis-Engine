@@ -12,6 +12,8 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   settings file instead of `ignis_editor.ini`; see [docs/EDITOR.md](docs/EDITOR.md#preferences).
 * Editor: its own title bar (borderless window with drag and resize areas; the system frame stays one setting away), a toolbar with the
   save / history / simulation controls and frame statistics, and a status bar; see [docs/EDITOR.md](docs/EDITOR.md#window).
+* Editor: workspaces (Level Design, IgnisFX Particle, UI Designer, Terrain, Nav & AI, Networking, Animation, Audio, and previews of
+  Material Graph, Sequencer, Lighting and Scripting), each with its own panel layout; see [docs/EDITOR.md](docs/EDITOR.md#workspaces).
 * Fixes from a full review:
   * Software occlusion pyramid: odd-sized depth buffers read past the end of a level (found by the new sanitizer job); the GPU pyramid build and cull shaders (GLSL and HLSL) also missed the leftover row and column.
   * Lockstep: a start or join message that marked every slot absent, our own included, made a rollback session spin forever (found by the new network fuzz test).

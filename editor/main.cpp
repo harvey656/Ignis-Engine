@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -49,6 +49,8 @@ struct Options {
   std::string ui_file, ui_select;
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
   bool preferences = false;  // --preferences: open the Preferences window
+  std::string workspace;     // --workspace ID: start in that workspace
+  bool workspace_tour = false;  // --workspace-tour: visit every workspace (3 frames each) and check its panels are docked
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
@@ -108,6 +110,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--settings")) { const char* v = next(); if (!v) return false; o->settings = v; }
     else if (!std::strcmp(argv[i], "--preferences")) o->preferences = true;
+    else if (!std::strcmp(argv[i], "--workspace")) { const char* v = next(); if (!v) return false; o->workspace = v; }
+    else if (!std::strcmp(argv[i], "--workspace-tour")) o->workspace_tour = true;
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--size")) {
       const char* v = next();
@@ -539,6 +543,12 @@ int run(const Options& opt) {
     if (!sp.empty()) ui.load_settings(sp);
   }
   if (opt.preferences) ui.open_preferences();
+  if (!opt.workspace.empty()) {
+    if (!find_workspace(opt.workspace)) { std::fprintf(stderr, "unknown workspace %s\n", opt.workspace.c_str()); return 1; }
+    ui.set_workspace(opt.workspace);
+  }
+  int tour_ok = 0;
+  std::string tour_bad;
   ui.set_backend_name(std::string(host.name()) + ": " + host.device_name());
   std::unique_ptr<AudioDevice> audio_device;  // pulls from the editor's audio engine on its own thread (declared after `ui`'s engine's owner: closed first)
   if (!headless && !opt.no_audio) {
@@ -1020,6 +1030,16 @@ int run(const Options& opt) {
     ui.set_render_stats(stats, fps);
     ui.frame(in);
     ImGui::Render();
+    if (opt.workspace_tour && headless) {   // frame 3k: switch to workspace k; frame 3k+2: its layout is built and drawn
+      const size_t k = size_t(frame / 3);
+      if (k < kWorkspaceCount) {
+        if (frame % 3 == 0) ui.set_workspace(workspaces()[k].id);
+        if (frame % 3 == 2) {
+          const std::string bad = ui.check_workspace();
+          if (bad.empty()) ++tour_ok; else tour_bad += std::string(workspaces()[k].id) + ": " + bad + "; ";
+        }
+      }
+    }
     if (window) {
       window->set_looking(ui.wants_look());
       switch (ui.take_window_command()) {
@@ -1126,6 +1146,10 @@ int run(const Options& opt) {
           std::printf("terrain-roundtrip: before=%.3f after=%.3f %s\n", hmax_before, hmax, same && !edited ? "ok" : "MISMATCH");
           if (!same || edited) rc = 4;
         }
+      }
+      if (opt.workspace_tour) {
+        std::printf("workspaces: %d / %zu ok%s%s\n", tour_ok, kWorkspaceCount, tour_bad.empty() ? "" : " - ", tour_bad.c_str());
+        if (tour_ok != int(kWorkspaceCount)) rc = 6;
       }
       {  // the drawn title bar: draggable in its empty middle, not over the window buttons (headless: window coordinates are pixels)
         const float W = float(host.width());

@@ -16,6 +16,10 @@ namespace ignis::editor {
 namespace fs = std::filesystem;
 
 namespace {
+constexpr const char* kLayoutKey = "dock";   // settings_.layouts entry holding Dear ImGui's .ini text
+}  // namespace
+
+namespace {
 using theme::lin;
 ImU32 C(float r, float g, float b, float a = 1.f) { return theme::col(r, g, b, a); }
 }  // namespace
@@ -96,7 +100,7 @@ void EditorUi::setup_style(bool srgb_target, float dpi) {
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigDragClickToInputText = true;
   io.ConfigWindowsMoveFromTitleBarOnly = true;
-  io.IniFilename = nullptr;   // panel layouts live in the editor settings file, per workspace
+  io.IniFilename = nullptr;   // panel layouts live in the editor settings file (every workspace's dock space is in the one .ini text)
   theme::load_fonts();
   theme::apply(settings_.accent, settings_.ui_scale, dpi_, srgb_target_);
   ImGuizmo::AllowAxisFlip(false);
@@ -628,52 +632,27 @@ void EditorUi::frame(const FrameInput& in) {
   main_menu();
   toolbar();
   status_bar();
-  ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+  const Workspace& ws = current_workspace();
+  const ImGuiID dock = ImGui::DockSpaceOverViewport(ImHashStr((std::string("workspace/") + ws.id).c_str()), ImGui::GetMainViewport());
   if (reset_layout_ || !ImGui::DockBuilderGetNode(dock) || ImGui::DockBuilderGetNode(dock)->IsEmpty()) {
     reset_layout_ = false;
-    ImGui::DockBuilderRemoveNode(dock);
-    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
-    ImGuiID center = dock, left, right, bottom;
-    left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.20f, nullptr, &center);
-    right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, nullptr, &center);
-    bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.26f, nullptr, &center);
-    ImGui::DockBuilderDockWindow("Hierarchy", left);
-    ImGui::DockBuilderDockWindow("Inspector", right);
-    ImGui::DockBuilderDockWindow("Assets", bottom);
-    ImGui::DockBuilderDockWindow("Meshes", bottom);
-    ImGui::DockBuilderDockWindow("Materials", bottom);
-    ImGui::DockBuilderDockWindow("Console", bottom);
-    ImGui::DockBuilderDockWindow("Animation", bottom);
-    ImGui::DockBuilderDockWindow("Audio", bottom);
-    ImGui::DockBuilderDockWindow("Particles", bottom);
-    ImGui::DockBuilderDockWindow("UI Designer", bottom);
-    ImGui::DockBuilderDockWindow("Terrain", bottom);
-    ImGui::DockBuilderDockWindow("Navigation", bottom);
-    ImGui::DockBuilderDockWindow("AI", bottom);
-    ImGui::DockBuilderDockWindow("Network", bottom);
-    ImGui::DockBuilderDockWindow("Lockstep", bottom);
-    ImGui::DockBuilderDockWindow("Viewport", center);
-    ImGui::DockBuilderFinish(dock);
-    if (focus_panel_.empty()) focus_panel_ = "Assets";   // the bottom tabs open on the first one, not the last one docked
+    build_layout(ws, dock);
   }
-  viewport_panel();
-  hierarchy_panel();
-  inspector_panel();
-  assets_panel();
-  meshes_panel();
-  material_panel();
-  console_panel();
-  animation_panel();
-  audio_panel();
-  vfx_panel();
-  ui_designer_panel();
-  terrain_panel();
-  nav_panel();
-  ai_panel();
-  net_panel();
-  lockstep_panel();
-  if (!focus_panel_.empty()) { ImGui::SetWindowFocus(focus_panel_.c_str()); focus_panel_.clear(); }
+  draw_workspace_panels(ws);   // in the workspace's own order: a new layout's tabs come out in that order
+  if (!focus_panel_.empty()) {   // a panel of another workspace: go there first (it is drawn from the next frame)
+    if (shows(focus_panel_.c_str())) {
+      ImGui::SetWindowFocus(panel_id(focus_panel_.c_str()).c_str());
+      focus_panel_.clear();
+    } else if (const Workspace* w = first_workspace_with(focus_panel_)) {
+      set_workspace(w->id);
+    } else {
+      focus_panel_.clear();
+    }
+  }
+  if (!pending_focus_.empty() && --pending_focus_frames_ <= 0) {   // after a new layout (once its windows are docked): the first tab of each area on top,
+    ImGui::SetWindowFocus(panel_id(pending_focus_.front().c_str()).c_str());   // one per frame (several in one frame do not all stick)
+    pending_focus_.erase(pending_focus_.begin());
+  }
   shortcuts();
   preferences_window();
   sync_settings(in.dt);
@@ -765,7 +744,8 @@ void EditorUi::load_settings(const std::string& path) {
   for (const std::string& w : warnings) log(w);
   if (!path.empty()) log("settings: " + path);
   fly_.speed = settings_.camera_speed;
-  const auto it = settings_.layouts.find(settings_.workspace);
+  if (!find_workspace(settings_.workspace)) { log("settings: unknown workspace \"" + settings_.workspace + "\""); settings_.workspace = workspaces()[0].id; }
+  const auto it = settings_.layouts.find(kLayoutKey);
   if (it != settings_.layouts.end() && !it->second.empty() && ImGui::GetCurrentContext()) ImGui::LoadIniSettingsFromMemory(it->second.c_str(), it->second.size());
   style_dirty_ = true;
 }
@@ -776,7 +756,7 @@ bool EditorUi::save_settings() {
   if (ImGui::GetCurrentContext()) {
     size_t n = 0;
     const char* ini = ImGui::SaveIniSettingsToMemory(&n);
-    settings_.layouts[settings_.workspace] = std::string(ini, n);
+    settings_.layouts[kLayoutKey] = std::string(ini, n);
   }
   settings_.camera_speed = fly_.speed;
   if (settings_path_.empty()) return true;
@@ -1143,9 +1123,18 @@ void EditorUi::main_menu() {
       ImGui::EndMenu();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
+    if (ImGui::BeginMenu("Workspace")) {
+      for (size_t i = 0; i < kWorkspaceCount; ++i) {
+        const Workspace& w = workspaces()[i];
+        if (ImGui::MenuItem((std::string(w.icon) + "  " + w.label).c_str(), nullptr, &w == &current_workspace())) set_workspace(w.id);
+      }
+      ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem("Reset layout", nullptr, false)) reset_layout_ = true;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Puts this workspace's panels back where they started");
     ImGui::EndMenu();
   }
+  workspace_tabs();
   ImGui::EndMainMenuBar();
 }
 
@@ -1251,7 +1240,7 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
 }
 
 void EditorUi::hierarchy_panel() {
-  if (ImGui::Begin("Hierarchy")) {
+  if (ImGui::Begin(panel_id("Hierarchy").c_str())) {
     if (ImGui::Button("+")) ImGui::OpenPopup("create_menu");
     if (ImGui::BeginPopup("create_menu")) {
       if (ImGui::MenuItem("Empty")) create_primitive("Empty", 0);
@@ -1599,7 +1588,7 @@ void EditorUi::prefab_inspector(uint64_t uid) {
 }
 
 void EditorUi::inspector_panel() {
-  if (ImGui::Begin("Inspector")) {
+  if (ImGui::Begin(panel_id("Inspector").c_str())) {
     const uint64_t uid = doc_.primary();
     if (!uid) {
       ImGui::TextDisabled("Nothing selected");
@@ -1962,7 +1951,7 @@ void EditorUi::physics_presets_menu() {
 void EditorUi::viewport_panel() {
   ImGuiIO& io = ImGui::GetIO();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  const bool shown = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  const bool shown = ImGui::Begin(panel_id("Viewport").c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
   vp_visible_ = false;
   vp_hovered_ = vp_focused_ = false;
@@ -2064,7 +2053,7 @@ void EditorUi::viewport_panel() {
 
 // ---- assets / console ---------------------------------------------------------------------------------------------------------------
 void EditorUi::assets_panel() {
-  if (ImGui::Begin("Assets")) {
+  if (ImGui::Begin(panel_id("Assets").c_str())) {
     std::string activated;
     ImGui::TextDisabled("Double-click a .gltf/.glb to import it, a .ignis file to open it, a sound (.wav .ogg .flac .mp3 .sound) to hear it.");
     if (!files_selected_.empty() && AudioPreview::is_audio_file(files_selected_)) {  // audition bar for the selected sound
@@ -2100,7 +2089,7 @@ void EditorUi::assets_panel() {
 }
 
 void EditorUi::meshes_panel() {
-  if (ImGui::Begin("Meshes")) {
+  if (ImGui::Begin(panel_id("Meshes").c_str())) {
     for (uint32_t i = 0; i < doc_.mesh_names.size(); ++i) {
       if (doc_.mesh_names[i] == "(terrain)") continue;  // generated chunk meshes
       ImGui::PushID(int(i));
@@ -2122,7 +2111,7 @@ void EditorUi::meshes_panel() {
 }
 
 void EditorUi::animation_panel() {
-  if (ImGui::Begin("Animation")) {
+  if (ImGui::Begin(panel_id("Animation").c_str())) {
     AnimationPreview& a = *anim_;
     const auto& clips = a.clips();
     const bool avail = a.available();
@@ -2203,7 +2192,7 @@ void EditorUi::audio_meter(const char* label, float peak_lin, float hold_db) {
 }
 
 void EditorUi::audio_panel() {
-  if (!ImGui::Begin("Audio")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("Audio").c_str())) { ImGui::End(); return; }
   audio::Engine& eng = audio_->engine();
   audio::Graph& g = eng.graph();
   // ---- meters and status ----
@@ -2297,7 +2286,7 @@ void EditorUi::audio_panel() {
 }
 
 void EditorUi::console_panel() {
-  if (ImGui::Begin("Console")) {
+  if (ImGui::Begin(panel_id("Console").c_str())) {
     ImGui::Text("%s   %.0f fps   %u draws (%u culled)   %zu entities   %s", backend_.c_str(), fps_, stats_.draws, stats_.culled, doc_.world.entity_count(),
                 doc_.dirty() ? "unsaved changes" : "saved");
     ImGui::Separator();

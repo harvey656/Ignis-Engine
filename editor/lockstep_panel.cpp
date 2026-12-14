@@ -7,7 +7,7 @@
 namespace ignis::editor {
 
 void EditorUi::lockstep_panel() {
-  ImGui::Begin("Lockstep");
+  ImGui::Begin(panel_id("Lockstep").c_str());
   ImGui::Checkbox("Lockstep test when playing", &ls_enabled_);
   ImGui::SameLine();
   ImGui::TextDisabled("(Simulate > Lockstep test)");

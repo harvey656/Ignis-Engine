@@ -90,7 +90,7 @@ void EditorUi::ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* r
 }
 
 void EditorUi::ai_panel() {
-  if (!ImGui::Begin("AI")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("AI").c_str())) { ImGui::End(); return; }
   const bool locked = doc_.locked();
   const uint64_t uid = doc_.primary();
   const Entity e = uid ? doc_.find(uid) : Entity{};

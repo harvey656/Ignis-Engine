@@ -34,7 +34,7 @@ uint32_t EditorUi::selected_material() const {
 }
 
 void EditorUi::material_panel() {
-  if (!ImGui::Begin("Materials")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("Materials").c_str())) { ImGui::End(); return; }
   const uint32_t count = uint32_t(doc_.assets.materials.size());
   if (count == 0) { ImGui::TextDisabled("No materials."); ImGui::End(); return; }
   if (material_sel_ >= count) material_sel_ = 0;

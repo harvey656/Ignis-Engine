@@ -45,7 +45,7 @@ void EditorUi::nav_update_test() {
 }
 
 void EditorUi::nav_panel() {
-  if (!ImGui::Begin("Navigation")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("Navigation").c_str())) { ImGui::End(); return; }
   const bool locked = doc_.locked();
   Entity volume;
   doc_.world.each<nav::NavMeshVolume>([&](Entity e, nav::NavMeshVolume& v) { if (!volume.valid() && v.enabled) volume = e; });

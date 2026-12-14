@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include <imgui_internal.h>
 
@@ -272,6 +275,182 @@ void EditorUi::status_bar() {
     ImGui::TextDisabled("%s %s", ICON_FILE, file.c_str());
     if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
   }
+  ImGui::End();
+}
+
+}  // namespace ignis::editor
+
+// ---- workspaces ------------------------------------------------------------------------------------------------------------------
+namespace ignis::editor {
+
+const Workspace& EditorUi::current_workspace() const {
+  const Workspace* w = find_workspace(settings_.workspace);
+  return w ? *w : workspaces()[0];
+}
+
+void EditorUi::set_workspace(const std::string& id) {
+  if (!find_workspace(id) || id == current_workspace().id) return;
+  settings_.workspace = id;
+  settings_dirty_ = true;
+}
+
+std::string EditorUi::check_workspace() const {
+  const Workspace& ws = current_workspace();
+  std::string bad;
+  auto check = [&](const char* const* list, size_t n) {
+    for (size_t i = 0; i < n && list[i]; ++i) {
+      const char* name = std::string_view(list[i]) == "*" ? ws.label : list[i];
+      const ImGuiWindow* w = ImGui::FindWindowByName(panel_id(name).c_str());
+      if (!w) bad += std::string(bad.empty() ? "" : ", ") + name + " missing";
+      else if (!w->DockIsActive) bad += std::string(bad.empty() ? "" : ", ") + name + " not docked";
+    }
+  };
+  check(ws.left, 3);
+  check(ws.right, 4);
+  check(ws.bottom, 5);
+  check(ws.center, 2);
+  return bad;
+}
+
+std::string EditorUi::panel_id(const char* name) const {
+  return std::string(name) + "###" + current_workspace().id + "/" + name;
+}
+
+void EditorUi::draw_workspace_panels(const Workspace& ws) {
+  using Draw = void (EditorUi::*)();
+  static const std::pair<std::string_view, Draw> kPanels[] = {
+      {"Viewport", &EditorUi::viewport_panel},   {"Hierarchy", &EditorUi::hierarchy_panel}, {"Inspector", &EditorUi::inspector_panel},
+      {"Assets", &EditorUi::assets_panel},       {"Meshes", &EditorUi::meshes_panel},       {"Materials", &EditorUi::material_panel},
+      {"Console", &EditorUi::console_panel},     {"Animation", &EditorUi::animation_panel}, {"Audio", &EditorUi::audio_panel},
+      {"Particles", &EditorUi::vfx_panel},       {"UI Designer", &EditorUi::ui_designer_panel}, {"Terrain", &EditorUi::terrain_panel},
+      {"Navigation", &EditorUi::nav_panel},      {"AI", &EditorUi::ai_panel},               {"Network", &EditorUi::net_panel},
+      {"Lockstep", &EditorUi::lockstep_panel},
+  };
+  auto draw = [&](const char* const* list, size_t n) {
+    for (size_t i = 0; i < n && list[i]; ++i) {
+      if (std::string_view(list[i]) == "*") { stub_panel(ws); continue; }
+      for (const auto& [name, fn] : kPanels)
+        if (name == list[i]) { (this->*fn)(); break; }
+    }
+  };
+  draw(ws.center, 2);   // the viewport first: other panels read what it measured this frame (hover, size)
+  draw(ws.left, 3);
+  draw(ws.right, 4);
+  draw(ws.bottom, 5);
+}
+
+void EditorUi::build_layout(const Workspace& ws, ImGuiID dock) {
+  ImGui::DockBuilderRemoveNode(dock);
+  ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
+  ImGuiID center = dock, left = 0, right = 0, bottom = 0;
+  if (ws.left[0] && ws.left_w > 0.f) left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, ws.left_w, nullptr, &center);
+  if (ws.right[0] && ws.right_w > 0.f) right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, ws.right_w, nullptr, &center);
+  if (ws.bottom[0] && ws.bottom_h > 0.f) bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, ws.bottom_h, nullptr, &center);
+  pending_focus_.clear();
+  auto place = [&](const char* const* list, size_t n, ImGuiID node) {
+    for (size_t i = 0; i < n && list[i] && node; ++i) {
+      const char* name = std::string_view(list[i]) == "*" ? ws.label : list[i];
+      ImGui::DockBuilderDockWindow(panel_id(name).c_str(), node);
+      if (i == 0) pending_focus_.push_back(name);
+    }
+  };
+  place(ws.left, 3, left);
+  place(ws.right, 4, right);
+  place(ws.bottom, 5, bottom);
+  place(ws.center, 2, center);   // last: it ends up with the keyboard focus
+  pending_focus_frames_ = 2;
+  ImGui::DockBuilderFinish(dock);
+}
+
+void EditorUi::workspace_tabs() {
+  const ImGuiStyle& st = ImGui::GetStyle();
+  const Workspace* all = workspaces();
+  const Workspace& cur = current_workspace();
+  const float pad = std::round(st.FramePadding.x * 1.6f), gap = std::round(st.ItemSpacing.x * 0.6f);
+  float full = 0.f, compact = 0.f;
+  for (size_t i = 0; i < kWorkspaceCount; ++i) {
+    const float iw = ImGui::CalcTextSize(all[i].icon).x;
+    full += iw + gap + ImGui::CalcTextSize(all[i].label).x + pad * 2.f;
+    compact += iw + pad * 2.f;
+  }
+  ImGui::SameLine();
+  const float x0 = ImGui::GetCursorScreenPos().x + st.ItemSpacing.x * 2.f;
+  const float x1 = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - st.WindowPadding.x;
+  const float y0 = ImGui::GetWindowPos().y, h = ImGui::GetWindowHeight();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  if (compact > x1 - x0) {   // not even the icons fit: one menu
+    const std::string label = std::string(cur.icon) + "  " + cur.label;
+    const float w = ImGui::CalcTextSize(label.c_str()).x + st.FramePadding.x * 2.f + 20.f;
+    ImGui::SetCursorScreenPos(ImVec2(std::max(x0, x1 - w), ImGui::GetCursorScreenPos().y));
+    if (ImGui::BeginMenu((label + "###workspace_menu").c_str())) {
+      for (size_t i = 0; i < kWorkspaceCount; ++i)
+        if (ImGui::MenuItem((std::string(all[i].icon) + "  " + all[i].label).c_str(), nullptr, &all[i] == &cur)) set_workspace(all[i].id);
+      ImGui::EndMenu();
+    }
+    return;
+  }
+  const bool labels = full <= x1 - x0;
+  float x = x1 - (labels ? full : compact);
+  dl->AddLine(ImVec2(x - st.ItemSpacing.x, y0 + h * 0.25f), ImVec2(x - st.ItemSpacing.x, y0 + h * 0.75f), theme::border());
+  for (size_t i = 0; i < kWorkspaceCount; ++i) {
+    const Workspace& w = all[i];
+    const bool active = &w == &cur;
+    const float iw = ImGui::CalcTextSize(w.icon).x;
+    const float tw = labels ? iw + gap + ImGui::CalcTextSize(w.label).x + pad * 2.f : iw + pad * 2.f;
+    ImGui::SetCursorScreenPos(ImVec2(x, y0));
+    ImGui::PushID(w.id);
+    if (ImGui::InvisibleButton("##ws", ImVec2(tw, h))) set_workspace(w.id);
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    if (active) dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + tw, y0 + h), theme::accent(0.12f));
+    else if (hovered) dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + tw, y0 + h), theme::col(1, 1, 1, 0.05f));
+    if (active) dl->AddRectFilled(ImVec2(x, y0 + h - 2.f), ImVec2(x + tw, y0 + h), theme::accent());
+    const float ty = std::floor(y0 + (h - ImGui::GetFontSize()) * 0.5f);
+    const ImU32 ic = active ? theme::accent() : w.stub ? theme::text_dim() : theme::text();
+    dl->AddText(ImVec2(x + pad, ty), ic, w.icon);
+    if (labels) dl->AddText(ImVec2(x + pad + iw + gap, ty), active ? theme::text() : w.stub ? theme::text_dim() : theme::text(), w.label);
+    if (hovered && ImGui::IsMouseHoveringRect(ImVec2(x, y0), ImVec2(x + tw, y0 + h)))
+      ImGui::SetTooltip("%s%s\n%s", w.label, w.stub ? "  (preview)" : "", w.hint);
+    x += tw;
+  }
+}
+
+void EditorUi::stub_panel(const Workspace& ws) {
+  if (!ImGui::Begin(panel_id(ws.label).c_str())) { ImGui::End(); return; }
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float wrap = std::min(avail.x - 40.f, 460.f * ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi);
+  const float big = ImGui::GetFontSize() * 3.f;
+  ImGui::PushFont(nullptr, big);
+  const ImVec2 isz = ImGui::CalcTextSize(ws.icon);
+  ImGui::PopFont();
+  ImGui::PushFont(theme::bold(), ImGui::GetFontSize() * 1.35f / (ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi));
+  const ImVec2 tsz = ImGui::CalcTextSize(ws.label);
+  ImGui::PopFont();
+  const ImVec2 hsz = ImGui::CalcTextSize(ws.hint, nullptr, false, wrap);
+  const float total = isz.y + tsz.y + hsz.y + ImGui::GetTextLineHeight() * 3.f;
+  const ImVec2 o = ImGui::GetCursorScreenPos();
+  float y = o.y + std::max(0.f, (avail.y - total) * 0.45f);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddText(nullptr, big, ImVec2(std::floor(o.x + (avail.x - isz.x) * 0.5f), y), theme::accent(0.85f), ws.icon);
+  y += isz.y + ImGui::GetTextLineHeight() * 0.6f;
+  ImGui::SetCursorScreenPos(ImVec2(std::floor(o.x + (avail.x - tsz.x) * 0.5f), y));
+  ImGui::PushFont(theme::bold(), ImGui::GetFontSize() * 1.35f / (ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi));
+  ImGui::TextUnformatted(ws.label);
+  ImGui::PopFont();
+  y += tsz.y + ImGui::GetTextLineHeight() * 0.5f;
+  const char* chip = "PREVIEW  \xc2\xb7  coming in a later version";
+  const ImVec2 csz = ImGui::CalcTextSize(chip);
+  const ImVec2 c0(std::floor(o.x + (avail.x - csz.x) * 0.5f) - 8.f, y);
+  dl->AddRectFilled(c0, ImVec2(c0.x + csz.x + 16.f, y + csz.y + 6.f), theme::accent(0.16f), 4.f);
+  dl->AddText(ImVec2(c0.x + 8.f, y + 3.f), theme::accent(), chip);
+  y += csz.y + ImGui::GetTextLineHeight() * 1.2f;
+  ImGui::SetCursorScreenPos(ImVec2(std::floor(o.x + (avail.x - hsz.x) * 0.5f), y));
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+  ImGui::PushStyleColor(ImGuiCol_Text, theme::text_dim());
+  ImGui::TextUnformatted(ws.hint);
+  ImGui::PopStyleColor();
+  ImGui::PopTextWrapPos();
   ImGui::End();
 }
 

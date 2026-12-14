@@ -515,7 +515,7 @@ void EditorUi::vfx_emitter_ui(vfx::EmitterDef& e) {
 }
 
 void EditorUi::vfx_panel() {
-  if (!ImGui::Begin("Particles")) { ImGui::End(); return; }
+  if (!ImGui::Begin(panel_id("Particles").c_str())) { ImGui::End(); return; }
   VfxPreview& pv = *vfxp_;
   const bool avail = pv.available();
   const bool active = pv.active();

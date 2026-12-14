@@ -48,7 +48,7 @@ struct EditorSettings {
   std::vector<std::string> recent_projects;     // most recent first
   std::map<std::string, Shortcut> shortcuts;    // action id -> chord, only the ones changed from the default
   std::string workspace = "level_design";       // the one open last
-  std::map<std::string, std::string> layouts;   // workspace id -> Dear ImGui's .ini text of its panel layout
+  std::map<std::string, std::string> layouts;   // name -> Dear ImGui's .ini text of panel layouts (the editor keeps every workspace's in "dock")
 
   // The chord in effect for an action: the user's, else the default (unbound for an unknown id).
   Shortcut shortcut(const std::string& action) const;
