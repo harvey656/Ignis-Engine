@@ -207,7 +207,11 @@ jobs:
           & $g.FullName --version
           "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
       - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}"
-      - run: cmake --build build --config Release
+      - name: Build (compiler errors become annotations on the check run)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release 2>&1 | tee build.log || { grep -E "error C[0-9]|error LNK|fatal error|error MSB|: error" build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
       - name: Tests that need no GPU
         run: ctest --test-dir build -C Release --output-on-failure --timeout 300 -E "vulkan|d3d12"
       - name: The tools start
