@@ -32,7 +32,7 @@ ignis_run --version
 A project's core values live in `config/settings.json` (optional: without it everything has its default). `ignis_run --project` reads it,
 `--settings FILE` uses another file, and an option given on the command line wins over the file (`--present`, `--max-fps`, `--clusters`,
 `--occlusion`, `--gpu-hiz`, `--hiz-two-phase`, `--stream`, `--stream-radius`, `--audio-channels`, `--binaural`, `--no-audio`). The editor's
-Project Settings window edits the same file (0.1.2).
+Project Settings window (Edit > Project Settings...) edits the same file, with search and per-value reset ([EDITOR.md](EDITOR.md#project-settings)).
 
 | Section | Settings |
 |---|---|

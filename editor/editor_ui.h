@@ -27,6 +27,7 @@
 #include "editor/audio_preview.h"
 #include "editor/ui_designer.h"
 #include "editor/simulation.h"
+#include "scene/project_settings.h"
 #include "editor/vfx_preview.h"
 #include "physics/physics.h"
 #include "editor/picking.h"
@@ -59,6 +60,23 @@ public:
   EditorSettings& settings() { return settings_; }
   void settings_changed() { settings_dirty_ = true; }   // after editing settings() from outside (scripted runs)
   void open_preferences() { prefs_open_ = true; }
+
+  // ---- project settings (engine/scene/project_settings.h): <project folder>/config/settings.json, edited in Edit > Project Settings -------------
+  // The folder is the .ignisproject's when main.cpp names it (set_project_root), else the folder of the opened / saved .ignis file; a new, unsaved
+  // project keeps its settings in memory. Changes apply at once (Simulate's physics rate, time scale and longest frame; the effect switches in the
+  // viewport) and are written a moment later.
+  void set_project_root(const std::string& dir);   // loads that folder's settings; later opens and saves keep this folder
+  const std::string& project_root() const { return ps_root_; }
+  std::string project_settings_file() const;        // "" while there is no project folder
+  ProjectSettings& project_settings() { return project_; }
+  const ProjectSettings& project_settings() const { return project_; }
+  void project_settings_changed() { project_.clamp(); ps_dirty_ = true; ps_save_timer_ = 0.75f; }   // after editing project_settings() from outside
+  bool save_project_settings();                     // now; false without a project folder or when the file cannot be written
+  bool project_settings_unsaved() const { return ps_dirty_; }
+  void open_project_settings(const std::string& category = "");   // category: as in project_setting_categories(), or "Scene defaults" / "Input actions"
+  void set_project_settings_search(const std::string& q) { std::snprintf(ps_search_, sizeof ps_search_, "%s", q.c_str()); }
+  size_t project_settings_rows() const { return ps_rows_; }   // rows the window drew last frame (scripted runs)
+  Simulation::Timing simulation_timing() const;     // what Simulate runs with (from the project settings)
 
   void set_viewport_texture(ImTextureID id) { vp_tex_ = id; }
   void frame(const FrameInput& in);  // between ImGui::NewFrame() and ImGui::Render()
@@ -172,6 +190,7 @@ public:
   void choose_script(const std::string& path) { doc_.set_script_path(path); }
   bool sim_paused() const { return sim_paused_; }
   uint64_t sim_steps() const { return sim_steps_; }
+  Simulation* simulation() { return sim_.get(); }   // while simulating
   FlyCamera& camera() { return fly_; }
   // Audio (docs/AUDIO.md): the engine behind auditioning, previews and Simulate. The app opens the audio device on audio().engine().
   AudioPreview& audio() { return *audio_; }
@@ -360,6 +379,19 @@ private:
   EditorSettings settings_;
   std::string settings_path_;
   bool settings_dirty_ = false, style_dirty_ = false, prefs_open_ = false, srgb_target_ = true;
+  // Project Settings window (editor/project_settings_panel.cpp)
+  void project_settings_window();
+  void project_settings_follow(const std::string& project_file, bool loading);   // the project file changed: maybe a new folder
+  void load_project_settings_from(const std::string& dir);
+  bool ps_field_row(const SettingField& f);
+  bool ps_scene_defaults(const std::string& query, size_t* count_only = nullptr);   // count_only: just counts the matching rows
+  void ps_actions(const std::string& query);
+  ProjectSettings project_;
+  std::string ps_root_, ps_category_ = "Rendering", ps_status_;
+  bool ps_root_fixed_ = false, ps_open_ = false, ps_dirty_ = false;
+  float ps_save_timer_ = 0.f;
+  char ps_search_[128] = "";
+  size_t ps_rows_ = 0;
   float settings_save_timer_ = 0.f, dpi_ = 1.f;
   std::string capture_action_;                  // Preferences: the action waiting for a key chord
   WindowState win_state_;

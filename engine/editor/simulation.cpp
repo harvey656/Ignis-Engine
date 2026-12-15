@@ -1,6 +1,7 @@
 #include "editor/simulation.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ignis::editor {
 
@@ -72,8 +73,21 @@ const ParticleFrame* Simulation::build_particles(const Mat4& view, float dt) {
   return &host_.vfx->frame;
 }
 
+void Simulation::set_timing(const Timing& t) {
+  timing_ = t;
+  timing_.physics_hz = std::clamp(std::isfinite(t.physics_hz) ? t.physics_hz : 120.f, 10.f, 1000.f);
+  timing_.max_physics_steps = std::clamp(t.max_physics_steps, 1, 64);
+  timing_.time_scale = std::clamp(std::isfinite(t.time_scale) ? t.time_scale : 1.f, 0.f, 100.f);
+  timing_.max_frame_time = std::clamp(std::isfinite(t.max_frame_time) ? t.max_frame_time : 0.05f, 0.005f, 1.f);
+  host_.physics.settings.fixed_dt = 1.f / timing_.physics_hz;
+  host_.physics.settings.max_steps = timing_.max_physics_steps;
+}
+
 void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* pointer) {
-  dt = std::min(dt, 1.f / 20.f);
+  run(std::min(std::max(dt, 0.f), timing_.max_frame_time) * timing_.time_scale, input, pointer);
+}
+
+void Simulation::run(float dt, const IgnisInput& input, const IgnisPointer* pointer) {
   last_dt_ = dt;
   if (rt_) rt_->update(dt, input, pointer);
 #ifdef IGNIS_WITH_ASSETS
@@ -89,7 +103,7 @@ void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* poi
 }
 
 void Simulation::step(const IgnisInput& input, const IgnisPointer* pointer) {
-  tick(host_.physics.settings.fixed_dt, input, pointer);
+  run(host_.physics.settings.fixed_dt, input, pointer);
 }
 
 void Simulation::set_wind(terrain::WindSystem* w) {

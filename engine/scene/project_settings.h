@@ -98,6 +98,17 @@ struct SettingField {
 const std::vector<SettingField>& project_setting_fields();
 // The value as JSON text and back (Enum by name); used by tests and the editor's "reset" / "copy".
 std::string setting_value_text(const SettingField& f, const ProjectSettings& s);
+// "engine.time_scale" -> its field; null when unknown.
+const SettingField* find_setting_field(const std::string& section_dot_key);
+// Sets a value from text: "true" / "false", a number (clamped to the range), an option name, or (String) the text itself. False when it does not fit the type.
+bool set_setting_value_text(const SettingField& f, ProjectSettings& s, const std::string& text);
+bool setting_is_default(const SettingField& f, const ProjectSettings& s);
+void reset_setting(const SettingField& f, ProjectSettings& s);   // back to the default
+// Search: every word of `query` (case ignored) appears in the label, help, key, section or category. An empty query matches everything.
+bool setting_matches(const SettingField& f, const std::string& query);
+bool setting_text_matches(const std::string& haystack, const std::string& query);   // the same test on any text (the editor's own extra rows)
+// The categories of the field table, in order of first appearance ("Rendering", "Effects", ...).
+std::vector<std::string> project_setting_categories();
 
 // "config/settings.json" inside the project folder.
 std::string project_settings_path(const std::string& project_dir);

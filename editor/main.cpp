@@ -49,6 +49,10 @@ struct Options {
   std::string ui_file, ui_select;
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
   bool preferences = false;  // --preferences: open the Preferences window
+  std::string project_root;  // the .ignisproject's folder (Project Settings live in its config/settings.json); --project-root DIR for scripted runs
+  std::string project_settings;   // --project-settings CATEGORY: open the Project Settings window on that page; prints a report at the end
+  std::string ps_search;          // --settings-search TEXT: what the window's search box holds
+  std::vector<std::string> ps_set;   // --set-project-setting SECTION.KEY=VALUE (repeatable): edits before the first frame, as the window would
   std::string workspace;     // --workspace ID: start in that workspace
   bool has_cam = false, has_look = false;   // --cam X,Y,Z / --look X,Y,Z: the viewport camera (after the scene is loaded)
   float cam[3] = {}, look[3] = {};
@@ -120,6 +124,10 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--settings")) { const char* v = next(); if (!v) return false; o->settings = v; }
     else if (!std::strcmp(argv[i], "--preferences")) o->preferences = true;
+    else if (!std::strcmp(argv[i], "--project-root")) { const char* v = next(); if (!v) return false; o->project_root = v; }
+    else if (!std::strcmp(argv[i], "--project-settings")) { const char* v = next(); if (!v) return false; o->project_settings = v; }
+    else if (!std::strcmp(argv[i], "--settings-search")) { const char* v = next(); if (!v) return false; o->ps_search = v; }
+    else if (!std::strcmp(argv[i], "--set-project-setting")) { const char* v = next(); if (!v) return false; o->ps_set.push_back(v); }
     else if (!std::strcmp(argv[i], "--cam") || !std::strcmp(argv[i], "--look")) {
       const bool c = argv[i][2] == 'c';
       const char* v = next();
@@ -292,6 +300,10 @@ struct VulkanHost {
         ro.taa_blend = rs.taa_blend;
         ro.exposure = rs.exposure; ro.contrast = rs.contrast; ro.saturation = rs.saturation; ro.vignette = rs.vignette;
         ro.dof = rs.dof; ro.dof_focus = rs.dof_focus; ro.dof_range = rs.dof_range; ro.dof_blur = rs.dof_blur;
+      }
+      {  // Project Settings > Effects: switches over whatever the scene and the viewport ask for
+        const ProjectSettings::Rendering& ps = ui.project_settings().rendering;
+        ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
       }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
@@ -519,6 +531,10 @@ struct D3D12Host {
         ro.exposure = rs.exposure; ro.contrast = rs.contrast; ro.saturation = rs.saturation; ro.vignette = rs.vignette;
         ro.dof = rs.dof; ro.dof_focus = rs.dof_focus; ro.dof_range = rs.dof_range; ro.dof_blur = rs.dof_blur;
       }
+      {  // Project Settings > Effects: switches over whatever the scene and the viewport ask for
+        const ProjectSettings::Rendering& ps = ui.project_settings().rendering;
+        ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
+      }
       ro.particles = ui.particle_frame();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
@@ -695,6 +711,7 @@ int run(const Options& opt) {
       ui.log("audio: no output device (" + aerr + "); sounds will not be heard");
     }
   }
+  if (!opt.project_root.empty()) ui.set_project_root(opt.project_root);
   if (!opt.project.empty()) {
     if (!ui.open_project(opt.project)) std::fprintf(stderr, "cannot open %s\n", opt.project.c_str());
   } else {
@@ -943,6 +960,14 @@ int run(const Options& opt) {
     else if (clip >= 0) a.seek(tm);
     if (target >= 0 && !a.set_morph(doc.primary(), size_t(target), wv)) std::fprintf(stderr, "--animate: no morph target %d on the selection\n", target);
   }
+  for (const std::string& kv : opt.ps_set) {   // --set-project-setting: before Simulate starts, as if typed into the window
+    const size_t eq = kv.find('=');
+    const SettingField* f = eq == std::string::npos ? nullptr : find_setting_field(kv.substr(0, eq));
+    if (!f || !set_setting_value_text(*f, ui.project_settings(), kv.substr(eq + 1))) { std::fprintf(stderr, "--set-project-setting %s: unknown setting or bad value\n", kv.c_str()); return 1; }
+    ui.project_settings_changed();
+  }
+  if (!opt.project_settings.empty()) ui.open_project_settings(opt.project_settings);
+  if (!opt.ps_search.empty()) ui.set_project_settings_search(opt.ps_search);
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.script.empty()) ui.choose_script(opt.script);
   if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
@@ -1347,7 +1372,18 @@ int run(const Options& opt) {
       if (host.validation_messages() != 0) rc = 2;
     }
   }
-  if (!headless) ui.save_settings();
+  if (!opt.project_settings.empty()) {   // the window drew; the values were saved and read back the same
+    const bool saved = !ui.project_settings_unsaved() || ui.save_project_settings();   // written only when something changed
+    const std::string file = ui.project_settings_file();
+    ProjectSettings back;
+    const bool same = !file.empty() && load_project_settings(file, &back) && project_settings_to_json(back) == project_settings_to_json(ui.project_settings());
+    Simulation* sim = ui.simulation();
+    std::printf("project-settings: rows=%zu saved=%d reload=%s physics=%.0f Hz time_scale=%g bloom=%d simulated=%s\n", ui.project_settings_rows(), saved ? 1 : 0,
+                same ? "same" : "different", double(ui.project_settings().engine.physics_hz), double(ui.project_settings().engine.time_scale),
+                ui.project_settings().rendering.bloom ? 1 : 0,
+                sim ? (std::to_string(int(std::lround(1.0 / double(sim->physics().settings.fixed_dt)))) + " Hz").c_str() : "no");
+  }
+  if (!headless) { ui.save_settings(); if (ui.project_settings_unsaved()) ui.save_project_settings(); }
   host.shutdown(window.get());
   ui.release_thumbnails();   // the renderer backend freed their GPU textures
   ImGui::DestroyContext();
@@ -1375,6 +1411,7 @@ int main(int argc, char** argv) {
     if (parse_version(pm.engine, pv) && parse_version(IGNIS_VERSION, ev) && (pv[0] != ev[0] || pv[1] != ev[1]))
       std::fprintf(stderr, "warning: project %s was made for Ignis %s, this is %s\n", pm.name.c_str(), pm.engine.c_str(), IGNIS_VERSION);
     std::filesystem::current_path(manifest.parent_path(), ec);
+    opt.project_root = manifest.parent_path().string();
     if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
     const std::string ep = pm.editor_project.empty() ? "project.ignis" : pm.editor_project;
     // no editor project yet: open the manifest's main scene (as an unsaved project), else start empty

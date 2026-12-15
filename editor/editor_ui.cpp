@@ -310,6 +310,7 @@ void EditorUi::build_default_scene() {
 void EditorUi::new_project() {
   stop_simulation();
   doc_.new_project();
+  project_settings_follow("", true);
   build_default_scene();
   const float origin[3] = {0, 0.5f, 0};
   fly_.position[0] = 6; fly_.position[1] = 4.5f; fly_.position[2] = 8;
@@ -325,6 +326,7 @@ bool EditorUi::open_project(const std::string& path) {
     return false;
   }
   log("opened " + path);
+  project_settings_follow(path, true);
   settings_.add_recent(fs::absolute(path).lexically_normal().string());
   settings_dirty_ = true;
   for (const auto& w : doc_.warnings()) log("warning: " + w);
@@ -346,6 +348,7 @@ bool EditorUi::save_project(const std::string& path) {
     return false;
   }
   log("saved " + target);
+  project_settings_follow(target, false);
   settings_.add_recent(fs::absolute(target).lexically_normal().string());
   settings_dirty_ = true;
   files_.refresh();
@@ -423,6 +426,7 @@ void EditorUi::play_simulation() {
     anim_->stop();  // a preview holds the document lock
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
+    sim_->set_timing(simulation_timing());   // Project Settings > Engine
     sim_->set_terrain(&terrain_);
     sim_->set_sky(&sky_);
     sim_->set_wind(&wind_);
@@ -520,6 +524,7 @@ void EditorUi::step_simulation() {
   if (sim_paused_ && sim_) {
     if (netplay_) netplay_->update(1.0 / 60.0);
     if (lockstep_) lockstep_->update(1.0 / 60.0);
+    sim_->set_timing(simulation_timing());
     { const IgnisPointer ptr = script_pointer(); sim_->step(script_input(), &ptr); }
     ++sim_steps_;
   }
@@ -545,6 +550,7 @@ void EditorUi::tick_simulation(float dt) {
   const IgnisPointer ptr = script_pointer();
   if (netplay_) netplay_->update(dt);
   if (lockstep_) lockstep_->update(dt);
+  sim_->set_timing(simulation_timing());   // edits in Project Settings apply while it runs
   sim_->tick(dt, script_input(), &ptr);
   ++sim_steps_;
   if (sim_->quit_requested()) stop_simulation();
@@ -665,6 +671,7 @@ void EditorUi::frame(const FrameInput& in) {
   shortcuts();
   thumb_update();
   preferences_window();
+  project_settings_window();
   sync_settings(in.dt);
   modals();
   dialog_.draw();
@@ -1012,6 +1019,7 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Frame Selected", chord("view.frame_selection").c_str(), false, has)) frame_selection();
     if (ImGui::MenuItem("Frame All", chord("view.frame_all").c_str())) frame_all();
     ImGui::Separator();
+    if (ImGui::MenuItem(ICON_SETTINGS "  Project Settings...")) ps_open_ = true;
     if (ImGui::MenuItem(ICON_SETTINGS "  Preferences...")) prefs_open_ = true;
     ImGui::EndMenu();
   }

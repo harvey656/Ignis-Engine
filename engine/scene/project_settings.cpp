@@ -184,6 +184,67 @@ std::string setting_value_text(const SettingField& f, const ProjectSettings& s) 
   return field_to_json(f, const_cast<ProjectSettings&>(s)).dump(0);
 }
 
+const SettingField* find_setting_field(const std::string& id) {
+  for (const SettingField& f : project_setting_fields())
+    if (id.size() == std::strlen(f.section) + 1 + std::strlen(f.key) && id.compare(0, std::strlen(f.section), f.section) == 0 &&
+        id[std::strlen(f.section)] == '.' && id.compare(std::strlen(f.section) + 1, std::string::npos, f.key) == 0)
+      return &f;
+  return nullptr;
+}
+
+bool set_setting_value_text(const SettingField& f, ProjectSettings& s, const std::string& text) {
+  json::Value v;
+  if (f.type == T::String) v = json::Value(text);
+  else if (f.type == T::Enum) v = json::Value(text.size() >= 2 && text.front() == '"' && text.back() == '"' ? text.substr(1, text.size() - 2) : text);
+  else {
+    try { v = json::Value::parse(text); } catch (...) { return false; }
+  }
+  ProjectSettings t = s;
+  if (!field_from_json(f, v, t)) return false;
+  clamp_field(f, t, ProjectSettings{});
+  s = std::move(t);
+  return true;
+}
+
+bool setting_is_default(const SettingField& f, const ProjectSettings& s) {
+  static const ProjectSettings d;
+  return setting_value_text(f, s) == setting_value_text(f, d);
+}
+
+void reset_setting(const SettingField& f, ProjectSettings& s) {
+  ProjectSettings d;
+  switch (f.type) {
+    case T::Bool: *static_cast<bool*>(f.ptr(s)) = *static_cast<bool*>(f.ptr(d)); break;
+    case T::Float: *static_cast<float*>(f.ptr(s)) = *static_cast<float*>(f.ptr(d)); break;
+    case T::Int: *static_cast<int*>(f.ptr(s)) = *static_cast<int*>(f.ptr(d)); break;
+    case T::UInt: case T::Enum: *static_cast<uint32_t*>(f.ptr(s)) = *static_cast<uint32_t*>(f.ptr(d)); break;
+    case T::String: *static_cast<std::string*>(f.ptr(s)) = *static_cast<std::string*>(f.ptr(d)); break;
+  }
+}
+
+bool setting_text_matches(const std::string& haystack, const std::string& query) {
+  auto lower = [](std::string t) { for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c))); return t; };
+  const std::string h = lower(haystack);
+  std::istringstream words(lower(query));
+  std::string w;
+  while (words >> w)
+    if (h.find(w) == std::string::npos) return false;
+  return true;
+}
+
+bool setting_matches(const SettingField& f, const std::string& query) {
+  std::string all = std::string(f.label) + ' ' + f.help + ' ' + f.section + ' ' + f.key + ' ' + f.section + '.' + f.key + ' ' + f.category;
+  if (f.type == T::Enum) for (size_t i = 0; f.options[i]; ++i) all += std::string(" ") + f.options[i];
+  return setting_text_matches(all, query);
+}
+
+std::vector<std::string> project_setting_categories() {
+  std::vector<std::string> c;
+  for (const SettingField& f : project_setting_fields())
+    if (std::find(c.begin(), c.end(), f.category) == c.end()) c.emplace_back(f.category);
+  return c;
+}
+
 bool input_action_name_ok(const std::string& name) {
   if (name.empty() || name.size() > 64) return false;
   for (unsigned char c : name)

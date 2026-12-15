@@ -22,8 +22,17 @@ public:
   // Loads a script plugin (include/ignis/script.h) that then runs every tick on the document's world. The plugin may create entities, meshes,
   // materials, load glTF files and add physics bodies; all of that disappears (the entities) or stays harmlessly in the asset tables (the meshes) at Stop.
   bool start_script(const std::string& path, std::string* error);
-  // Script update, animation, physics (fixed sub-steps of 1/120 s), transform propagation. dt is clamped to 1/20 s.
+  // Script update, animation, physics (fixed sub-steps), transform propagation. dt is clamped to the longest frame, then scaled by the time scale.
   void tick(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
+  // The project's timing (Project Settings > Engine); takes effect at the next tick.
+  struct Timing {
+    float physics_hz = 120.f;
+    int max_physics_steps = 8;
+    float time_scale = 1.f;
+    float max_frame_time = 0.05f;
+  };
+  void set_timing(const Timing& t);
+  const Timing& timing() const { return timing_; }
   // Exactly one fixed physics step (the script runs once, too).
   void step(const IgnisInput& input, const IgnisPointer* pointer = nullptr);
 
@@ -55,6 +64,8 @@ public:
 
 private:
   void finish_tick();
+  void run(float dt, const IgnisInput& input, const IgnisPointer* pointer);
+  Timing timing_;
   void sync_assets();
   Document& doc_;
   HostState host_;

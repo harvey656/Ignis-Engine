@@ -1,4 +1,5 @@
 // Project settings (scene/project_settings.h): defaults, round trip, damaged and hostile files, the field table, and the sample projects' files.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -142,6 +143,35 @@ int main() {
     { std::FILE* f = std::fopen(path.c_str(), "wb"); std::fputs("{ not json", f); std::fclose(f); }
     CHECK(!load_project_settings(path, &r, &w) && !w.empty() && r.engine.time_scale == 1.f);
     std::filesystem::remove_all(dir, ec);
+  }
+  // ---- the editor window's helpers: find by id, set from text, defaults, reset, search ----
+  {
+    ProjectSettings s;
+    const SettingField* hz = find_setting_field("engine.physics_hz");
+    CHECK(hz && !find_setting_field("engine.nope") && !find_setting_field("physics_hz") && !find_setting_field("engine.physics_h"));
+    CHECK(setting_is_default(*hz, s));
+    CHECK(set_setting_value_text(*hz, s, "60") && s.engine.physics_hz == 60.f && !setting_is_default(*hz, s));
+    CHECK(set_setting_value_text(*hz, s, "1e9") && s.engine.physics_hz == 1000.f);   // clamped
+    CHECK(!set_setting_value_text(*hz, s, "fast") && s.engine.physics_hz == 1000.f);  // wrong type: unchanged
+    reset_setting(*hz, s);
+    CHECK(s.engine.physics_hz == 120.f && setting_is_default(*hz, s));
+    const SettingField* present = find_setting_field("rendering.present");
+    CHECK(present && set_setting_value_text(*present, s, "off") && s.rendering.present == 2 && !set_setting_value_text(*present, s, "sometimes"));
+    const SettingField* bloom = find_setting_field("rendering.bloom");
+    CHECK(bloom && set_setting_value_text(*bloom, s, "false") && !s.rendering.bloom && !set_setting_value_text(*bloom, s, "2"));
+    const SettingField* title = find_setting_field("window.title");
+    CHECK(title && set_setting_value_text(*title, s, "My \"Game\"") && s.window.title == "My \"Game\"");
+    const SettingField* steps = find_setting_field("engine.max_physics_steps");
+    CHECK(steps && set_setting_value_text(*steps, s, "0") && s.engine.max_physics_steps == 1);
+    // search: every word, any case, in label / help / key / category / option names
+    CHECK(setting_matches(*hz, "") && setting_matches(*hz, "PHYSICS rate") && setting_matches(*hz, "engine.physics_hz") && !setting_matches(*hz, "physics bloom"));
+    CHECK(setting_matches(*present, "mailbox") == false && setting_matches(*present, "vsync") && setting_matches(*bloom, "effects"));
+    size_t n = 0;
+    for (const SettingField& f : project_setting_fields()) n += setting_matches(f, "volume");
+    CHECK(n == 5);   // master, effects, music, voice, ambient
+    const auto cats = project_setting_categories();
+    CHECK(cats.size() >= 8 && cats[0] == "Rendering");
+    for (const SettingField& f : project_setting_fields()) CHECK(std::find(cats.begin(), cats.end(), f.category) != cats.end());
   }
   // ---- the sample projects' settings files parse without a warning ----
   for (const auto& e : std::filesystem::directory_iterator(IGNIS_SAMPLE_PROJECTS)) {

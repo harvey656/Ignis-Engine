@@ -15,6 +15,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Project settings: `config/settings.json` in a project holds its core values (rendering and effect switches, scene defaults, physics rate, time
   scale, worker threads, streaming, window size and mode, audio channels and bus volumes, mouse settings and named input actions). `ignis_run`
   applies them (explicit options still win; `--settings FILE`, `--max-fps N`); see [docs/PROJECTS.md](docs/PROJECTS.md#project-settings).
+- Editor: Edit > Project Settings... edits that file in an Unreal-style window: pages on the left (Rendering, Effects, Performance, Scene
+  defaults, Engine, Streaming, Window, Audio, Input), a search over every setting, reset to default per value or for all, and changes applied at
+  once and saved a moment later. Simulate follows the project's physics rate, steps per frame, time scale and longest frame; the effect switches
+  also apply in the viewport ([docs/EDITOR.md](docs/EDITOR.md#project-settings)).
 - `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
 
 ### 0.1.1 (2026-12-15)

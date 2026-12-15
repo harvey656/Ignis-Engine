@@ -152,9 +152,30 @@ The editor's text is Inter and its icons are Lucide, both built into the executa
   The joint presets (ball, hinge, slider, fixed, distance, cone, pulley, gear, 6-DOF) create a joint entity between the first and the second selected entity
   (the world when only one is selected), pivoting halfway between them. Entity fields (`a`, `b`) have a searchable picker: click the button, or drag an entity onto it.
 
+## Project Settings
+
+Edit > Project Settings... edits the project's `config/settings.json` ([PROJECTS.md](PROJECTS.md#project-settings)), the engine's core values for
+this project, like Unreal's Project Settings. The pages on the left are Rendering, Effects, Performance, Scene defaults, Engine, Streaming, Window,
+Audio and Input; the search box at the top looks in every page (all words, any case, in names, descriptions and keys) and lists the matches by page.
+Hover a name for what it does. A value that differs from its default is drawn in bold with an arrow button that puts the default back; the button at
+the top right resets every setting (the input actions stay), and the one beside it reloads the file.
+
+Changes apply at once and are written 0.75 s after the last one (the file name at the top turns into a tick once it is on disk):
+
+* **In the editor:** the Effects switches turn effects off in the viewport, and Simulate runs with the Engine page's physics rate, steps per frame,
+  time scale and longest frame (also while it runs).
+* **In the game (`ignis_run --project`):** everything. The editor keeps its own frame presentation (Preferences > Appearance).
+
+The settings belong to the project folder: the `.ignisproject`'s folder when the editor was started with one, otherwise the folder of the opened or
+saved `.ignis` file. A new project that has not been saved keeps them in memory and writes them with its first save.
+
+`--project-settings PAGE` opens the window on a page, `--settings-search TEXT` fills the search box, `--set-project-setting SECTION.KEY=VALUE` changes
+a value as the window would, and `--project-root DIR` picks the folder; a headless run then prints what the window drew and whether the file reads
+back the same (the `editor_project_settings_*` CTests).
+
 ## Simulate in editor
 
-*Simulate > Play* (F5) runs physics, animation clips and, if one is chosen, a **script plugin** on the live scene; *Pause* (F6), *Step* (F10, one fixed 1/120 s step) and *Stop* (Shift+F5)
+*Simulate > Play* (F5) runs physics, animation clips and, if one is chosen, a **script plugin** on the live scene; *Pause* (F6), *Step* (F10, one fixed physics step: 1/120 s unless Project Settings say otherwise) and *Stop* (Shift+F5)
 control it. Stop restores the scene exactly: the same entities with the same ids and the same component bytes, the same selection; the undo history is untouched.
 While simulating the document is locked (edits, undo and saving are refused; Save stops the simulation first), gizmos are hidden, and the viewport has a coloured frame.
 
