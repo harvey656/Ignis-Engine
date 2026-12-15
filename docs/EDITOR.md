@@ -23,7 +23,7 @@ arrangement, and remembers how you rearranged it. View > Reset layout puts the c
 | IgnisFX Particle | Viewport, Hierarchy, Particles, Inspector, Console, Assets |
 | Sequencer *(preview)* | Viewport, Hierarchy, Inspector, Animation; timelines come in a later version |
 | UI Designer | UI Designer, Viewport (live preview), Assets, Console |
-| Lighting *(preview)* | Viewport, Hierarchy, Layers, Inspector, Console; baking and probes come in a later version |
+| Lighting | Viewport, Hierarchy, Sky & Weather, Inspector, Layers, Console |
 | Scripting *(preview)* | Assets, Console; an in-editor script editor comes in a later version |
 | Terrain | Viewport, Hierarchy, Terrain, Inspector, Assets, Console |
 | Nav & AI | Viewport, Hierarchy, Navigation, AI, Inspector, Console |
@@ -160,6 +160,24 @@ While simulating the document is locked (edits, undo and saving are refused; Sav
   keyboard while the viewport has focus and the camera is not being flown. Entities a script creates are visible in the viewport but not in the hierarchy, and disappear at Stop; meshes and
   materials it appends stay in the asset tables. A plugin that fails to start is reported in the console and the physics still runs.
 * Mesh / hull / compound colliders need ids registered by a runtime (a script can register them); colliders loaded from a project that refer to such ids are ignored.
+
+## Sky and weather
+
+*Create > Sky* (or *Add sky* in the **Sky & Weather** panel of the Lighting workspace) adds an entity with `Sky`, `Clouds` and `Weather` components, and a
+directional light for the sun if the scene has none. The panel edits them (every change is one undo step):
+
+- **Time and place**: the clock (a slider over the day), the date, latitude, longitude, time zone and how fast the clock runs in play. The line on top shows the
+  date and time the sky shows, the sun's and moon's height and which of them lights the scene.
+- **Time-lapse**: runs the editor's sky at the chosen hours per second without touching the scene (its saved time stays), and plays weather blends. Off, and at
+  *Stop*, the sky goes back to the time in the component.
+- **Weather**: one button per preset (clear, fair, cloudy, overcast, hazy, storm), the transition time and whether the weather sets the wind. Outside play a new
+  preset shows at once; with the time-lapse on (or in play) it blends, with a bar showing from where to where and how far.
+- **Clouds**: off / layer / volumetric, size, shadows and drift; coverage, density, height and thickness when no Weather sets them. Below, how much light gets
+  through above the origin.
+- **Exposure**: auto exposure, its bias and adaptation speed.
+
+See [LIGHTING.md](LIGHTING.md). `--sky-demo` (headless) adds a sky in late afternoon, turns the weather to a storm with the time-lapse on and reports it (the
+`editor_sky_*` CTest).
 
 ## Terrain
 

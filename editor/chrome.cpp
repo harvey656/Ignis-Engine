@@ -324,7 +324,7 @@ void EditorUi::draw_workspace_panels(const Workspace& ws) {
       {"Console", &EditorUi::console_panel},     {"Animation", &EditorUi::animation_panel}, {"Audio", &EditorUi::audio_panel},
       {"Particles", &EditorUi::vfx_panel},       {"UI Designer", &EditorUi::ui_designer_panel}, {"Terrain", &EditorUi::terrain_panel},
       {"Navigation", &EditorUi::nav_panel},      {"AI", &EditorUi::ai_panel},               {"Network", &EditorUi::net_panel},
-      {"Lockstep", &EditorUi::lockstep_panel},     {"Layers", &EditorUi::layers_panel},
+      {"Lockstep", &EditorUi::lockstep_panel},     {"Layers", &EditorUi::layers_panel},       {"Sky & Weather", &EditorUi::sky_panel},
   };
   auto draw = [&](const char* const* list, size_t n) {
     for (size_t i = 0; i < n && list[i]; ++i) {

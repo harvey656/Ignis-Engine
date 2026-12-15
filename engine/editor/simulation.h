@@ -30,6 +30,7 @@ public:
   PhysicsWorld& physics() { return host_.physics; }
   // The editor's terrain system, for the script's terrain_height / terrain_raycast queries (not owned).
   void set_terrain(terrain::TerrainSystem* t) { host_.terrain = t; }
+  void set_sky(sky::SkySystem* s) { host_.sky = s; }
   // The editor's wind system (not owned): emitters with `wind` > 0 in the scene follow the scene's Wind entity while the simulation runs.
   void set_wind(terrain::WindSystem* w);
   // The editor's navigation system (not owned): NavAgent components walk while the simulation runs; scripts get the nav_* queries.

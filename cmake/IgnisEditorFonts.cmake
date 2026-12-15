@@ -25,7 +25,7 @@ set(IGNIS_EDITOR_ICONS
   mouse-pointer-2 move rotate-3d scale-3d square-dashed-mouse-pointer ruler brush mountain paintbrush trees sprout map-pin-plus pipette stamp
   grid-3x3 magnet rotate-cw rotate-ccw refresh-cw
   # scene contents
-  globe sun cloud cloud-fog box mountain-snow user sparkles lightbulb camera wind droplets waves bone type video zap
+  globe sun moon cloud cloud-fog cloud-sun cloud-lightning haze box mountain-snow user sparkles lightbulb camera wind droplets waves bone type video zap
   # panels and lists
   eye eye-off settings lock lock-open search chevron-right chevron-down chevron-up layers plus trash-2 filter link unlink
   move-3d image palette shapes atom shield file-box music film code-xml file-json layout-grid list puzzle volume-2

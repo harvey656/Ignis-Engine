@@ -19,6 +19,17 @@ WindComponents register_wind_components(World& world, SceneSchema& schema) {
   return c;
 }
 
+bool set_wind_strength(World& world, float speed, float gust_strength) {
+  bool found = false;
+  world.each<Wind>([&](Entity, Wind& w) {
+    if (found) return;
+    found = true;
+    if (std::isfinite(speed)) w.speed = std::max(speed, 0.f);
+    if (std::isfinite(gust_strength)) w.gust_strength = std::min(std::max(gust_strength, 0.f), 1.f);
+  });
+  return found;
+}
+
 void mean_wind(World& world, float out_xz[2]) {
   out_xz[0] = out_xz[1] = 0.f;
   bool found = false;

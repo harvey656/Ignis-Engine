@@ -486,6 +486,53 @@ uint32_t host_terrain_raycast(void* user, const float origin[3], const float dir
   for (int i = 0; i < 3; ++i) { out->point[i] = hit.point[i]; out->normal[i] = hit.normal[i]; }
   return 1;
 }
+// ---- sky and weather ----
+uint32_t host_sky_info(void* user, IgnisSkyInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.sky || !out || !hs.sky->active()) return 0;
+  const sky::SkyState& s = hs.sky->state();
+  *out = IgnisSkyInfo{};
+  out->year = s.now.year;
+  out->month = s.now.month;
+  out->day = s.now.day;
+  out->hours = float(s.now.hours);
+  for (int i = 0; i < 3; ++i) {
+    out->sun_dir[i] = s.sun_dir[i];
+    out->moon_dir[i] = s.moon_dir[i];
+    out->light[i] = s.moon_drives_light ? s.moon_ground[i] : s.sun_ground[i];
+  }
+  out->sun_elevation = s.celestial.sun_elevation;
+  out->moon_elevation = s.celestial.moon_elevation;
+  out->moon_phase = s.celestial.moon_illuminated;
+  out->night = s.moon_drives_light ? 1u : 0u;
+  out->star_visibility = s.star_visibility;
+  out->cloud_coverage = s.clouds.mode == sky::CloudMode::Off ? 0.f : s.clouds.coverage;
+  out->cloud_transmittance = s.cloud_transmittance;
+  out->weather_progress = s.weather_active ? s.weather_progress : 1.f;
+  out->wind = s.weather_active ? s.weather_values.wind : 0.f;
+  std::memcpy(out->weather, s.weather, sizeof out->weather);
+  out->weather[sizeof out->weather - 1] = 0;
+  return 1;
+}
+IgnisResult host_sky_set_time(void* user, float hours) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.sky || !hs.cworld) return IGNIS_ERR_INVALID_ARG;
+  return hs.sky->set_clock(cpp_world(hs.cworld), hours) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+IgnisResult host_sky_set_time_speed(void* user, float speed) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.sky || !hs.cworld || !std::isfinite(speed)) return IGNIS_ERR_INVALID_ARG;
+  bool found = false;
+  cpp_world(hs.cworld).each<sky::Sky>([&](Entity, sky::Sky& s) {
+    if (!found) { s.time_speed = speed; found = true; }
+  });
+  return found ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+IgnisResult host_weather_set(void* user, const char* preset, float seconds) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.sky || !hs.cworld || !preset) return IGNIS_ERR_INVALID_ARG;
+  return hs.sky->set_weather(cpp_world(hs.cworld), preset, seconds) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
 // ---- entity lookup and picking ----
 IgnisResult host_find_entity(void* user, const char* name, IgnisEntity* out) {
   auto& hs = *static_cast<HostState*>(user);
@@ -1372,6 +1419,10 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.p2p_world_checksum = host_p2p_world_checksum;
   host.p2p_leave = host_p2p_leave;
   host.p2p_start = host_p2p_start;
+  host.sky_info = host_sky_info;
+  host.sky_set_time = host_sky_set_time;
+  host.sky_set_time_speed = host_sky_set_time_speed;
+  host.weather_set = host_weather_set;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

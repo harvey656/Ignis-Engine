@@ -142,6 +142,13 @@ Members `terrain_height` and `terrain_raycast` (present when `host->size` covers
 normal when a terrain covers (x, z); `terrain_raycast(origin, dir, max_distance, &hit)` fills an `IgnisRayHit` (entity = the terrain entity). They return 0 on hosts without a
 terrain system. Rust: `Context::terrain_height(x, z) -> Option<(f32, [f32; 3])>` and `terrain_raycast(origin, dir, max) -> Option<RayHit>`. See [docs/TERRAIN.md](TERRAIN.md).
 
+Members `sky_info`, `sky_set_time`, `sky_set_time_speed` and `weather_set` (present when `host->size` covers `weather_set`) read and steer the scene's `Sky`:
+`sky_info(&info)` fills an `IgnisSkyInfo` (date and clock, sun and moon directions and heights, the moon's phase, the light at the ground, night, star visibility,
+cloud coverage and the light through the clouds, the weather preset and its blend, the weather's wind) and returns 1 when there is a sky; `sky_set_time(hours)` moves
+the clock within the day it shows; `sky_set_time_speed(speed)` sets `Sky.time_speed`; `weather_set("storm", seconds)` changes the weather (`seconds` < 0: the
+component's transition, 0: at once), adding a `Weather` component if needed. Rust: `ctx.sky() -> Option<SkyInfo>`, `set_time_of_day`, `set_time_speed`,
+`set_weather(preset, Option<f32>)` and `WEATHER_PRESETS` (example: `bindings/rust/examples/weather`). See [docs/LIGHTING.md](LIGHTING.md#weather).
+
 ## Pointer, picking and entity lookup
 
 `IgnisScriptContext::pointer` (an `IgnisPointer`, present when `ctx->size` covers it) carries the mouse: `x`, `y` in viewport pixels (top-left origin), `wheel`, the `buttons` held (`IGNIS_BUTTON_LEFT/RIGHT/MIDDLE`), `pressed` / `released` since the previous update, the `viewport_w` / `viewport_h` the host renders at and `inside` (the pointer is over the viewport and not over a runtime UI widget). `ignis_run` fills it from the window; the editor's Simulate fills it while the viewport is hovered and the camera is not being flown; headless runs have the viewport size but no pointer.

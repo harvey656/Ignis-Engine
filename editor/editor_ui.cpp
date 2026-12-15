@@ -424,6 +424,7 @@ void EditorUi::play_simulation() {
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     sim_->set_terrain(&terrain_);
+    sim_->set_sky(&sky_);
     sim_->set_wind(&wind_);
     sim_->set_nav(&nav_);
     ai_.forget();
@@ -1013,6 +1014,10 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
     if (ImGui::MenuItem("Terrain")) create_terrain();
+    if (ImGui::MenuItem("Sky", nullptr, false, !doc_.locked())) {   // time of day, clouds and weather (one per scene)
+      if (scene_sky().valid()) error("the scene already has a Sky");
+      else add_sky();
+    }
     if (ImGui::MenuItem("Wind", nullptr, false, !doc_.locked())) {   // the world's wind field (one per scene)
       bool have = false;
       doc_.world.each<terrain::Wind>([&](Entity, terrain::Wind&) { have = true; });

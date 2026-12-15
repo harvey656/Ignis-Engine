@@ -34,6 +34,7 @@ SkyComponents register_sky_components(World& world, SceneSchema& schema) {
                            F(auto_exposure, U32), F(exposure_bias, F32), F(exposure_min, F32), F(exposure_max, F32), F(adapt_speed, F32)});
 #undef F
   c.clouds = register_cloud_components(world, schema).clouds;
+  c.weather = register_weather_components(world, schema).weather;
   return c;
 }
 
@@ -106,18 +107,40 @@ void SkySystem::update(World& world, float dt, bool advance) {
     state_ = SkyState{};
     return;
   }
-  const Sky s = *world.get<Sky>(e);
+  Sky s = *world.get<Sky>(e);
   state_.active = true;
-  if (advance && std::isfinite(dt) && dt > 0.f) elapsed_ += double(dt) * double(std::clamp(finite_or(s.time_speed, 0.f), -1e6f, 1e6f));
+  const float speed = std::isnan(speed_override_) ? s.time_speed : speed_override_;
+  if (advance && std::isfinite(dt) && dt > 0.f) elapsed_ += double(dt) * double(std::clamp(finite_or(speed, 0.f), -1e6f, 1e6f));
+  update_weather(world, advance);
+  if (state_.weather_active) {   // haze in steps, so a blend rebuilds the atmosphere tables only now and then
+    const float haze = std::round(std::clamp(state_.weather_values.haze, 0.f, 20.f) / kWeatherHazeStep) * kWeatherHazeStep;
+    s.mie = finite_or(s.mie, 1.f) * haze;
+  }
 
   const AtmosphereParams ap = atmosphere_from(s);
   bool rebuilt = false;
-  if (!luts_->valid() || !(luts_->params == ap)) {
-    auto l = std::make_shared<AtmosphereLuts>();   // a new table: a build running on a worker keeps the old one
-    build_luts(ap, l.get());
-    luts_ = std::move(l);
+  if (pending_luts_.valid() && pending_luts_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    luts_ = pending_luts_.get();
     ++lut_builds_;
     rebuilt = true;
+  }
+  if (!luts_->valid() || !(luts_->params == ap)) {
+    if (async_ && luts_->valid()) {   // a change (weather haze, an edit): build on a worker, keep showing the old tables until then
+      if (!pending_luts_.valid())
+        pending_luts_ = std::async(std::launch::async, [ap]() {
+          auto l = std::make_shared<AtmosphereLuts>();
+          build_luts(ap, l.get());
+          return l;
+        });
+    } else {
+      if (pending_luts_.valid()) pending_luts_.wait();   // superseded
+      pending_luts_ = {};
+      auto l = std::make_shared<AtmosphereLuts>();   // a new table: a build running on a worker keeps the old one
+      build_luts(ap, l.get());
+      luts_ = std::move(l);
+      ++lut_builds_;
+      rebuilt = true;
+    }
   }
 
   state_.now = civil_time_of(s, elapsed_);
@@ -137,6 +160,7 @@ void SkySystem::update(World& world, float dt, bool advance) {
   state_.exposure_min = std::min(std::max(finite_or(s.exposure_min, -4.f), -20.f), 20.f);
   state_.exposure_max = std::min(std::max(finite_or(s.exposure_max, 6.f), state_.exposure_min), 20.f);
   state_.adapt_speed = std::min(std::max(finite_or(s.adapt_speed, 1.5f), 0.01f), 100.f);
+  if (state_.weather_active) state_.exposure_bias = std::clamp(state_.exposure_bias + state_.weather_values.exposure, -20.f, 20.f);
 
   SkyLight lights[2];
   for (int i = 0; i < 3; ++i) {
@@ -173,8 +197,19 @@ void SkySystem::update(World& world, float dt, bool advance) {
   state_.moon_drives_light = c.sun_elevation < -1.f && c.moon_elevation > 0.f;
   // clouds: drift with the wind while the clock runs; the driven light's path through them above the origin
   {
-    const Clouds* cl = nullptr;
-    world.each<Clouds>([&](Entity, Clouds& x) { if (!cl) cl = &x; });
+    const Clouds* found = nullptr;
+    world.each<Clouds>([&](Entity, Clouds& x) { if (!found) found = &x; });
+    Clouds weathered;   // the weather's clouds: its values over the component's (volumetric defaults without one)
+    if (state_.weather_active) {
+      if (found) weathered = *found;
+      const WeatherValues& wv = state_.weather_values;
+      weathered.coverage = wv.coverage;
+      weathered.density = wv.density;
+      weathered.altitude = wv.altitude;
+      weathered.thickness = wv.thickness;
+      weathered.detail = wv.detail;
+    }
+    const Clouds* cl = state_.weather_active ? &weathered : found;
     if (cl) {
       if (advance && frame_dt_ > 0.f) {
         const float a = finite_or(cl->wind_direction, 0.f) * (kPiF / 180.f), sp = std::clamp(finite_or(cl->wind_speed, 0.f), -500.f, 500.f);
@@ -323,6 +358,7 @@ std::shared_ptr<SkyProducts> build_sky_products(const AtmosphereLuts& luts, floa
 
 SkySystem::~SkySystem() {
   if (pending_.valid()) pending_.wait();
+  if (pending_luts_.valid()) pending_luts_.wait();
 }
 
 void SkySystem::finish_products(std::shared_ptr<SkyProducts> p) {
@@ -380,11 +416,104 @@ void SkySystem::fill_frame() {
       for (int i = 0; i < 9; ++i) a += state_.sh[3 * i + k] * y[i];
       f.v[44 + k] = std::max(a, 0.f);
     }
+    {   // under a closed deck the clouds are lit by light scattered inside them, not by the blue sky: towards grey as the coverage grows
+      const float lum = 0.2126f * f.v[44] + 0.7152f * f.v[45] + 0.0722f * f.v[46];
+      const float k = 0.85f * cp.coverage * std::sqrt(cp.coverage);
+      for (int i = 0; i < 3; ++i) f.v[44 + i] += (lum - f.v[44 + i]) * k;
+    }
     const bool moon = state_.moon_drives_light;
     const float* g = moon ? state_.moon_ground : state_.sun_ground;
     const float* d = moon ? c.moon_dir : c.sun_dir;
     for (int k = 0; k < 3; ++k) { f.v[48 + k] = g[k]; f.v[52 + k] = d[k]; }
   }
+}
+
+void SkySystem::update_weather(World& world, bool advance) {
+  const Weather* w = nullptr;
+  world.each<Weather>([&](Entity, Weather& x) { if (!w) w = &x; });
+  const float override_seconds = weather_override_;
+  weather_override_ = -1.f;
+  if (!w) {
+    weather_seen_ = false;
+    state_.weather_active = false;
+    state_.weather_drives_wind = false;
+    state_.weather[0] = state_.weather_from[0] = 0;
+    state_.weather_progress = 1.f;
+    return;
+  }
+  char name[sizeof(Weather::preset)];
+  std::memcpy(name, w->preset, sizeof name);
+  name[sizeof name - 1] = 0;
+  const WeatherPreset* p = find_weather_preset(name);
+  if (!weather_seen_) {   // the first frame with weather: show it at once
+    weather_seen_ = true;
+    weather_now_ = p ? p->v : WeatherValues{};
+    weather_from_ = weather_to_ = weather_now_;
+    weather_t_ = 1.f;
+    std::memcpy(weather_target_, p ? name : "", p ? sizeof name : 1);
+    state_.weather_from[0] = 0;
+  } else if (p && std::strcmp(name, weather_target_) != 0) {   // a new preset: blend from what the sky shows now
+    std::memcpy(state_.weather_from, weather_target_, sizeof weather_target_);
+    std::memcpy(weather_target_, name, sizeof name);
+    weather_from_ = weather_now_;
+    weather_to_ = p->v;
+    const float d = std::clamp(finite_or(override_seconds >= 0.f ? override_seconds : w->transition, 60.f), 0.f, 1e6f);
+    if (advance && d > 0.f) {
+      weather_t_ = 0.f;
+      weather_duration_ = d;
+    } else {
+      weather_t_ = 1.f;   // outside play (the editor) or without a transition: at once
+    }
+  }
+  if (advance && weather_t_ < 1.f && frame_dt_ > 0.f) weather_t_ = std::min(1.f, weather_t_ + frame_dt_ / std::max(weather_duration_, 1e-6f));
+  const float e = weather_t_ * weather_t_ * (3.f - 2.f * weather_t_);
+  weather_now_ = blend_weather(weather_from_, weather_to_, e);
+  state_.weather_active = true;
+  std::memcpy(state_.weather, weather_target_, sizeof weather_target_);
+  state_.weather_progress = weather_t_;
+  state_.weather_values = weather_now_;
+  state_.weather_drives_wind = w->drive_wind != 0;
+}
+
+bool SkySystem::set_clock(World& world, float hours) {
+  const Entity e = first_sky(world);
+  if (!e.valid() || !std::isfinite(hours)) return false;
+  hours = std::clamp(hours, 0.f, 24.f);
+  const CivilTime now = civil_time_of(*world.get<Sky>(e), elapsed_);
+  elapsed_ += (double(hours) - now.hours) * 3600.0;
+  return true;
+}
+
+bool SkySystem::set_weather(World& world, const char* preset, float seconds) {
+  const Entity e = first_sky(world);
+  if (!e.valid() || !find_weather_preset(preset)) return false;
+  Weather* w = nullptr;
+  world.each<Weather>([&](Entity, Weather& x) { if (!w) w = &x; });
+  if (!w) {
+    world.add<Weather>(e, Weather{});
+    w = world.get<Weather>(e);
+    if (!w) return false;
+    // blend from the clouds the scene has now (no clouds: a clear sky)
+    WeatherValues v;
+    v.coverage = 0.f;
+    const Clouds* c = nullptr;
+    world.each<Clouds>([&](Entity, Clouds& x) { if (!c) c = &x; });
+    if (c) {
+      v.coverage = c->mode ? finite_or(c->coverage, 0.45f) : 0.f;
+      v.density = finite_or(c->density, 1.f);
+      v.altitude = finite_or(c->altitude, 1500.f);
+      v.thickness = finite_or(c->thickness, 1200.f);
+      v.detail = finite_or(c->detail, 0.5f);
+    }
+    weather_seen_ = true;
+    weather_now_ = weather_from_ = weather_to_ = v;
+    weather_t_ = 1.f;
+    weather_target_[0] = 0;
+  }
+  std::memset(w->preset, 0, sizeof w->preset);
+  std::strncpy(w->preset, preset, sizeof w->preset - 1);
+  weather_override_ = std::isfinite(seconds) ? seconds : -1.f;
+  return true;
 }
 
 void SkySystem::apply(SceneRenderOptions* ro) const {

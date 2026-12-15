@@ -156,6 +156,26 @@ typedef struct IgnisNavAgentInfo {
   float position[3];
 } IgnisNavAgentInfo;
 
+/* Sky and weather (docs/LIGHTING.md): what the sky shows this frame. */
+typedef struct IgnisSkyInfo {
+  int32_t year;
+  uint32_t month, day;
+  float hours;                /* local clock time, 0..24 */
+  float sun_dir[3];           /* unit vector from the scene towards the sun */
+  float moon_dir[3];
+  float sun_elevation;        /* degrees above the horizon (negative: below) */
+  float moon_elevation;
+  float moon_phase;           /* lit fraction of the moon's disc, 0..1 */
+  float light[3];             /* the driven light at the ground: its colour times its intensity, before the clouds */
+  uint32_t night;             /* 1 when the moon drives the light (the sun is down) */
+  float star_visibility;      /* 0 by day .. 1 at night */
+  float cloud_coverage;       /* 0 without clouds */
+  float cloud_transmittance;  /* share of the driven light that gets through the clouds above the world origin */
+  float weather_progress;     /* 0..1 of the blend towards `weather` */
+  float wind;                 /* m/s the weather sets (0 without weather) */
+  char weather[32];           /* the preset the weather is (blending towards); "" without a Weather component */
+} IgnisSkyInfo;
+
 /* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
 typedef struct IgnisAiValue {
   uint32_t type;
@@ -439,6 +459,15 @@ typedef struct IgnisHost {
   uint64_t (*p2p_world_checksum)(void* user, const char* const* components, uint32_t count);
   IgnisResult (*p2p_leave)(void* user);
   IgnisResult (*p2p_start)(void* user);
+  /* Sky and weather (docs/LIGHTING.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, weather_set) + sizeof(void*)).
+   * They need a Sky in the scene and a host that runs it (ignis_run, the editor's Simulate); otherwise sky_info returns 0 and the others IGNIS_ERR_INVALID_ARG.
+   * sky_info fills `out` (1 = there is a sky). sky_set_time moves the clock to `hours` (0..24) of the day it shows; sky_set_time_speed sets Sky.time_speed (game
+   * seconds per real second, 0 stops the clock). weather_set changes the weather to a preset -- "clear", "fair", "cloudy", "overcast", "hazy" or "storm" -- blending
+   * over `seconds` (< 0: the Weather component's transition; 0: at once); it adds a Weather component to the sky if there is none. */
+  uint32_t (*sky_info)(void* user, IgnisSkyInfo* out);
+  IgnisResult (*sky_set_time)(void* user, float hours);
+  IgnisResult (*sky_set_time_speed)(void* user, float speed);
+  IgnisResult (*weather_set)(void* user, const char* preset, float seconds);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

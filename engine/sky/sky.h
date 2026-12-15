@@ -18,6 +18,7 @@
 #include "sky/atmosphere.h"
 #include "sky/celestial.h"
 #include "sky/clouds.h"
+#include "sky/weather.h"
 
 namespace ignis::sky {
 
@@ -51,7 +52,7 @@ struct Sky {
   float adapt_speed = 1.5f;     // 1/s to a darker image (brightening takes twice as long)
 };
 
-struct SkyComponents { ComponentId sky, clouds; };   // registers Clouds (sky/clouds.h) too
+struct SkyComponents { ComponentId sky, clouds, weather; };   // registers Clouds (sky/clouds.h) and Weather (sky/weather.h) too
 SkyComponents register_sky_components(World& world, SceneSchema& schema);
 
 AtmosphereParams atmosphere_from(const Sky& s);
@@ -77,6 +78,13 @@ struct SkyState {
   CloudParams clouds;                      // the first Clouds component (mode Off: none), with its drift
   float cloud_transmittance = 1.f;         // of the driven light's path through the deck above the world origin
   Entity light;                            // the driven directional light (invalid: none / drive_light off)
+  // weather (a Weather component; weather_active false: none, the Clouds / Sky fields apply as they are)
+  bool weather_active = false;
+  char weather[32] = {};                   // the preset it blends towards (empty: unknown name, the weather holds)
+  char weather_from[32] = {};              // the preset it started from ("" when it was a blend already)
+  float weather_progress = 1.f;            // 0..1 of the blend
+  WeatherValues weather_values;            // what it shows now
+  bool weather_drives_wind = false;        // hosts set the scene's Wind to weather_values.wind / .gust while playing
 };
 
 // The renderer's inputs, built on the CPU from the atmosphere tables: the sky view and aerial perspective tables (SkyFrame) and a small
@@ -105,7 +113,14 @@ class SkySystem {
   bool active() const { return state_.active; }
   double elapsed() const { return elapsed_; }   // game seconds the clock has run since the component's time
   void set_elapsed(double s) { elapsed_ = s; }
-  void reset() { elapsed_ = 0.0; }
+  void reset() { elapsed_ = 0.0; weather_t_ = 1.f; }   // also ends a weather blend: the sky shows the component as it is
+  // Runs the clock at this speed (game seconds per real second) instead of Sky::time_speed; NaN: the component's (the editor's preview).
+  void set_time_speed_override(float s) { speed_override_ = s; }
+  // Sets the clock to `hours` (local, 0..24) of the day it shows now; the next update() shows it. False without a Sky.
+  bool set_clock(World& world, float hours);
+  // Changes the weather to a preset (weather_presets()), adding a Weather component to the Sky entity if there is none. It blends over
+  // `seconds` (< 0: the component's transition) while the clock runs. False for an unknown name or without a Sky.
+  bool set_weather(World& world, const char* preset, float seconds);
   uint32_t lut_builds() const { return lut_builds_; }
   uint32_t ambient_builds() const { return ambient_builds_; }   // sky images (and the ambient light) built
   // Rebuild the sky images on a worker thread (the editor, interactive runs): the sky then lags the clock by a frame or so. Off (the default),
@@ -126,11 +141,18 @@ class SkySystem {
   std::shared_ptr<AtmosphereLuts> luts_ = std::make_shared<AtmosphereLuts>();
   std::shared_ptr<SkyProducts> products_;
   std::future<std::shared_ptr<SkyProducts>> pending_;
+  std::future<std::shared_ptr<AtmosphereLuts>> pending_luts_;   // async: tables for changed atmosphere settings
   bool async_ = false, want_products_ = false;
   SkyFrame frame_;
   double elapsed_ = 0.0;
   float wind_[2] = {0.f, 0.f}, cloud_offset_[2] = {0.f, 0.f};
   float frame_dt_ = 0.f;   // the last update's dt, for auto exposure
+  float speed_override_ = NAN;
+  void update_weather(World& world, bool advance);
+  bool weather_seen_ = false;
+  char weather_target_[32] = {};
+  WeatherValues weather_from_, weather_to_, weather_now_;
+  float weather_t_ = 1.f, weather_duration_ = 0.f, weather_override_ = -1.f;
   float last_sun_[3] = {0, 0, 0}, last_moon_[3] = {0, 0, 0}, last_moon_light_ = -1.f, last_sun_light_ = -1.f, last_altitude_ = -1.f;
   uint32_t lut_builds_ = 0, ambient_builds_ = 0;
 };

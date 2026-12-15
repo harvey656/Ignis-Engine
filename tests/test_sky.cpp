@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include <algorithm>
 
@@ -9,6 +10,7 @@
 #include "render/env_map.h"
 #include "scene/transform.h"
 #include "sky/sky.h"
+#include "terrain/wind.h"
 using namespace ignis;
 using namespace ignis::sky;
 
@@ -295,6 +297,20 @@ int main() {
       if (!changed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     CHECK(changed);
+    // atmosphere changes (weather haze, edits) build the tables on the worker too: the old ones stay until then
+    const uint32_t lb = ss.lut_builds();
+    world.each<Sky>([](Entity, Sky& k) { k.mie = 2.f; });
+    ss.update(world, 0.f, false);
+    CHECK(ss.lut_builds() == lb);
+    bool built = false;
+    for (int i = 0; i < 400 && !built; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      ss.update(world, 0.f, false);
+      Sky now;
+      world.each<Sky>([&](Entity, Sky& k) { now = k; });
+      built = ss.lut_builds() == lb + 1 && ss.luts().params == atmosphere_from(now);
+    }
+    CHECK(built);
   }
   // ---- step 4: clouds (noise, shape, shadows, drift, the dimmed light, the frame)
   {
@@ -387,6 +403,110 @@ int main() {
     ss.update(world, 1.f, true);
     CHECK(std::isfinite(ss.state().cloud_transmittance) && std::isfinite(ss.state().clouds.offset[0]) && std::isfinite(ss.frame()->v[34]));
     CHECK(std::isfinite(world.get<::ignis::Light>(le)->intensity));
+  }
+
+  // ---- step 5: weather presets, blending, the clock and weather setters
+  {
+    size_t np = 0;
+    const WeatherPreset* ps = weather_presets(&np);
+    CHECK(np >= 6 && find_weather_preset("storm") && !find_weather_preset("Storm") && !find_weather_preset(nullptr) && find_weather_preset("clear")->v.coverage == 0.f);
+    for (size_t i = 0; i < np; ++i) CHECK(find_weather_preset(ps[i].name) == &ps[i] && ps[i].v.coverage >= 0.f && ps[i].v.coverage <= 1.f);
+    const WeatherValues half = blend_weather(find_weather_preset("fair")->v, find_weather_preset("storm")->v, 0.5f);
+    CHECK(near(half.coverage, 0.5 * (0.35 + 0.97), 1e-5) && near(half.wind, 0.5 * (5.0 + 16.0), 1e-5));
+
+    World world;
+    SceneSchema schema;
+    const SkyComponents sc = register_sky_components(world, schema);
+    CHECK(schema.find("Weather") == sc.weather && sc.weather != kInvalidComponent);
+    Sky s;
+    s.time = 12.f; s.time_speed = 0.f;
+    const Entity se = world.create(s);
+    SkySystem ss;
+    ss.update(world, 0.f, false);
+    CHECK(!ss.state().weather_active && ss.state().clouds.mode == CloudMode::Off);
+    // the clock
+    CHECK(ss.set_clock(world, 18.5f));
+    ss.update(world, 0.f, false);
+    CHECK(near(ss.state().now.hours, 18.5, 1e-4) && ss.state().now.day == 21);
+    CHECK(ss.set_clock(world, 6.f));
+    ss.update(world, 0.f, false);
+    CHECK(near(ss.state().now.hours, 6.0, 1e-4) && ss.state().now.day == 21);
+    CHECK(!ss.set_clock(world, NAN));
+    // a Weather component: shown at once on the first frame, volumetric clouds without a Clouds component
+    Weather w;
+    std::snprintf(w.preset, sizeof w.preset, "overcast");
+    w.transition = 10.f;
+    world.add(se, w);
+    ss.update(world, 0.f, false);
+    CHECK(ss.state().weather_active && !std::strcmp(ss.state().weather, "overcast") && ss.state().weather_progress == 1.f);
+    CHECK(ss.state().clouds.mode == CloudMode::Volume && near(ss.state().clouds.coverage, 0.9, 1e-6));
+    CHECK(near(ss.state().exposure_bias, -0.4, 1e-6) && ss.state().weather_drives_wind);
+    {   // what a rebuild costs (the blend does a few dozen of them)
+      AtmosphereLuts tl;
+      const auto t0 = std::chrono::steady_clock::now();
+      build_luts(AtmosphereParams{}, &tl);
+      std::printf("atmosphere tables built in %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    const uint32_t builds0 = ss.lut_builds();
+    // a new preset while playing blends over its transition
+    std::snprintf(world.get<Weather>(se)->preset, sizeof w.preset, "clear");
+    ss.update(world, 0.f, true);
+    CHECK(!std::strcmp(ss.state().weather, "clear") && !std::strcmp(ss.state().weather_from, "overcast") && ss.state().weather_progress == 0.f);
+    CHECK(near(ss.state().clouds.coverage, 0.9, 1e-6));
+    for (int i = 0; i < 50; ++i) ss.update(world, 0.1f, true);   // half of it
+    CHECK(near(ss.state().weather_progress, 0.5, 1e-4) && near(ss.state().weather_values.coverage, 0.45, 1e-4));
+    for (int i = 0; i < 60; ++i) ss.update(world, 0.1f, true);
+    CHECK(ss.state().weather_progress == 1.f && ss.state().clouds.mode == CloudMode::Off && near(ss.state().weather_values.haze, 0.8, 1e-6));
+    const uint32_t blend_builds = ss.lut_builds() - builds0;
+    std::printf("weather overcast -> clear: %u atmosphere builds over the blend\n", blend_builds);
+    CHECK(blend_builds >= 2 && blend_builds <= 25);   // haze 1.8 -> 0.8 in 0.05 steps
+    // outside play a change shows at once; an unknown name holds the weather
+    std::snprintf(world.get<Weather>(se)->preset, sizeof w.preset, "storm");
+    ss.update(world, 0.f, false);
+    CHECK(ss.state().weather_progress == 1.f && near(ss.state().clouds.coverage, 0.97, 1e-6));
+    std::snprintf(world.get<Weather>(se)->preset, sizeof w.preset, "snow?");
+    ss.update(world, 1.f, true);
+    CHECK(!std::strcmp(ss.state().weather, "storm") && near(ss.state().clouds.coverage, 0.97, 1e-6));
+    // the setter: a transition of its own; the Clouds component keeps its mode
+    Clouds c;
+    c.mode = 1;
+    world.add(se, c);
+    CHECK(ss.set_weather(world, "fair", 2.f) && !ss.set_weather(world, "nope", 1.f) && !std::strcmp(world.get<Weather>(se)->preset, "fair"));
+    ss.update(world, 1.f, true);
+    CHECK(ss.state().clouds.mode == CloudMode::Layer && near(ss.state().weather_progress, 0.5, 1e-5));
+    ss.update(world, 1.f, true);
+    CHECK(ss.state().weather_progress == 1.f && near(ss.state().clouds.coverage, 0.35, 1e-6));
+    // a sky without Weather: set_weather adds one and blends from the clouds it has
+    World w2;
+    SceneSchema sc2;
+    register_sky_components(w2, sc2);
+    Clouds c2;
+    c2.coverage = 0.2f;
+    const Entity s2 = w2.create(Sky{}, c2);
+    SkySystem s2s;
+    s2s.update(w2, 0.f, false);
+    CHECK(s2s.set_weather(w2, "storm", 4.f) && w2.get<Weather>(s2));
+    s2s.update(w2, 1.f, true);
+    CHECK(s2s.state().weather_active && near(s2s.state().weather_progress, 0.25, 1e-5));
+    CHECK(s2s.state().clouds.coverage > 0.2f && s2s.state().clouds.coverage < 0.97f);
+    // garbage
+    Weather* bw = w2.get<Weather>(s2);
+    std::memset(bw->preset, 'x', sizeof bw->preset);   // no terminator
+    bw->transition = NAN;
+    s2s.update(w2, 1.f, true);
+    CHECK(s2s.set_weather(w2, "hazy", INFINITY));
+    s2s.update(w2, 1.f, true);
+    CHECK(std::isfinite(s2s.state().weather_values.coverage) && std::isfinite(s2s.state().exposure_bias) && s2s.state().weather_progress <= 1.f);
+    // the wind follows the weather (hosts call it while playing)
+    World w3;
+    SceneSchema sc3;
+    terrain::register_wind_components(w3, sc3);
+    CHECK(!terrain::set_wind_strength(world, 3.f, 0.2f));
+    w3.create(terrain::Wind{});
+    CHECK(terrain::set_wind_strength(w3, 16.f, 0.9f));
+    float mw[2];
+    terrain::mean_wind(w3, mw);
+    CHECK(near(std::hypot(mw[0], mw[1]), 16.0, 1e-4));
   }
   std::printf("sky: ok\n");
   return 0;

@@ -182,7 +182,50 @@ struct RawHost {
     p2p_world_checksum: Option<unsafe extern "C" fn(*mut c_void, *const *const c_char, u32) -> u64>,
     p2p_leave: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     p2p_start: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    sky_info: Option<unsafe extern "C" fn(*mut c_void, *mut SkyInfoRaw) -> u32>,
+    sky_set_time: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
+    sky_set_time_speed: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
+    weather_set: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32) -> i32>,
 }
+#[repr(C)]
+struct SkyInfoRaw {
+    year: i32, month: u32, day: u32, hours: f32, sun_dir: [f32; 3], moon_dir: [f32; 3], sun_elevation: f32, moon_elevation: f32, moon_phase: f32,
+    light: [f32; 3], night: u32, star_visibility: f32, cloud_coverage: f32, cloud_transmittance: f32, weather_progress: f32, wind: f32, weather: [c_char; 32],
+}
+/// What the sky shows this frame ([`Context::sky`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkyInfo {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    /// Local clock time, 0..24.
+    pub hours: f32,
+    /// Unit vector from the scene towards the sun.
+    pub sun_dir: [f32; 3],
+    pub moon_dir: [f32; 3],
+    /// Degrees above the horizon (negative: below).
+    pub sun_elevation: f32,
+    pub moon_elevation: f32,
+    /// Lit fraction of the moon's disc, 0..1.
+    pub moon_phase: f32,
+    /// The driven light at the ground (colour times intensity), before the clouds.
+    pub light: [f32; 3],
+    /// The moon drives the light (the sun is down).
+    pub night: bool,
+    /// 0 by day .. 1 at night.
+    pub star_visibility: f32,
+    /// 0 without clouds.
+    pub cloud_coverage: f32,
+    /// Share of the driven light that gets through the clouds above the world origin.
+    pub cloud_transmittance: f32,
+    /// The weather preset ("" without a `Weather` component) and how far the blend towards it has come (0..1).
+    pub weather: String,
+    pub weather_progress: f32,
+    /// m/s the weather sets (0 without weather).
+    pub wind: f32,
+}
+/// The built-in weather presets, for [`Context::set_weather`].
+pub const WEATHER_PRESETS: [&str; 6] = ["clear", "fair", "cloudy", "overcast", "hazy", "storm"];
 #[repr(C)] struct P2PStatsRaw { phase: u32, slot: u32, players: u32, joined: u32, frame: u32, confirmed: u32, desynced: u32, desync_frame: u32, desync_player: u32, stalled: u32, stall_seconds: f32, rtt: f32, seed: u64, rollbacks: u64, resimulated: u64 }
 #[repr(C)] struct P2PPeerRaw { alive: u32, connected: u32, rtt: f32, loss: f32 }
 /// Where a peer-to-peer lockstep match stands ([`Context::p2p_stats`]).
@@ -542,7 +585,8 @@ impl Context<'_> {
     fn has_nav_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, ai_bb_get) } }
     fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, net_mode) } }
     fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, p2p_stats) } }
-    fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, sky_info) } }
+    fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1070,6 +1114,39 @@ impl Context<'_> {
     pub fn move_effect(&mut self, e: Effect, world: [f32; 16]) -> Result<(), Error> {
         let h = self.host();
         match h.vfx_move { Some(f) if self.has_vfx_api() => check(unsafe { f(h.user, e.0, world.as_ptr()) }), _ => Err(Error::InvalidArg) }
+    }
+    // ---- sky and weather (docs/LIGHTING.md) ----
+    /// What the sky shows this frame; `None` without a `Sky` in the scene (or a host without one).
+    pub fn sky(&self) -> Option<SkyInfo> {
+        let h = self.host();
+        let f = h.sky_info.filter(|_| self.has_sky_api())?;
+        // SAFETY: plain old data, all zeros is valid
+        let mut r: SkyInfoRaw = unsafe { std::mem::zeroed() };
+        if unsafe { f(h.user, &mut r) } == 0 { return None; }
+        let name: Vec<u8> = r.weather.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        Some(SkyInfo {
+            year: r.year, month: r.month, day: r.day, hours: r.hours, sun_dir: r.sun_dir, moon_dir: r.moon_dir, sun_elevation: r.sun_elevation,
+            moon_elevation: r.moon_elevation, moon_phase: r.moon_phase, light: r.light, night: r.night != 0, star_visibility: r.star_visibility,
+            cloud_coverage: r.cloud_coverage, cloud_transmittance: r.cloud_transmittance, weather: String::from_utf8_lossy(&name).into_owned(),
+            weather_progress: r.weather_progress, wind: r.wind,
+        })
+    }
+    /// Moves the sky's clock to `hours` (0..24) of the day it shows.
+    pub fn set_time_of_day(&mut self, hours: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.sky_set_time { Some(f) if self.has_sky_api() => check(unsafe { f(h.user, hours) }), _ => Err(Error::InvalidArg) }
+    }
+    /// How fast the clock runs: game seconds per real second (60 = a day in 24 minutes, 0 stops it).
+    pub fn set_time_speed(&mut self, speed: f32) -> Result<(), Error> {
+        let h = self.host();
+        match h.sky_set_time_speed { Some(f) if self.has_sky_api() => check(unsafe { f(h.user, speed) }), _ => Err(Error::InvalidArg) }
+    }
+    /// Changes the weather to a preset ([`WEATHER_PRESETS`]), blending over `seconds` (`None`: the `Weather` component's transition; 0: at once).
+    pub fn set_weather(&mut self, preset: &str, seconds: Option<f32>) -> Result<(), Error> {
+        let h = self.host();
+        let Some(f) = h.weather_set.filter(|_| self.has_sky_api()) else { return Err(Error::InvalidArg) };
+        let name = CString::new(preset).map_err(|_| Error::InvalidArg)?;
+        check(unsafe { f(h.user, name.as_ptr(), seconds.unwrap_or(-1.0)) })
     }
     // ---- terrain ground queries (docs/TERRAIN.md) ----
     /// Surface height (and unit normal) of the first terrain that covers world (x, z); `None` when there is none (or the host has no terrain).

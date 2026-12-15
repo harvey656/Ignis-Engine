@@ -204,6 +204,9 @@ public:
   terrain::WindSystem& wind() { return wind_; }
   sky::SkySystem& sky() { return sky_; }
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
+  Entity scene_sky() const;   // the first Sky (invalid: none)
+  uint64_t add_sky();   // a Sky with Clouds and Weather (and a directional light if the scene has none), selected; returns its uid
+  void set_sky_preview(bool on, float hours_per_second) { sky_preview_ = on; sky_preview_speed_ = hours_per_second; }
   void set_sculpt(bool on) { sculpt_ = on; }
   bool sculpting() const { return sculpt_ && !doc_.locked(); }
   terrain::Brush& brush() { return brush_; }
@@ -294,6 +297,7 @@ private:
   void net_panel();
   void lockstep_panel();
   void layers_panel();
+  void sky_panel();          // sky_panel.cpp: the Sky & Weather panel
   // tools.cpp
   void tool_strip();
   void tool_sync();
@@ -400,6 +404,8 @@ private:
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
   sky::SkySystem sky_;      // time of day + atmosphere; the clock runs only while playing
+  bool sky_preview_ = false;          // the Sky & Weather panel's time-lapse (the editor's sky only)
+  float sky_preview_speed_ = 1.f;     // hours per second
   nav::NavSystem nav_{doc_.nav};
   bool show_navmesh_ = false, show_nav_gizmos_ = true;
   uint64_t nav_test_a_ = 0, nav_test_b_ = 0;

@@ -43,6 +43,9 @@ void wind_field(const Wind& w, float x, float z, float t, const float shelter[2]
 
 // The first Wind's mean velocity (direction * speed, x and z; zero without one or while paused): what the cloud deck drifts with.
 void mean_wind(World& world, float out_xz[2]);
+// Sets the speed and gust strength of the first Wind (the weather drives them, sky/weather.h); false when there is none. Ignores
+// values that are not finite.
+bool set_wind_strength(World& world, float speed, float gust_strength);
 
 // 3D flow around obstacles by pressure projection (potential flow: no viscosity, so no wakes, but valleys and lee sides lose wind and the flow bends around hills).
 struct WindGrid {

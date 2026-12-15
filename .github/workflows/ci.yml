@@ -51,6 +51,9 @@ jobs:
           build/ignis_run --api vulkan --gltf samples/assets/valley.gltf --collide --script bindings/rust/examples/rain/target/release/librain.so --headless rain.png --frames 150 --validation
           cargo build --release --manifest-path bindings/rust/examples/sparks/Cargo.toml
           build/ignis_run --api vulkan --script bindings/rust/examples/sparks/target/release/libsparks.so --headless sparks.png --frames 150 --validation
+          cargo build --release --manifest-path bindings/rust/examples/weather/Cargo.toml
+          build/ignis_run --api vulkan --scene samples/assets/clouds_scene.json --script bindings/rust/examples/weather/target/release/libweather.so --headless weather.png --frames 130 --validation | tee weather.log
+          grep -q "weather: storm (100%), clouds 0.97" weather.log
           rm -rf pf_demo && cp -r samples/projects/pathfinding-demo pf_demo
           sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" pf_demo/script/Cargo.toml
           cargo build --release --manifest-path pf_demo/script/Cargo.toml

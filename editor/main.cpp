@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -64,6 +64,7 @@ struct Options {
   int vfx_emitter = 0;
   bool vfx_open_all = false;
   bool copy_paste = false;
+  bool sky_demo = false;   // --sky-demo: a Sky in the Lighting workspace, the weather changed to a storm while the time-lapse runs
   bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false, net_demo = false, lockstep_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
   int simulate = 0;
@@ -108,6 +109,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--prefab-demo")) o->prefab_demo = true;
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--nav-demo")) o->nav_demo = true;
+    else if (!std::strcmp(argv[i], "--sky-demo")) o->sky_demo = true;
     else if (!std::strcmp(argv[i], "--ai-demo")) o->ai_demo = true;
     else if (!std::strcmp(argv[i], "--net-demo")) o->net_demo = true;
     else if (!std::strcmp(argv[i], "--lockstep-demo")) o->lockstep_demo = true;
@@ -1004,6 +1006,24 @@ int run(const Options& opt) {
     const float look[3] = {0, 0.8f, 0};
     ui.camera().look_at(look);
   }
+  if (opt.sky_demo) {  // a Sky in late afternoon with cumulus, the Lighting workspace, the time-lapse on; the frame loop turns the weather to a storm
+    Document& d = doc;
+    d.new_project();
+    const uint64_t su = ui.add_sky();
+    sky::Sky s = *d.world.get<sky::Sky>(d.find(su));
+    s.time = 16.5f;
+    d.set_component(su, d.sky.sky, &s);
+    sky::Weather w;
+    std::snprintf(w.preset, sizeof w.preset, "cloudy");
+    w.transition = 0.25f;
+    d.set_component(su, d.sky.weather, &w);
+    d.update();
+    ui.set_workspace("lighting");
+    ui.set_sky_preview(true, 0.5f);
+    ui.camera().position[0] = 0.f; ui.camera().position[1] = 2.f; ui.camera().position[2] = 0.f;
+    const float look[3] = {-10.f, 4.f, -20.f};
+    ui.camera().look_at(look);
+  }
   if (opt.terrain_demo) {  // a small terrain, selected, with the sculpt tool on; strokes are applied in the frame loop once it is built
     Document& d = doc;
     if (!opt.terrain_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.terrain_save).parent_path());
@@ -1177,6 +1197,14 @@ int run(const Options& opt) {
       }
     }
     if (ui.wants_quit()) break;
+    if (opt.sky_demo && headless && frame == 4) {   // an undoable weather change, blended by the time-lapse
+      const Entity se = ui.scene_sky();
+      if (se.valid()) {
+        sky::Weather w = *doc.world.get<sky::Weather>(se);
+        std::snprintf(w.preset, sizeof w.preset, "storm");
+        doc.set_component(doc.uid_of(se), doc.sky.weather, &w);
+      }
+    }
     if (opt.terrain_demo && headless) {
       if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
       if (frame == 7) { ui.brush().mode = terrain::BrushMode::Paint; ui.brush().layer = 3; ui.brush().radius = 18.f; ui.sculpt_stroke({{128.f, 0.f, 90.f}, {128.f, 0.f, 170.f}}, 1.5f); }
@@ -1259,6 +1287,17 @@ int run(const Options& opt) {
           std::printf("voxel-roundtrip: before=%zu after=%zu %s\n", vox_before, after, after == vox_before && !edited ? "ok" : "MISMATCH");
           if (after != vox_before || edited) rc = 4;
         }
+      }
+      if (opt.sky_demo) {
+        const sky::SkyState& ss = ui.sky().state();
+        const int mins = int(ss.now.hours * 60.0 + 0.5);
+        const Entity se = ui.scene_sky();
+        std::printf("sky-demo: weather=%s from=%s progress=%.2f clouds=%s coverage=%.2f clock=%02d:%02d lit_by=%s undo=%d\n", ss.weather, ss.weather_from,
+                    double(ss.weather_progress), ss.clouds.mode == sky::CloudMode::Volume ? "volume" : ss.clouds.mode == sky::CloudMode::Layer ? "layer" : "off",
+                    double(ss.clouds.coverage), (mins / 60) % 24, mins % 60, !ss.light.valid() ? "none" : ss.moon_drives_light ? "moon" : "sun",
+                    doc.can_undo() ? 1 : 0);
+        const sky::Sky* sk = se.valid() ? doc.world.get<sky::Sky>(se) : nullptr;
+        if (!sk || sk->time != 16.5f || std::strcmp(ss.weather, "storm") != 0 || ss.weather_progress < 1.f) rc = 4;   // the preview never touches the scene's clock
       }
       if (opt.terrain_demo) {
         const auto st = ui.terrain().stats();

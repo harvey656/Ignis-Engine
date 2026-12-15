@@ -248,6 +248,7 @@ int run(const Options& opt) {
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
+  hs.sky = &sky_sys;          // script sky / weather functions
   nav::NavSystem nav_sys(nav::register_nav_components(world, cpp_schema(cworld)));   // NavMesh / NavAgent / NavObstacle / NavArea / NavLink components
   hs.nav = &nav_sys;
   ai::AISystem ai_sys(ai::register_ai_components(world, cpp_schema(cworld)));   // AIAgent / AIPerception / AITarget components
@@ -363,6 +364,7 @@ int run(const Options& opt) {
     fly.look_at(opt.has_look ? opt.look : def_target);
     if (opt.has_cam) *world.get<Transform>(Entity{rt.context().camera.index, rt.context().camera.generation}) = fly.transform();
   }
+  sky_sys.update(world, 0.f, false);   // the sky's state exists before the script starts (sky_info in start)
   if (!opt.script.empty() && !rt.load(opt.script, &err)) { std::fprintf(stderr, "script: %s\n", err.c_str()); return 1; }
 
   std::shared_ptr<EnvironmentMap> envmap;
@@ -530,6 +532,8 @@ int run(const Options& opt) {
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
     { float w[2]; terrain::mean_wind(world, w); sky_sys.set_wind(w[0], w[1]); }   // the clouds drift with the wind
     sky_sys.update(world, dt, true);
+    if (sky_sys.state().weather_drives_wind)   // the weather sets the wind's strength (felt from the next frame)
+      terrain::set_wind_strength(world, sky_sys.state().weather_values.wind, sky_sys.state().weather_values.gust);
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     bool water_moved = false;
@@ -614,6 +618,9 @@ int run(const Options& opt) {
     if (ss.clouds.mode != sky::CloudMode::Off)
       std::printf("clouds: %s, coverage %.2f, %.0f%% of the light through above the origin\n", ss.clouds.mode == sky::CloudMode::Layer ? "layer" : "volume",
                   double(ss.clouds.coverage), double(ss.cloud_transmittance) * 100.0);
+    if (ss.weather_active)
+      std::printf("weather: %s%s%s, %.0f%% of the way, wind %.1f m/s\n", ss.weather[0] ? ss.weather : "(unknown preset)", ss.weather_from[0] ? " from " : "",
+                  ss.weather_from, double(ss.weather_progress) * 100.0, double(ss.weather_values.wind));
   }
   if (nav_sys.ready()) {
     const nav::Stats ns = nav_sys.mesh.stats();

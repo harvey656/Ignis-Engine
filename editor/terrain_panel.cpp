@@ -73,8 +73,12 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   wind_.update(doc_.world, &terrain_, in_dt);
   { float w[2]; terrain::mean_wind(doc_.world, w); sky_.set_wind(w[0], w[1]); }   // the clouds drift with the wind
-  sky_.update(doc_.world, in_dt, sim_ && !sim_paused_);
-  if (!sim_) sky_.reset();   // outside play the sky shows the time saved in the component
+  const bool playing = sim_ && !sim_paused_;
+  sky_.set_time_speed_override(!sim_ && sky_preview_ ? sky_preview_speed_ * 3600.f : NAN);   // the Sky & Weather panel's time-lapse
+  sky_.update(doc_.world, in_dt, playing || (!sim_ && sky_preview_));
+  if (playing && sky_.state().weather_drives_wind)   // the scene is restored when the simulation stops
+    terrain::set_wind_strength(doc_.world, sky_.state().weather_values.wind, sky_.state().weather_values.gust);
+  if (!sim_ && !sky_preview_) sky_.reset();   // outside play the sky shows the time saved in the component
   if (doc_.mesh_names.size() != doc_.assets.meshes.size()) doc_.mesh_names.resize(doc_.assets.meshes.size(), "(terrain)");
   if (thist_.depth() + (thist_.can_redo() ? 1 : 0) > 0) {  // the history belongs to one built terrain: a rebuild or another selection drops it
     const Entity e = selected_terrain();

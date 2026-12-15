@@ -121,6 +121,36 @@ How it works:
 The environment map used for reflections and ambient light does not show the clouds yet; `run_clouds_vulkan` / `run_clouds_d3d12`
 render `samples/assets/clouds_scene.json` and report how much light gets through.
 
+## Weather
+
+A `Weather` component on the sky's entity (`engine/sky/weather.h`) picks a preset; the sky blends to it:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `preset` | "fair" | `clear`, `fair`, `cloudy`, `overcast`, `hazy` or `storm`; an unknown name keeps the weather as it is |
+| `transition` | 60 | seconds to blend to a new preset while the clock runs (0: at once) |
+| `drive_wind` | 1 | the weather sets the speed and gusts of the scene's `Wind` while playing |
+
+| Preset | Coverage | Density | Base / thickness (m) | Haze | Exposure | Wind (m/s) |
+|---|---|---|---|---|---|---|
+| clear | 0 | - | - | 0.8 | 0 | 3 |
+| fair | 0.35 | 1 | 1500 / 1200 | 1 | 0 | 5 |
+| cloudy | 0.62 | 1.2 | 1400 / 1500 | 1.3 | -0.2 | 7 |
+| overcast | 0.90 | 1.6 | 1100 / 1600 | 1.8 | -0.4 | 6 |
+| hazy | 0.15 | 0.8 | 1800 / 900 | 4 | 0 | 2 |
+| storm | 0.97 | 3 | 900 / 2600 | 2.5 | -0.9 | 16 |
+
+- A preset sets the cloud coverage, density, height, thickness and detail, the haze (it multiplies `Sky.mie`: a hazy sky is whiter and the distance fades
+  sooner), a change of exposure (a storm stays dark rather than being metered up to mid grey) and the wind's speed and gusts. The `Clouds` component keeps the
+  rest (layer or volumetric, size, drift, shadows); without one the weather draws volumetric clouds.
+- When the preset changes while the clock runs, every value eases (smoothstep) from what the sky shows at that moment to the new preset over `transition`
+  seconds, so a change in the middle of a blend carries on smoothly. Outside play (the editor) the new preset shows at once.
+- The haze changes the atmosphere tables (about 100 ms to build): it moves in steps of 0.05, so a blend rebuilds them a few dozen times, and interactive hosts
+  build them on a worker thread while the old ones stay in use.
+- Under a closed deck the clouds' own ambient light turns grey (light scattered inside them rather than the blue sky).
+- Scripts read the sky and change the weather and the clock through the script ABI ([SCRIPTING.md](SCRIPTING.md)); the editor's **Sky & Weather** panel edits
+  it all ([EDITOR.md](EDITOR.md#sky-and-weather)).
+
 ## The driven light
 
 With `drive_light` on, `SkySystem` takes the scene's first directional `Light`:
@@ -140,6 +170,10 @@ Turn `drive_light` off to keep a hand-placed light while the sky still moves.
   dimmed light, the drift with the wind, and the layer and off modes.
 - `vulkan_scene` / `d3d12_scene` (lighting checks): auto exposure lifts a scene 5 stops darker but keeps it darker, the bias
   brightens, the exposure eases over time and settles, and switching it off gives back the exact image without it.
+- `test_sky` (weather): the presets, the blend over its transition (and how often it rebuilds the atmosphere), changes outside play, unknown names, the setter
+  with its own transition and on a sky without weather, the clock setter, garbage values, the wind it sets.
+- `sky_host`: the script ABI's sky and weather functions (`sky_info`, `sky_set_time`, `sky_set_time_speed`, `weather_set`).
+- `editor_sky_vulkan` / `editor_sky_d3d12`: the editor's Sky & Weather panel with a storm blended in by the time-lapse.
 - `run_clouds_vulkan` / `run_clouds_d3d12`: `samples/assets/clouds_scene.json` with a volumetric deck at coverage 0.5 drifting in the
   wind; the run reports the light through the clouds above the origin.
 - `run_sky_vulkan` / `run_sky_d3d12`: `samples/assets/sky_scene.json` in `ignis_run` with the clock at half an hour per second. After
