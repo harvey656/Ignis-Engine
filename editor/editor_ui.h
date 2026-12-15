@@ -29,6 +29,7 @@
 #include "editor/simulation.h"
 #include "scene/input_map.h"
 #include "scene/project_settings.h"
+#include "plugin/plugin_manager.h"
 #include "editor/vfx_preview.h"
 #include "physics/physics.h"
 #include "editor/picking.h"
@@ -77,6 +78,17 @@ public:
   void open_project_settings(const std::string& category = "");   // category: as in project_setting_categories(), or "Scene defaults" / "Input actions"
   void set_project_settings_search(const std::string& q) { std::snprintf(ps_search_, sizeof ps_search_, "%s", q.c_str()); }
   size_t project_settings_rows() const { return ps_rows_; }   // rows the window drew last frame (scripted runs)
+
+  // ---- native plugins (engine/plugin/plugin_manager.h, docs/PLUGINS.md), edited in Edit > Plugins ---------------------------------------------
+  // The engine's plugins come from `dir` (main.cpp: <editor folder>/plugins), the project's from <project folder>/plugins; both are looked for
+  // again whenever the project folder changes. Loaded plugins get a frame call every frame and may draw a panel.
+  void set_engine_plugin_dir(const std::string& dir);
+  void scan_plugins();                                     // now (otherwise on the next frame)
+  bool set_plugin_enabled(const std::string& id, bool on); // loads / unloads now and remembers it in the project's config/plugins.json
+  PluginManager* plugins() { return plugins_.get(); }
+  void open_plugins() { plugins_open_ = true; }
+  size_t plugin_panels_drawn() const { return plugin_panels_drawn_; }   // last frame (scripted runs)
+  void shutdown_plugins();                                 // unloads them all (their unload hooks run); before ImGui goes away
   Simulation::Timing simulation_timing() const;     // what Simulate runs with (from the project settings)
   // The project's input actions, fed from the keyboard and mouse while the viewport has focus (Simulate's scripts read them).
   const InputActionMap& input_actions() const { return input_map_; }
@@ -401,6 +413,12 @@ private:
   float ps_save_timer_ = 0.f;
   char ps_search_[128] = "";
   size_t ps_rows_ = 0;
+  // plugins (editor/plugins_panel.cpp)
+  void plugins_update(float dt);
+  void plugins_window();
+  std::string plugin_engine_dir_, plugins_root_, plugins_selected_;
+  bool plugins_scanned_ = false, plugins_open_ = false;
+  size_t plugin_panels_drawn_ = 0;
   float settings_save_timer_ = 0.f, dpi_ = 1.f;
   std::string capture_action_;                  // Preferences: the action waiting for a key chord
   WindowState win_state_;
@@ -556,6 +574,7 @@ private:
   SceneRenderStats stats_;
   float fps_ = 0;
   std::string backend_;
+  std::unique_ptr<PluginManager> plugins_;   // last: destroyed first, while log_ (its unload messages go there) still exists
 };
 
 // A colour for ImGui overlays that looks the same on sRGB and linear framebuffers (what the editor uses for its own drawing).

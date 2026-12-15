@@ -53,6 +53,10 @@ struct Options {
   std::string project_settings;   // --project-settings CATEGORY: open the Project Settings window on that page; prints a report at the end
   std::string ps_search;          // --settings-search TEXT: what the window's search box holds
   std::vector<std::string> ps_set;
+  std::string exe_dir;            // the editor's folder: the engine's plugins are in <it>/plugins
+  std::string plugin_dir;         // --plugin-dir DIR: the engine's plugin folder instead
+  std::vector<std::pair<std::string, bool>> plugin_switch;   // --enable-plugin ID / --disable-plugin ID (repeatable): as if ticked in Edit > Plugins
+  bool plugins = false;           // --plugins: open the Plugins window; prints a report at the end
   struct Hold { std::string key; int from = 0, to = 0; };
   std::vector<Hold> holds;        // --hold KEY@F0-F1 (repeatable): headless key state for the input actions; prints the actions that went down / up   // --set-project-setting SECTION.KEY=VALUE (repeatable): edits before the first frame, as the window would
   std::string workspace;     // --workspace ID: start in that workspace
@@ -139,6 +143,10 @@ bool parse_args(int argc, char** argv, Options* o) {
       o->holds.push_back(h);
     }
     else if (!std::strcmp(argv[i], "--set-project-setting")) { const char* v = next(); if (!v) return false; o->ps_set.push_back(v); }
+    else if (!std::strcmp(argv[i], "--plugin-dir")) { const char* v = next(); if (!v) return false; o->plugin_dir = v; }
+    else if (!std::strcmp(argv[i], "--enable-plugin")) { const char* v = next(); if (!v) return false; o->plugin_switch.emplace_back(v, true); }
+    else if (!std::strcmp(argv[i], "--disable-plugin")) { const char* v = next(); if (!v) return false; o->plugin_switch.emplace_back(v, false); }
+    else if (!std::strcmp(argv[i], "--plugins")) o->plugins = true;
     else if (!std::strcmp(argv[i], "--cam") || !std::strcmp(argv[i], "--look")) {
       const bool c = argv[i][2] == 'c';
       const char* v = next();
@@ -978,6 +986,13 @@ int run(const Options& opt) {
     ui.project_settings_changed();
   }
   if (!opt.project_settings.empty()) ui.open_project_settings(opt.project_settings);
+  ui.set_engine_plugin_dir(!opt.plugin_dir.empty() ? opt.plugin_dir : opt.exe_dir.empty() ? std::string() : (std::filesystem::path(opt.exe_dir) / "plugins").string());
+  if (!opt.plugin_switch.empty() || opt.plugins) {
+    ui.scan_plugins();
+    for (const auto& [id, on] : opt.plugin_switch)
+      if (!ui.set_plugin_enabled(id, on) && on) std::fprintf(stderr, "--enable-plugin %s: did not load\n", id.c_str());
+    if (opt.plugins) ui.open_plugins();
+  }
   int frame_for_keys = 0;
   if (!opt.holds.empty()) {
     for (const Options::Hold& h : opt.holds)
@@ -1412,7 +1427,17 @@ int run(const Options& opt) {
                 ui.project_settings().rendering.bloom ? 1 : 0,
                 sim ? (std::to_string(int(std::lround(1.0 / double(sim->physics().settings.fixed_dt)))) + " Hz").c_str() : "no");
   }
+  if (opt.plugins) {   // what was found and loaded, and how many frames / panels the loaded ones got
+    PluginManager* pm = ui.plugins();
+    size_t found = pm ? pm->plugins().size() : 0, loaded = pm ? pm->loaded_count() : 0;
+    std::string names;
+    if (pm)
+      for (const PluginManager::Plugin& p : pm->plugins())
+        names += " " + p.manifest.id + "=" + (p.lib ? "loaded(" + std::to_string(p.frames) + " frames)" : p.state == PluginManager::State::Failed ? std::string("failed") : std::string("off"));
+    std::printf("plugins: found=%zu loaded=%zu panels=%zu%s\n", found, loaded, ui.plugin_panels_drawn(), names.c_str());
+  }
   if (!headless) { ui.save_settings(); if (ui.project_settings_unsaved()) ui.save_project_settings(); }
+  ui.shutdown_plugins();   // their unload hooks run while the editor still logs
   host.shutdown(window.get());
   ui.release_thumbnails();   // the renderer backend freed their GPU textures
   ImGui::DestroyContext();
@@ -1424,6 +1449,11 @@ int main(int argc, char** argv) {
   Options opt;
   for (int i = 1; i < argc; ++i)
     if (!std::strcmp(argv[i], "--version")) { std::printf("ignis_editor %s\n", IGNIS_VERSION); return 0; }
+  {
+    std::error_code ec;
+    const auto exe = std::filesystem::absolute(argv[0], ec);   // before --project changes the working folder
+    if (!ec) opt.exe_dir = exe.parent_path().string();
+  }
   if (!parse_args(argc, argv, &opt)) {
     std::fprintf(stderr, "usage: ignis_editor [--api vulkan|d3d12] [--project FILE.ignis|FILE.ignisproject] [--version] [--validation]\n"
                          "       ignis_editor --headless-ui OUT.png [--size WxH] [--frames N] [--import F.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1]\n");

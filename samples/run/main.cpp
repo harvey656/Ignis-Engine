@@ -37,6 +37,8 @@
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
 //   --occlusion-stats                       print what the GPU cull jobs of the last frame dropped (main-view clusters / plain items, shadow casters; needs --clusters, reads back, slow)
+//   --plugin-dir DIR                        the engine's plugin folder (default: plugins/ next to ignis_run); a project's own plugins/ is looked in too
+//   --enable-plugin ID / --disable-plugin ID  turn a native plugin on / off for this run (docs/PLUGINS.md; the project's choice is not changed)
 //   --present vsync|fast|off                how frames reach the window: wait for the refresh (default), newest frame without tearing, or at once (may tear)
 //   --max-fps N                             cap the frame rate at N frames per second (0: no cap); windowed only
 //   --settings FILE                         project settings to use (default: the project's config/settings.json; docs/PROJECTS.md); options given here override it
@@ -73,6 +75,7 @@
 #include "render/occlusion.h"
 #include "platform/audio_device.h"
 #include "scene/input_map.h"
+#include "plugin/plugin_manager.h"
 #include "scene/project_settings.h"
 #include "core/jobs.h"
 #include "platform/ui_input.h"
@@ -113,6 +116,8 @@ namespace {
 
 struct Options {
   std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer, ui_font, ui_font_bold, project, exe_dir;
+  std::string plugin_dir;                                    // --plugin-dir
+  std::vector<std::pair<std::string, bool>> plugin_switch;   // --enable-plugin / --disable-plugin
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
   int frames = -1;
@@ -282,6 +287,16 @@ int run(const Options& opt) {
   input_map.set_actions(opt.settings.input.actions);
   hs.input = &input_map;
   if (!opt.settings.input.actions.empty()) std::printf("input: %zu action%s\n", opt.settings.input.actions.size(), opt.settings.input.actions.size() == 1 ? "" : "s");
+  // native plugins (docs/PLUGINS.md): the engine's folder and the project's own plugins/; the project's config/plugins.json says which are on
+  PluginManager plugins(IGNIS_PLUGIN_RUNTIME, [](uint32_t level, const std::string& msg) {
+    if (level == IGNIS_LOG_INFO) std::printf("%s\n", msg.c_str());
+    else std::fprintf(stderr, "%s: %s\n", level == IGNIS_LOG_ERROR ? "error" : "warning", msg.c_str());
+  });
+  plugins.scan(!opt.plugin_dir.empty() ? opt.plugin_dir : opt.exe_dir.empty() ? std::string() : opt.exe_dir + "/plugins", opt.project.empty() ? std::string() : std::string("."));
+  for (const auto& [id, on] : opt.plugin_switch)
+    if (!plugins.find(id)) std::fprintf(stderr, "plugins: no plugin %s\n", id.c_str());
+    else plugins.set_enabled(id, on, false);
+  if (!plugins.plugins().empty()) std::printf("plugins: %zu loaded of %zu found\n", plugins.loaded_count(), plugins.plugins().size());
   nav::NavSystem nav_sys(nav::register_nav_components(world, cpp_schema(cworld)));   // NavMesh / NavAgent / NavObstacle / NavArea / NavLink components
   hs.nav = &nav_sys;
   ai::AISystem ai_sys(ai::register_ai_components(world, cpp_schema(cworld)));   // AIAgent / AIPerception / AITarget components
@@ -526,6 +541,7 @@ int run(const Options& opt) {
     last = now;
     if (window && !(hs.ui && hs.ui->system.wants_text_input())) input_map.update([&](InputKey k) { return window->input_down(k); });
     else input_map.update(nullptr);   // headless, or typing into a text field: every key up
+    plugins.frame(real_dt, true);
     IgnisInput in{};
     if (window) {
       float dx = 0, dy = 0;
@@ -739,6 +755,7 @@ int run(const Options& opt) {
     audio_stream->unbind();
     audio_stream.reset(); audio_mgr.reset(); audio_src.reset();
   }
+  plugins.unload_all();   // their unload hooks, before the engine goes away
   rt.shutdown();
   audio_device.reset();
   if (!opt.audio_out.empty()) {
@@ -849,6 +866,9 @@ int main(int argc, char** argv) {
     }
     else if (!std::strncmp(argv[i], "--stream-radius=", 16)) opt.stream_radius = std::max(float(std::atof(argv[i] + 16)), 1.f);
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
+    else if (!std::strcmp(argv[i], "--plugin-dir") && i + 1 < argc) opt.plugin_dir = argv[++i];
+    else if (!std::strcmp(argv[i], "--enable-plugin") && i + 1 < argc) opt.plugin_switch.emplace_back(argv[++i], true);
+    else if (!std::strcmp(argv[i], "--disable-plugin") && i + 1 < argc) opt.plugin_switch.emplace_back(argv[++i], false);
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }
   if (!opt.project.empty()) {   // a project: its folder becomes the working directory (every path in it is relative), its manifest supplies the scene and the script

@@ -179,6 +179,13 @@ saved `.ignis` file. A new project that has not been saved keeps them in memory 
 a value as the window would, and `--project-root DIR` picks the folder; a headless run then prints what the window drew and whether the file reads
 back the same (the `editor_project_settings_*` CTests).
 
+## Plugins
+
+Edit > Plugins... lists the native plugins found in the engine's `plugins/` folder and the project's own `plugins/` folder. Each one can be
+turned on or off per project; the choice is loaded or unloaded at once and kept in `config/plugins.json`. A loaded plugin can add its own panel,
+and its messages go to the Console. See [PLUGINS.md](PLUGINS.md) for the manifest, the C interface, the sample plugin and the headless flags
+(`--plugins`, `--enable-plugin ID`, `--disable-plugin ID`, `--plugin-dir DIR`).
+
 ## Simulate in editor
 
 *Simulate > Play* (F5) runs physics, animation clips and, if one is chosen, a **script plugin** on the live scene; *Pause* (F6), *Step* (F10, one fixed physics step: 1/120 s unless Project Settings say otherwise) and *Stop* (Shift+F5)

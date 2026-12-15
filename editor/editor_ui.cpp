@@ -675,6 +675,7 @@ void EditorUi::frame(const FrameInput& in) {
   thumb_update();
   preferences_window();
   project_settings_window();
+  plugins_update(in.dt);
   sync_settings(in.dt);
   modals();
   dialog_.draw();
@@ -1023,6 +1024,7 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Frame All", chord("view.frame_all").c_str())) frame_all();
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_SETTINGS "  Project Settings...")) ps_open_ = true;
+    if (ImGui::MenuItem(ICON_PUZZLE "  Plugins...")) plugins_open_ = true;
     if (ImGui::MenuItem(ICON_SETTINGS "  Preferences...")) prefs_open_ = true;
     ImGui::EndMenu();
   }

@@ -25,6 +25,13 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   digits, F-keys, navigation, punctuation, keypad, modifiers and mouse buttons ([docs/PROJECTS.md](docs/PROJECTS.md#input-actions)). The Day and
   Night sample's keys are now actions.
 - Editor: Simulate plays with the project's bus volumes (master, effects, music, voice, ambient).
+- Plugins, the first step: native plugins are folders with a `.ignisplugin` manifest and a shared library that speaks a new, versioned C
+  interface (`include/ignis/plugin.h`, ABI 1). They are found in the engine's `plugins/` folder and in a project's own `plugins/` (the
+  project's copy wins). Which ones are on is kept per project in `config/plugins.json`. The editor's Edit > Plugins window turns them on and off
+  (loaded and unloaded at once) and shows their status and errors. A plugin gets load, per-frame and unload hooks and, in the editor, a panel
+  drawn through a small immediate-mode UI table, so it needs no UI library. `ignis_run` loads the runtime ones (`--enable-plugin`,
+  `--disable-plugin`, `--plugin-dir`). A sample plugin in C (`samples/plugins/hello`) ships in `plugins/hello`, off by default
+  ([docs/PLUGINS.md](docs/PLUGINS.md)).
 - `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
 
 ### 0.1.1 (2026-12-15)

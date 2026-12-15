@@ -1,0 +1,13 @@
+{
+  "format": "ignis-plugin",
+  "version": 1,
+  "id": "ignis.hello",
+  "name": "Hello Plugin",
+  "plugin_version": "1.0.0",
+  "engine": "0.1.2",
+  "description": "The sample plugin: logs when it loads and unloads, counts frames and draws a small editor panel.",
+  "author": "Ignis Engine",
+  "library": "hello",
+  "contexts": ["editor", "runtime"],
+  "enabled_by_default": false
+}

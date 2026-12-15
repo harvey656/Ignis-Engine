@@ -61,6 +61,12 @@ Key names (case does not matter): `A`-`Z`, `0`-`9`, `F1`-`F12`, `Space`, `Enter`
 written back in the spelling above. An unknown name is kept with a warning but never matches. The Day and Night sample's script uses actions for
 its weather and clock keys.
 
+## Plugins
+
+A project may carry native plugins of its own in `plugins/<folder>/`. They start on, and a project plugin with the same id as an engine plugin
+replaces it. Which plugins are on (the project's own and the engine's) is kept in `config/plugins.json`, which the editor's Edit > Plugins
+writes and `ignis_run --project` reads. See [PLUGINS.md](PLUGINS.md).
+
 ## Sample projects
 
 `samples/projects/` holds eight self-contained projects, installed with the engine and offered by the launcher as templates: **Beacon Hunt** (the playable level),

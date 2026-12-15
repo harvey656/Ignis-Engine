@@ -130,6 +130,27 @@ add_library(ignis_script STATIC engine/script/script_runtime.cpp)
 target_link_libraries(ignis_script PUBLIC ignis ${CMAKE_DL_LIBS})
 target_include_directories(ignis_script PUBLIC engine include)
 
+# Native plugins (include/ignis/plugin.h, docs/PLUGINS.md): discovery, manifests, per-project on / off, loading, lifecycle hooks.
+add_library(ignis_plugin STATIC engine/plugin/plugin_manager.cpp)
+target_link_libraries(ignis_plugin PUBLIC ignis_core ${CMAKE_DL_LIBS})
+target_include_directories(ignis_plugin PUBLIC engine include)
+
+# The sample plugin, built next to the tools in <build>/plugins/hello/ (the engine's plugin folder) and installed the same way.
+add_library(ignis_plugin_hello MODULE samples/plugins/hello/hello.c)
+target_include_directories(ignis_plugin_hello PRIVATE include)
+set_target_properties(ignis_plugin_hello PROPERTIES OUTPUT_NAME hello C_VISIBILITY_PRESET hidden
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/hello" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/hello")
+foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+  string(TOUPPER ${cfg} CFG)
+  set_target_properties(ignis_plugin_hello PROPERTIES LIBRARY_OUTPUT_DIRECTORY_${CFG} "${CMAKE_BINARY_DIR}/plugins/hello" RUNTIME_OUTPUT_DIRECTORY_${CFG} "${CMAKE_BINARY_DIR}/plugins/hello")
+endforeach()
+if(APPLE)
+  set_target_properties(ignis_plugin_hello PROPERTIES SUFFIX ".dylib")
+elseif(WIN32)
+  set_target_properties(ignis_plugin_hello PROPERTIES PREFIX "")   # hello.dll, what {lib:hello} names on Windows (MinGW would add "lib")
+endif()
+configure_file(samples/plugins/hello/hello.ignisplugin "${CMAKE_BINARY_DIR}/plugins/hello/hello.ignisplugin" COPYONLY)
+
 # Host services for script plugins (shared by ignis_run and the editor's simulation)
 add_library(ignis_nav_scene STATIC engine/nav/nav_scene.cpp engine/ai/ai_scene.cpp)
 target_link_libraries(ignis_nav_scene PUBLIC ignis_terrain)
@@ -230,6 +251,11 @@ if(IGNIS_BUILD_TESTS)
   target_link_libraries(test_project_manifest PRIVATE ignis)
   target_compile_definitions(test_project_manifest PRIVATE IGNIS_SAMPLE_PROJECTS="${CMAKE_SOURCE_DIR}/samples/projects")
   add_test(NAME project_manifest COMMAND test_project_manifest)
+  add_executable(test_plugins tests/test_plugins.cpp)
+  target_link_libraries(test_plugins PRIVATE ignis_plugin)
+  add_dependencies(test_plugins ignis_plugin_hello)
+  target_compile_definitions(test_plugins PRIVATE IGNIS_HELLO_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins/hello")
+  add_test(NAME plugins COMMAND test_plugins)
   add_executable(test_project_settings tests/test_project_settings.cpp)
   target_link_libraries(test_project_settings PRIVATE ignis)
   target_compile_definitions(test_project_settings PRIVATE IGNIS_SAMPLE_PROJECTS="${CMAKE_SOURCE_DIR}/samples/projects")
@@ -601,7 +627,8 @@ if(IGNIS_BUILD_SAMPLES)
     # ignis_run: the scripting runtime (loads script plugins, see include/ignis/script.h)
     add_executable(ignis_run samples/run/main.cpp)
     target_include_directories(ignis_run PRIVATE samples/common engine)
-    target_link_libraries(ignis_run PRIVATE ignis_platform ignis_script_host ignis_terrain ignis_cluster ignis_stream ignis_stream_audio)
+    target_link_libraries(ignis_run PRIVATE ignis_platform ignis_script_host ignis_plugin ignis_terrain ignis_cluster ignis_stream ignis_stream_audio)
+    add_dependencies(ignis_run ignis_plugin_hello)
     target_compile_definitions(ignis_run PRIVATE IGNIS_SAMPLE_ASSETS=\"${CMAKE_SOURCE_DIR}/samples/assets\")
     if(IGNIS_VULKAN)
       target_link_libraries(ignis_run PRIVATE ignis_vulkan)
@@ -639,6 +666,10 @@ if(IGNIS_BUILD_SAMPLES)
         # project settings: half-speed game time moves the same sky clock half as far (17:30 + 30 minutes, not an hour); explicit options still win
         add_test(NAME run_settings_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --settings ${CMAKE_SOURCE_DIR}/tests/data/settings_slow_motion.json --headless run_settings_vulkan.png --frames 120 --validation)
         set_tests_properties(run_settings_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*input: 2 actions.*sky: 2026-06-21 18:00, ")
+        # the sample native plugin, turned on for this run: loaded in the game, a frame call every frame, unloaded at the end
+        add_test(NAME run_plugins_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --plugin-dir ${CMAKE_BINARY_DIR}/plugins
+                 --enable-plugin ignis.hello --headless run_plugins_vulkan.png --frames 30 --validation)
+        set_tests_properties(run_plugins_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "hello: loaded in the game.*plugins: 1 loaded of 1 found.*hello: unloaded after 30 frames \\(30 simulated\\)")
         add_test(NAME run_sky_swap_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_vulkan.png --frames 90 --frame-stats --validation)
         set_tests_properties(run_sky_swap_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         # clouds drifting with the wind, drawn volumetrically from a camera looking up (validation on)
@@ -700,6 +731,10 @@ if(IGNIS_BUILD_SAMPLES)
         # project settings: half-speed game time moves the same sky clock half as far (17:30 + 30 minutes, not an hour); explicit options still win
         add_test(NAME run_settings_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --settings ${CMAKE_SOURCE_DIR}/tests/data/settings_slow_motion.json --headless run_settings_d3d12.png --frames 120)
         set_tests_properties(run_settings_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*input: 2 actions.*sky: 2026-06-21 18:00, ")
+        # the sample native plugin, turned on for this run: loaded in the game, a frame call every frame, unloaded at the end
+        add_test(NAME run_plugins_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --plugin-dir ${CMAKE_BINARY_DIR}/plugins
+                 --enable-plugin ignis.hello --headless run_plugins_d3d12.png --frames 30)
+        set_tests_properties(run_plugins_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "hello: loaded in the game.*plugins: 1 loaded of 1 found.*hello: unloaded after 30 frames \\(30 simulated\\)")
         add_test(NAME run_sky_swap_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_d3d12.png --frames 90 --frame-stats)
         set_tests_properties(run_sky_swap_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         add_test(NAME run_clouds_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_d3d12.png --frames 60)
@@ -755,11 +790,12 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
-  target_link_libraries(ignis_editor_app PRIVATE ignis_editor ignis_script_host ignis_platform ignis_imgui ignis_editor_fonts)
+  target_link_libraries(ignis_editor_app PRIVATE ignis_editor ignis_script_host ignis_plugin ignis_platform ignis_imgui ignis_editor_fonts)
+  add_dependencies(ignis_editor_app ignis_plugin_hello)   # <build>/plugins/hello: the engine's plugin folder next to the editor
   target_include_directories(ignis_editor_app PRIVATE ${CMAKE_BINARY_DIR}/generated)
   if(IGNIS_VULKAN)
     target_link_libraries(ignis_editor_app PRIVATE ignis_vulkan)
@@ -793,6 +829,11 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         set_tests_properties(editor_project_settings_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                              PASS_REGULAR_EXPRESSION "project-settings: rows=5 saved=1 reload=same physics=60 Hz time_scale=0\\.5 bloom=0 simulated=60 Hz")
         # input actions in the editor: held keys (as the viewport would give them) turn the Day and Night sample's actions on and off
+        # Edit > Plugins: the sample plugin turned on for a scratch project folder (remembered in its config/plugins.json), its panel drawn
+        add_test(NAME editor_plugins_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_plugins_${api}.png --size 1280x800
+                 --project-root ${CMAKE_BINARY_DIR}/editor_plugins_${api}_project --plugin-dir ${CMAKE_BINARY_DIR}/plugins --enable-plugin ignis.hello --plugins --frames 6 --validation)
+        set_tests_properties(editor_plugins_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "plugins: found=1 loaded=1 panels=1 ignis\\.hello=loaded\\(6 frames\\)")
         add_test(NAME editor_input_actions_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_input_actions_${api}.png
                  --project ${CMAKE_SOURCE_DIR}/samples/projects/day-night/.ignisproject --project-settings input --hold 2@4-6 --hold Q@5-9 --frames 12 --validation)
         set_tests_properties(editor_input_actions_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
@@ -926,7 +967,11 @@ if(TARGET ignis_relay)
 endif()
 if(TARGET ignis_run)
   install(TARGETS ignis_run RUNTIME DESTINATION .)
-  install(FILES include/ignis/ignis.h include/ignis/script.h DESTINATION include/ignis)
+  install(FILES include/ignis/ignis.h include/ignis/script.h include/ignis/plugin.h DESTINATION include/ignis)
+endif()
+if(TARGET ignis_editor_app OR TARGET ignis_run)   # the engine's plugin folder, with the sample plugin (off until a project turns it on)
+  install(TARGETS ignis_plugin_hello LIBRARY DESTINATION plugins/hello RUNTIME DESTINATION plugins/hello)
+  install(FILES samples/plugins/hello/hello.ignisplugin samples/plugins/hello/hello.c DESTINATION plugins/hello)
 endif()
 if(TARGET ignis_editor_app OR TARGET fly_camera)
   install(DIRECTORY samples/assets/ DESTINATION assets)
