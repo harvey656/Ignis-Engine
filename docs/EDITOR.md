@@ -7,7 +7,7 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 
 * Hierarchy: click to select, Ctrl+click toggles, drag to reparent, double-click renames, the filter box searches by name.
 * Copy/paste (Ctrl+C / V / X, also across scenes), duplicate (Ctrl+D), multi-select editing (an edit sets the changed fields on every selected entity that has the component).
-* Viewport: gizmos (W/E/R), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
+* Viewport: tools on the left strip (Q select, W/E/R gizmos, B box select, M measure, P place...; see [Tools](#tools)), snap steps, `F` frames the selection, `Shift+F` everything, numpad 1/3/7 look along an axis.
 
 ## Workspaces
 
@@ -40,6 +40,27 @@ The Hierarchy shows each entity with an icon for what it is (light, camera, terr
 the right hides an entity and its children in the viewport (not drawn, not pickable, still simulated and saved); the lock, shown on hover
 or when set, keeps it from being picked in the viewport while the Hierarchy and Inspector still select it. Both are editor state for this
 session and are never written to the project. `--hide NAME` / `--lock NAME` set them from the command line (the `editor_outliner_*` CTest).
+
+## Tools
+
+The strip on the left of the window holds the viewport tools (hover one for its shortcut; every chord can be changed in Preferences):
+
+| Tool | Key | What it does |
+|---|---|---|
+| Select | Q | Click to select, Ctrl+click to add or remove; no gizmo |
+| Move / Rotate / Scale | W / E / R | The gizmo; snapping follows the magnet (Ctrl inverts it) |
+| Box select | B | Drag a rectangle: what has its centre inside is selected (Ctrl adds); a plain click still picks |
+| Measure | M | Drag from one surface point to another: the distance, its horizontal part and the height difference; Esc clears |
+| Sculpt terrain | Shift+S | Raise, lower, smooth or flatten the selected terrain (or the scene's first); Shift inverts. On a voxel volume: dig, Shift places |
+| Paint terrain | Shift+P | Paint one of the terrain's four material layers |
+| Foliage | Shift+G | Paint where the selected scatter grows; Shift erases |
+| Place | P | Click a surface to put an empty, a primitive, a camera, a light or the prefab selected in Assets there |
+| Eyedropper | I | Click an object: its material goes to every selected object (one undo step); with nothing selected it opens in Materials |
+
+The brushes and Place show a bar along the top of the viewport with their settings (mode, layer, radius, strength, falloff; what to
+place). At the bottom of the strip are the snap toggle and the gizmo's local / world space. Brush strokes keep their own undo history,
+as before. `--tool ID` (`select`, `move`, `rotate`, `scale`, `box_select`, `measure`, `sculpt`, `paint`, `foliage`, `place`,
+`eyedropper`) starts with a tool and prints its last result; with `--drag` / `--click` that is what the `editor_tool_*` CTests check.
 
 ## Inspector
 

@@ -140,6 +140,10 @@ ViewSpec EditorUi::view() const {
 }
 
 void EditorUi::spawn_point(float out[3]) const {
+  if (place_at_) {   // the Place tool's click
+    for (int i = 0; i < 3; ++i) out[i] = place_pos_[i];
+    return;
+  }
   float f[3];
   fly_.forward_vector(f);
   for (int i = 0; i < 3; ++i) out[i] = fly_.position[i] + f[i] * 5.f;
@@ -633,6 +637,8 @@ void EditorUi::frame(const FrameInput& in) {
   main_menu();
   toolbar();
   status_bar();
+  if (workspace_has(current_workspace(), "Viewport")) tool_strip();   // left of the dock space
+  else tool_sync();
   const Workspace& ws = current_workspace();
   const ImGuiID dock = ImGui::DockSpaceOverViewport(ImHashStr((std::string("workspace/") + ws.id).c_str()), ImGui::GetMainViewport());
   if (reset_layout_ || !ImGui::DockBuilderGetNode(dock) || ImGui::DockBuilderGetNode(dock)->IsEmpty()) {
@@ -722,9 +728,18 @@ void EditorUi::shortcuts() {
   if (action("edit.paste_under")) paste(true);
   if (action("edit.delete")) delete_selection();
   if (vp_hovered_ || vp_focused_) {   // viewport tools: only while the pointer or the focus is in the viewport
-    if (action("tool.translate")) gizmo_op_ = 0;
-    if (action("tool.rotate")) gizmo_op_ = 1;
-    if (action("tool.scale")) gizmo_op_ = 2;
+    if (action("tool.select")) set_tool(Tool::Select);
+    if (action("tool.translate")) set_tool(Tool::Move);
+    if (action("tool.rotate")) set_tool(Tool::Rotate);
+    if (action("tool.scale")) set_tool(Tool::Scale);
+    if (action("tool.box_select")) set_tool(Tool::BoxSelect);
+    if (action("tool.measure")) set_tool(Tool::Measure);
+    if (action("tool.sculpt")) set_tool(Tool::Sculpt);
+    if (action("tool.paint")) set_tool(Tool::Paint);
+    if (action("tool.foliage")) set_tool(Tool::Foliage);
+    if (action("tool.place")) set_tool(Tool::Place);
+    if (action("tool.eyedropper")) set_tool(Tool::Eyedropper);
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && (measure_has_ || box_drag_)) { measure_has_ = measure_drag_ = box_drag_ = false; }
     if (action("tool.space")) gizmo_local_ = !gizmo_local_;
     if (action("view.frame_selection")) frame_selection();
     if (action("view.frame_all")) frame_all();
@@ -2001,7 +2016,8 @@ void EditorUi::viewport_panel() {
       vp_px_w_ = std::max(1u, uint32_t(std::lround(avail.x * io.DisplayFramebufferScale.x)));
       vp_px_h_ = std::max(1u, uint32_t(std::lround(avail.y * io.DisplayFramebufferScale.y)));
       ImGui::Image(vp_tex_, avail);
-      const bool item_hovered = ImGui::IsItemHovered() && !ImGui::IsMouseHoveringRect(vp_header_min_, vp_header_max_, false);   // not over the chips
+      const bool item_hovered = ImGui::IsItemHovered() && !ImGui::IsMouseHoveringRect(vp_header_min_, vp_header_max_, false) &&   // not over the chips
+                                !ImGui::IsMouseHoveringRect(brush_bar_min_, brush_bar_max_, false);                                  // or the brush bar
       vp_hovered_ = item_hovered;
       vp_focused_ = ImGui::IsWindowFocused();
       ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2019,8 +2035,9 @@ void EditorUi::viewport_panel() {
         terrain_viewport(dl, v);
         if (!doc_.locked() && !sculpting()) {
           joint_handles_ui(pj, dl, v);
-          draw_gizmo(origin, avail);
+          if (gizmo_tool()) draw_gizmo(origin, avail);
         }
+        tool_viewport(dl, v);
       }
       dl->PopClipRect();
       if (designer_on_) {
@@ -2035,14 +2052,14 @@ void EditorUi::viewport_panel() {
       if (looking_ && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) looking_ = false;
 
       // picking: a click (press+release without dragging) selects
-      if (vp_hovered_ && !sculpting() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_ && !handle_hover_ && !handle_drag_) {
+      if (vp_hovered_ && !sculpting() && !click_tool() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() && !looking_ && !handle_hover_ && !handle_drag_) {
         click_armed_ = true;
         click_pos_ = io.MousePos;
       }
       if (click_armed_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         click_armed_ = false;
         const float dx = io.MousePos.x - click_pos_.x, dy = io.MousePos.y - click_pos_.y;
-        if (dx * dx + dy * dy < 16.f && !ImGuizmo::IsUsing()) {
+        if (dx * dx + dy * dy < 16.f && !ImGuizmo::IsUsing()) {   // (a longer drag is the box select tool's)
           Ray ray;
           if (ray_from_viewport(v.view, v.proj, (io.MousePos.x - origin.x) / avail.x, (io.MousePos.y - origin.y) / avail.y, &ray)) {
             PickHit hit = pick(doc_, ray, [this](uint64_t u) { return hidden(u) || locked(u); });
@@ -2064,6 +2081,7 @@ void EditorUi::viewport_panel() {
         dl->AddText(ImVec2(origin.x + 8, origin.y + avail.y - ImGui::GetTextLineHeight() - 8), sc, st);
       }
       viewport_header(origin, avail);
+      brush_bar(origin, avail);
       // accept dropped glTF files from the assets panel
       if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_GLTF")) import_gltf(std::string(static_cast<const char*>(p->Data)));

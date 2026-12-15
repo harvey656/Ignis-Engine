@@ -88,6 +88,16 @@ public:
   bool locked(uint64_t uid) const;
   void set_hidden(uint64_t uid, bool on);
   void set_locked(uint64_t uid, bool on);   // scripted runs: "" when every panel of the current workspace exists and is docked, else what is wrong
+  // Viewport tools (editor/tools.cpp, the strip on the left): Select (no gizmo), Move / Rotate / Scale, box select, measure, the terrain sculpt /
+  // paint and foliage brushes, place, and the material eyedropper. tool_report() holds the last result of box select / measure / place /
+  // eyedropper for scripted runs.
+  enum class Tool : uint8_t { Select, Move, Rotate, Scale, BoxSelect, Measure, Sculpt, Paint, Foliage, Place, Eyedropper, Count };
+  void set_tool(Tool t);
+  bool set_tool(const std::string& name);   // by its id ("select", "move", ..., "eyedropper"); false if unknown
+  Tool tool() const { return tool_; }
+  static const char* tool_id(Tool t);
+  const std::string& tool_report() const { return tool_report_; }
+  void set_place_kind(int k) { place_kind_ = k; }   // Place tool: the primitive kind of create_primitive (0 empty .. 7 spot light), -1 the selected prefab
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
@@ -265,6 +275,24 @@ private:
   void net_panel();
   void lockstep_panel();
   void layers_panel();
+  // tools.cpp
+  void tool_strip();
+  void tool_sync();
+  void tool_viewport(ImDrawList* dl, const ViewSpec& v);   // the active tool's viewport input and drawing (after the gizmo)
+  void brush_bar(ImVec2 origin, ImVec2 avail);
+  bool surface_hit(const ViewSpec& v, ImVec2 mouse, float out[3], uint64_t* uid, bool skip_locked);
+  bool gizmo_tool() const { return tool_ == Tool::Move || tool_ == Tool::Rotate || tool_ == Tool::Scale; }
+  bool brush_tool() const { return tool_ == Tool::Sculpt || tool_ == Tool::Paint || tool_ == Tool::Foliage; }
+  bool click_tool() const { return tool_ == Tool::Measure || tool_ == Tool::Place || tool_ == Tool::Eyedropper; }   // a click does not select
+  Tool tool_ = Tool::Move;
+  std::string tool_report_;
+  bool box_drag_ = false, measure_drag_ = false, measure_has_ = false;
+  ImVec2 box_a_{};
+  float measure_a_[3] = {}, measure_b_[3] = {};
+  int place_kind_ = 1;
+  bool place_at_ = false;   // spawn_point() returns place_pos_ (the Place tool's click)
+  float place_pos_[3] = {};
+  ImVec2 brush_bar_min_{}, brush_bar_max_{};
   void net_overlays(const Projector& pj, ImDrawList* dl);
   void ai_overlays(const Projector& pj, ImDrawList* dl);
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
