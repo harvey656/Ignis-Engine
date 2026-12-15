@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -50,6 +50,8 @@ struct Options {
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
   bool preferences = false;  // --preferences: open the Preferences window
   std::string workspace;     // --workspace ID: start in that workspace
+  bool has_cam = false, has_look = false;   // --cam X,Y,Z / --look X,Y,Z: the viewport camera (after the scene is loaded)
+  float cam[3] = {}, look[3] = {};
   bool workspace_tour = false;  // --workspace-tour: visit every workspace (3 frames each) and check its panels are docked
   std::string hide, lock;    // --hide NAME / --lock NAME: outliner eye / lock on that entity at frame 3 (prints the draw counts before and after)
   std::string assets_dir;    // --assets-dir DIR: the folder the Assets panel opens on
@@ -118,6 +120,13 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--simulate")) { const char* v = next(); if (!v) return false; o->simulate = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--settings")) { const char* v = next(); if (!v) return false; o->settings = v; }
     else if (!std::strcmp(argv[i], "--preferences")) o->preferences = true;
+    else if (!std::strcmp(argv[i], "--cam") || !std::strcmp(argv[i], "--look")) {
+      const bool c = argv[i][2] == 'c';
+      const char* v = next();
+      float* d = c ? o->cam : o->look;
+      if (!v || std::sscanf(v, "%f,%f,%f", &d[0], &d[1], &d[2]) != 3) return false;
+      (c ? o->has_cam : o->has_look) = true;
+    }
     else if (!std::strcmp(argv[i], "--workspace")) { const char* v = next(); if (!v) return false; o->workspace = v; }
     else if (!std::strcmp(argv[i], "--workspace-tour")) o->workspace_tour = true;
     else if (!std::strcmp(argv[i], "--assets-dir")) { const char* v = next(); if (!v) return false; o->assets_dir = v; }
@@ -1083,6 +1092,8 @@ int run(const Options& opt) {
     if (!opt.ui_select.empty()) ui.select_ui_node(opt.ui_select);
   }
   if (!opt.focus.empty()) ui.focus_panel(opt.focus);
+  if (opt.has_cam) std::memcpy(ui.camera().position, opt.cam, sizeof opt.cam);
+  if (opt.has_look) ui.camera().look_at(opt.look);
   if (opt.view == "top") ui.view_preset(0);
   else if (opt.view == "front") ui.view_preset(1);
   else if (opt.view == "right") ui.view_preset(2);

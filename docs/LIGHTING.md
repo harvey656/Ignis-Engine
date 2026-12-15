@@ -4,7 +4,13 @@ Lumina is Ignis' dynamic lighting system, built in steps. Step 1 (0.1.1) is the 
 that move and colour the sun, the moon and the ambient light. Later steps add bounced light (global illumination).
 
 A scene with a `Sky` draws the physical sky on both backends (Vulkan and D3D12), lights its surfaces with it and fades distant
-surfaces into the air, and auto exposure lets the eye adapt from noon to a moonlit night. Clouds come in the next stage of 0.1.1.
+surfaces into the air, and auto exposure lets the eye adapt from noon to a moonlit night. `Clouds` add a drifting cloud deck that casts
+shadows, and `Weather` blends between presets from clear to storm. The **Day and Night** sample project shows it all; the editor's
+Lighting workspace edits it (the **Sky & Weather** panel).
+
+![a valley at sunrise, morning, late afternoon and by moonlight](images/lumina-day-night.png)
+
+![the editor's Lighting workspace](images/editor-lighting.png)
 
 ## The `Sky` component
 

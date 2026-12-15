@@ -60,6 +60,11 @@ jobs:
           build/ignis_run --api vulkan --project pf_demo/.ignisproject --headless pf_demo.png --frames 3000 --validation | tee pf_demo.log
           grep -q "pathdemo: tour complete" pf_demo.log
           grep -q "pathdemo: a guard shouts" pf_demo.log
+          rm -rf dn_demo && cp -r samples/projects/day-night dn_demo
+          sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" dn_demo/script/Cargo.toml
+          cargo build --release --manifest-path dn_demo/script/Cargo.toml
+          build/ignis_run --api vulkan --project dn_demo/.ignisproject --headless dn_demo.png --frames 120 --validation | tee dn_demo.log
+          grep -q "daynight: 09:00, the weather turns cloudy" dn_demo.log
           rm -rf mp_demo && cp -r samples/projects/multiplayer-demo mp_demo
           sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" mp_demo/script/Cargo.toml
           cargo build --release --manifest-path mp_demo/script/Cargo.toml

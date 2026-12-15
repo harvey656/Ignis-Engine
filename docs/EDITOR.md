@@ -177,7 +177,8 @@ directional light for the sun if the scene has none. The panel edits them (every
 - **Exposure**: auto exposure, its bias and adaptation speed.
 
 See [LIGHTING.md](LIGHTING.md). `--sky-demo` (headless) adds a sky in late afternoon, turns the weather to a storm with the time-lapse on and reports it (the
-`editor_sky_*` CTest).
+`editor_sky_*` CTest). For screenshots, `--cam X,Y,Z` and `--look X,Y,Z` place the viewport camera (applied after any `--focus`), e.g.
+`ignis_editor --project samples/projects/day-night --headless-ui out.png --workspace Lighting --cam 0,40,-120 --look 0,10,0`.
 
 ## Terrain
 

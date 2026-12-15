@@ -10,6 +10,8 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ![the editor's Level Design workspace](docs/images/editor-level-design.png)
 
+![Lumina's sky in 0.1.1: a valley at sunrise, morning, late afternoon and by moonlight](docs/images/lumina-day-night.png)
+
 ## What works today
 
 | Piece | State |

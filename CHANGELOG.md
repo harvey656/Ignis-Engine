@@ -5,7 +5,13 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased (towards 0.1.1)
+### 0.1.1 (2026-12-15)
+
+Lumina, Ignis' dynamic lighting, takes its first step: a physical sky with a time of day, and the second part of the weather system,
+clouds and weather presets (the first was wind). Scenes without a `Sky` look exactly as before; projects from 0.1.0 open unchanged.
+Try the new **Day and Night** sample project; see [docs/LIGHTING.md](docs/LIGHTING.md).
+
+![a valley at sunrise, morning, late afternoon and by moonlight](docs/images/lumina-day-night.png)
 
 - Lumina, step 1 (the sky model): a `Sky` component with a date, a clock, a place on Earth and a physical atmosphere. It computes the sun, moon (with its phase) and star positions, and the sunlight and ambient light that come through the air. It aims and colours the scene's first directional light: the sun by day, the moon by night. The clock runs at `time_speed` while playing. See [docs/LIGHTING.md](docs/LIGHTING.md).
 - Lumina, step 1 (the drawn sky): scenes with a `Sky` draw the physical sky on Vulkan and D3D12, with the sun disc, the moon in its phase and the stars. Ambient light and reflections come from the sky, and distant surfaces fade into the air (aerial perspective). The sky images are rebuilt on a worker thread as the sun moves.
@@ -13,6 +19,8 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Weather, part 2 (clouds): a `Clouds` component draws a cloud deck over the sky on Vulkan and D3D12, as one flat layer (cheap) or raymarched volumes (high quality). Coverage, density, height and thickness are tunable; the clouds drift with the scene's wind, cast moving shadows on the ground and dim the sunlight when they pass in front of the sun.
 - Weather, part 2 (presets): a `Weather` component picks clear, fair, cloudy, overcast, hazy or storm. The sky blends to a new preset over its transition time: clouds, haze, exposure and the scene's wind all change together. Changes of haze rebuild the atmosphere tables on a worker thread, so blends do not stutter.
 - Scripts (C and Rust): `sky_info`, `sky_set_time`, `sky_set_time_speed` and `weather_set` read the sky and change the clock and the weather; Rust `ctx.sky()`, `set_time_of_day`, `set_time_speed`, `set_weather` (example `bindings/rust/examples/weather`).
+- Samples: **Day and Night**, a valley through a whole day (a day lasts six minutes) whose weather changes every three game hours, driven by a small Rust script.
+- Editor: `--cam X,Y,Z` / `--look X,Y,Z` place the viewport camera from the command line.
 - Editor: the Lighting workspace is no longer a preview. Its **Sky & Weather** panel sets the time, date and place, plays a time-lapse without changing the scene, switches weather presets (watching the blend), and edits clouds and exposure. *Create > Sky* adds a sky with clouds and weather.
 - Editor: maximising the window with the custom title bar no longer covers the Windows taskbar (the window fills the monitor's work area; an auto-hide taskbar can still be revealed).
 - Editor: flying the camera (right mouse held) no longer lets the hidden pointer drift over other panels, highlighting or clicking them; when you let go the pointer is back where it started.
