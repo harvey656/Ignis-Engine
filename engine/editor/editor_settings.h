@@ -45,6 +45,7 @@ struct EditorSettings {
   float snap_move = 0.1f, snap_rotate = 5.f, snap_scale = 0.1f;   // metres, degrees, factor
   float camera_speed = 4.f;                     // metres per second
   bool custom_title_bar = true;                 // the editor draws its own title bar (off: the system's)
+  uint32_t present_mode = 0;                    // how the editor's frames reach the screen: 0 vsync, 1 fast, 2 off (render/backend.h PresentMode); "present" in the file
   std::vector<std::string> recent_projects;     // most recent first
   std::map<std::string, Shortcut> shortcuts;    // action id -> chord, only the ones changed from the default
   std::string workspace = "level_design";       // the one open last

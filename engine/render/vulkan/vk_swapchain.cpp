@@ -4,7 +4,7 @@
 
 namespace ignis::vk {
 
-Swapchain::Swapchain(Context& ctx, uint32_t w, uint32_t h) : ctx_(ctx) { build(w, h); }
+Swapchain::Swapchain(Context& ctx, uint32_t w, uint32_t h, PresentMode mode) : ctx_(ctx), wanted_(mode) { build(w, h); }
 
 Swapchain::~Swapchain() {
   destroy_images();
@@ -71,7 +71,19 @@ bool Swapchain::build(uint32_t w, uint32_t h) {
   sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   sci.preTransform = caps.currentTransform;
   sci.compositeAlpha = alpha;
-  sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // always available (vsync)
+  // present mode: FIFO (vsync) is always available; the others where the driver has them (PresentMode)
+  uint32_t pn = 0;
+  vkGetPhysicalDeviceSurfacePresentModesKHR(ctx_.phys, ctx_.surface, &pn, nullptr);
+  std::vector<VkPresentModeKHR> pms(pn);
+  vkGetPhysicalDeviceSurfacePresentModesKHR(ctx_.phys, ctx_.surface, &pn, pms.data());
+  auto has = [&](VkPresentModeKHR m) { return std::find(pms.begin(), pms.end(), m) != pms.end(); };
+  VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
+  active_ = PresentMode::VSync;
+  if (wanted_ == PresentMode::Off && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) { pm = VK_PRESENT_MODE_IMMEDIATE_KHR; active_ = PresentMode::Off; }
+  else if (wanted_ != PresentMode::VSync && has(VK_PRESENT_MODE_MAILBOX_KHR)) { pm = VK_PRESENT_MODE_MAILBOX_KHR; active_ = PresentMode::Fast; }
+  if (pm == VK_PRESENT_MODE_MAILBOX_KHR) count = std::max(count, std::min(3u, caps.maxImageCount ? caps.maxImageCount : 3u));   // one to show, one queued, one to draw
+  sci.minImageCount = count;
+  sci.presentMode = pm;
   sci.clipped = VK_TRUE;
   sci.oldSwapchain = handle_;
   VkSwapchainKHR fresh = VK_NULL_HANDLE;

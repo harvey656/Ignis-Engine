@@ -86,6 +86,7 @@ private:
     uint32_t revision = 0;  // TextureData::revision this upload reflects
   };
   GpuTexture upload_texture(const TextureData& t);
+  void retire_texture(GpuTexture* t);   // frees the image after the frames in flight (no GPU wait)
   void make_pipelines();
   VkPipeline tonemap_pipeline(VkFormat target_format);
   uint32_t texture_slot(const MaterialData& m, int texture) const;

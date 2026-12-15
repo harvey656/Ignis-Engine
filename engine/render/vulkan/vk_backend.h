@@ -28,6 +28,7 @@ struct VulkanBackendDesc {
   // Pipeline cache persisted across runs: loaded at startup (ignored if missing, corrupt or from another
   // driver/device) and written back at shutdown. Empty = in-memory cache only.
   std::string pipeline_cache_path;
+  PresentMode present_mode = PresentMode::VSync;   // windowed only
 };
 
 struct ImageRef {
@@ -62,6 +63,9 @@ public:
   // Waits for the frame slot, acquires the backbuffer. Returns false when the frame
   // must be skipped (minimized window, swapchain recreated). Call before building the graph.
   bool acquire();
+  // VSync / Fast / Off (render/backend.h); a change rebuilds the swapchain at the next acquire(). present_mode() is the mode in use (the driver may lack one).
+  void set_present_mode(PresentMode m);
+  PresentMode present_mode() const;
   // Bind the acquired backbuffer to a graph import (call after acquire(), before graph.execute()).
   void bind_backbuffer(ResourceHandle h);
   // Binds an externally owned image (e.g. a history buffer) to an imported graph resource; call every frame before execute().
@@ -133,7 +137,7 @@ public:
   uint32_t bindless_image_capacity() const { return bindless_img_cap_; }
   uint32_t bindless_buffer_capacity() const { return bindless_buf_cap_; }
   HostBuffer create_host_buffer(VkDeviceSize size);
-  void wait_idle() { vkDeviceWaitIdle(ctx_->device); }
+  void wait_idle() { vkDeviceWaitIdle(ctx_->device); ++stats_.gpu_waits; }
   ImageRef image(ResourceHandle h) const;
   ImageRef backbuffer() const { return backbuffer_; }
   // Color format of the presentable target; valid right after create() (before the first acquire()).

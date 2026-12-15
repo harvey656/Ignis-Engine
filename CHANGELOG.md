@@ -5,6 +5,15 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
+### Unreleased (towards 0.1.2)
+
+- Fixed: microstutter while the sky's clock runs (the Day and Night sample, the editor's Simulate). Each time the sky's images were rebuilt
+  (several times a second at a fast clock) the renderers waited for the whole GPU twice; the old images are now freed once the frames in
+  flight are done with them, on both backends.
+- VSync is no longer fixed on: a present mode of VSync (the default), Fast (newest frame, no tearing: Vulkan mailbox) or Off (may tear:
+  Vulkan immediate, D3D12 tearing). `ignis_run --present vsync|fast|off`; the editor's Preferences > Appearance > Frame presentation.
+- `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
+
 ### 0.1.1 (2026-12-15)
 
 Lumina, Ignis' dynamic lighting, takes its first step: a physical sky with a time of day, and the second part of the weather system,

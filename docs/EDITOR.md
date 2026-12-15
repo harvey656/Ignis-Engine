@@ -103,6 +103,9 @@ optional ones; their settings stay under View > Rendering. Every entity is in on
 The editor draws its own title bar: the project name in the middle (a dot marks unsaved changes), minimise / maximise / close on the right;
 drag the empty part to move the window and its edges to resize it (Windows also maximises on a double-click). Preferences > Appearance >
 "Draw the editor's own title bar" switches back to the system's frame, for window managers that do not play along.
+"Frame presentation" (Preferences > Appearance, under Window) chooses how the editor's frames reach the screen: **VSync** waits for the display's refresh (the
+default; the frame rate is capped at the refresh rate), **Fast** shows the newest frame without tearing and without a cap (Vulkan mailbox; where the
+driver has no mailbox mode it stays on VSync), **Off** shows every frame at once (may tear). It is stored with the other preferences (`"present"`).
 
 Under the menus, the toolbar holds Save, Undo / Redo (hover for what they would undo), Simulate (the arrow beside it picks the script
 plugin and the multiplayer / lockstep tests), Pause, Step and Stop, and on the right the frame rate, CPU frame time, draw calls (hover for

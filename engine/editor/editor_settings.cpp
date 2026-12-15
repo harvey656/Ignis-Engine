@@ -164,6 +164,7 @@ void EditorSettings::remove_recent(const std::string& path) {
 
 void EditorSettings::clamp() {
   const EditorSettings d;
+  if (present_mode > 2) present_mode = d.present_mode;
   for (int i = 0; i < 3; ++i) accent[i] = clampf(accent[i], 0.f, 1.f, d.accent[i]);
   ui_scale = clampf(ui_scale, kMinScale, kMaxScale, d.ui_scale);
   snap_move = clampf(snap_move, 0.001f, 100.f, d.snap_move);
@@ -192,6 +193,7 @@ std::string settings_to_json(const EditorSettings& s) {
   root.set("snap", snap);
   root.set("camera_speed", double(s.camera_speed));
   root.set("custom_title_bar", s.custom_title_bar);
+  root.set("present", std::string(s.present_mode == 1 ? "fast" : s.present_mode == 2 ? "off" : "vsync"));
   Value recent = Value::array();
   for (const std::string& p : s.recent_projects) recent.push(p);
   root.set("recent_projects", recent);
@@ -238,6 +240,13 @@ EditorSettings settings_from_json(const std::string& text, std::vector<std::stri
   }
   num(&root, "camera_speed", &s.camera_speed);
   if (const json::Value* t = root.find("custom_title_bar")) { if (t->is_bool()) s.custom_title_bar = t->as_bool(); else warn("settings: \"custom_title_bar\" is not true / false"); }
+  if (const json::Value* t = root.find("present")) {
+    const std::string v = t->is_string() ? t->as_string() : std::string();
+    if (v == "vsync") s.present_mode = 0;
+    else if (v == "fast") s.present_mode = 1;
+    else if (v == "off") s.present_mode = 2;
+    else warn("settings: \"present\" is not \"vsync\", \"fast\" or \"off\"");
+  }
   if (const json::Value* r = root.find("recent_projects")) {
     if (r->is_array()) {
       for (const json::Value& p : r->as_array()) {

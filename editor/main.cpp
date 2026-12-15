@@ -1120,6 +1120,7 @@ int run(const Options& opt) {
     if (window) {
       if (!window->pump()) break;
       if (window->consume_close_request()) ui.request_quit();
+      host.be->set_present_mode(PresentMode(ui.settings().present_mode));   // Preferences > Frame presentation (a change rebuilds the swapchain)
       if (window->custom_frame() != ui.settings().custom_title_bar)
         window->set_custom_frame(ui.settings().custom_title_bar, [&ui](float x, float y) { return ui.title_bar_drag_at(x, y) ? Window::HitArea::Drag : Window::HitArea::Normal; });
       ui.set_window_state({true, window->custom_frame(), window->maximized()});

@@ -27,6 +27,7 @@ struct VulkanApp {
   std::unique_ptr<VkSceneRenderer> renderer;
   std::unique_ptr<VkUiRenderer> ui;    // made on first use (ui_renderer())
   uint32_t width = 960, height = 540;  // headless target size (set before init)
+  PresentMode present = PresentMode::VSync;   // windowed (set before init; be->set_present_mode later)
   const char* adapter() const { return be->device_name(); }
   VkUiRenderer& ui_renderer() { if (!ui) ui = std::make_unique<VkUiRenderer>(*be); return *ui; }
   bool init(Window* w, bool validation, const SceneAssets& assets, std::string* err) {
@@ -34,6 +35,7 @@ struct VulkanApp {
     d.validation = validation;
     d.width = width;
     d.height = height;
+    d.present_mode = present;
     if (w) {
       d.instance_extensions = w->vulkan_instance_extensions();
       d.create_surface = [w](VkInstance i) { return reinterpret_cast<VkSurfaceKHR>(w->create_vulkan_surface(i)); };
@@ -77,6 +79,7 @@ struct D3D12App {
   std::unique_ptr<D3D12SceneRenderer> renderer;
   std::unique_ptr<D3D12UiRenderer> ui;  // made on first use (ui_renderer())
   uint32_t width = 960, height = 540;  // headless target size (set before init)
+  PresentMode present = PresentMode::VSync;   // windowed (set before init; be->set_present_mode later)
   const char* adapter() const { return be->adapter_name(); }
   D3D12UiRenderer& ui_renderer() { if (!ui) ui = std::make_unique<D3D12UiRenderer>(*be); return *ui; }
   ~D3D12App() { ui.reset(); renderer.reset(); }  // before the backend
@@ -85,6 +88,7 @@ struct D3D12App {
     d.validation = validation;
     d.width = width;
     d.height = height;
+    d.present_mode = present;
     if (w) {
       d.hwnd = w->native_handle();
       if (!d.hwnd) { *err = "window has no Win32 handle"; return false; }

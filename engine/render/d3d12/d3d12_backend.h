@@ -53,6 +53,7 @@ struct D3D12BackendDesc {
   // Pipeline-state library persisted across runs (ID3D12PipelineLibrary): loaded at startup, saved at shutdown.
   // The runtime itself rejects blobs from another driver/adapter, in which case an empty library is used.
   std::string pipeline_cache_path;
+  PresentMode present_mode = PresentMode::VSync;                 // windowed only
 };
 
 struct D3D12ImageRef {
@@ -95,6 +96,9 @@ public:
 
   // ---- per-frame driver (same contract as VulkanBackend) -----------------------------------------------------------
   bool acquire();
+  // VSync / Fast / Off (render/backend.h), from the next Present. present_mode() is the mode in use (Off is Fast where the system does not allow tearing).
+  void set_present_mode(PresentMode m);
+  PresentMode present_mode() const;
   void bind_backbuffer(ResourceHandle h);
   // Binds an externally owned image (e.g. a history buffer) to an imported graph resource; call every frame before execute().
   // Its resource state is tracked by the backend (starts as COMMON).
@@ -274,6 +278,8 @@ private:
   D3D12ImageRef backbuffer_{};
   bool acquired_ = false;
   bool needs_resize_ = false;
+  bool tearing_ = false;                                // DXGI_FEATURE_PRESENT_ALLOW_TEARING: the swapchain was made with ALLOW_TEARING
+  PresentMode present_mode_ = PresentMode::VSync;
 
   uint64_t realized_sig_ = 0;
   bool realized_ = false;

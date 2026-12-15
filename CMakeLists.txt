@@ -628,6 +628,9 @@ if(IGNIS_BUILD_SAMPLES)
         # time of day: 120 frames at 1/60 s with half an hour per second of play moves the clock an hour; the directional light follows the sun
         add_test(NAME run_sky_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_vulkan.png --frames 120 --validation)
         set_tests_properties(run_sky_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "sky: 2026-06-21 18:30, sun elevation 2[45]\\.[0-9], moon [0-9]+% lit at [-0-9.]+, light sun 2\\.[0-9]+")
+        # the sky's images are rebuilt on a worker and swapped while rendering (the clock runs fast): no frame may wait for the whole GPU
+        add_test(NAME run_sky_swap_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_vulkan.png --frames 90 --frame-stats --validation)
+        set_tests_properties(run_sky_swap_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         # clouds drifting with the wind, drawn volumetrically from a camera looking up (validation on)
         add_test(NAME run_clouds_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_vulkan.png --frames 60 --validation)
         set_tests_properties(run_clouds_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "clouds: volume, coverage 0\\.50, [0-9]+% of the light through")
@@ -683,6 +686,9 @@ if(IGNIS_BUILD_SAMPLES)
         # time of day: 120 frames at 1/60 s with half an hour per second of play moves the clock an hour; the directional light follows the sun
         add_test(NAME run_sky_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_d3d12.png --frames 120)
         set_tests_properties(run_sky_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "sky: 2026-06-21 18:30, sun elevation 2[45]\\.[0-9], moon [0-9]+% lit at [-0-9.]+, light sun 2\\.[0-9]+")
+        # the sky's images are rebuilt on a worker and swapped while rendering (the clock runs fast): no frame may wait for the whole GPU
+        add_test(NAME run_sky_swap_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_d3d12.png --frames 90 --frame-stats)
+        set_tests_properties(run_sky_swap_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         add_test(NAME run_clouds_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_d3d12.png --frames 60)
         set_tests_properties(run_clouds_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "clouds: volume, coverage 0\\.50, [0-9]+% of the light through")
         add_test(NAME run_script_d3d12 COMMAND ignis_run --api d3d12 --script $<TARGET_FILE:script_plugin_1> --headless run_script_d3d12.png --frames 5)

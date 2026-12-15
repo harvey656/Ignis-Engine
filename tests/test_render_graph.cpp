@@ -4,10 +4,23 @@
 #include <vector>
 
 #include "check.h"
+#include "render/backend.h"
 #include "render/render_graph.h"
 using namespace ignis;
 
 int main() {
+  {  // present modes: names and parsing (case-insensitive aliases, nothing else)
+    PresentMode m = PresentMode::Off;
+    CHECK(parse_present_mode("vsync", &m) && m == PresentMode::VSync);
+    CHECK(parse_present_mode("ON", &m) && m == PresentMode::VSync);
+    CHECK(parse_present_mode("Mailbox", &m) && m == PresentMode::Fast);
+    CHECK(parse_present_mode("fast", &m) && m == PresentMode::Fast);
+    CHECK(parse_present_mode("immediate", &m) && m == PresentMode::Off);
+    CHECK(parse_present_mode("off", &m) && m == PresentMode::Off);
+    CHECK(!parse_present_mode("of", &m) && !parse_present_mode("offf", &m) && !parse_present_mode("", &m) && !parse_present_mode(nullptr, &m));
+    for (PresentMode x : {PresentMode::VSync, PresentMode::Fast, PresentMode::Off}) CHECK(parse_present_mode(present_mode_name(x), &m) && m == x);
+  }
+
   RenderGraph g;
   auto backbuffer = g.import_resource("backbuffer");
   auto gbufA = g.create_transient("gbufA", 8 << 20);

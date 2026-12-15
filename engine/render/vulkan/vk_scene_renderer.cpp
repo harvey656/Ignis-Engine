@@ -329,44 +329,41 @@ void VkSceneRenderer::ensure_history(uint32_t w, uint32_t h) {
   hist_valid_ = false;
 }
 
+// The sky, cloud and environment images are replaced while rendering (the sky's several times a second while its clock runs): the old image is freed
+// once the frames in flight that may still sample it have retired, and its bindless slot likewise -- no wait for the GPU.
+void VkSceneRenderer::retire_texture(GpuTexture* t) {
+  if (!t->image) return;
+  VmaAllocator vma = be_->context().vma;
+  VkDevice dev = be_->context().device;
+  const GpuTexture g = *t;
+  be_->retire_later([vma, dev, g]() {
+    if (g.view) vkDestroyImageView(dev, g.view, nullptr);
+    vmaDestroyImage(vma, g.image, g.alloc);
+  });
+  *t = {};
+}
+
 void VkSceneRenderer::release_sky() {
-  if (!sky_view_tex_.image && !sky_aer_tex_.image) return;
-  be_->wait_idle();
-  vk::Context& ctx = be_->context();
-  for (auto* t : {&sky_view_tex_, &sky_aer_tex_}) {
-    if (!t->image) continue;
-    vkDestroyImageView(ctx.device, t->view, nullptr);
-    vmaDestroyImage(ctx.vma, t->image, t->alloc);
-    *t = {};
-  }
   for (uint32_t* s : {&sky_view_slot_, &sky_aer_slot_}) {
     if (*s != ~0u) be_->bindless_remove_image(*s);
     *s = ~0u;
   }
+  retire_texture(&sky_view_tex_);
+  retire_texture(&sky_aer_tex_);
   sky_id_ = 0;
 }
 
 void VkSceneRenderer::release_clouds() {
-  if (!cloud_tex_.image) return;
-  be_->wait_idle();
-  vk::Context& ctx = be_->context();
-  vkDestroyImageView(ctx.device, cloud_tex_.view, nullptr);
-  vmaDestroyImage(ctx.vma, cloud_tex_.image, cloud_tex_.alloc);
-  cloud_tex_ = {};
   if (cloud_slot_ != ~0u) be_->bindless_remove_image(cloud_slot_);
   cloud_slot_ = ~0u;
+  retire_texture(&cloud_tex_);
   cloud_id_ = 0;
 }
 
 void VkSceneRenderer::release_env() {
-  if (!env_tex_.image) return;
-  be_->wait_idle();
-  vk::Context& ctx = be_->context();
   if (env_slot_ != ~0u) be_->bindless_remove_image(env_slot_);
-  vkDestroyImageView(ctx.device, env_tex_.view, nullptr);
-  vmaDestroyImage(ctx.vma, env_tex_.image, env_tex_.alloc);
-  env_tex_ = {};
   env_slot_ = ~0u;
+  retire_texture(&env_tex_);
   env_id_ = 0;
 }
 

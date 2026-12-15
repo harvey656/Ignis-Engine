@@ -251,6 +251,13 @@ void D3D12Backend::init(const D3D12BackendDesc& desc) {
     sd.BufferCount = 3;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    {   // tearing (PresentMode::Off) needs the swapchain made for it, where the system supports it
+      ComPtr<IDXGIFactory5> f5;
+      BOOL allow = FALSE;
+      if (SUCCEEDED(factory_.As(&f5)) && SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof allow)) && allow) tearing_ = true;
+    }
+    if (tearing_) sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    present_mode_ = desc.present_mode;
     ComPtr<IDXGISwapChain1> sc1;
     IGNIS_DX(factory_->CreateSwapChainForHwnd(queue_[0].Get(), static_cast<HWND>(desc.hwnd), &sd, nullptr, nullptr, &sc1));
     factory_->MakeWindowAssociation(static_cast<HWND>(desc.hwnd), DXGI_MWA_NO_ALT_ENTER);
@@ -396,6 +403,7 @@ void D3D12Backend::reclaim_async() {
 }
 
 void D3D12Backend::wait_idle() {
+  ++stats_.gpu_waits;
   for (uint32_t q = 0; q < 2; ++q) {
     IGNIS_DX(queue_[q]->Signal(fence_[q].Get(), ++fence_value_[q]));
     wait_fence(fence_[q].Get(), fence_value_[q]);
@@ -748,6 +756,13 @@ void D3D12Backend::bind_bindless_graphics(const uint32_t* constants, uint32_t co
 
 // ---- frame driver -------------------------------------------------------------------------------------------------------------
 
+void D3D12Backend::set_present_mode(PresentMode m) { present_mode_ = m; }   // takes effect at the next Present
+
+PresentMode D3D12Backend::present_mode() const {
+  if (!swapchain_) return PresentMode::VSync;
+  return present_mode_ == PresentMode::Off && !tearing_ ? PresentMode::Fast : present_mode_;
+}
+
 bool D3D12Backend::acquire() {
   hr_check(device_->GetDeviceRemovedReason(), "D3D12 device removed (GPU reset or driver crash)");  // fail loudly instead of rendering into a dead device
   wait_fence(fence_[0].Get(), frame_done_[frame_]);  // previous use of this frame slot has finished
@@ -759,7 +774,7 @@ bool D3D12Backend::acquire() {
     if (needs_resize_ || w != req_w_ || h != req_h_) {
       wait_idle();
       release_swapchain_targets();
-      IGNIS_DX(swapchain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0));
+      IGNIS_DX(swapchain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, tearing_ ? UINT(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u));
       create_swapchain_targets();
       needs_resize_ = false;
     }
@@ -1133,7 +1148,8 @@ void D3D12Backend::end_frame() {
   hr_check(device_->GetDeviceRemovedReason(), "D3D12 device removed (GPU reset or driver crash)");
 
   if (swapchain_) {
-    HRESULT hr = swapchain_->Present(1, 0);
+    const bool off = present_mode_ == PresentMode::Off && tearing_;
+    HRESULT hr = swapchain_->Present(present_mode_ == PresentMode::VSync ? 1 : 0, off ? DXGI_PRESENT_ALLOW_TEARING : 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) hr_check(device_->GetDeviceRemovedReason(), "device removed");
     else hr_check(hr, "IDXGISwapChain::Present");
   }

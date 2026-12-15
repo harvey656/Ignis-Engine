@@ -181,7 +181,7 @@ void VulkanBackend::init(const VulkanBackendDesc& desc) {
     if (drawable_size_) drawable_size_(w, h);
     req_w_ = w;
     req_h_ = h;
-    swapchain_ = std::make_unique<vk::Swapchain>(*ctx_, w, h);
+    swapchain_ = std::make_unique<vk::Swapchain>(*ctx_, w, h, desc.present_mode);
   } else {
     // Offscreen target + readback buffer.
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -332,6 +332,14 @@ void VulkanBackend::recreate_swapchain(uint32_t w, uint32_t h) {
   swapchain_->recreate(w, h);
   needs_recreate_ = false;
 }
+
+void VulkanBackend::set_present_mode(PresentMode m) {
+  if (!swapchain_ || swapchain_->wanted() == m) return;
+  swapchain_->set_mode(m);
+  needs_recreate_ = true;
+}
+
+PresentMode VulkanBackend::present_mode() const { return swapchain_ ? swapchain_->active() : PresentMode::VSync; }
 
 bool VulkanBackend::acquire() {
   Frame& f = frames_[frame_];

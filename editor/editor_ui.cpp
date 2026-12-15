@@ -848,6 +848,13 @@ void EditorUi::preferences_window() {
       if (ImGui::Checkbox("Draw the editor's own title bar", &settings_.custom_title_bar)) changed = true;
       ImGui::SameLine();
       ImGui::TextDisabled("(off: the system's)");
+      {
+        static const char* kPresent[] = {"VSync (wait for the display)", "Fast (newest frame, no tearing)", "Off (no wait, may tear)"};
+        int pm = int(std::min<uint32_t>(settings_.present_mode, 2));
+        ImGui::SetNextItemWidth(260.f * dpi_);
+        if (ImGui::Combo("Frame presentation", &pm, kPresent, 3)) { settings_.present_mode = uint32_t(pm); changed = true; }
+        ImGui::SetItemTooltip("VSync caps the editor at the display's refresh rate. Fast and Off let it run as fast as it can.");
+      }
       ImGui::SeparatorText("Size");
       static float scale_edit = 1.f;   // applied on release: resizing everything while dragging would move the slider under the pointer
       static bool scale_dragging = false;

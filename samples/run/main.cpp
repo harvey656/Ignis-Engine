@@ -37,6 +37,8 @@
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
 //   --occlusion-stats                       print what the GPU cull jobs of the last frame dropped (main-view clusters / plain items, shadow casters; needs --clusters, reads back, slow)
+//   --present vsync|fast|off                how frames reach the window: wait for the refresh (default), newest frame without tearing, or at once (may tear)
+//   --frame-stats                           time every frame and print the median, 99th percentile, worst frame and hitch count at exit (headless: also builds the sky on a worker, as a window does)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
 //                                           limited to a quarter of the --stream budget
@@ -116,6 +118,8 @@ struct Options {
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
   bool has_cam = false, has_look = false;
+  bool frame_stats = false;
+  PresentMode present = PresentMode::VSync;
   bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
@@ -244,7 +248,7 @@ int run(const Options& opt) {
   terrain::register_wind_components(world, cpp_schema(cworld));
   sky::register_sky_components(world, cpp_schema(cworld));
   sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
-  sky_sys.set_async(!headless);   // interactive: rebuild the sky images on a worker; headless captures stay exact
+  sky_sys.set_async(!headless || opt.frame_stats);   // interactive: rebuild the sky images on a worker; headless captures stay exact
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
@@ -425,7 +429,9 @@ int run(const Options& opt) {
     audio_stream->bind(&hs.audio->bank, &hs.audio->system);
   }
   App app;
+  app.present = opt.present;
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
+  if (window && app.be->present_mode() != opt.present) std::printf("present: %s is not available here, using %s\n", present_mode_name(opt.present), present_mode_name(app.be->present_mode()));
   if (opt.occlusion_stats) app.renderer->set_cluster_readback(true);
 #ifdef IGNIS_WITH_ASSETS
   if (hs.ui) {
@@ -463,6 +469,8 @@ int run(const Options& opt) {
   size_t synced_meshes = assets.meshes.size(), synced_materials = assets.materials.size();
 
   auto last = std::chrono::steady_clock::now();
+  std::vector<double> frame_ms;   // --frame-stats
+  uint64_t gpu_waits0 = 0;
   IgnisInput prev{};
   int frame = 0;
   const int total = headless ? std::max(opt.frames, 1) : opt.frames;
@@ -607,6 +615,17 @@ int run(const Options& opt) {
     sync_ms_total += stats.sync_ms;
     sync_ms_max = std::max<double>(sync_ms_max, stats.sync_ms);
     ++frame;
+    if (frame == 1) gpu_waits0 = app.be->stats().gpu_waits;
+    if (opt.frame_stats) frame_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count());
+  }
+  if (opt.frame_stats && frame_ms.size() > 1) {
+    std::vector<double> v(frame_ms.begin() + 1, frame_ms.end());   // the first frame loads
+    std::sort(v.begin(), v.end());
+    const double med = v[v.size() / 2], p99 = v[std::min(v.size() - 1, v.size() * 99 / 100)];
+    size_t hitches = 0;
+    for (size_t i = 1; i < frame_ms.size(); ++i) hitches += frame_ms[i] > 2.0 * med + 4.0;
+    std::printf("frames: %zu timed, median %.2f ms, 99th percentile %.2f ms, worst %.2f ms, %zu hitches (over twice the median + 4 ms), %llu GPU waits\n", v.size(), med, p99, v.back(), hitches,
+                (unsigned long long)(app.be->stats().gpu_waits - gpu_waits0));
   }
   if (sky_sys.active()) {
     const sky::SkyState& ss = sky_sys.state();
@@ -766,6 +785,10 @@ int main(int argc, char** argv) {
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
+    else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;
+    else if (!std::strcmp(argv[i], "--present") && i + 1 < argc) {
+      if (!parse_present_mode(argv[++i], &opt.present)) { std::fprintf(stderr, "--present: vsync, fast or off\n"); return 1; }
+    }
     else if (!std::strcmp(argv[i], "--gpu-hiz")) opt.gpu_hiz = true;
     else if (!std::strcmp(argv[i], "--hiz-two-phase")) opt.gpu_hiz = opt.hiz_two_phase = true;
     else if (!std::strncmp(argv[i], "--stream", 8) && (argv[i][8] == 0 || argv[i][8] == '=')) {

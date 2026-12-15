@@ -1703,33 +1703,33 @@ void D3D12SceneRenderer::ensure_history(uint32_t w, uint32_t h) {
   hist_valid_ = false;
 }
 
+// Replaced while rendering (the sky's images several times a second while its clock runs): the old texture is released once the frames in flight that
+// may still sample it have retired, its bindless slot likewise -- no wait for the GPU.
 void D3D12SceneRenderer::release_clouds() {
-  if (!cloud_tex_) return;
-  be_->wait_idle();
   if (cloud_slot_ != ~0u) be_->bindless_remove_image(cloud_slot_);
   cloud_slot_ = ~0u;
+  be_->retire_resource(std::move(cloud_tex_));
   cloud_tex_.Reset();
   cloud_id_ = 0;
 }
 
 void D3D12SceneRenderer::release_sky() {
-  if (!sky_view_tex_ && !sky_aer_tex_) return;
-  be_->wait_idle();
   for (uint32_t* s : {&sky_view_slot_, &sky_aer_slot_}) {
     if (*s != ~0u) be_->bindless_remove_image(*s);
     *s = ~0u;
   }
+  be_->retire_resource(std::move(sky_view_tex_));
+  be_->retire_resource(std::move(sky_aer_tex_));
   sky_view_tex_.Reset();
   sky_aer_tex_.Reset();
   sky_id_ = 0;
 }
 
 void D3D12SceneRenderer::release_env() {
-  if (!env_tex_) return;
-  be_->wait_idle();
   if (env_slot_ != ~0u) be_->bindless_remove_image(env_slot_);
-  env_tex_.Reset();
   env_slot_ = ~0u;
+  be_->retire_resource(std::move(env_tex_));
+  env_tex_.Reset();
   env_id_ = 0;
 }
 

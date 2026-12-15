@@ -83,6 +83,7 @@ int main() {
     s.snap = true; s.snap_move = 0.25f; s.snap_rotate = 15.f; s.snap_scale = 0.5f;
     s.camera_speed = 12.f;
     s.custom_title_bar = false;
+    s.present_mode = 2;
     s.add_recent("C:/Games/My \"Quoted\" Project/game.ignis");
     s.add_recent("/home/a/b.ignis");
     s.set_shortcut("sim.play", sc("Ctrl+P"));
@@ -93,7 +94,7 @@ int main() {
     const EditorSettings r = settings_from_json(settings_to_json(s), &w);
     CHECK(w.empty());
     for (int i = 0; i < 3; ++i) CHECK(r.accent[i] == s.accent[i]);
-    CHECK(r.ui_scale == 1.25f && r.snap && r.snap_move == 0.25f && r.snap_rotate == 15.f && r.snap_scale == 0.5f && r.camera_speed == 12.f && !r.custom_title_bar);
+    CHECK(r.ui_scale == 1.25f && r.snap && r.snap_move == 0.25f && r.snap_rotate == 15.f && r.snap_scale == 0.5f && r.camera_speed == 12.f && !r.custom_title_bar && r.present_mode == 2);
     CHECK(r.recent_projects == s.recent_projects);
     CHECK(r.shortcuts == s.shortcuts && r.shortcut("sim.play") == sc("Ctrl+P"));
     CHECK(r.workspace == "particles" && r.layouts == s.layouts);
@@ -103,8 +104,9 @@ int main() {
     std::vector<std::string> w;
     EditorSettings r = settings_from_json(R"({"format":"ignis-editor-settings","version":1,"ui_scale":"big","accent":[1,2],"snap":{"enabled":1,"move":-5,"rotate":1e30},
       "camera_speed":null,"recent_projects":["a.ignis",3,"","a.ignis"],"shortcuts":{"file.save":"Hyper+S","edit.copy":7,"bogus.action":"Ctrl+B","sim.step":"F11"},
-      "layouts":{"level_design":5,"particles":"x"},"workspace":[],"custom_title_bar":"no","extra":{"anything":true}})", &w);
+      "layouts":{"level_design":5,"particles":"x"},"workspace":[],"custom_title_bar":"no","present":"sometimes","extra":{"anything":true}})", &w);
     CHECK(r.custom_title_bar);                                   // not a boolean: default
+    CHECK(r.present_mode == 0);                                  // unknown mode: vsync
     CHECK(r.ui_scale == 1.f);                                    // wrong type: default
     CHECK(r.accent[0] == EditorSettings().accent[0]);            // two numbers: default
     CHECK(!r.snap);                                              // 1 is not a boolean
@@ -114,7 +116,7 @@ int main() {
     CHECK(r.shortcut("file.save") == sc("Ctrl+S") && r.shortcut("edit.copy") == sc("Ctrl+C") && r.shortcut("sim.step") == sc("F11"));
     CHECK(r.layouts.size() == 1 && r.layouts.at("particles") == "x");
     CHECK(r.workspace == "level_design");
-    CHECK(w.size() >= 8);
+    CHECK(w.size() >= 9);
     for (const std::string& x : w) std::printf("  warning: %s\n", x.c_str());
     // NaN, infinities and a huge scale
     w.clear();
