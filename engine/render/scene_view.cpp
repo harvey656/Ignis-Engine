@@ -727,4 +727,16 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   }
 }
 
+void auto_exposure_constants(const SceneRenderOptions& o, float p[16]) {
+  auto fin = [](float v, float d) { return std::isfinite(v) ? v : d; };
+  float lo = std::clamp(fin(o.ae_min_ev, -4.f), -20.f, 20.f), hi = std::clamp(fin(o.ae_max_ev, 6.f), -20.f, 20.f);
+  if (hi < lo) std::swap(lo, hi);
+  p[0] = kAutoExposureKey;
+  p[1] = lo;
+  p[2] = hi;
+  p[3] = std::clamp(fin(o.ae_bias, 0.f), -20.f, 20.f);
+  p[4] = std::clamp(fin(o.frame_dt, 0.f), 0.f, 10.f);
+  p[5] = std::clamp(fin(o.ae_speed, 1.5f), 0.01f, 100.f);
+}
+
 }  // namespace ignis

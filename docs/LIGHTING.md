@@ -4,7 +4,7 @@ Lumina is Ignis' dynamic lighting system, built in steps. Step 1 (0.1.1) is the 
 that move and colour the sun, the moon and the ambient light. Later steps add bounced light (global illumination).
 
 A scene with a `Sky` draws the physical sky on both backends (Vulkan and D3D12), lights its surfaces with it and fades distant
-surfaces into the air. Auto exposure and clouds come in the next stages of 0.1.1; until then night and dusk scenes render dark.
+surfaces into the air, and auto exposure lets the eye adapt from noon to a moonlit night. Clouds come in the next stage of 0.1.1.
 
 ## The `Sky` component
 
@@ -29,6 +29,10 @@ unchanged.
 | `altitude` | 0 | metres above sea level of the world's y = 0 |
 | `aerial_scale` | 1 | world metres to atmosphere metres, for aerial perspective (bigger = hazier distance) |
 | `drive_light` | 1 | aim and colour the scene's first directional `Light` |
+| `auto_exposure` | 1 | adapt the exposure of the views that draw this sky (see below) |
+| `exposure_bias` | 0 | stops added to the metered exposure (+1 = twice as bright) |
+| `exposure_min`, `exposure_max` | -4, 6 | limits of the metered exposure, in stops |
+| `adapt_speed` | 1.5 | how fast the eye adapts, per second, to a brighter scene (to a darker one it takes twice as long) |
 
 The clock runs in `ignis_run` and in the editor's Play mode. In edit mode the sky shows the component's own time, so moving `time`
 in the Inspector moves the sun.
@@ -66,6 +70,22 @@ The renderer reads the images and a block of sun, moon and star values through `
 `engine/render/scene_view.h`). Building them takes a few tens of milliseconds. `ignis_run` and the editor build them on a worker thread
 (`set_async(true)`), so the sky lags the clock by a frame or two; headless captures and tests build them before each frame.
 
+## Auto exposure
+
+With `auto_exposure` on, the renderer meters every frame on the GPU and adjusts the exposure like an eye (both backends; nothing is
+read back to the CPU):
+
+1. The HDR image is reduced to a 64 x 64 grid of average log luminance.
+2. A 1 x 1 pass takes a centre-weighted average and works out the exposure that brings it to mid grey (0.18). Dark scenes are lifted
+   only about half of the way (in stops), so dusk and night stay darker than the day; the result is clamped to
+   `exposure_min`..`exposure_max` and `exposure_bias` is added.
+3. It eases from last frame's exposure towards that value: quickly when the scene gets brighter (`adapt_speed` per second), half as
+   fast when it gets darker. The first frame jumps straight there, as do frames rendered without a time step (headless captures).
+4. Tone mapping multiplies the result with the manual exposure (the editor's Render menu), so both still work together.
+
+The pass is in `SceneRenderOptions` (`auto_exposure`, `ae_min_ev`, `ae_max_ev`, `ae_bias`, `ae_speed`, `frame_dt`), so it can also be
+used without a sky; `SkySystem::apply` fills it from the component.
+
 ## The driven light
 
 With `drive_light` on, `SkySystem` takes the scene's first directional `Light`:
@@ -81,6 +101,8 @@ Turn `drive_light` off to keep a hand-placed light while the sky still moves.
 - `test_sky`: the calendar, the sun against known solstice and equinox positions, January 2024's moon phases, Polaris, the
   transmittance table against brute force, sky colours at noon and sunset, ambient light, and `SkySystem`, including garbage values;
   the sky images (view table against the raymarched reference, the aerial table, determinism), the frame `apply` hands the renderer,
-  and rebuilds on the worker thread.
+  and rebuilds on the worker thread; the auto exposure settings it hands on.
+- `vulkan_scene` / `d3d12_scene` (lighting checks): auto exposure lifts a scene 5 stops darker but keeps it darker, the bias
+  brightens, the exposure eases over time and settles, and switching it off gives back the exact image without it.
 - `run_sky_vulkan` / `run_sky_d3d12`: `samples/assets/sky_scene.json` in `ignis_run` with the clock at half an hour per second. After
   two seconds of play it is 18:30 in Munich and the light follows the sun.

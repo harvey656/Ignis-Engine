@@ -273,6 +273,13 @@ int main() {
     CHECK(ro.sky == ss.frame() && ro.sky && ro.env.map == ss.environment() && ro.env.draw_background && ro.env.sun_override_set);
     CHECK(near(ro.sky->v[0], ss.state().sun_dir[0], 1e-6) && near(ro.sky->v[1], ss.state().sun_dir[1], 1e-6) && ro.sky->v[4] > 0.f);
     CHECK(near(ro.env.sun_override_dir[1], -ss.state().sun_dir[1], 1e-6) && ro.sky->lut_id != 0);
+    // step 3: auto exposure on by default, with the component's limits and the last update's time step
+    CHECK(ro.auto_exposure && ro.ae_min_ev == -4.f && ro.ae_max_ev == 6.f && ro.frame_dt == 0.f);
+    world.each<Sky>([](Entity, Sky& k) { k.auto_exposure = 0; k.exposure_min = 3.f; k.exposure_max = -9.f; k.adapt_speed = NAN; });
+    ss.update(world, 0.25f, false);
+    ss.apply(&ro);
+    CHECK(!ro.auto_exposure && ro.ae_max_ev >= ro.ae_min_ev && std::isfinite(ro.ae_speed) && ro.frame_dt == 0.25f);
+    world.each<Sky>([](Entity, Sky& k) { k.auto_exposure = 1; k.exposure_min = -4.f; k.exposure_max = 6.f; k.adapt_speed = 1.5f; });
     // an hour later the images are rebuilt (with a new id); async rebuilds land within a few updates
     const uint64_t id0 = ro.sky->lut_id;
     world.each<Sky>([](Entity, Sky& k) { k.time = 13.f; });

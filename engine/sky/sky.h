@@ -42,6 +42,11 @@ struct Sky {
   float altitude = 0.f;         // metres above sea level of the world's y = 0
   float aerial_scale = 1.f;     // world metres -> atmosphere metres for aerial perspective (bigger = hazier distance)
   uint32_t drive_light = 1;     // aim / colour the first directional Light
+  // the camera: auto exposure (eye adaptation) for the views that draw this sky
+  uint32_t auto_exposure = 1;
+  float exposure_bias = 0.f;    // stops added to the metered exposure
+  float exposure_min = -4.f, exposure_max = 6.f;   // limits of the metered exposure, stops
+  float adapt_speed = 1.5f;     // 1/s to a darker image (brightening takes twice as long)
 };
 
 struct SkyComponents { ComponentId sky; };
@@ -63,6 +68,8 @@ struct SkyState {
   float moon_ground[3] = {0, 0, 0};
   float sh[27] = {};                       // ambient (irradiance / pi), EnvironmentMap::sh layout
   float sun_size = 1.f, star_intensity = 1.f, aerial_scale = 1.f, altitude_km = 0.f;
+  bool auto_exposure = true;
+  float exposure_bias = 0.f, exposure_min = -4.f, exposure_max = 6.f, adapt_speed = 1.5f;
   float star_visibility = 0.f;             // 0 by day .. 1 at night
   bool moon_drives_light = false;          // the driven light follows the moon
   Entity light;                            // the driven directional light (invalid: none / drive_light off)
@@ -116,6 +123,7 @@ class SkySystem {
   bool async_ = false, want_products_ = false;
   SkyFrame frame_;
   double elapsed_ = 0.0;
+  float frame_dt_ = 0.f;   // the last update's dt, for auto exposure
   float last_sun_[3] = {0, 0, 0}, last_moon_[3] = {0, 0, 0}, last_moon_light_ = -1.f, last_sun_light_ = -1.f, last_altitude_ = -1.f;
   uint32_t lut_builds_ = 0, ambient_builds_ = 0;
 };

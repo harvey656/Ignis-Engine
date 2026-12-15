@@ -117,6 +117,12 @@ private:
   uint32_t taa_frame_ = 0;
   void ensure_history(uint32_t w, uint32_t h);
   void release_history();
+  // auto exposure: last frame's exposure (log2, R32F 1 x 1), the metering and adaptation pipelines
+  ComPtr<ID3D12Resource> ae_hist_;
+  bool ae_valid_ = false;
+  ComPtr<ID3D12PipelineState> ae_lum_pso_, ae_adapt_pso_;
+  void ensure_ae();
+  void release_ae();
   struct BlockBuf {
     ComPtr<ID3D12Resource> resource;
     void* ptr = nullptr;

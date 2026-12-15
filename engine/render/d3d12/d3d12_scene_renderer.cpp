@@ -1218,12 +1218,47 @@ float4 PostTonePS(FOut i) : SV_Target {
     col += b * (0.25 * prm(0));
   }
   float exposure = prm(1), contrast = prm(2), saturation = prm(3), vignette = prm(4);
+  if (c[1].y != 0xFFFFFFFFu) exposure *= exp2(gTextures[NonUniformResourceIndex(c[1].y)].Load(int3(0, 0, 0)).r);
   if (exposure != 1.0) col *= exposure;
   col = acesTone(col);
   if (saturation != 1.0) { float l = dot(col, float3(0.2126, 0.7152, 0.0722)); col = max(lerp(float3(l, l, l), col, saturation), 0.0); }
   if (contrast != 1.0) col = clamp(0.18 * pow(col / 0.18, float3(contrast, contrast, contrast)), 0.0, 1.0);
   if (vignette > 0.0) { float2 d = (i.uv - 0.5) * 1.4142; col *= 1.0 - vignette * smoothstep(0.35, 1.2, length(d)); }
   return float4(col, 1.0);
+}
+// Auto exposure (twins of exposure_lum.frag / exposure_adapt.frag): a 64 x 64 grid of average log2 luminance, then the adapted exposure.
+float4 AeLumPS(FOut i) : SV_Target {
+  const float cell = 1.0 / 64.0;
+  float2 base = floor(i.uv * 64.0) * cell;
+  float s = 0.0;
+  for (int y = 0; y < 4; ++y)
+    for (int x = 0; x < 4; ++x) {
+      float3 cc = gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, base + (float2(x, y) + 0.5) * (0.25 * cell), 0.0).rgb;
+      float l = dot(cc, float3(0.2126, 0.7152, 0.0722));
+      s += log2(clamp(l, 1e-5, 6.0e4));
+    }
+  return float4(s / 16.0, 0.0, 0.0, 1.0);
+}
+float4 AeAdaptPS(FOut i) : SV_Target {
+  float sum = 0.0, wsum = 0.0;
+  for (int y = 0; y < 64; ++y)
+    for (int x = 0; x < 64; ++x) {
+      float2 d = (float2(x, y) + 0.5) / 64.0 - 0.5;
+      float w = 1.0 - 0.75 * smoothstep(0.1, 0.7, length(d));
+      sum += gTextures[NonUniformResourceIndex(c[0].x)].Load(int3(x, y, 0)).r * w;
+      wsum += w;
+    }
+  float ev = log2(prm(0)) - sum / wsum;
+  if (ev > 0.0) ev *= 0.55;
+  ev = clamp(ev, prm(1), prm(2)) + prm(3);
+  if (c[0].z != 0u && prm(4) > 0.0) {
+    float prev = gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(0, 0, 0)).r;
+    if (!isnan(prev) && !isinf(prev)) {
+      float sp = ev > prev ? 0.5 * prm(5) : prm(5);
+      ev = prev + (ev - prev) * (1.0 - exp(-prm(4) * sp));
+    }
+  }
+  return float4(ev, 0.0, 0.0, 1.0);
 }
 float DofCoc(int2 q, int2 sz) {
   float z = gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(clamp(q, int2(0, 0), sz - 1), 0)).r;
@@ -1517,6 +1552,10 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto dps = D3D12Backend::compile_hlsl(kMeshHlsl, "DofPS", "ps_5_1");
     dof_pso_ = make_post_pso(be, L"post_dof", tone_vs_.Get(), dps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    auto als = D3D12Backend::compile_hlsl(kMeshHlsl, "AeLumPS", "ps_5_1");
+    auto aas = D3D12Backend::compile_hlsl(kMeshHlsl, "AeAdaptPS", "ps_5_1");
+    ae_lum_pso_ = make_post_pso(be, L"post_ae_lum", tone_vs_.Get(), als.Get(), DXGI_FORMAT_R32_FLOAT);
+    ae_adapt_pso_ = make_post_pso(be, L"post_ae_adapt", tone_vs_.Get(), aas.Get(), DXGI_FORMAT_R32_FLOAT);
   }
   tonemap_pso(D3D12Backend::kBackbufferFormat);
 }
@@ -1533,6 +1572,30 @@ void D3D12SceneRenderer::release_history() {
   hist_.Reset();
   hist_w_ = hist_h_ = 0;
   hist_valid_ = false;
+}
+
+void D3D12SceneRenderer::release_ae() {
+  if (!ae_hist_) return;
+  be_->wait_idle();
+  be_->forget_resource(ae_hist_.Get());
+  ae_hist_.Reset();
+  ae_valid_ = false;
+}
+
+void D3D12SceneRenderer::ensure_ae() {
+  if (ae_hist_) return;
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  rd.Width = 1;
+  rd.Height = 1;
+  rd.DepthOrArraySize = 1;
+  rd.MipLevels = 1;
+  rd.Format = DXGI_FORMAT_R32_FLOAT;
+  rd.SampleDesc = {1, 0};
+  rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  check(be_->device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ae_hist_)), "auto exposure");
+  ae_valid_ = false;
 }
 
 void D3D12SceneRenderer::ensure_history(uint32_t w, uint32_t h) {
@@ -1645,6 +1708,7 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
   release_env();
   release_sky();
   release_history();
+  release_ae();
   be_->bindless_remove_image(white_slot_);
 }
 
@@ -2897,6 +2961,38 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   }
   const ResourceHandle lit = want_dof ? dof_out : taa_lit;
 
+  // ---- auto exposure: meter the image, adapt last frame's exposure towards the target (stored after tone mapping) ----
+  ResourceHandle ae_out{}, ae_hist{};
+  if (opt.auto_exposure && opt.draw_scene && ae_adapt_pso_) {
+    ensure_ae();
+    const bool had = ae_valid_;
+    ae_valid_ = true;
+    const ResourceHandle ae_grid = g.create_image("ae_grid", {64, 64, Format::R32_FLOAT});
+    ae_out = g.create_image("ae", {1, 1, Format::R32_FLOAT});
+    ae_hist = g.import_resource("ae_history", Usage::Undefined, Usage::ShaderRead);
+    be_->bind_image(ae_hist, D3D12ImageRef{ae_hist_.Get(), {}, {}, DXGI_FORMAT_R32_FLOAT, 1, 1});
+    g.add_pass("ae_meter", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit, Usage::ShaderRead); b.write(ae_grid, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, lit);
+                 run_post(d, ae_lum_pso_.Get(), d.image(ae_grid), pcs);
+               });
+    g.add_pass("ae_adapt", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(ae_grid, Usage::ShaderRead); b.read(ae_hist, Usage::ShaderRead); b.write(ae_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, ae_grid);
+                 pcs.tex[1] = sampled(d, ae_hist);
+                 pcs.tex[2] = had ? 1u : 0u;
+                 auto_exposure_constants(opt, pcs.p);
+                 run_post(d, ae_adapt_pso_.Get(), d.image(ae_out), pcs);
+               });
+  } else {
+    ae_valid_ = false;
+  }
+
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
     for (int i = 0; i < kBloomLevels; ++i) {
@@ -2920,6 +3016,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                b.read(lit, Usage::ShaderRead);
                if (want_bloom)
                  for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
+               if (ae_out.valid()) b.read(ae_out, Usage::ShaderRead);
                b.write(bb, Usage::ColorTarget);
              },
              [=, this](PassContext& c) {
@@ -2931,11 +3028,18 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  pcs.p[0] = opt.bloom_intensity;
                }
                pcs.p[1] = opt.exposure; pcs.p[2] = opt.contrast; pcs.p[3] = opt.saturation; pcs.p[4] = opt.vignette;
+               if (ae_out.valid()) pcs.tex[5] = sampled(d, ae_out);
                D3D12ImageRef target = d.image(bb);
                run_post(d, tonemap_pso(target.format), target, pcs);
                for (uint32_t slot : st->transient_slots) d.bindless_remove_image(slot);
                st->transient_slots.clear();
              });
+  if (ae_out.valid())
+    g.add_pass("ae_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(ae_out, Usage::TransferSrc); b.write(ae_hist, Usage::TransferDst); },
+               [=](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 d.cmd()->CopyResource(d.image(ae_hist).resource, d.image(ae_out).resource);
+               });
   return stats;
 }
 

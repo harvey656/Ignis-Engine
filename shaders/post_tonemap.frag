@@ -1,6 +1,7 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
-// Tone mapping + bloom composite. Constants: tex[0] HDR scene, tex[1..4] bloom levels (~0 = none), p0 bloom intensity, p1 exposure, p2 contrast, p3 saturation, p4 vignette.
+// Tone mapping + bloom composite. Constants: tex[0] HDR scene, tex[1..4] bloom levels (~0 = none), p0 bloom intensity, p1 exposure, p2 contrast, p3 saturation, p4 vignette,
+// tex[5] the auto exposure (log2, 1 x 1; ~0 = none).
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 layout(push_constant) uniform PC { uint u[24]; } pc;
 layout(location = 0) in vec2 vUV;
@@ -15,6 +16,7 @@ void main() {
     col += b * (0.25 * uintBitsToFloat(pc.u[8]));
   }
   float exposure = uintBitsToFloat(pc.u[9]), contrast = uintBitsToFloat(pc.u[10]), saturation = uintBitsToFloat(pc.u[11]), vignette = uintBitsToFloat(pc.u[12]);
+  if (pc.u[5] != 0xFFFFFFFFu) exposure *= exp2(texelFetch(textures[nonuniformEXT(pc.u[5])], ivec2(0, 0), 0).r);
   if (exposure != 1.0) col *= exposure;
   col = aces(col);
   if (saturation != 1.0) { float l = dot(col, vec3(0.2126, 0.7152, 0.0722)); col = max(mix(vec3(l), col, saturation), 0.0); }

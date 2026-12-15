@@ -29,7 +29,8 @@ SkyComponents register_sky_components(World& world, SceneSchema& schema) {
   c.sky = schema.add<Sky>(world, "Sky",
                           {F(year, I32), F(month, U32), F(day, U32), F(time, F32), F(utc_offset, F32), F(latitude, F32), F(longitude, F32), F(north, F32),
                            F(time_speed, F32), F(sun_intensity, F32), F(sun_size, F32), F(moon_intensity, F32), F(star_intensity, F32), F(rayleigh, F32),
-                           F(mie, F32), F(mie_g, F32), F(ozone, F32), F(ground_albedo, F32), F(altitude, F32), F(aerial_scale, F32), F(drive_light, U32)});
+                           F(mie, F32), F(mie_g, F32), F(ozone, F32), F(ground_albedo, F32), F(altitude, F32), F(aerial_scale, F32), F(drive_light, U32),
+                           F(auto_exposure, U32), F(exposure_bias, F32), F(exposure_min, F32), F(exposure_max, F32), F(adapt_speed, F32)});
 #undef F
   return c;
 }
@@ -97,6 +98,7 @@ void rotation_towards(const float to_light[3], float q[4]) {
 }
 
 void SkySystem::update(World& world, float dt, bool advance) {
+  frame_dt_ = std::isfinite(dt) ? std::min(std::max(dt, 0.f), 1.f) : 0.f;
   const Entity e = first_sky(world);
   if (!e.valid()) {
     state_ = SkyState{};
@@ -128,6 +130,11 @@ void SkySystem::update(World& world, float dt, bool advance) {
   state_.star_intensity = std::max(finite_or(s.star_intensity, 1.f), 0.f);
   state_.aerial_scale = std::min(std::max(finite_or(s.aerial_scale, 1.f), 0.f), 1000.f);
   state_.star_visibility = smooth01(-2.f, -14.f, c.sun_elevation);
+  state_.auto_exposure = s.auto_exposure != 0;
+  state_.exposure_bias = std::min(std::max(finite_or(s.exposure_bias, 0.f), -20.f), 20.f);
+  state_.exposure_min = std::min(std::max(finite_or(s.exposure_min, -4.f), -20.f), 20.f);
+  state_.exposure_max = std::min(std::max(finite_or(s.exposure_max, 6.f), state_.exposure_min), 20.f);
+  state_.adapt_speed = std::min(std::max(finite_or(s.adapt_speed, 1.5f), 0.01f), 100.f);
 
   SkyLight lights[2];
   for (int i = 0; i < 3; ++i) {
@@ -335,6 +342,12 @@ void SkySystem::apply(SceneRenderOptions* ro) const {
   const bool moon = state_.moon_drives_light;
   const float* g = moon ? state_.moon_ground : state_.sun_ground;
   const float* d = moon ? state_.moon_dir : state_.sun_dir;
+  ro->auto_exposure = state_.auto_exposure;
+  ro->ae_bias = state_.exposure_bias;
+  ro->ae_min_ev = state_.exposure_min;
+  ro->ae_max_ev = state_.exposure_max;
+  ro->ae_speed = state_.adapt_speed;
+  ro->frame_dt = frame_dt_;
   ro->env.sun_override_set = true;
   for (int i = 0; i < 3; ++i) { ro->env.sun_override_dir[i] = -d[i]; ro->env.sun_override_radiance[i] = g[i]; }
 }

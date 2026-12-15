@@ -261,6 +261,50 @@ void check_lighting(Backend& be, const char* dump_prefix) {
     CHECK(frame(cam_level, same, &st1) == def);
   }
 
+  // ---- auto exposure: a dark scene is lifted (part of the way), a bias shifts it, the exposure eases over time, off changes nothing ----
+  {
+    SceneRenderOptions bright;
+    bright.shadows = false;
+    bright.env.sun_override_set = true;
+    const float sd[3] = {-0.3f, -0.92f, -0.25f};
+    for (int i = 0; i < 3; ++i) { bright.env.sun_override_dir[i] = sd[i]; bright.env.sun_override_radiance[i] = 3.f; }
+    SceneRenderOptions dark = bright;   // 5 stops darker
+    for (int i = 0; i < 3; ++i) dark.env.sun_override_radiance[i] = 3.f / 32.f;
+    dark.env.intensity = 1.f / 32.f;
+    auto mean = [&](const std::vector<uint8_t>& px) {
+      double sum = 0.0;
+      for (size_t i = 0; i + 3 < px.size(); i += 4) sum += px[i] + px[i + 1] + px[i + 2];
+      return float(sum / double(px.size() / 4));
+    };
+    SceneRenderStats st;
+    const std::vector<uint8_t> off_b = frame(cam_top, bright, &st), off_d = frame(cam_top, dark, &st);
+    SceneRenderOptions ae_b = bright, ae_d = dark;
+    ae_b.auto_exposure = ae_d.auto_exposure = true;
+    const float mb = mean(off_b), md = mean(off_d);
+    const float ab = mean(frame(cam_top, ae_b, &st, nullptr, 2)), ad = mean(frame(cam_top, ae_d, &st, nullptr, 2));
+    SceneRenderOptions biased = ae_b;
+    biased.ae_bias = 1.f;
+    const float abias = mean(frame(cam_top, biased, &st, nullptr, 2));
+    std::printf("auto exposure: bright %.0f -> %.0f, dark %.0f -> %.0f, bright +1 stop %.0f\n", mb, ab, md, ad, abias);
+    CHECK(md < 0.3f * mb);                       // the scenes really differ
+    CHECK(ad > 2.f * md && ad < ab);             // the dark scene is lifted, but stays darker
+    CHECK(ab / ad < 0.6f * (mb / md));           // the gap shrinks
+    CHECK(abias > 1.15f * ab);
+    // adaptation: from the bright scene into the dark one at 60 frames a second the picture is darker than with no auto exposure at all,
+    // after a few seconds it has (almost) caught up
+    frame(cam_top, ae_b, &st, nullptr, 2);
+    SceneRenderOptions step = ae_d;
+    step.frame_dt = 1.f / 60.f;
+    const float early = mean(frame(cam_top, step, &st, nullptr, 2));
+    step.frame_dt = 1.f;
+    const float late = mean(frame(cam_top, step, &st, nullptr, 4));
+    std::printf("auto exposure: into the dark %.0f after 2 frames, %.0f after 4 s (settled %.0f)\n", early, late, ad);
+    CHECK(early < 0.5f * md && early > 0.f);    // still adapted to the bright scene (which it darkened)
+    CHECK(late > 0.85f * ad && late < 1.15f * ad);
+    // switched off again: exactly the image without it
+    CHECK(frame(cam_top, bright, &st) == off_b);
+  }
+
   // ---- depth of field: a defocused silhouette softens, one inside the focus band stays sharp ----
   {
     SceneRenderOptions off;

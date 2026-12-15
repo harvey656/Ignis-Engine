@@ -127,6 +127,8 @@ struct Environment {
 
 struct ParticleFrame;  // render/particle_view.h
 
+inline constexpr float kAutoExposureKey = 0.18f;  // the scene luminance auto exposure maps to exposure 1
+
 struct SceneRenderOptions {
   float clear_color[3] = {0.05f, 0.07f, 0.12f};
   bool draw_scene = true;  // false: only clear (no usable camera)
@@ -143,6 +145,14 @@ struct SceneRenderOptions {
   float bloom_threshold = 1.f, bloom_intensity = 0.35f;
   // Tone mapping controls (defaults change nothing): exposure scales the light before the ACES curve, contrast / saturation grade after it, vignette darkens the corners (0..1).
   float exposure = 1.f, contrast = 1.f, saturation = 1.f, vignette = 0.f;
+  // Auto exposure (eye adaptation): the HDR image is metered on the GPU (centre-weighted log average luminance) and the exposure
+  // eases towards the value that brings it to the key (kAutoExposureKey), within [ae_min_ev, ae_max_ev] stops, plus ae_bias stops.
+  // Darker scenes are lifted only about half of the way (in stops), so nights stay darker than days. It darkens at `ae_speed` (1/s) and
+  // brightens at half that. Multiplies `exposure`. Nothing is read back to the CPU.
+  bool auto_exposure = false;
+  float ae_min_ev = -4.f, ae_max_ev = 6.f, ae_bias = 0.f, ae_speed = 1.5f;
+  // Seconds since the previous frame, for the adaptation; 0: jump straight to the target (still captures, tests).
+  float frame_dt = 0.f;
   // Depth of field: a gather blur of the HDR image driven by the depth pre-pass. Pixels within `dof_range` metres of `dof_focus` stay sharp; the blur grows with the
   // distance from that band up to `dof_blur` pixels (the sky counts as infinitely far). Opaque geometry only: transparent surfaces keep the depth behind them.
   bool dof = false;
@@ -336,6 +346,8 @@ struct PostConstants {
   float p[16];
 };
 static_assert(sizeof(PostConstants) == 96);
+// The auto exposure adaptation pass's constants (p0 key, p1 min EV, p2 max EV, p3 bias EV, p4 frame seconds, p5 speed), sanitised.
+void auto_exposure_constants(const SceneRenderOptions& o, float p[16]);
 // Near / far plane distances of a perspective projection matrix (depth range 0..1); false if it is not one.
 bool projection_near_far(const Mat4& proj, float* near_plane, float* far_plane);
 constexpr int kBloomLevels = 4;

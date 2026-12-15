@@ -210,6 +210,12 @@ private:
   uint32_t taa_frame_ = 0;
   void ensure_history(uint32_t w, uint32_t h);
   void release_history();
+  // auto exposure: last frame's exposure (log2, R32F 1 x 1), the metering and adaptation pipelines
+  GpuTexture ae_hist_{};
+  bool ae_valid_ = false;
+  VkPipeline ae_lum_pipeline_ = VK_NULL_HANDLE, ae_adapt_pipeline_ = VK_NULL_HANDLE;
+  void ensure_ae();
+  void release_ae();
   // post-processing (fullscreen passes use layout_: bindless textures + scene block + 96 bytes of PostConstants)
   VkPipeline taa_pipeline_ = VK_NULL_HANDLE;
   VkPipeline prepass_pipeline_ = VK_NULL_HANDLE, ssao_pipeline_ = VK_NULL_HANDLE, blur_pipeline_ = VK_NULL_HANDLE, bloom_pipeline_ = VK_NULL_HANDLE, dof_pipeline_ = VK_NULL_HANDLE;

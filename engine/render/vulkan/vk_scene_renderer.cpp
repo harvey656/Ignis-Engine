@@ -24,6 +24,8 @@
 #include "sky.vert.spv.h"
 #include "shadow.vert.spv.h"
 #include "post_tonemap.frag.spv.h"
+#include "exposure_lum.frag.spv.h"
+#include "exposure_adapt.frag.spv.h"
 #include "prepass.frag.spv.h"
 #include "prepass.vert.spv.h"
 #include "ssao.frag.spv.h"
@@ -229,6 +231,7 @@ VkSceneRenderer::~VkSceneRenderer() {
   release_env();
   release_sky();
   release_history();
+  release_ae();
   be_->wait_idle();
   for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
   vk::Context& ctx = be_->context();
@@ -260,6 +263,41 @@ void VkSceneRenderer::release_history() {
   hist_ = {};
   hist_w_ = hist_h_ = 0;
   hist_valid_ = false;
+}
+
+void VkSceneRenderer::release_ae() {
+  if (!ae_hist_.image) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  vkDestroyImageView(ctx.device, ae_hist_.view, nullptr);
+  vmaDestroyImage(ctx.vma, ae_hist_.image, ae_hist_.alloc);
+  ae_hist_ = {};
+  ae_valid_ = false;
+}
+
+void VkSceneRenderer::ensure_ae() {
+  if (ae_hist_.image) return;
+  vk::Context& ctx = be_->context();
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = VK_FORMAT_R32_SFLOAT;
+  ii.extent = {1, 1, 1};
+  ii.mipLevels = 1;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VmaAllocationCreateInfo ac{};
+  ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  IGNIS_VK(vmaCreateImage(ctx.vma, &ii, &ac, &ae_hist_.image, &ae_hist_.alloc, nullptr));
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = ae_hist_.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = VK_FORMAT_R32_SFLOAT;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  IGNIS_VK(vkCreateImageView(ctx.device, &vi, nullptr, &ae_hist_.view));
+  ae_valid_ = false;
 }
 
 void VkSceneRenderer::ensure_history(uint32_t w, uint32_t h) {
@@ -855,6 +893,10 @@ void VkSceneRenderer::make_pipelines() {
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  ae_lum_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_exposure_lum_frag, sizeof(spv_exposure_lum_frag)), layout_,
+                                  VK_FORMAT_R32_SFLOAT, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  ae_adapt_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_exposure_adapt_frag, sizeof(spv_exposure_adapt_frag)), layout_,
+                                    VK_FORMAT_R32_SFLOAT, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tonemap_pipeline(be.backbuffer_format_hint());
 }
 
@@ -1923,6 +1965,38 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   }
   const ResourceHandle lit = want_dof ? dof_out : taa_lit;
 
+  // ---- auto exposure: meter the image, adapt last frame's exposure towards the target (stored after tone mapping) ----
+  ResourceHandle ae_out{}, ae_hist{};
+  if (opt.auto_exposure && opt.draw_scene) {
+    ensure_ae();
+    const bool had = ae_valid_;
+    ae_valid_ = true;
+    const ResourceHandle ae_grid = g.create_image("ae_grid", {64, 64, Format::R32_FLOAT});
+    ae_out = g.create_image("ae", {1, 1, Format::R32_FLOAT});
+    ae_hist = g.import_resource("ae_history", had ? Usage::ShaderRead : Usage::Undefined, Usage::ShaderRead);
+    be_->bind_image(ae_hist, ImageRef{ae_hist_.image, ae_hist_.view, VK_FORMAT_R32_SFLOAT, 1, 1});
+    g.add_pass("ae_meter", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit, Usage::ShaderRead); b.write(ae_grid, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, lit, vkb.linear_sampler());
+                 run_post(vkb, ae_lum_pipeline_, vkb.image(ae_grid), pcs);
+               });
+    g.add_pass("ae_adapt", QueueType::Graphics,
+               [=](PassBuilder& b) { b.read(ae_grid, Usage::ShaderRead); b.read(ae_hist, Usage::ShaderRead); b.write(ae_out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, ae_grid, nearest_);
+                 pcs.tex[1] = sampled(vkb, ae_hist, nearest_);
+                 pcs.tex[2] = had ? 1u : 0u;
+                 auto_exposure_constants(opt, pcs.p);
+                 run_post(vkb, ae_adapt_pipeline_, vkb.image(ae_out), pcs);
+               });
+  } else {
+    ae_valid_ = false;
+  }
+
   // ---- bloom: threshold + 13-tap downsample chain, composited during tone mapping ----
   if (want_bloom)
     for (int i = 0; i < kBloomLevels; ++i) {
@@ -1946,6 +2020,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                b.read(lit, Usage::ShaderRead);
                if (want_bloom)
                  for (int i = 0; i < kBloomLevels; ++i) b.read(bloom_img[i], Usage::ShaderRead);
+               if (ae_out.valid()) b.read(ae_out, Usage::ShaderRead);
                b.write(target, Usage::ColorTarget);
              },
              [=, this](PassContext& c) {
@@ -1957,11 +2032,22 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  pcs.p[0] = opt.bloom_intensity;
                }
                pcs.p[1] = opt.exposure; pcs.p[2] = opt.contrast; pcs.p[3] = opt.saturation; pcs.p[4] = opt.vignette;
+               if (ae_out.valid()) pcs.tex[5] = sampled(vkb, ae_out, nearest_);
                ImageRef tgt = vkb.image(target);
                run_post(vkb, tonemap_pipeline(tgt.format), tgt, pcs);
                for (uint32_t slot : st->transient_slots) vkb.bindless_remove_image(slot);
                st->transient_slots.clear();
              });
+  if (ae_out.valid())
+    g.add_pass("ae_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(ae_out, Usage::TransferSrc); b.write(ae_hist, Usage::TransferDst); },
+               [=](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 ImageRef src = vkb.image(ae_out), dst = vkb.image(ae_hist);
+                 VkImageCopy r{};
+                 r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                 r.extent = {1, 1, 1};
+                 vkCmdCopyImage(vkb.cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+               });
   return stats;
 }
 
