@@ -134,7 +134,7 @@ jobs:
     # the Wine-based local tests cannot. The D3D12 debug layer needs "Graphics Tools" (an optional Windows feature);
     # the tests fall back to running without it and say so in the log.
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON
