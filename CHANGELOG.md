@@ -14,6 +14,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   save / history / simulation controls and frame statistics, and a status bar; see [docs/EDITOR.md](docs/EDITOR.md#window).
 * Editor: workspaces (Level Design, IgnisFX Particle, UI Designer, Terrain, Nav & AI, Networking, Animation, Audio, and previews of
   Material Graph, Sequencer, Lighting and Scripting), each with its own panel layout; see [docs/EDITOR.md](docs/EDITOR.md#workspaces).
+* Editor: Level Design panels: outliner icons with eye (hide) and lock toggles, X / Y / Z transform fields, viewport header chips (view,
+  show flags, bookmarks, snaps, fly speed, gizmo space), a content browser (folder tree, type filters, tiles, drag into the viewport) and a
+  Layers & Rendering Passes panel; see [docs/EDITOR.md](docs/EDITOR.md#outliner).
 * Fixes from a full review:
   * Software occlusion pyramid: odd-sized depth buffers read past the end of a level (found by the new sanitizer job); the GPU pyramid build and cull shaders (GLSL and HLSL) also missed the leftover row and column.
   * Lockstep: a start or join message that marked every slot absent, our own included, made a rollback session spin forever (found by the new network fuzz test).

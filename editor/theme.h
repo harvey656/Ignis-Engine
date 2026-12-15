@@ -28,4 +28,7 @@ float base_font_size();                 // unscaled, for PushFont(font, size)
 // A small icon button with a tooltip; `active` draws it in the accent colour (a tool that is on).
 bool icon_button(const char* icon, const char* tooltip, bool active = false, ImVec2 size = ImVec2(0, 0));
 
+// Three drags for X / Y / Z, each marked with its axis colour, then the label; one group (IsItemActivated / Deactivated / Edited cover all three).
+bool vec3_field(const char* label, float v[3], float speed, const char* format = "%.3f");
+
 }  // namespace ignis::editor::theme

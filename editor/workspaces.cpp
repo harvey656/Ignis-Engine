@@ -8,7 +8,7 @@ namespace {
 // clang-format off
 const Workspace kWorkspaces[kWorkspaceCount] = {
   {"level_design", "Level Design", ICON_MAP, false, "Build the scene: place, transform and edit entities",
-   {"Hierarchy"}, {"Inspector"}, {"Assets", "Meshes", "Materials", "Console"}, {"Viewport"}, 0.19f, 0.25f, 0.27f},
+   {"Hierarchy"}, {"Inspector", "Layers"}, {"Assets", "Meshes", "Materials", "Console"}, {"Viewport"}, 0.19f, 0.25f, 0.27f},
   {"material_graph", "Material Graph", ICON_WORKFLOW, true,
    "Node-based material editing arrives in a later version. Until then the Materials panel edits every material's parameters.",
    {"Materials"}, {"Viewport"}, {"Console"}, {"*"}, 0.30f, 0.30f, 0.20f},
@@ -21,7 +21,7 @@ const Workspace kWorkspaces[kWorkspaceCount] = {
    {}, {"Viewport"}, {"Assets", "Console"}, {"UI Designer"}, 0.f, 0.34f, 0.22f},
   {"lighting", "Lighting", ICON_LIGHTBULB, true,
    "Light baking, probes and global-illumination settings arrive in a later version. Lights are edited in the Inspector, the sky under View > Environment.",
-   {"Hierarchy"}, {"*", "Inspector"}, {"Console"}, {"Viewport"}, 0.18f, 0.26f, 0.20f},
+   {"Hierarchy"}, {"*", "Layers", "Inspector"}, {"Console"}, {"Viewport"}, 0.18f, 0.26f, 0.20f},
   {"scripting", "Scripting", ICON_CODE_XML, true,
    "An in-editor script editor arrives in a later version. Scripts are native plugins today: choose one with the arrow beside Simulate.",
    {"Assets"}, {}, {"Console"}, {"*"}, 0.26f, 0.f, 0.28f},

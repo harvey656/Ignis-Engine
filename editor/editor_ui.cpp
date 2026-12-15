@@ -606,6 +606,7 @@ void EditorUi::frame(const FrameInput& in) {
   ImGuizmo::BeginFrame();
   if (doc_.in_edit() && !ImGui::IsAnyItemActive() && !gizmo_was_using_) doc_.end_edit();  // a widget vanished mid-edit
   doc_.update();
+  sync_hidden();
 
   // viewport camera
   if (looking_) {
@@ -639,7 +640,12 @@ void EditorUi::frame(const FrameInput& in) {
     build_layout(ws, dock);
   }
   draw_workspace_panels(ws);   // in the workspace's own order: a new layout's tabs come out in that order
-  if (!focus_panel_.empty()) {   // a panel of another workspace: go there first (it is drawn from the next frame)
+  if (!pending_focus_.empty()) {   // after a new layout (once its windows are docked): the first tab of each area on top,
+    if (--pending_focus_frames_ <= 0) {   // one per frame (several in one frame do not all stick)
+      ImGui::SetWindowFocus(panel_id(pending_focus_.front().c_str()).c_str());
+      pending_focus_.erase(pending_focus_.begin());
+    }
+  } else if (!focus_panel_.empty()) {   // then a requested panel, which may be in another workspace: go there first (drawn from the next frame)
     if (shows(focus_panel_.c_str())) {
       ImGui::SetWindowFocus(panel_id(focus_panel_.c_str()).c_str());
       focus_panel_.clear();
@@ -648,10 +654,6 @@ void EditorUi::frame(const FrameInput& in) {
     } else {
       focus_panel_.clear();
     }
-  }
-  if (!pending_focus_.empty() && --pending_focus_frames_ <= 0) {   // after a new layout (once its windows are docked): the first tab of each area on top,
-    ImGui::SetWindowFocus(panel_id(pending_focus_.front().c_str()).c_str());   // one per frame (several in one frame do not all stick)
-    pending_focus_.erase(pending_focus_.begin());
   }
   shortcuts();
   preferences_window();
@@ -923,6 +925,37 @@ void EditorUi::preferences_window() {
   ImGui::End();
 }
 
+void EditorUi::show_flag_items() {   // View menu and the viewport's Show chip
+  ImGui::MenuItem("Grid", nullptr, &show_grid_);
+  ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
+  ImGui::MenuItem("All colliders", nullptr, &show_colliders_);
+  ImGui::MenuItem("All joints", nullptr, &show_joints_);
+  ImGui::MenuItem("All audio ranges", nullptr, &show_audio_);
+  ImGui::MenuItem("Navigation mesh", nullptr, &show_navmesh_);
+  ImGui::MenuItem("Navigation gizmos", nullptr, &show_nav_gizmos_);
+  ImGui::MenuItem("AI gizmos (sight, hearing)", nullptr, &show_ai_gizmos_);
+  ImGui::MenuItem("AI state labels", nullptr, &show_ai_labels_);
+  ImGui::MenuItem("Network ghosts (a client's view)", nullptr, &show_net_ghosts_);
+}
+
+void EditorUi::bookmark_items() {   // View > Bookmarks and the viewport's camera chip
+  if (ImGui::MenuItem("Save current view")) save_bookmark();
+  if (!doc_.bookmarks.empty()) ImGui::Separator();
+  for (size_t i = 0; i < doc_.bookmarks.size(); ++i) {
+    ImGui::PushID(int(i));
+    char label[96];
+    std::snprintf(label, sizeof label, "%zu  %s", i + 1, doc_.bookmarks[i].name.c_str());
+    if (ImGui::MenuItem(label, i < 9 ? (std::string("Alt+") + char('1' + i)).c_str() : nullptr)) recall_bookmark(i);
+    if (ImGui::BeginPopupContextItem("##bm")) {
+      if (ImGui::MenuItem("Replace with current view")) save_bookmark(i);
+      if (ImGui::MenuItem("Remove")) { doc_.remove_bookmark(i); ImGui::EndPopup(); ImGui::PopID(); break; }
+      ImGui::EndPopup();
+    }
+    ImGui::PopID();
+  }
+  if (doc_.bookmarks.empty()) ImGui::TextDisabled("(none; Alt+Shift+1..9 stores the view)");
+}
+
 void EditorUi::main_menu() {
   if (!ImGui::BeginMainMenuBar()) return;
   if (ImGui::BeginMenu("File")) {
@@ -1010,16 +1043,7 @@ void EditorUi::main_menu() {
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("View")) {
-    ImGui::MenuItem("Grid", nullptr, &show_grid_);
-    ImGui::MenuItem("Selection overlays", nullptr, &show_overlays_);
-    ImGui::MenuItem("All colliders", nullptr, &show_colliders_);
-    ImGui::MenuItem("All joints", nullptr, &show_joints_);
-    ImGui::MenuItem("All audio ranges", nullptr, &show_audio_);
-    ImGui::MenuItem("Navigation mesh", nullptr, &show_navmesh_);
-    ImGui::MenuItem("Navigation gizmos", nullptr, &show_nav_gizmos_);
-    ImGui::MenuItem("AI gizmos (sight, hearing)", nullptr, &show_ai_gizmos_);
-    ImGui::MenuItem("AI state labels", nullptr, &show_ai_labels_);
-    ImGui::MenuItem("Network ghosts (a client's view)", nullptr, &show_net_ghosts_);
+    show_flag_items();
     if (ImGui::MenuItem("Snap (rounded steps)", nullptr, &settings_.snap)) settings_dirty_ = true;
     if (ImGui::BeginMenu("Snap steps")) {
       if (ImGui::DragFloat("Move (m)", &settings_.snap_move, 0.01f, 0.001f, 100.f, "%.3f")) settings_dirty_ = true;
@@ -1034,21 +1058,7 @@ void EditorUi::main_menu() {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Bookmarks")) {
-      if (ImGui::MenuItem("Save current view")) save_bookmark();
-      if (!doc_.bookmarks.empty()) ImGui::Separator();
-      for (size_t i = 0; i < doc_.bookmarks.size(); ++i) {
-        ImGui::PushID(int(i));
-        char label[96];
-        std::snprintf(label, sizeof label, "%zu  %s", i + 1, doc_.bookmarks[i].name.c_str());
-        if (ImGui::MenuItem(label, i < 9 ? (std::string("Alt+") + char('1' + i)).c_str() : nullptr)) recall_bookmark(i);
-        if (ImGui::BeginPopupContextItem("##bm")) {
-          if (ImGui::MenuItem("Replace with current view")) save_bookmark(i);
-          if (ImGui::MenuItem("Remove")) { doc_.remove_bookmark(i); ImGui::EndPopup(); ImGui::PopID(); break; }
-          ImGui::EndPopup();
-        }
-        ImGui::PopID();
-      }
-      if (doc_.bookmarks.empty()) ImGui::TextDisabled("(none; Alt+Shift+1..9 stores the view)");
+      bookmark_items();
       ImGui::EndMenu();
     }
     if (ImGui::MenuItem("Align selection to view", "Ctrl+Alt+F", false, doc_.primary() != 0 && !doc_.locked())) align_selection_to_view();
@@ -1150,13 +1160,15 @@ void EditorUi::hierarchy_filtered() {
     ++shown;
     ImGui::PushID(int(uid & 0x7fffffff));
     ImGui::PushID(int(uid >> 31));
-    if (ImGui::Selectable(name.empty() ? "(unnamed)" : name.c_str(), doc_.is_selected(uid))) doc_.select(uid, ImGui::GetIO().KeyCtrl);
+    if (ImGui::Selectable((std::string(entity_icon(uid)) + "  " + (name.empty() ? "(unnamed)" : name)).c_str(), doc_.is_selected(uid), ImGuiSelectableFlags_AllowOverlap))
+      doc_.select(uid, ImGui::GetIO().KeyCtrl);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) frame_entities({uid});
     if (ImGui::IsItemHovered()) {
       std::string path = name;
       for (uint64_t a = doc_.parent_of(uid); a != 0; a = doc_.parent_of(a)) path = doc_.name_of(a) + " / " + path;
       ImGui::SetTooltip("%s", path.c_str());
     }
+    outliner_toggles(uid);
     ImGui::PopID();
     ImGui::PopID();
   }
@@ -1165,7 +1177,8 @@ void EditorUi::hierarchy_filtered() {
 
 void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
   const auto& kids = h.kids(uid);
-  ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_FramePadding;
+  ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_FramePadding |
+                             ImGuiTreeNodeFlags_AllowOverlap;   // the eye / lock sit on top of the row
   if (kids.empty()) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
   if (doc_.is_selected(uid)) flags |= ImGuiTreeNodeFlags_Selected;
   ImGui::PushID(int(uid & 0x7fffffff));
@@ -1188,8 +1201,11 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
     if (open) ImGui::TreePush("");
   } else {
     const bool is_root = doc_.is_prefab_root(uid), member = doc_.instance_of(uid) != 0;
+    const bool dim = hidden(uid);
     if (member || is_root) ImGui::PushStyleColor(ImGuiCol_Text, is_root ? ImVec4(0.45f, 0.72f, 1.f, 1.f) : ImVec4(0.62f, 0.78f, 0.95f, 1.f));
-    open = ImGui::TreeNodeEx("##node", flags, "%s%s", name.empty() ? "(unnamed)" : name.c_str(), is_root ? "  [prefab]" : "");
+    if (dim) ImGui::PushStyleColor(ImGuiCol_Text, theme::text_dim());
+    open = ImGui::TreeNodeEx("##node", flags, "%s  %s%s", entity_icon(uid), name.empty() ? "(unnamed)" : name.c_str(), is_root ? "  [prefab]" : "");
+    if (dim) ImGui::PopStyleColor();
     if (member || is_root) ImGui::PopStyleColor();
     if (is_root && ImGui::IsItemHovered()) ImGui::SetTooltip("Prefab instance of %s", doc_.prefab_path(uid).c_str());
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) doc_.select(uid, ImGui::GetIO().KeyCtrl);
@@ -1230,6 +1246,7 @@ void EditorUi::hierarchy_node(const Hierarchy& h, uint64_t uid) {
       }
       ImGui::EndDragDropTarget();
     }
+    outliner_toggles(uid);
   }
   if (open && !kids.empty()) {
     for (uint64_t k : kids) hierarchy_node(h, k);
@@ -1307,6 +1324,22 @@ ImGuiDataType data_type(FieldType t) {
 }
 }  // namespace
 
+namespace {
+// An icon for an inspector section, by component name (schema names, see Document::schema).
+const char* component_icon(const std::string& n) {
+  struct M { const char* key; const char* icon; };
+  static const M kMap[] = {{"Transform", ICON_MOVE_3D}, {"Name", ICON_TYPE}, {"MeshRenderer", ICON_BOX}, {"Camera", ICON_VIDEO}, {"Light", ICON_LIGHTBULB},
+                           {"Collider", ICON_SHIELD}, {"RigidBody", ICON_ATOM}, {"Joint", ICON_LINK}, {"Skin", ICON_BONE}, {"Anim", ICON_PERSON_STANDING},
+                           {"Audio", ICON_VOLUME_2}, {"Reverb", ICON_AUDIO_LINES}, {"Particle", ICON_SPARKLES}, {"Terrain", ICON_MOUNTAIN},
+                           {"Voxel", ICON_MOUNTAIN_SNOW}, {"Water", ICON_WAVES}, {"Scatter", ICON_TREES}, {"Nav", ICON_ROUTE}, {"AI", ICON_USER},
+                           {"Net", ICON_NETWORK}, {"Replic", ICON_NETWORK}, {"Ui", ICON_LAYOUT_TEMPLATE}, {"UI", ICON_LAYOUT_TEMPLATE}, {"Script", ICON_CODE_XML},
+                           {"Wind", ICON_WIND}, {"Prefab", ICON_PUZZLE}};
+  for (const M& m : kMap)
+    if (n.rfind(m.key, 0) == 0) return m.icon;
+  return ICON_PUZZLE;
+}
+}  // namespace
+
 void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   Entity e = doc_.find(uid);
   World& w = doc_.world;
@@ -1317,9 +1350,13 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
   bool keep = true;
   ImGui::PushID(int(comp));
   const bool over = doc_.instance_of(uid) != 0 && doc_.component_overridden(uid, comp);
-  const std::string header = over ? cname + "  (overridden)" : cname;
+  const std::string header = std::string(component_icon(cname)) + "  " + (over ? cname + "  (overridden)" : cname) + "###" + cname;
   if (over) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.78f, 0.3f, 1.f));
+  ImGui::PushStyleColor(ImGuiCol_Header, theme::col(0.165f, 0.184f, 0.216f));          // section bars: slate, not the accent (that marks selection)
+  ImGui::PushStyleColor(ImGuiCol_HeaderHovered, theme::col(0.20f, 0.224f, 0.267f));
+  ImGui::PushStyleColor(ImGuiCol_HeaderActive, theme::col(0.231f, 0.259f, 0.314f));
   const bool open = removable ? ImGui::CollapsingHeader(header.c_str(), &keep, ImGuiTreeNodeFlags_DefaultOpen) : ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+  ImGui::PopStyleColor(3);
   if (over) ImGui::PopStyleColor();
   if (over && ImGui::BeginPopupContextItem("revert_comp")) {
     if (ImGui::MenuItem("Revert to prefab")) doc_.revert_component(uid, comp);
@@ -1353,17 +1390,15 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
       quat_to_euler(t->rotation, euler_.euler);
     }
     for (int i = 0; i < 3; ++i) deg[i] = euler_.euler[i] * 57.29578f + 0.0f;  // + 0 turns -0 into 0
-    ImGui::DragFloat3("Position", t->position, 0.05f);
-    tr.widget(ImGui::IsItemEdited(), "Position");
-    const bool rot = ImGui::DragFloat3("Rotation", deg, 0.5f, 0, 0, "%.1f");
+    tr.widget(theme::vec3_field("Position", t->position, 0.05f), "Position");
+    const bool rot = theme::vec3_field("Rotation", deg, 0.5f, "%.1f");
     tr.widget(rot, "Rotation");
     if (rot) {
       for (int i = 0; i < 3; ++i) euler_.euler[i] = deg[i] / 57.29578f;
       euler_to_quat(euler_.euler, t->rotation);
       std::memcpy(euler_.quat, t->rotation, sizeof euler_.quat);
     }
-    ImGui::DragFloat3("Scale", t->scale, 0.01f);
-    tr.widget(ImGui::IsItemEdited(), "Scale");
+    tr.widget(theme::vec3_field("Scale", t->scale, 0.01f), "Scale");
   } else if (comp == cc.camera) {
     auto* c = reinterpret_cast<Camera*>(buf.data());
     int proj = int(c->projection);
@@ -1966,7 +2001,7 @@ void EditorUi::viewport_panel() {
       vp_px_w_ = std::max(1u, uint32_t(std::lround(avail.x * io.DisplayFramebufferScale.x)));
       vp_px_h_ = std::max(1u, uint32_t(std::lround(avail.y * io.DisplayFramebufferScale.y)));
       ImGui::Image(vp_tex_, avail);
-      const bool item_hovered = ImGui::IsItemHovered();
+      const bool item_hovered = ImGui::IsItemHovered() && !ImGui::IsMouseHoveringRect(vp_header_min_, vp_header_max_, false);   // not over the chips
       vp_hovered_ = item_hovered;
       vp_focused_ = ImGui::IsWindowFocused();
       ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2010,7 +2045,7 @@ void EditorUi::viewport_panel() {
         if (dx * dx + dy * dy < 16.f && !ImGuizmo::IsUsing()) {
           Ray ray;
           if (ray_from_viewport(v.view, v.proj, (io.MousePos.x - origin.x) / avail.x, (io.MousePos.y - origin.y) / avail.y, &ray)) {
-            PickHit hit = pick(doc_, ray);
+            PickHit hit = pick(doc_, ray, [this](uint64_t u) { return hidden(u) || locked(u); });
             terrain::TerrainHit th;
             if (terrain_.raycast(doc_.world, ray.origin, ray.dir, hit.uid ? hit.distance : 1e6f, &th)) {  // a terrain surface in front of the nearest entity selects its entity
               const uint64_t tu = doc_.uid_of(th.terrain);
@@ -2026,16 +2061,13 @@ void EditorUi::viewport_panel() {
         dl->AddRect(ImVec2(origin.x + 1, origin.y + 1), ImVec2(origin.x + avail.x - 1, origin.y + avail.y - 1), sc, 0.f, 0, 3.f);
         char st[96];
         std::snprintf(st, sizeof st, "%s  %llu steps  (Shift+F5 stops and restores the scene)", sim_paused_ ? "PAUSED" : "SIMULATING", (unsigned long long)sim_steps_);
-        dl->AddText(ImVec2(origin.x + 8, origin.y + 24), sc, st);
+        dl->AddText(ImVec2(origin.x + 8, origin.y + avail.y - ImGui::GetTextLineHeight() - 8), sc, st);
       }
-      // status overlay
-      char txt[160];
-      std::snprintf(txt, sizeof txt, "%s  %s%s  cam speed %.1f", gizmo_op_ == 0 ? "Move (W)" : gizmo_op_ == 1 ? "Rotate (E)" : "Scale (R)",
-                    (gizmo_local_ || gizmo_op_ == 2) ? "local" : "world", settings_.snap ? "  snap" : "", fly_.speed);
-      dl->AddText(ImVec2(origin.x + 8, origin.y + 6), C(1, 1, 1, 0.8f), txt);
+      viewport_header(origin, avail);
       // accept dropped glTF files from the assets panel
       if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_GLTF")) import_gltf(std::string(static_cast<const char*>(p->Data)));
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_PREFAB")) instantiate_prefab(std::string(static_cast<const char*>(p->Data)));
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MESH")) {
           const uint32_t mesh = *static_cast<const uint32_t*>(p->Data);
           Transform t;
@@ -2052,41 +2084,6 @@ void EditorUi::viewport_panel() {
 }
 
 // ---- assets / console ---------------------------------------------------------------------------------------------------------------
-void EditorUi::assets_panel() {
-  if (ImGui::Begin(panel_id("Assets").c_str())) {
-    std::string activated;
-    ImGui::TextDisabled("Double-click a .gltf/.glb to import it, a .ignis file to open it, a sound (.wav .ogg .flac .mp3 .sound) to hear it.");
-    if (!files_selected_.empty() && AudioPreview::is_audio_file(files_selected_)) {  // audition bar for the selected sound
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextUnformatted(fs::path(files_selected_).filename().string().c_str());
-      ImGui::SameLine();
-      if (ImGui::Button(audio_->auditioning() && audio_->audition_path() == files_selected_ ? "Restart" : "Play")) {
-        std::string e;
-        if (!audio_->audition(files_selected_, &e)) error("audio: " + e);
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("Stop")) audio_->stop_audition();
-      ImGui::SameLine();
-      if (audition_info_.empty() || audition_info_.rfind(files_selected_, 0) != 0) {
-        const ClipInfo ci = AudioPreview::describe(files_selected_);
-        char b[256];
-        if (ci.ok) std::snprintf(b, sizeof b, "%s|%.2f s, %s, %u Hz%s", files_selected_.c_str(), ci.seconds, ci.channels == 1 ? "mono" : ci.channels == 2 ? "stereo" : "multichannel", ci.sample_rate,
-                                 ci.is_sound ? (", " + std::to_string(ci.variations) + " variation(s)").c_str() : "");
-        else std::snprintf(b, sizeof b, "%s|%s", files_selected_.c_str(), ci.error.c_str());
-        audition_info_ = b;
-      }
-      ImGui::TextDisabled("%s", audition_info_.substr(audition_info_.find('|') + 1).c_str());
-    }
-    files_.draw("files", {".gltf", ".glb", ".ignis", ".wav", ".ogg", ".flac", ".mp3", ".sound"}, &activated, &files_selected_, -1);
-    if (!activated.empty()) {
-      const std::string ext = lower(fs::path(activated).extension().string());
-      if (ext == kProjectExt) guard_unsaved([this, activated] { open_project(activated); });
-      else if (AudioPreview::is_audio_file(activated)) { std::string e; if (!audio_->audition(activated, &e)) error("audio: " + e); }
-      else import_gltf(activated);
-    }
-  }
-  ImGui::End();
-}
 
 void EditorUi::meshes_panel() {
   if (ImGui::Begin(panel_id("Meshes").c_str())) {

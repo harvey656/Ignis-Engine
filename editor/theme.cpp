@@ -1,8 +1,11 @@
 #include "theme.h"
 #include "editor_icons.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+
+#include <imgui_internal.h>
 
 extern const unsigned char ignis_font_inter[];
 extern const size_t ignis_font_inter_size;
@@ -198,6 +201,31 @@ bool icon_button(const char* icon, const char* tooltip, bool active, ImVec2 size
   ImGui::PopStyleColor(active ? 2 : 1);
   if (tooltip && *tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
   return pressed;
+}
+
+bool vec3_field(const char* label, float v[3], float speed, const char* format) {
+  const ImGuiStyle& st = ImGui::GetStyle();
+  const float spacing = st.ItemInnerSpacing.x;
+  const float w = std::max(20.f, (ImGui::CalcItemWidth() - spacing * 2.f) / 3.f);
+  static const char* const kAxis[3] = {"X", "Y", "Z"};
+  bool changed = false;
+  ImGui::BeginGroup();
+  ImGui::PushID(label);
+  for (int i = 0; i < 3; ++i) {
+    ImGui::PushID(i);
+    if (i) ImGui::SameLine(0, spacing);
+    ImGui::SetNextItemWidth(w);
+    changed |= ImGui::DragFloat("##v", &v[i], speed, 0.f, 0.f, format);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + 3.f, b.y), axis(i), st.FrameRounding, ImDrawFlags_RoundCornersLeft);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", kAxis[i]);
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  ImGui::SameLine(0, spacing);
+  ImGui::TextUnformatted(label, ImGui::FindRenderedTextEnd(label));
+  ImGui::EndGroup();
+  return changed;
 }
 
 }  // namespace ignis::editor::theme

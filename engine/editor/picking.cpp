@@ -69,11 +69,12 @@ static bool ray_aabb(const float o[3], const float d[3], const float lo[3], cons
   return true;
 }
 
-PickHit pick(Document& doc, const Ray& ray) {
+PickHit pick(Document& doc, const Ray& ray, const std::function<bool(uint64_t)>& skip) {
   PickHit best;
   best.distance = std::numeric_limits<float>::max();
   World& w = doc.world;
   for (uint64_t uid : doc.all_uids()) {
+    if (skip && skip(uid)) continue;
     Entity e = doc.find(uid);
     auto* wm = w.get<WorldMatrix>(e);
     if (!wm) continue;

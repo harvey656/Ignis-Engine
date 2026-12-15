@@ -60,6 +60,11 @@ struct MeshRenderer {
   uint32_t material = kNoAsset;  // kNoAsset: use each primitive's own material
 };
 
+// Tag: the entity's meshes are not drawn (the editor's outliner eye toggle; never saved).
+struct EditorHidden {
+  uint8_t unused = 0;
+};
+
 // Marks a skinned mesh entity: which SkinInstance (SceneAssets::skins) poses it. The entity's own transform is ignored for
 // skinned submeshes (glTF semantics: the joints' world matrices place the vertices).
 struct SkinRef {

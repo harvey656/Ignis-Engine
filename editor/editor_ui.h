@@ -5,10 +5,12 @@
 #include <array>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <imgui.h>
@@ -78,8 +80,14 @@ public:
   bool title_bar_drag_at(float x, float y) const;
   // Workspaces (editor/workspaces.h): switching keeps each one's layout. Unknown ids are ignored.
   void set_workspace(const std::string& id);
+  void set_assets_dir(const std::string& dir) { files_.set_dir(dir); }
   const Workspace& current_workspace() const;
-  std::string check_workspace() const;   // scripted runs: "" when every panel of the current workspace exists and is docked, else what is wrong
+  std::string check_workspace() const;
+  // Outliner eye / lock (editor state, not saved): hidden entities are not drawn, locked ones cannot be picked in the viewport; both cover children.
+  bool hidden(uint64_t uid) const;
+  bool locked(uint64_t uid) const;
+  void set_hidden(uint64_t uid, bool on);
+  void set_locked(uint64_t uid, bool on);   // scripted runs: "" when every panel of the current workspace exists and is docked, else what is wrong
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
@@ -211,6 +219,12 @@ private:
   void stub_panel(const Workspace& ws);           // placeholder of a workspace whose tool comes later
   void build_layout(const Workspace& ws, ImGuiID dock);
   void draw_workspace_panels(const Workspace& ws);
+  const char* entity_icon(uint64_t uid);          // editor/outliner.cpp
+  void outliner_toggles(uint64_t uid);
+  void sync_hidden();
+  void show_flag_items();
+  void bookmark_items();
+  void viewport_header(ImVec2 origin, ImVec2 avail);   // editor/viewport_header.cpp: the chips along the top of the viewport
   std::string panel_id(const char* name) const;   // "Name###workspace/Name": a panel shown by several workspaces is one window per workspace
   bool shows(const char* panel) const { return workspace_has(current_workspace(), panel); }
   void recent_menu();
@@ -250,6 +264,7 @@ private:
   void ai_panel();
   void net_panel();
   void lockstep_panel();
+  void layers_panel();
   void net_overlays(const Projector& pj, ImDrawList* dl);
   void ai_overlays(const Projector& pj, ImDrawList* dl);
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
@@ -303,6 +318,19 @@ private:
   float frame_ms_ = 0.f;                            // smoothed frame time for the toolbar
   std::vector<std::string> pending_focus_;          // panels to bring to the front after a layout was built
   int pending_focus_frames_ = 0;
+  std::unordered_set<uint64_t> hidden_, locked_;
+  ImVec2 vp_header_min_{0, 0}, vp_header_max_{0, 0};
+  // Content browser (editor/content_browser.cpp); the folder shown is files_.dir().
+  struct CbEntry { std::string path, name; bool dir = false; int kind = -1; };
+  std::vector<CbEntry> cb_entries_;
+  std::filesystem::path cb_scanned_;
+  float cb_scan_age_ = 0.f, cb_tile_ = 84.f;
+  int cb_kind_ = 0;
+  char cb_search_[128] = "";
+  void cb_scan(const std::filesystem::path& dir);
+  void cb_tree(const std::filesystem::path& dir, int depth);
+  void cb_activate(const std::string& path);
+  ImTextureID thumbnail(const std::string& path) { (void)path; return ImTextureID(0); }   // rendered previews: stage 6   // the chips' area last frame: clicks there do not pick
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;

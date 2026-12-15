@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -50,7 +50,9 @@ struct Options {
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
   bool preferences = false;  // --preferences: open the Preferences window
   std::string workspace;     // --workspace ID: start in that workspace
-  bool workspace_tour = false;  // --workspace-tour: visit every workspace (3 frames each) and check its panels are docked
+  bool workspace_tour = false;
+  std::string hide, lock;
+  std::string assets_dir;    // --assets-dir DIR: the folder the Assets panel opens on    // --hide NAME / --lock NAME: outliner eye / lock on that entity at frame 3 (prints the draw counts before and after)  // --workspace-tour: visit every workspace (3 frames each) and check its panels are docked
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
@@ -112,6 +114,9 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--preferences")) o->preferences = true;
     else if (!std::strcmp(argv[i], "--workspace")) { const char* v = next(); if (!v) return false; o->workspace = v; }
     else if (!std::strcmp(argv[i], "--workspace-tour")) o->workspace_tour = true;
+    else if (!std::strcmp(argv[i], "--assets-dir")) { const char* v = next(); if (!v) return false; o->assets_dir = v; }
+    else if (!std::strcmp(argv[i], "--hide")) { const char* v = next(); if (!v) return false; o->hide = v; }
+    else if (!std::strcmp(argv[i], "--lock")) { const char* v = next(); if (!v) return false; o->lock = v; }
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--size")) {
       const char* v = next();
@@ -543,11 +548,17 @@ int run(const Options& opt) {
     if (!sp.empty()) ui.load_settings(sp);
   }
   if (opt.preferences) ui.open_preferences();
+  if (!opt.assets_dir.empty()) ui.set_assets_dir(opt.assets_dir);
   if (!opt.workspace.empty()) {
     if (!find_workspace(opt.workspace)) { std::fprintf(stderr, "unknown workspace %s\n", opt.workspace.c_str()); return 1; }
     ui.set_workspace(opt.workspace);
   }
   int tour_ok = 0;
+  uint32_t draws_before_hide = 0;
+  auto uid_named = [&doc](const std::string& n) -> uint64_t {
+    for (uint64_t u : doc.all_uids()) if (doc.name_of(u) == n) return u;
+    return 0;
+  };
   std::string tour_bad;
   ui.set_backend_name(std::string(host.name()) + ": " + host.device_name());
   std::unique_ptr<AudioDevice> audio_device;  // pulls from the editor's audio engine on its own thread (declared after `ui`'s engine's owner: closed first)
@@ -1030,6 +1041,11 @@ int run(const Options& opt) {
     ui.set_render_stats(stats, fps);
     ui.frame(in);
     ImGui::Render();
+    if (headless && frame == 3 && (!opt.hide.empty() || !opt.lock.empty())) {
+      draws_before_hide = stats.draws;
+      if (!opt.hide.empty()) ui.set_hidden(uid_named(opt.hide), true);
+      if (!opt.lock.empty()) ui.set_locked(uid_named(opt.lock), true);
+    }
     if (opt.workspace_tour && headless) {   // frame 3k: switch to workspace k; frame 3k+2: its layout is built and drawn
       const size_t k = size_t(frame / 3);
       if (k < kWorkspaceCount) {
@@ -1146,6 +1162,11 @@ int run(const Options& opt) {
           std::printf("terrain-roundtrip: before=%.3f after=%.3f %s\n", hmax_before, hmax, same && !edited ? "ok" : "MISMATCH");
           if (!same || edited) rc = 4;
         }
+      }
+      if (!opt.hide.empty() || !opt.lock.empty()) {
+        const uint64_t h = uid_named(opt.hide), l = uid_named(opt.lock);
+        std::printf("outliner: draws before %u after %u, hidden %d, locked %d\n", draws_before_hide, stats.draws, h ? int(ui.hidden(h)) : -1, l ? int(ui.locked(l)) : -1);
+        if (!opt.hide.empty() && (!h || stats.draws >= draws_before_hide)) rc = 7;
       }
       if (opt.workspace_tour) {
         std::printf("workspaces: %d / %zu ok%s%s\n", tour_ok, kWorkspaceCount, tour_bad.empty() ? "" : " - ", tour_bad.c_str());

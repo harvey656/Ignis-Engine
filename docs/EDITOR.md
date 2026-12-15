@@ -16,12 +16,12 @@ arrangement, and remembers how you rearranged it. View > Reset layout puts the c
 
 | Workspace | Panels |
 |---|---|
-| Level Design | Viewport, Hierarchy, Inspector, Assets, Meshes, Materials, Console |
+| Level Design | Viewport, Hierarchy, Inspector, Layers, Assets, Meshes, Materials, Console |
 | Material Graph *(preview)* | Materials, Viewport, Console; the node editor comes in a later version |
 | IgnisFX Particle | Viewport, Hierarchy, Particles, Inspector, Console, Assets |
 | Sequencer *(preview)* | Viewport, Hierarchy, Inspector, Animation; timelines come in a later version |
 | UI Designer | UI Designer, Viewport (live preview), Assets, Console |
-| Lighting *(preview)* | Viewport, Hierarchy, Inspector, Console; baking and probes come in a later version |
+| Lighting *(preview)* | Viewport, Hierarchy, Layers, Inspector, Console; baking and probes come in a later version |
 | Scripting *(preview)* | Assets, Console; an in-editor script editor comes in a later version |
 | Terrain | Viewport, Hierarchy, Terrain, Inspector, Assets, Console |
 | Nav & AI | Viewport, Hierarchy, Navigation, AI, Inspector, Console |
@@ -33,6 +33,39 @@ Panels in several workspaces (the Viewport, Hierarchy, Inspector...) show the sa
 editor starts in the workspace you used last; `--workspace ID` (the ids are `level_design`, `material_graph`, `particles`, `sequencer`,
 `ui_designer`, `lighting`, `scripting`, `terrain`, `nav_ai`, `networking`, `animation`, `audio`) picks one, and `--workspace-tour` (headless)
 visits them all and checks every panel is docked (the `editor_workspaces_*` CTest).
+
+## Outliner
+
+The Hierarchy shows each entity with an icon for what it is (light, camera, terrain, water, particles, audio, agent, mesh...). The eye on
+the right hides an entity and its children in the viewport (not drawn, not pickable, still simulated and saved); the lock, shown on hover
+or when set, keeps it from being picked in the viewport while the Hierarchy and Inspector still select it. Both are editor state for this
+session and are never written to the project. `--hide NAME` / `--lock NAME` set them from the command line (the `editor_outliner_*` CTest).
+
+## Inspector
+
+Each component has a header with its icon; the Transform shows Position, Rotation and Scale as X / Y / Z fields marked red, green and blue
+(drag to scrub, double-click to type).
+
+## Viewport header
+
+Chips along the top of the viewport: *Perspective* (look along an axis, frame the selection or everything, field of view), *Show* (grid,
+overlays, colliders, navmesh, audio ranges, shadows...) and the camera bookmarks on the left; on the right the snap toggle, the move /
+rotate / scale steps (click for presets), the fly speed and Local / World gizmo space.
+
+## Content browser
+
+The Assets panel browses the project folder (the folder of the `.ignis` file, else the working directory, or `--assets-dir DIR`): a folder
+tree on the left, tiles on the right, a breadcrumb, search, tile size and type filters (Scenes, Models, Prefabs, Audio, Effects, UI,
+Images, AI, Scripts). Double-click opens what a tile holds: a scene, a glTF import, a prefab instance, an audio preview, a particle effect
+or a UI file in the designer. Drag a glTF or prefab into the viewport to add it; right-click for Open / Copy path. The folder is re-read
+every few seconds.
+
+## Layers & rendering passes
+
+The Layers panel lists the passes the viewport ran last frame (shadows, depth pre-pass, ambient occlusion, opaque, lighting, image-based
+light, transparent, particles, bloom, depth of field, TAA, tone mapping, grid, overlays) with a tick for those that ran and switches for the
+optional ones; their settings stay under View > Rendering. Every entity is in one Default layer for now: named layers come in a later version.
+"Show all" / "Unlock all" clear the outliner's eye and lock toggles.
 
 ## Window
 

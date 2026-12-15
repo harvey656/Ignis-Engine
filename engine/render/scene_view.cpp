@@ -77,7 +77,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   frustum_planes(out.view_proj, planes);
 
   world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
-    if (mr.mesh >= assets.meshes.size()) return;
+    if (mr.mesh >= assets.meshes.size() || world.has<EditorHidden>(ent)) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
       const SubMesh& sm = mesh.submeshes[si];
@@ -319,7 +319,7 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
 std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette) {
   std::vector<DrawItem> out;
   world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
-    if (mr.mesh >= assets.meshes.size()) return;
+    if (mr.mesh >= assets.meshes.size() || world.has<EditorHidden>(ent)) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
       const uint32_t mat = mr.material != kNoAsset ? mr.material : mesh.submeshes[si].material;
