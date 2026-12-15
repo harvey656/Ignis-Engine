@@ -27,6 +27,7 @@
 #include "editor/audio_preview.h"
 #include "editor/ui_designer.h"
 #include "editor/simulation.h"
+#include "scene/input_map.h"
 #include "scene/project_settings.h"
 #include "editor/vfx_preview.h"
 #include "physics/physics.h"
@@ -77,6 +78,9 @@ public:
   void set_project_settings_search(const std::string& q) { std::snprintf(ps_search_, sizeof ps_search_, "%s", q.c_str()); }
   size_t project_settings_rows() const { return ps_rows_; }   // rows the window drew last frame (scripted runs)
   Simulation::Timing simulation_timing() const;     // what Simulate runs with (from the project settings)
+  // The project's input actions, fed from the keyboard and mouse while the viewport has focus (Simulate's scripts read them).
+  const InputActionMap& input_actions() const { return input_map_; }
+  void set_scripted_keys(std::function<bool(InputKey)> f) { scripted_keys_ = std::move(f); }   // headless runs: key states instead of ImGui's
 
   void set_viewport_texture(ImTextureID id) { vp_tex_ = id; }
   void frame(const FrameInput& in);  // between ImGui::NewFrame() and ImGui::Render()
@@ -385,8 +389,13 @@ private:
   void load_project_settings_from(const std::string& dir);
   bool ps_field_row(const SettingField& f);
   bool ps_scene_defaults(const std::string& query, size_t* count_only = nullptr);   // count_only: just counts the matching rows
-  void ps_actions(const std::string& query);
   ProjectSettings project_;
+  InputActionMap input_map_;
+  std::function<bool(InputKey)> scripted_keys_;
+  float applied_bus_db_[5] = {0, 0, 0, 0, 0};   // the project's bus volumes as last given to the audio engine (Simulate)
+  void update_input_actions();
+  void apply_project_audio(bool simulating);
+  bool ps_action_editor(const std::string& query);
   std::string ps_root_, ps_category_ = "Rendering", ps_status_;
   bool ps_root_fixed_ = false, ps_open_ = false, ps_dirty_ = false;
   float ps_save_timer_ = 0.f;

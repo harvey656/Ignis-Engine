@@ -39,7 +39,8 @@ const char* category_note(const std::string& c) {
   if (c == "Effects") return "Switches: off turns the effect off in every scene, in the game and in the editor's viewport.";
   if (c == "Engine") return "Simulate in the editor runs with the physics rate, steps, time scale and longest frame. Worker threads apply to the game.";
   if (c == kSceneDefaults) return "What a scene gets when its own \"render\" block leaves a key out (ignis_run).";
-  if (c == "Input") return "Used by the game (ignis_run): mouse look and the named actions scripts ask for.";
+  if (c == "Input") return "Mouse look is used by the game (ignis_run). The actions work in the game and in the editor's Simulate while the viewport has focus.";
+  if (c == "Audio") return "Simulate in the editor plays with these bus volumes. Output, channels and binaural apply to the game (ignis_run).";
   return "Used by the game (ignis_run).";
 }
 
@@ -260,35 +261,187 @@ bool EditorUi::ps_scene_defaults(const std::string& query, size_t* count_only) {
   return changed;
 }
 
-void EditorUi::ps_actions(const std::string& query) {
-  const auto& acts = project_.input.actions;
-  std::vector<const InputAction*> shown;
-  for (const InputAction& a : acts) {
-    std::string keys;
-    for (const std::string& k : a.keys) keys += k + ' ';
-    if (setting_text_matches(a.name + ' ' + keys + " input action", query)) shown.push_back(&a);
+// ---- input actions -----------------------------------------------------------------------------------------------------------------------
+
+namespace {
+// The ImGui key for a named key (None for the mouse buttons and the modifiers, which are read separately).
+ImGuiKey imgui_key(InputKey k) {
+  using K = InputKey;
+  if (k >= K::A && k <= K::Z) return ImGuiKey(ImGuiKey_A + (int(k) - int(K::A)));
+  if (k >= K::Num0 && k <= K::Num9) return ImGuiKey(ImGuiKey_0 + (int(k) - int(K::Num0)));
+  if (k >= K::F1 && k <= K::F12) return ImGuiKey(ImGuiKey_F1 + (int(k) - int(K::F1)));
+  if (k >= K::Keypad0 && k <= K::Keypad9) return ImGuiKey(ImGuiKey_Keypad0 + (int(k) - int(K::Keypad0)));
+  switch (k) {
+    case K::Space: return ImGuiKey_Space;
+    case K::Enter: return ImGuiKey_Enter;
+    case K::Escape: return ImGuiKey_Escape;
+    case K::Tab: return ImGuiKey_Tab;
+    case K::Backspace: return ImGuiKey_Backspace;
+    case K::Insert: return ImGuiKey_Insert;
+    case K::Delete: return ImGuiKey_Delete;
+    case K::Home: return ImGuiKey_Home;
+    case K::End: return ImGuiKey_End;
+    case K::PageUp: return ImGuiKey_PageUp;
+    case K::PageDown: return ImGuiKey_PageDown;
+    case K::Up: return ImGuiKey_UpArrow;
+    case K::Down: return ImGuiKey_DownArrow;
+    case K::Left: return ImGuiKey_LeftArrow;
+    case K::Right: return ImGuiKey_RightArrow;
+    case K::Minus: return ImGuiKey_Minus;
+    case K::Equals: return ImGuiKey_Equal;
+    case K::LeftBracket: return ImGuiKey_LeftBracket;
+    case K::RightBracket: return ImGuiKey_RightBracket;
+    case K::Semicolon: return ImGuiKey_Semicolon;
+    case K::Apostrophe: return ImGuiKey_Apostrophe;
+    case K::Comma: return ImGuiKey_Comma;
+    case K::Period: return ImGuiKey_Period;
+    case K::Slash: return ImGuiKey_Slash;
+    case K::Backslash: return ImGuiKey_Backslash;
+    case K::Grave: return ImGuiKey_GraveAccent;
+    case K::KeypadPlus: return ImGuiKey_KeypadAdd;
+    case K::KeypadMinus: return ImGuiKey_KeypadSubtract;
+    case K::KeypadEnter: return ImGuiKey_KeypadEnter;
+    default: return ImGuiKey_None;
   }
-  if (!query.empty() && shown.empty()) return;
+}
+
+bool imgui_down(InputKey k) {
+  using K = InputKey;
+  switch (k) {
+    case K::Shift: return ImGui::IsKeyDown(ImGuiKey_LeftShift) || ImGui::IsKeyDown(ImGuiKey_RightShift);
+    case K::Ctrl: return ImGui::IsKeyDown(ImGuiKey_LeftCtrl) || ImGui::IsKeyDown(ImGuiKey_RightCtrl);
+    case K::Alt: return ImGui::IsKeyDown(ImGuiKey_LeftAlt) || ImGui::IsKeyDown(ImGuiKey_RightAlt);
+    case K::MouseLeft: return ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    case K::MouseRight: return ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    case K::MouseMiddle: return ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    case K::MouseX1: return ImGui::IsMouseDown(3);
+    case K::MouseX2: return ImGui::IsMouseDown(4);
+    default: { const ImGuiKey ik = imgui_key(k); return ik != ImGuiKey_None && ImGui::IsKeyDown(ik); }
+  }
+}
+
+// The first named key pressed this frame (capture of a new key for an action); None if there is none.
+InputKey pressed_key() {
+  for (size_t i = 1; i < size_t(InputKey::Count); ++i) {
+    const InputKey k = InputKey(i);
+    if (k >= InputKey::MouseLeft) break;   // mouse buttons come from the list (a click is how the capture was started)
+    bool hit = false;
+    if (k == InputKey::Shift) hit = ImGui::IsKeyPressed(ImGuiKey_LeftShift, false) || ImGui::IsKeyPressed(ImGuiKey_RightShift, false);
+    else if (k == InputKey::Ctrl) hit = ImGui::IsKeyPressed(ImGuiKey_LeftCtrl, false) || ImGui::IsKeyPressed(ImGuiKey_RightCtrl, false);
+    else if (k == InputKey::Alt) hit = ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false) || ImGui::IsKeyPressed(ImGuiKey_RightAlt, false);
+    else if (const ImGuiKey ik = imgui_key(k); ik != ImGuiKey_None && k != InputKey::Escape) hit = ImGui::IsKeyPressed(ik, false);
+    if (hit) return k;
+  }
+  return InputKey::None;
+}
+}  // namespace
+
+void EditorUi::update_input_actions() {
+  input_map_.set_actions(project_.input.actions);
+  if (scripted_keys_) input_map_.update(scripted_keys_);
+  else if (ImGui::GetCurrentContext() && vp_focused_ && !looking_ && !ImGui::GetIO().WantTextInput) input_map_.update(imgui_down);
+  else input_map_.update(nullptr);   // the viewport does not have focus (or the camera is being flown): the game sees no keys
+}
+
+void EditorUi::apply_project_audio(bool simulating) {
+  static const char* const kBus[5] = {"master", "sfx_bus", "music_bus", "voice_bus", "ambient_bus"};
+  const ProjectSettings::Audio& a = project_.audio;
+  const float want[5] = {a.master_db, a.sfx_db, a.music_db, a.voice_db, a.ambient_db};
+  for (int i = 0; i < 5; ++i) {
+    const float db = simulating ? want[i] : 0.f;   // the project's mix while Simulate runs; the editor's own (0 dB) otherwise
+    if (db == applied_bus_db_[i]) continue;
+    audio_->engine().set_bus_volume_db(kBus[i], db);   // false when a custom mixer has no such bus: not asked again until the value changes
+    applied_bus_db_[i] = db;
+  }
+}
+
+bool EditorUi::ps_action_editor(const std::string& query) {
+  auto& acts = project_.input.actions;
+  std::vector<size_t> shown;
+  for (size_t i = 0; i < acts.size(); ++i) {
+    std::string keys;
+    for (const std::string& k : acts[i].keys) keys += k + ' ';
+    if (setting_text_matches(acts[i].name + ' ' + keys + " input action", query)) shown.push_back(i);
+  }
+  if (!query.empty() && shown.empty()) return false;
+  bool changed = false;
   ImGui::PushFont(theme::bold(), 0.f);
   ImGui::SeparatorText("Input actions");
   ImGui::PopFont();
-  if (acts.empty()) { ImGui::TextDisabled("None yet. They are listed in config/settings.json under \"input\": \"actions\"."); return; }
-  if (!ImGui::BeginTable("actions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_PadOuterX)) return;
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+  ImGui::TextWrapped("Named actions a script asks for (input_action / ctx.action): held while any of their keys is. Click a key to remove it, + to add one.");
+  ImGui::PopStyleColor();
   const float f = ImGui::GetStyle().FontScaleMain * ImGui::GetStyle().FontScaleDpi;
-  ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 230.f * f);
-  ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch);
-  ImGui::TableHeadersRow();
-  for (const InputAction* a : shown) {
-    ++ps_rows_;
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::TextUnformatted(a->name.c_str());
-    ImGui::TableNextColumn();
-    std::string keys;
-    for (size_t i = 0; i < a->keys.size(); ++i) keys += (i ? ", " : "") + a->keys[i];
-    ImGui::TextUnformatted(keys.empty() ? "(no keys)" : keys.c_str());
+  size_t erase = ~size_t(0);
+  if (!shown.empty() && ImGui::BeginTable("actions", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_PadOuterX)) {
+    ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 230.f * f);
+    ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("##del", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+    ImGui::TableHeadersRow();
+    for (const size_t i : shown) {
+      ++ps_rows_;
+      InputAction& a = acts[i];
+      ImGui::PushID(int(i));
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      char buf[65];
+      std::snprintf(buf, sizeof buf, "%s", a.name.c_str());
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputText("##name", buf, sizeof buf, ImGuiInputTextFlags_CharsNoBlank);
+      if (ImGui::IsItemDeactivatedAfterEdit() && buf != a.name) {
+        const std::string n = buf;
+        if (!input_action_name_ok(n)) error("action name \"" + n + "\": use letters, digits, '_', '.' or '-'");
+        else if (project_.find_action(n)) error("there is already an action \"" + n + "\"");
+        else { a.name = n; changed = true; }
+      }
+      ImGui::TableNextColumn();
+      size_t remove_key = ~size_t(0);
+      for (size_t k = 0; k < a.keys.size(); ++k) {
+        ImGui::PushID(int(k));
+        const bool known = parse_input_key(a.keys[k]) != InputKey::None;
+        if (!known) ImGui::PushStyleColor(ImGuiCol_Text, theme::lin(ImVec4(0.95f, 0.55f, 0.25f, 1)));
+        if (ImGui::SmallButton((a.keys[k] + "  " ICON_X).c_str())) remove_key = k;
+        if (!known) { ImGui::PopStyleColor(); ImGui::SetItemTooltip("Unknown key name: it never matches"); }
+        ImGui::SameLine();
+        ImGui::PopID();
+      }
+      if (remove_key != ~size_t(0)) { a.keys.erase(a.keys.begin() + std::ptrdiff_t(remove_key)); changed = true; }
+      ImGui::BeginDisabled(a.keys.size() >= InputAction::kMaxKeys);
+      if (ImGui::SmallButton(ICON_PLUS "##add")) ImGui::OpenPopup("add_key");
+      ImGui::EndDisabled();
+      ImGui::SetItemTooltip("Add a key: press it, or pick one (mouse buttons too) from the list");
+      if (ImGui::BeginPopup("add_key")) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::accent()), "Press a key for \"%s\"...", a.name.c_str());
+        ImGui::TextDisabled("or pick one (Esc closes):");
+        InputKey pick = pressed_key();
+        if (ImGui::BeginListBox("##keys", ImVec2(220.f * f, 200.f * f))) {
+          for (size_t k = 1; k < size_t(InputKey::Count); ++k)
+            if (ImGui::Selectable(input_key_name(InputKey(k)))) pick = InputKey(k);
+          ImGui::EndListBox();
+        }
+        if (pick != InputKey::None) {
+          const std::string name = input_key_name(pick);
+          if (std::find(a.keys.begin(), a.keys.end(), name) == a.keys.end() && a.keys.size() < InputAction::kMaxKeys) { a.keys.push_back(name); changed = true; }
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+      }
+      ImGui::TableNextColumn();
+      if (theme::icon_button(ICON_TRASH_2, "Remove this action")) erase = i;
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
   }
-  ImGui::EndTable();
+  if (erase != ~size_t(0)) { acts.erase(acts.begin() + std::ptrdiff_t(erase)); changed = true; }
+  ImGui::BeginDisabled(acts.size() >= ProjectSettings::kMaxActions);
+  if (ImGui::Button(ICON_PLUS "  Add action")) {
+    std::string n = "action";
+    for (int k = 2; project_.find_action(n); ++k) n = "action" + std::to_string(k);
+    acts.push_back(InputAction{n, {}});
+    changed = true;
+  }
+  ImGui::EndDisabled();
+  return changed;
 }
 
 // ---- the window -------------------------------------------------------------------------------------------------------------------------
@@ -386,7 +539,7 @@ void EditorUi::project_settings_window() {
         ImGui::PopID();
       }
       if (open) ImGui::EndTable();
-      if (c == "Input") ps_actions(query);
+      if (c == "Input") changed |= ps_action_editor(query);
     };
     if (query.empty()) {
       ImGui::PushFont(theme::bold(), theme::base_font_size() * 1.3f);

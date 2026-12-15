@@ -164,7 +164,13 @@ Changes apply at once and are written 0.75 s after the last one (the file name a
 
 * **In the editor:** the Effects switches turn effects off in the viewport, and Simulate runs with the Engine page's physics rate, steps per frame,
   time scale and longest frame (also while it runs).
+* **In Simulate:** the Audio page's bus volumes (back to 0 dB at Stop), and the input actions for the script while the viewport has focus.
 * **In the game (`ignis_run --project`):** everything. The editor keeps its own frame presentation (Preferences > Appearance).
+
+The Input page lists the project's **input actions** ([PROJECTS.md](PROJECTS.md#input-actions)): rename one in place, click a key to remove it,
+**+** to add one (press it, or pick it from the list, mouse buttons included), the bin to delete the action, *Add action* for a new one. A key name
+the engine does not know is shown in orange. `--hold KEY@F0-F1` (headless, repeatable) holds a key over those frames and prints the actions that went
+down and up (the `editor_input_actions_*` CTests).
 
 The settings belong to the project folder: the `.ignisproject`'s folder when the editor was started with one, otherwise the folder of the opened or
 saved `.ignis` file. A new project that has not been saved keeps them in memory and writes them with its first save.

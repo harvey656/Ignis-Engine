@@ -52,7 +52,9 @@ struct Options {
   std::string project_root;  // the .ignisproject's folder (Project Settings live in its config/settings.json); --project-root DIR for scripted runs
   std::string project_settings;   // --project-settings CATEGORY: open the Project Settings window on that page; prints a report at the end
   std::string ps_search;          // --settings-search TEXT: what the window's search box holds
-  std::vector<std::string> ps_set;   // --set-project-setting SECTION.KEY=VALUE (repeatable): edits before the first frame, as the window would
+  std::vector<std::string> ps_set;
+  struct Hold { std::string key; int from = 0, to = 0; };
+  std::vector<Hold> holds;        // --hold KEY@F0-F1 (repeatable): headless key state for the input actions; prints the actions that went down / up   // --set-project-setting SECTION.KEY=VALUE (repeatable): edits before the first frame, as the window would
   std::string workspace;     // --workspace ID: start in that workspace
   bool has_cam = false, has_look = false;   // --cam X,Y,Z / --look X,Y,Z: the viewport camera (after the scene is loaded)
   float cam[3] = {}, look[3] = {};
@@ -127,6 +129,15 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--project-root")) { const char* v = next(); if (!v) return false; o->project_root = v; }
     else if (!std::strcmp(argv[i], "--project-settings")) { const char* v = next(); if (!v) return false; o->project_settings = v; }
     else if (!std::strcmp(argv[i], "--settings-search")) { const char* v = next(); if (!v) return false; o->ps_search = v; }
+    else if (!std::strcmp(argv[i], "--hold")) {
+      const char* v = next();
+      if (!v) return false;
+      const char* at = std::strchr(v, '@');
+      Options::Hold h;
+      if (!at || std::sscanf(at + 1, "%d-%d", &h.from, &h.to) != 2) return false;
+      h.key.assign(v, at);
+      o->holds.push_back(h);
+    }
     else if (!std::strcmp(argv[i], "--set-project-setting")) { const char* v = next(); if (!v) return false; o->ps_set.push_back(v); }
     else if (!std::strcmp(argv[i], "--cam") || !std::strcmp(argv[i], "--look")) {
       const bool c = argv[i][2] == 'c';
@@ -967,6 +978,16 @@ int run(const Options& opt) {
     ui.project_settings_changed();
   }
   if (!opt.project_settings.empty()) ui.open_project_settings(opt.project_settings);
+  int frame_for_keys = 0;
+  if (!opt.holds.empty()) {
+    for (const Options::Hold& h : opt.holds)
+      if (parse_input_key(h.key) == InputKey::None) { std::fprintf(stderr, "--hold: unknown key %s\n", h.key.c_str()); return 1; }
+    ui.set_scripted_keys([&opt, &frame_for_keys](InputKey k) {
+      for (const Options::Hold& h : opt.holds)
+        if (parse_input_key(h.key) == k && frame_for_keys >= h.from && frame_for_keys <= h.to) return true;
+      return false;
+    });
+  }
   if (!opt.ps_search.empty()) ui.set_project_settings_search(opt.ps_search);
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.script.empty()) ui.choose_script(opt.script);
@@ -1208,7 +1229,15 @@ int run(const Options& opt) {
     ImGui::NewFrame();
     ui.set_viewport_texture(host.viewport_texture());
     ui.set_render_stats(stats, fps);
+    frame_for_keys = frame;
     ui.frame(in);
+    if (!opt.holds.empty())   // what the input actions saw this frame (the script's input_action)
+      for (const InputAction& a : ui.input_actions().actions()) {
+        uint32_t f = 0;
+        ui.input_actions().action(a.name, &f);
+        if (f & kInputPressed) std::printf("input: %s pressed at frame %d\n", a.name.c_str(), frame);
+        if (f & kInputReleased) std::printf("input: %s released at frame %d\n", a.name.c_str(), frame);
+      }
     ImGui::Render();
     if (headless && frame == 3 && (!opt.hide.empty() || !opt.lock.empty())) {
       draws_before_hide = stats.draws;

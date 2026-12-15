@@ -12,6 +12,7 @@
 #include <sstream>
 #include <system_error>
 
+#include "scene/input_map.h"
 #include "scene/json.h"
 
 namespace ignis {
@@ -365,11 +366,16 @@ ProjectSettings project_settings_from_json(const std::string& text, std::vector<
           InputAction a;
           a.name = name;
           const json::Value::Array* arr = keys.is_array() ? &keys.as_array() : nullptr;
-          if (keys.is_string()) a.keys.push_back(keys.as_string());
+          auto add_key = [&](const std::string& k) {   // known names in their usual spelling; an unknown one is kept (it may be a typo to fix) but never matches
+            const InputKey key = parse_input_key(k);
+            if (key == InputKey::None) warn("action \"" + name + "\": unknown key \"" + k + "\" (see docs/PROJECTS.md for the key names)");
+            a.keys.push_back(key == InputKey::None ? k : std::string(input_key_name(key)));
+          };
+          if (keys.is_string() && !keys.as_string().empty() && keys.as_string().size() <= 32) add_key(keys.as_string());
           else if (!arr) warn("action \"" + name + "\": not a list of key names");
           if (arr)
             for (const json::Value& kv : *arr) {
-              if (kv.is_string() && !kv.as_string().empty() && kv.as_string().size() <= 32) a.keys.push_back(kv.as_string());
+              if (kv.is_string() && !kv.as_string().empty() && kv.as_string().size() <= 32) add_key(kv.as_string());
               else warn("action \"" + name + "\": a key is not a name of at most 32 bytes");
             }
           if (a.keys.size() > InputAction::kMaxKeys) { warn("action \"" + name + "\": more than 8 keys; the rest are ignored"); a.keys.resize(InputAction::kMaxKeys); }

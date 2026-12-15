@@ -19,6 +19,12 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   defaults, Engine, Streaming, Window, Audio, Input), a search over every setting, reset to default per value or for all, and changes applied at
   once and saved a moment later. Simulate follows the project's physics rate, steps per frame, time scale and longest frame; the effect switches
   also apply in the viewport ([docs/EDITOR.md](docs/EDITOR.md#project-settings)).
+- Input actions: named actions with up to 8 keys each in the project settings (`"jump": ["Space", "MouseRight"]`), edited on Project Settings >
+  Input (rename, add a key by pressing it or from a list, remove). Scripts read them with the new `IgnisHost::input_action` / `input_key`
+  (C) and `ctx.action` / `ctx.action_pressed` / `ctx.key` (Rust), in `ignis_run` and in the editor's Simulate; key names cover letters,
+  digits, F-keys, navigation, punctuation, keypad, modifiers and mouse buttons ([docs/PROJECTS.md](docs/PROJECTS.md#input-actions)). The Day and
+  Night sample's keys are now actions.
+- Editor: Simulate plays with the project's bus volumes (master, effects, music, voice, ambient).
 - `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
 
 ### 0.1.1 (2026-12-15)

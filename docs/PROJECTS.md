@@ -46,6 +46,21 @@ Every key is optional. A damaged or partly wrong file never stops the game: what
 on stderr) and keeps its default, and values out of range are clamped. The Day and Night sample has a settings file to start from.
 Game time (`time_scale`) drives the simulation, scripts, the sky's clock and particles; the fly camera and networking keep real time.
 
+### Input actions
+
+An action is a name a script asks for instead of a key, so players and designers can rebind it without touching code: `"actions": {"jump":
+["Space", "MouseRight"], "pause": "Escape"}` (one key or a list of up to 8). An action is held while any of its keys is held, *pressed* on the
+frame it went down and *released* on the frame it went up. Scripts read them with `input_action` (C, `IgnisHost`) or `ctx.action("jump")`,
+`ctx.action_pressed("jump")` (Rust); `input_key` / `ctx.key("F5")` read any single key by name. Keys are up while the game window (in the editor:
+the viewport) does not have focus, and in headless runs. Names are letters, digits, `_`, `.` and `-`, so groups read well (`weather.clear`).
+
+Key names (case does not matter): `A`-`Z`, `0`-`9`, `F1`-`F12`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Insert`, `Delete`, `Home`, `End`,
+`PageUp`, `PageDown`, `Up`, `Down`, `Left`, `Right`, `Shift`, `Ctrl`, `Alt` (either side), `Minus`, `Equals`, `LeftBracket`, `RightBracket`,
+`Semicolon`, `Apostrophe`, `Comma`, `Period`, `Slash`, `Backslash`, `Grave`, `Keypad0`-`Keypad9`, `KeypadPlus`, `KeypadMinus`, `KeypadEnter`,
+`MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseX1`, `MouseX2`. A few aliases are read too (`Control`, `Esc`, `Return`, `LMB`, `Num1`, ...) and
+written back in the spelling above. An unknown name is kept with a warning but never matches. The Day and Night sample's script uses actions for
+its weather and clock keys.
+
 ## Sample projects
 
 `samples/projects/` holds eight self-contained projects, installed with the engine and offered by the launcher as templates: **Beacon Hunt** (the playable level),

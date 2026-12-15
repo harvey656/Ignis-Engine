@@ -1,4 +1,5 @@
 #include "platform/window.h"
+#include "scene/input_map.h"
 
 #include <SDL3/SDL.h>
 #ifdef IGNIS_WITH_VULKAN
@@ -145,6 +146,58 @@ bool Window::key_down(Key k) const {
     case Key::Num4: return state[SDL_SCANCODE_4];
   }
   return false;
+}
+
+bool Window::input_down(InputKey k) const {
+  using K = InputKey;
+  if (k >= K::MouseLeft && k <= K::MouseX2) {
+    const SDL_MouseButtonFlags b = SDL_GetMouseState(nullptr, nullptr);
+    const SDL_MouseButtonFlags m[] = {SDL_BUTTON_LMASK, SDL_BUTTON_RMASK, SDL_BUTTON_MMASK, SDL_BUTTON_X1MASK, SDL_BUTTON_X2MASK};
+    return (b & m[size_t(k) - size_t(K::MouseLeft)]) != 0;
+  }
+  if (SDL_GetKeyboardFocus() != impl_->win) return false;
+  const bool* st = SDL_GetKeyboardState(nullptr);
+  if (k >= K::A && k <= K::Z) return st[SDL_SCANCODE_A + (int(k) - int(K::A))];
+  if (k == K::Num0) return st[SDL_SCANCODE_0];
+  if (k >= K::Num1 && k <= K::Num9) return st[SDL_SCANCODE_1 + (int(k) - int(K::Num1))];
+  if (k >= K::F1 && k <= K::F12) return st[SDL_SCANCODE_F1 + (int(k) - int(K::F1))];
+  if (k == K::Keypad0) return st[SDL_SCANCODE_KP_0];
+  if (k >= K::Keypad1 && k <= K::Keypad9) return st[SDL_SCANCODE_KP_1 + (int(k) - int(K::Keypad1))];
+  switch (k) {
+    case K::Space: return st[SDL_SCANCODE_SPACE];
+    case K::Enter: return st[SDL_SCANCODE_RETURN];
+    case K::Escape: return st[SDL_SCANCODE_ESCAPE];
+    case K::Tab: return st[SDL_SCANCODE_TAB];
+    case K::Backspace: return st[SDL_SCANCODE_BACKSPACE];
+    case K::Insert: return st[SDL_SCANCODE_INSERT];
+    case K::Delete: return st[SDL_SCANCODE_DELETE];
+    case K::Home: return st[SDL_SCANCODE_HOME];
+    case K::End: return st[SDL_SCANCODE_END];
+    case K::PageUp: return st[SDL_SCANCODE_PAGEUP];
+    case K::PageDown: return st[SDL_SCANCODE_PAGEDOWN];
+    case K::Up: return st[SDL_SCANCODE_UP];
+    case K::Down: return st[SDL_SCANCODE_DOWN];
+    case K::Left: return st[SDL_SCANCODE_LEFT];
+    case K::Right: return st[SDL_SCANCODE_RIGHT];
+    case K::Shift: return st[SDL_SCANCODE_LSHIFT] || st[SDL_SCANCODE_RSHIFT];
+    case K::Ctrl: return st[SDL_SCANCODE_LCTRL] || st[SDL_SCANCODE_RCTRL];
+    case K::Alt: return st[SDL_SCANCODE_LALT] || st[SDL_SCANCODE_RALT];
+    case K::Minus: return st[SDL_SCANCODE_MINUS];
+    case K::Equals: return st[SDL_SCANCODE_EQUALS];
+    case K::LeftBracket: return st[SDL_SCANCODE_LEFTBRACKET];
+    case K::RightBracket: return st[SDL_SCANCODE_RIGHTBRACKET];
+    case K::Semicolon: return st[SDL_SCANCODE_SEMICOLON];
+    case K::Apostrophe: return st[SDL_SCANCODE_APOSTROPHE];
+    case K::Comma: return st[SDL_SCANCODE_COMMA];
+    case K::Period: return st[SDL_SCANCODE_PERIOD];
+    case K::Slash: return st[SDL_SCANCODE_SLASH];
+    case K::Backslash: return st[SDL_SCANCODE_BACKSLASH];
+    case K::Grave: return st[SDL_SCANCODE_GRAVE];
+    case K::KeypadPlus: return st[SDL_SCANCODE_KP_PLUS];
+    case K::KeypadMinus: return st[SDL_SCANCODE_KP_MINUS];
+    case K::KeypadEnter: return st[SDL_SCANCODE_KP_ENTER];
+    default: return false;
+  }
 }
 
 void Window::consume_mouse_delta(float& dx, float& dy) {

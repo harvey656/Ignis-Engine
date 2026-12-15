@@ -1,11 +1,20 @@
 //! Day and Night: the clock runs at 240x (a day in six minutes) and every three game hours the weather moves on along a loop of presets, blending over
-//! 45 seconds. Keys: 1-4 pick clear / fair / cloudy / overcast now, Q / E move the clock an hour back / forward, F pauses / resumes
-//! the clock. Each change is written to the log ("daynight: ...").
+//! 45 seconds. The keys are the project's input actions (config/settings.json, Edit > Project Settings > Input): weather.clear / fair / cloudy /
+//! overcast (1-4) pick the weather now, clock.back / clock.forward (Q / E) move the clock an hour, clock.pause (F) stops / runs the clock.
+//! Each change is written to the log ("daynight: ...").
 use ignis_rs::{export_script, Context, Key, Script, WEATHER_PRESETS};
 
 /// The weather after each three-hour mark, round and round.
 const LOOP: [&str; 8] = ["cloudy", "overcast", "storm", "cloudy", "fair", "clear", "hazy", "fair"];
 const SPEED: f32 = 240.0;
+
+/// An input action of the project went down this frame; a host without input actions falls back to a fixed key.
+fn pressed(ctx: &Context, action: &str, fallback: Key) -> bool {
+    match ctx.action(action) {
+        Some(s) => s.pressed,
+        None => ctx.input.pressed(fallback),
+    }
+}
 
 struct DayNight {
     last_mark: Option<u32>,
@@ -43,12 +52,12 @@ impl Script for DayNight {
     fn update(&mut self, ctx: &mut Context) {
         let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
         for (i, k) in keys.iter().enumerate() {
-            if ctx.input.pressed(*k) { self.set(ctx, WEATHER_PRESETS[i], Some(8.0), "key"); }
+            if pressed(ctx, &format!("weather.{}", WEATHER_PRESETS[i]), *k) { self.set(ctx, WEATHER_PRESETS[i], Some(8.0), "key"); }
         }
         let Some(s) = ctx.sky() else { return };
-        if ctx.input.pressed(Key::E) { let _ = ctx.set_time_of_day((s.hours + 1.0) % 24.0); }
-        if ctx.input.pressed(Key::Q) { let _ = ctx.set_time_of_day((s.hours + 23.0) % 24.0); }
-        if ctx.input.pressed(Key::F) {
+        if pressed(ctx, "clock.forward", Key::E) { let _ = ctx.set_time_of_day((s.hours + 1.0) % 24.0); }
+        if pressed(ctx, "clock.back", Key::Q) { let _ = ctx.set_time_of_day((s.hours + 23.0) % 24.0); }
+        if pressed(ctx, "clock.pause", Key::F) {
             self.paused = !self.paused;
             let _ = ctx.set_time_speed(if self.paused { 0.0 } else { SPEED });
             ctx.log(&format!("daynight: the clock {} at {}", if self.paused { "stops" } else { "runs" }, clock(s.hours)));

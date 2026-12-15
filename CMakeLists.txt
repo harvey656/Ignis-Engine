@@ -25,7 +25,7 @@ option(IGNIS_SANITIZE      "Enable ASan/UBSan"           OFF)
 find_package(Threads REQUIRED)
 
 # Pay-for-what-you-use: each subsystem is its own target.
-add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp engine/scene/json.cpp engine/scene/scene.cpp engine/scene/prefab_spawn.cpp engine/scene/project_manifest.cpp engine/scene/project_settings.cpp engine/scene/ik.cpp engine/nav/nav.cpp engine/nav/crowd.cpp engine/ai/ai.cpp engine/net/link.cpp engine/net/host.cpp engine/net/nat.cpp third_party/monocypher/monocypher.c engine/net/replication.cpp engine/net/rpc.cpp engine/net/prediction.cpp engine/net/lagcomp.cpp engine/net/session.cpp engine/net/determinism.cpp engine/net/lockstep.cpp engine/net/p2p.cpp engine/scene/render_settings.cpp engine/scene/transform.cpp engine/physics/physics.cpp engine/physics/hull.cpp engine/terrain/heightfield.cpp engine/terrain/height_tiles.cpp)
+add_library(ignis_core STATIC engine/core/jobs.cpp engine/core/ecs.cpp engine/scene/json.cpp engine/scene/scene.cpp engine/scene/prefab_spawn.cpp engine/scene/project_manifest.cpp engine/scene/project_settings.cpp engine/scene/input_map.cpp engine/scene/ik.cpp engine/nav/nav.cpp engine/nav/crowd.cpp engine/ai/ai.cpp engine/net/link.cpp engine/net/host.cpp engine/net/nat.cpp third_party/monocypher/monocypher.c engine/net/replication.cpp engine/net/rpc.cpp engine/net/prediction.cpp engine/net/lagcomp.cpp engine/net/session.cpp engine/net/determinism.cpp engine/net/lockstep.cpp engine/net/p2p.cpp engine/scene/render_settings.cpp engine/scene/transform.cpp engine/physics/physics.cpp engine/physics/hull.cpp engine/terrain/heightfield.cpp engine/terrain/height_tiles.cpp)
 target_include_directories(ignis_core PUBLIC engine include)
 target_include_directories(ignis_core PRIVATE tests third_party/monocypher)
 target_link_libraries(ignis_core PUBLIC Threads::Threads)
@@ -365,6 +365,9 @@ if(IGNIS_BUILD_TESTS)
   add_executable(test_sky_host tests/test_sky_host.cpp)
   target_link_libraries(test_sky_host PRIVATE ignis_script_host)
   add_test(NAME sky_host COMMAND test_sky_host)
+  add_executable(test_input_actions tests/test_input_actions.cpp)
+  target_link_libraries(test_input_actions PRIVATE ignis_script_host)
+  add_test(NAME input_actions COMMAND test_input_actions)
   add_executable(test_ai_host tests/test_ai_host.cpp)
   target_link_libraries(test_ai_host PRIVATE ignis_script_host)
   add_test(NAME ai_host COMMAND test_ai_host)
@@ -635,7 +638,7 @@ if(IGNIS_BUILD_SAMPLES)
         # the sky's images are rebuilt on a worker and swapped while rendering (the clock runs fast): no frame may wait for the whole GPU
         # project settings: half-speed game time moves the same sky clock half as far (17:30 + 30 minutes, not an hour); explicit options still win
         add_test(NAME run_settings_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --settings ${CMAKE_SOURCE_DIR}/tests/data/settings_slow_motion.json --headless run_settings_vulkan.png --frames 120 --validation)
-        set_tests_properties(run_settings_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*sky: 2026-06-21 18:00, ")
+        set_tests_properties(run_settings_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*input: 2 actions.*sky: 2026-06-21 18:00, ")
         add_test(NAME run_sky_swap_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_vulkan.png --frames 90 --frame-stats --validation)
         set_tests_properties(run_sky_swap_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         # clouds drifting with the wind, drawn volumetrically from a camera looking up (validation on)
@@ -696,7 +699,7 @@ if(IGNIS_BUILD_SAMPLES)
         # the sky's images are rebuilt on a worker and swapped while rendering (the clock runs fast): no frame may wait for the whole GPU
         # project settings: half-speed game time moves the same sky clock half as far (17:30 + 30 minutes, not an hour); explicit options still win
         add_test(NAME run_settings_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --settings ${CMAKE_SOURCE_DIR}/tests/data/settings_slow_motion.json --headless run_settings_d3d12.png --frames 120)
-        set_tests_properties(run_settings_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*sky: 2026-06-21 18:00, ")
+        set_tests_properties(run_settings_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "settings: .*settings_slow_motion\\.json.*input: 2 actions.*sky: 2026-06-21 18:00, ")
         add_test(NAME run_sky_swap_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_swap_d3d12.png --frames 90 --frame-stats)
         set_tests_properties(run_sky_swap_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "hitches \\(over twice the median \\+ 4 ms\\), 0 GPU waits")
         add_test(NAME run_clouds_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_d3d12.png --frames 60)
@@ -789,6 +792,11 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
                  --set-project-setting engine.time_scale=0.5 --set-project-setting rendering.bloom=false --physics-demo --simulate 30 --frames 8 --validation)
         set_tests_properties(editor_project_settings_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                              PASS_REGULAR_EXPRESSION "project-settings: rows=5 saved=1 reload=same physics=60 Hz time_scale=0\\.5 bloom=0 simulated=60 Hz")
+        # input actions in the editor: held keys (as the viewport would give them) turn the Day and Night sample's actions on and off
+        add_test(NAME editor_input_actions_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_input_actions_${api}.png
+                 --project ${CMAKE_SOURCE_DIR}/samples/projects/day-night/.ignisproject --project-settings input --hold 2@4-6 --hold Q@5-9 --frames 12 --validation)
+        set_tests_properties(editor_input_actions_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "weather.fair pressed at frame 4.*clock.back pressed at frame 5.*weather.fair released at frame 7.*clock.back released at frame 10.*project-settings: rows=9 ")
         # the search finds the Day and Night sample's weather actions across the pages (the sample's file is only read)
         add_test(NAME editor_project_settings_search_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_project_settings_search_${api}.png
                  --project ${CMAKE_SOURCE_DIR}/samples/projects/day-night/.ignisproject --project-settings input --settings-search weather --frames 6 --validation)

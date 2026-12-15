@@ -427,6 +427,7 @@ void EditorUi::play_simulation() {
     vfxp_->stop();
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     sim_->set_timing(simulation_timing());   // Project Settings > Engine
+    sim_->set_input(&input_map_);            // Project Settings > Input: actions for the script
     sim_->set_terrain(&terrain_);
     sim_->set_sky(&sky_);
     sim_->set_wind(&wind_);
@@ -544,6 +545,8 @@ void EditorUi::stop_simulation() {
 
 void EditorUi::tick_simulation(float dt) {
   last_dt_ = dt;
+  update_input_actions();
+  apply_project_audio(doc_.simulating());
   anim_->tick(dt);
   vfxp_->tick(dt);
   if (!doc_.simulating() || sim_paused_ || !sim_) return;

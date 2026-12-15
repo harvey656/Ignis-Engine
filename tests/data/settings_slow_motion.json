@@ -3,5 +3,6 @@
   "version": 1,
   "engine": { "time_scale": 0.5, "physics_hz": 60 },
   "rendering": { "shadows": false, "present": "fast" },
-  "window": { "title": "Slow motion" }
+  "window": { "title": "Slow motion" },
+  "input": { "actions": { "jump": ["Space", "MouseRight"], "pause": "Escape" } }
 }

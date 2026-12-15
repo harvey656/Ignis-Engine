@@ -533,6 +533,20 @@ IgnisResult host_weather_set(void* user, const char* preset, float seconds) {
   if (!hs.sky || !hs.cworld || !preset) return IGNIS_ERR_INVALID_ARG;
   return hs.sky->set_weather(cpp_world(hs.cworld), preset, seconds) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- input actions and named keys ----
+uint32_t host_input_action(void* user, const char* name, uint32_t* flags) {
+  auto& hs = *static_cast<HostState*>(user);
+  uint32_t f = 0;
+  const bool found = name && hs.input && hs.input->action(name, &f);
+  if (flags) *flags = f;
+  return found ? 1u : 0u;
+}
+uint32_t host_input_key(void* user, const char* key, uint32_t* flags) {
+  auto& hs = *static_cast<HostState*>(user);
+  const InputKey k = key ? parse_input_key(key) : InputKey::None;
+  if (flags) *flags = (k != InputKey::None && hs.input) ? hs.input->key(k) : 0u;
+  return k != InputKey::None ? 1u : 0u;
+}
 // ---- entity lookup and picking ----
 IgnisResult host_find_entity(void* user, const char* name, IgnisEntity* out) {
   auto& hs = *static_cast<HostState*>(user);
@@ -1423,6 +1437,8 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.sky_set_time = host_sky_set_time;
   host.sky_set_time_speed = host_sky_set_time_speed;
   host.weather_set = host_weather_set;
+  host.input_action = host_input_action;
+  host.input_key = host_input_key;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

@@ -149,6 +149,14 @@ the clock within the day it shows; `sky_set_time_speed(speed)` sets `Sky.time_sp
 component's transition, 0: at once), adding a `Weather` component if needed. Rust: `ctx.sky() -> Option<SkyInfo>`, `set_time_of_day`, `set_time_speed`,
 `set_weather(preset, Option<f32>)` and `WEATHER_PRESETS` (example: `bindings/rust/examples/weather`). See [docs/LIGHTING.md](LIGHTING.md#weather).
 
+## Input actions
+
+`IgnisHost::input_action(user, "jump", &flags)` gives the state of a named action from the project's settings (`IGNIS_INPUT_HELD`,
+`IGNIS_INPUT_PRESSED`, `IGNIS_INPUT_RELEASED`; returns 0 when the project has no such action) and `input_key(user, "Space", &flags)` the same for
+one key by name. In Rust: `ctx.action("jump")` (an `Option<ButtonState>`), `ctx.action_held`, `ctx.action_pressed` and `ctx.key("F5")`. The
+actions, their keys and the key names are in [PROJECTS.md](PROJECTS.md#input-actions); edit them in the editor's Project Settings > Input. Both
+`ignis_run` and the editor's Simulate (while the viewport has focus) feed them. `IgnisInput.key_down` (a fixed set of 19 keys) stays as it was.
+
 ## Pointer, picking and entity lookup
 
 `IgnisScriptContext::pointer` (an `IgnisPointer`, present when `ctx->size` covers it) carries the mouse: `x`, `y` in viewport pixels (top-left origin), `wheel`, the `buttons` held (`IGNIS_BUTTON_LEFT/RIGHT/MIDDLE`), `pressed` / `released` since the previous update, the `viewport_w` / `viewport_h` the host renders at and `inside` (the pointer is over the viewport and not over a runtime UI widget). `ignis_run` fills it from the window; the editor's Simulate fills it while the viewport is hovered and the camera is not being flown; headless runs have the viewport size but no pointer.

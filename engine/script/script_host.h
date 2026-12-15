@@ -7,6 +7,7 @@
 #include <map>
 
 #include "audio/audio_host.h"
+#include "scene/input_map.h"
 #include "sky/sky.h"
 #include "terrain/terrain_scene.h"
 #include "vfx/vfx_render.h"
@@ -89,6 +90,7 @@ struct HostState {
   ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
   sky::SkySystem* sky = nullptr;              // not owned: the runtime's SkySystem, for the sky_* / weather_* functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
+  InputActionMap* input = nullptr;            // not owned: the project's input actions and key states, for input_action / input_key (null = every key up)
 };
 
 

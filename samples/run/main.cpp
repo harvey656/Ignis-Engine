@@ -72,6 +72,7 @@
 #include "cluster/cluster.h"
 #include "render/occlusion.h"
 #include "platform/audio_device.h"
+#include "scene/input_map.h"
 #include "scene/project_settings.h"
 #include "core/jobs.h"
 #include "platform/ui_input.h"
@@ -277,6 +278,10 @@ int run(const Options& opt) {
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
   hs.sky = &sky_sys;          // script sky / weather functions
+  InputActionMap input_map;   // project settings > input actions: the script's input_action / input_key
+  input_map.set_actions(opt.settings.input.actions);
+  hs.input = &input_map;
+  if (!opt.settings.input.actions.empty()) std::printf("input: %zu action%s\n", opt.settings.input.actions.size(), opt.settings.input.actions.size() == 1 ? "" : "s");
   nav::NavSystem nav_sys(nav::register_nav_components(world, cpp_schema(cworld)));   // NavMesh / NavAgent / NavObstacle / NavArea / NavLink components
   hs.nav = &nav_sys;
   ai::AISystem ai_sys(ai::register_ai_components(world, cpp_schema(cworld)));   // AIAgent / AIPerception / AITarget components
@@ -519,6 +524,8 @@ int run(const Options& opt) {
     const float real_dt = std::min(headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count(), opt.settings.engine.max_frame_time);
     float dt = real_dt * opt.settings.engine.time_scale;
     last = now;
+    if (window && !(hs.ui && hs.ui->system.wants_text_input())) input_map.update([&](InputKey k) { return window->input_down(k); });
+    else input_map.update(nullptr);   // headless, or typing into a text field: every key up
     IgnisInput in{};
     if (window) {
       float dx = 0, dy = 0;

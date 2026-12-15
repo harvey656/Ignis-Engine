@@ -57,6 +57,9 @@ typedef enum IgnisKey {
   IGNIS_KEY_COUNT
 } IgnisKey;
 
+/* Flags of an input action or named key (IgnisHost::input_action / input_key): held now, went down this frame, went up this frame. */
+enum { IGNIS_INPUT_HELD = 1, IGNIS_INPUT_PRESSED = 2, IGNIS_INPUT_RELEASED = 4 };
+
 typedef struct IgnisInput {
   uint8_t key_down[32];     /* indexed by IgnisKey: 1 while held */
   uint8_t key_pressed[32];  /* 1 only on the frame the key went down */
@@ -468,6 +471,12 @@ typedef struct IgnisHost {
   IgnisResult (*sky_set_time)(void* user, float hours);
   IgnisResult (*sky_set_time_speed)(void* user, float speed);
   IgnisResult (*weather_set)(void* user, const char* preset, float seconds);
+  /* Input actions and named keys (docs/PROJECTS.md, "Input actions"); members below exist only if `size` covers them (check against
+   * offsetof(IgnisHost, input_key) + sizeof(void*)). input_action writes the IGNIS_INPUT_* flags of an action of the project's settings to *flags and
+   * returns 1, or returns 0 (flags 0) when the project has no such action. input_key does the same for one key by name ("Space", "W", "F5", "MouseLeft",
+   * ...; 0 for an unknown name). Keys are up while the game window (the editor's viewport) does not have focus and in headless runs. */
+  uint32_t (*input_action)(void* user, const char* name, uint32_t* flags);
+  uint32_t (*input_key)(void* user, const char* key, uint32_t* flags);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

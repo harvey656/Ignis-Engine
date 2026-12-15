@@ -13,6 +13,7 @@ namespace ignis {
 enum class WindowApi { Vulkan, None /* D3D12 / CPU: plain native window */ };
 
 enum class Key { W, A, S, D, Q, E, Space, Shift, Ctrl, Up, Down, Left, Right, R, F, Num1, Num2, Num3, Num4 };
+enum class InputKey : uint16_t;   // scene/input_map.h: every named key and mouse button
 
 class Window {
 public:
@@ -39,6 +40,7 @@ public:
   bool consume_close_request();
   // Input, valid after pump(). Holding the right mouse button captures the mouse (relative mode) for looking around.
   bool key_down(Key k) const;
+  bool input_down(InputKey k) const;   // any named key or mouse button (scene/input_map.h), for input actions; false while the window has no keyboard focus
   void consume_mouse_delta(float& dx, float& dy);  // motion accumulated since the last call (only while looking)
   bool looking() const;                            // right button held
   // The pointer in drawable pixels (top-left origin; the same space as pixel_size()), the buttons held now (bit 0 left, 1 right, 2 middle) and the wheel

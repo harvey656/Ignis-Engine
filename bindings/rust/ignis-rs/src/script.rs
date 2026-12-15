@@ -186,12 +186,28 @@ struct RawHost {
     sky_set_time: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
     sky_set_time_speed: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
     weather_set: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32) -> i32>,
+    input_action: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32>,
+    input_key: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
     year: i32, month: u32, day: u32, hours: f32, sun_dir: [f32; 3], moon_dir: [f32; 3], sun_elevation: f32, moon_elevation: f32, moon_phase: f32,
     light: [f32; 3], night: u32, star_visibility: f32, cloud_coverage: f32, cloud_transmittance: f32, weather_progress: f32, wind: f32, weather: [c_char; 32],
 }
+/// The state of an input action or key this frame ([`Context::action`], [`Context::key`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonState {
+    /// Held now.
+    pub held: bool,
+    /// Went down this frame.
+    pub pressed: bool,
+    /// Went up this frame.
+    pub released: bool,
+}
+impl ButtonState {
+    fn from_flags(f: u32) -> Self { ButtonState { held: f & 1 != 0, pressed: f & 2 != 0, released: f & 4 != 0 } }
+}
+
 /// What the sky shows this frame ([`Context::sky`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyInfo {
@@ -586,7 +602,8 @@ impl Context<'_> {
     fn has_ai_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, net_mode) } }
     fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, p2p_stats) } }
     fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, sky_info) } }
-    fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, input_action) } }
+    fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1147,6 +1164,30 @@ impl Context<'_> {
         let Some(f) = h.weather_set.filter(|_| self.has_sky_api()) else { return Err(Error::InvalidArg) };
         let name = CString::new(preset).map_err(|_| Error::InvalidArg)?;
         check(unsafe { f(h.user, name.as_ptr(), seconds.unwrap_or(-1.0)) })
+    }
+    // ---- input actions and named keys (docs/PROJECTS.md, "Input actions") ----
+    /// The state of an input action of the project's settings (`config/settings.json`, `"input": {"actions": ...}`); `None` when the project has no
+    /// such action (or the host is older than input actions).
+    pub fn action(&self, name: &str) -> Option<ButtonState> {
+        let h = self.host();
+        let f = h.input_action.filter(|_| self.has_input_api())?;
+        let name = CString::new(name).ok()?;
+        let mut flags = 0u32;
+        if unsafe { f(h.user, name.as_ptr(), &mut flags) } == 0 { return None; }
+        Some(ButtonState::from_flags(flags))
+    }
+    /// Whether the action is held now (false for an unknown action).
+    pub fn action_held(&self, name: &str) -> bool { self.action(name).is_some_and(|s| s.held) }
+    /// Whether the action went down this frame (false for an unknown action).
+    pub fn action_pressed(&self, name: &str) -> bool { self.action(name).is_some_and(|s| s.pressed) }
+    /// The state of one key by name ("Space", "W", "F5", "MouseLeft", ...); `None` for an unknown name.
+    pub fn key(&self, name: &str) -> Option<ButtonState> {
+        let h = self.host();
+        let f = h.input_key.filter(|_| self.has_input_api())?;
+        let name = CString::new(name).ok()?;
+        let mut flags = 0u32;
+        if unsafe { f(h.user, name.as_ptr(), &mut flags) } == 0 { return None; }
+        Some(ButtonState::from_flags(flags))
     }
     // ---- terrain ground queries (docs/TERRAIN.md) ----
     /// Surface height (and unit normal) of the first terrain that covers world (x, z); `None` when there is none (or the host has no terrain).
