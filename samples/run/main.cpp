@@ -38,6 +38,8 @@
 //   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
 //   --occlusion-stats                       print what the GPU cull jobs of the last frame dropped (main-view clusters / plain items, shadow casters; needs --clusters, reads back, slow)
 //   --present vsync|fast|off                how frames reach the window: wait for the refresh (default), newest frame without tearing, or at once (may tear)
+//   --max-fps N                             cap the frame rate at N frames per second (0: no cap); windowed only
+//   --settings FILE                         project settings to use (default: the project's config/settings.json; docs/PROJECTS.md); options given here override it
 //   --frame-stats                           time every frame and print the median, 99th percentile, worst frame and hitch count at exit (headless: also builds the sky on a worker, as a window does)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
@@ -49,6 +51,7 @@
 //   --no-hot-reload                         do not watch the plugin file
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
+#include <set>
 #include <array>
 #include <filesystem>
 #include <map>
@@ -69,6 +72,8 @@
 #include "cluster/cluster.h"
 #include "render/occlusion.h"
 #include "platform/audio_device.h"
+#include "scene/project_settings.h"
+#include "core/jobs.h"
 #include "platform/ui_input.h"
 #include "ui/font.h"
 #include "png_write.h"
@@ -120,6 +125,10 @@ struct Options {
   bool has_cam = false, has_look = false;
   bool frame_stats = false;
   PresentMode present = PresentMode::VSync;
+  float max_fps = 0.f;            // --max-fps
+  std::string settings_path, project_name;   // --settings; the project's name (the window title)
+  ProjectSettings settings;       // the project's config/settings.json (defaults without one); explicit options override it
+  std::set<std::string> given;    // the options on the command line ("--present", ...)
   bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
@@ -194,8 +203,17 @@ int run(const Options& opt) {
   const bool headless = !opt.headless_png.empty();
   std::unique_ptr<Window> window;
   if (!headless) {
-    window = Window::create("Ignis - ignis_run", 1280, 720, &err, App::kWindowApi);
+    const ProjectSettings::Window& ws = opt.settings.window;   // project settings (the defaults without a settings file)
+    const std::string title = !ws.title.empty() ? ws.title : !opt.project_name.empty() ? opt.project_name : "Ignis - ignis_run";
+    window = Window::create(title, ws.width, ws.height, &err, App::kWindowApi);
     if (!window) { std::fprintf(stderr, "window: %s\n", err.c_str()); return 1; }
+    if (!ws.resizable) window->set_resizable(false);
+    if (ws.mode != uint32_t(WindowMode::Windowed)) {
+      if (!window->set_mode(ws.mode == uint32_t(WindowMode::Fullscreen) ? Window::Mode::Fullscreen : Window::Mode::Borderless))
+        std::fprintf(stderr, "window: the display mode was refused; staying windowed\n");
+    } else if (ws.maximized) {
+      window->maximize();
+    }
   }
 
   SceneAssets assets;
@@ -219,6 +237,12 @@ int run(const Options& opt) {
     audio::EngineConfig ac;
     ac.channels = opt.audio_channels;
     audio::AudioHost& audio = host_enable_audio(hs, ac);
+    {   // project settings: bus volumes (the default mixer's gain nodes)
+      const ProjectSettings::Audio& as = opt.settings.audio;
+      const std::pair<const char*, float> vols[] = {{"master", as.master_db}, {"sfx_bus", as.sfx_db}, {"music_bus", as.music_db}, {"voice_bus", as.voice_db}, {"ambient_bus", as.ambient_db}};
+      for (const auto& [node, db] : vols)
+        if (db != 0.f) audio.engine.set_bus_volume_db(node, db);
+    }
     if (opt.binaural) audio.engine.set_spatial_mode(audio::SpatialMode::Binaural);
     if (!opt.mixer.empty()) {
       if (!audio::load_mixer_file(audio.engine, opt.mixer, &err)) { std::fprintf(stderr, "mixer: %s\n", err.c_str()); return 1; }
@@ -282,6 +306,14 @@ int run(const Options& opt) {
   host_bridge_ai(hs, ai_sys, rt);   // blackboard / perception for scripts, and script-made `action` nodes
   net::register_net_components(world, cpp_schema(cworld));   // NetIdentity, so scenes can mark what replicates
   rt.set_hot_reload(opt.hot_reload);
+  {   // project settings: the render defaults a scene's "render" block overrides; the physics rate
+    const RenderSettings& d = opt.settings.rendering.scene_defaults;
+    std::memcpy(&rt.context().render, &d, sizeof rt.context().render);
+    std::memcpy(static_cast<void*>(&rt.context().post), &d.post, sizeof rt.context().post);
+    hs.physics.settings.fixed_dt = 1.f / opt.settings.engine.physics_hz;
+    hs.physics.settings.max_steps = opt.settings.engine.max_physics_steps;
+  }
+  JobSystem jobs(opt.settings.engine.job_threads);   // transform propagation (and later systems)
 
   if (!opt.scene.empty()) {
     try {
@@ -483,12 +515,16 @@ int run(const Options& opt) {
   const auto net_start = std::chrono::steady_clock::now();
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
-    float dt = headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count();
+    // real time (clamped to the longest frame of the project settings) and game time (scaled)
+    const float real_dt = std::min(headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count(), opt.settings.engine.max_frame_time);
+    float dt = real_dt * opt.settings.engine.time_scale;
     last = now;
     IgnisInput in{};
     if (window) {
       float dx = 0, dy = 0;
       window->consume_mouse_delta(dx, dy);
+      dx *= opt.settings.input.mouse_sensitivity;
+      dy *= opt.settings.input.mouse_sensitivity * (opt.settings.input.invert_y ? -1.f : 1.f);
       in = read_input(*window, prev, dx, dy);
       if (hs.ui && hs.ui->system.wants_text_input()) in = IgnisInput{};   // typing into a text field is not game input
       prev = in;
@@ -501,7 +537,7 @@ int run(const Options& opt) {
         fi.fast = in.key_down[IGNIS_KEY_SHIFT] != 0;
         fi.look_dx = dx;
         fi.look_dy = dy;
-        fly.apply(dt, fi);
+        fly.apply(real_dt, fi);
         *world.get<Transform>(cam) = fly.transform();
       }
     }
@@ -515,7 +551,7 @@ int run(const Options& opt) {
       if (hs.ui && hs.ui->system.wants_text_input()) ptr.buttons = 0;
     }
     if (p2p) {
-      if (!session) net_now += dt;
+      if (!session) net_now += real_dt;
       p2p->update(net_now);
       if (p2p->phase() != p2p_phase) {
         p2p_phase = p2p->phase();
@@ -525,7 +561,7 @@ int run(const Options& opt) {
       if (headless && !session) std::this_thread::sleep_until(net_start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(net_now)));
     }
     if (session) {
-      net_now += dt;
+      net_now += real_dt;
       session->update(net_now);   // before the script: its RPCs, events and the server's input processing happen first
       if (headless) std::this_thread::sleep_until(net_start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(net_now)));   // a session runs in real time
     }
@@ -562,7 +598,7 @@ int run(const Options& opt) {
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);
       water_moved |= scatter_sys.update(world, assets, &terrain_sys, dt);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
     }
-    ignis_propagate_transforms(cworld);
+    propagate_transforms(world, &jobs);
     hs.audio->update(dt);
     if (audio_stream) audio_stream->update(uint64_t(frame) + 1);
     hs.vfx->update(dt);
@@ -605,6 +641,10 @@ int run(const Options& opt) {
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
     sky_sys.apply(&ro);   // a Sky entity: the physical sky replaces the background and the ambient light
+    {   // project settings: effects switched off for the whole project
+      const ProjectSettings::Rendering& rs = opt.settings.rendering;
+      ro.shadows &= rs.shadows; ro.ssao &= rs.ssao; ro.bloom &= rs.bloom; ro.taa &= rs.taa; ro.dof &= rs.dof; ro.auto_exposure &= rs.auto_exposure;
+    }
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
     if (opt.occlusion) ro.occlusion = &occlusion;
     ro.gpu_hiz = opt.gpu_hiz;
@@ -615,6 +655,8 @@ int run(const Options& opt) {
     sync_ms_total += stats.sync_ms;
     sync_ms_max = std::max<double>(sync_ms_max, stats.sync_ms);
     ++frame;
+    if (window && opt.max_fps > 0.f)   // frame-rate cap (on top of the present mode)
+      std::this_thread::sleep_until(now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / opt.max_fps)));
     if (frame == 1) gpu_waits0 = app.be->stats().gpu_waits;
     if (opt.frame_stats) frame_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count());
   }
@@ -730,6 +772,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i)
     if (!std::strcmp(argv[i], "--version")) { std::printf("ignis_run %s\n", IGNIS_VERSION); return 0; }
   for (int i = 1; i < argc; ++i) {
+    if (argv[i][0] == '-' && argv[i][1] == '-') opt.given.insert(std::string(argv[i], std::strcspn(argv[i], "=")));
     if (!std::strcmp(argv[i], "--api") && i + 1 < argc) opt.api = argv[++i];
     else if (!std::strcmp(argv[i], "--project") && i + 1 < argc) opt.project = argv[++i];
     else if (!std::strncmp(argv[i], "--serve", 7) && (argv[i][7] == 0 || argv[i][7] == '=')) opt.serve = argv[i][7] == '=' ? argv[i] + 8 : (i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : ":7777");
@@ -786,6 +829,8 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;
+    else if (!std::strcmp(argv[i], "--max-fps") && i + 1 < argc) opt.max_fps = std::max(float(std::atof(argv[++i])), 0.f);
+    else if (!std::strcmp(argv[i], "--settings") && i + 1 < argc) opt.settings_path = argv[++i];
     else if (!std::strcmp(argv[i], "--present") && i + 1 < argc) {
       if (!parse_present_mode(argv[++i], &opt.present)) { std::fprintf(stderr, "--present: vsync, fast or off\n"); return 1; }
     }
@@ -817,6 +862,27 @@ int main(int argc, char** argv) {
       else std::fprintf(stderr, "note: the project's script %s is not built yet (cargo build --release in its folder); running without it\n", plugin.c_str());
     }
     std::printf("project: %s (Ignis %s)\n", pm.name.c_str(), pm.engine.c_str());
+    opt.project_name = pm.name;
+    if (opt.settings_path.empty() && std::filesystem::exists(project_settings_path("."), ec)) opt.settings_path = project_settings_path(".");
+  }
+  if (!opt.settings_path.empty()) {   // project settings: defaults for everything the command line does not give
+    std::vector<std::string> warnings;
+    if (!std::filesystem::exists(opt.settings_path)) { std::fprintf(stderr, "settings: %s does not exist\n", opt.settings_path.c_str()); return 1; }
+    load_project_settings(opt.settings_path, &opt.settings, &warnings);
+    for (const std::string& w : warnings) std::fprintf(stderr, "%s\n", w.c_str());
+    const ProjectSettings& ps = opt.settings;
+    auto unset = [&](const char* flag) { return !opt.given.count(flag); };
+    if (unset("--present")) opt.present = PresentMode(ps.rendering.present);
+    if (unset("--max-fps")) opt.max_fps = ps.rendering.max_fps;
+    if (unset("--clusters")) { opt.clusters = ps.rendering.clusters; opt.cluster_pixels = ps.rendering.cluster_pixels; }
+    if (unset("--occlusion")) opt.occlusion = ps.rendering.occlusion;
+    if (unset("--gpu-hiz") && unset("--hiz-two-phase")) { opt.gpu_hiz = ps.rendering.gpu_hiz || ps.rendering.hiz_two_phase; opt.hiz_two_phase = ps.rendering.hiz_two_phase; }
+    if (unset("--stream")) { opt.stream = ps.engine.streaming; opt.stream_mb = ps.engine.stream_budget_mb; }
+    if (unset("--stream-radius")) opt.stream_radius = ps.engine.stream_radius;
+    if (unset("--audio-channels")) opt.audio_channels = ps.audio.channels;
+    if (unset("--binaural")) opt.binaural = ps.audio.binaural;
+    if (unset("--no-audio")) opt.no_audio = !ps.audio.enabled;
+    std::printf("settings: %s\n", opt.settings_path.c_str());
   }
 #if defined(_WIN32) && defined(IGNIS_WITH_D3D12_BACKEND)
   if (opt.api.empty()) opt.api = "d3d12";   // Windows: D3D12 unless asked (the Vulkan backend is built too, but has not drawn on Windows hardware yet)

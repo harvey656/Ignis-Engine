@@ -12,6 +12,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   flight are done with them, on both backends.
 - VSync is no longer fixed on: a present mode of VSync (the default), Fast (newest frame, no tearing: Vulkan mailbox) or Off (may tear:
   Vulkan immediate, D3D12 tearing). `ignis_run --present vsync|fast|off`; the editor's Preferences > Appearance > Frame presentation.
+- Project settings: `config/settings.json` in a project holds its core values (rendering and effect switches, scene defaults, physics rate, time
+  scale, worker threads, streaming, window size and mode, audio channels and bus volumes, mouse settings and named input actions). `ignis_run`
+  applies them (explicit options still win; `--settings FILE`, `--max-fps N`); see [docs/PROJECTS.md](docs/PROJECTS.md#project-settings).
 - `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
 
 ### 0.1.1 (2026-12-15)

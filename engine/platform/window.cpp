@@ -198,6 +198,22 @@ void Window::restore() { SDL_RestoreWindow(impl_->win); }
 void Window::maximize() { SDL_MaximizeWindow(impl_->win); }
 bool Window::maximized() const { return (SDL_GetWindowFlags(impl_->win) & SDL_WINDOW_MAXIMIZED) != 0; }
 
+bool Window::set_mode(Mode m) {
+  SDL_Window* win = impl_->win;
+  if (m == Mode::Windowed) return SDL_SetWindowFullscreen(win, false);
+  if (m == Mode::Fullscreen) {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(win, &w, &h);
+    SDL_DisplayMode mode{};
+    if (SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(win), w, h, 0.f, true, &mode) && SDL_SetWindowFullscreenMode(win, &mode) &&
+        SDL_SetWindowFullscreen(win, true))
+      return true;
+  }
+  return SDL_SetWindowFullscreenMode(win, nullptr) && SDL_SetWindowFullscreen(win, true);   // borderless: the desktop's own mode
+}
+
+void Window::set_resizable(bool on) { SDL_SetWindowResizable(impl_->win, on); }
+
 void Window::set_custom_frame(bool on, std::function<HitArea(float, float)> hit, float border) {
   static const SDL_HitTest hit_test = [](SDL_Window* win, const SDL_Point* pt, void* data) -> SDL_HitTestResult {  // a lambda: it may see Impl
     auto* impl = static_cast<Window::Impl*>(data);

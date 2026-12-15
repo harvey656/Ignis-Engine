@@ -1,0 +1,93 @@
+{
+  "format": "ignis-project-settings",
+  "version": 1,
+  "rendering": {
+    "present": "vsync",
+    "max_fps": 0,
+    "shadows": true,
+    "ssao": true,
+    "bloom": true,
+    "taa": true,
+    "dof": true,
+    "auto_exposure": true,
+    "clusters": false,
+    "cluster_pixels": 1,
+    "occlusion": false,
+    "gpu_hiz": false,
+    "hiz_two_phase": false,
+    "scene_defaults": {
+      "shadows": true,
+      "shadow_softness": 0,
+      "ssao": false,
+      "ssao_radius": 0.6,
+      "ssao_strength": 1,
+      "bloom": true,
+      "bloom_threshold": 1,
+      "bloom_intensity": 0.35,
+      "taa": false,
+      "taa_blend": 0.1,
+      "sky_top": [0.3, 0.45, 0.75],
+      "sky_horizon": [0.75, 0.8, 0.9],
+      "ground": [0.25, 0.25, 0.27],
+      "env_intensity": 1,
+      "implicit_sun": true,
+      "draw_background": false
+    }
+  },
+  "engine": {
+    "physics_hz": 120,
+    "max_physics_steps": 8,
+    "time_scale": 1,
+    "max_frame_time": 0.1,
+    "job_threads": 0,
+    "streaming": false,
+    "stream_budget_mb": 256,
+    "stream_radius": 400
+  },
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "mode": "windowed",
+    "resizable": true,
+    "maximized": false,
+    "title": "Day and Night"
+  },
+  "audio": {
+    "enabled": true,
+    "channels": 2,
+    "binaural": false,
+    "master_db": 0,
+    "sfx_db": 0,
+    "music_db": 0,
+    "voice_db": 0,
+    "ambient_db": 0
+  },
+  "input": {
+    "mouse_sensitivity": 1,
+    "invert_y": false,
+    "actions": {
+      "weather.clear": [
+        "1"
+      ],
+      "weather.fair": [
+        "2"
+      ],
+      "weather.cloudy": [
+        "3"
+      ],
+      "weather.overcast": [
+        "4"
+      ],
+      "clock.back": [
+        "Q"
+      ],
+      "clock.forward": [
+        "E"
+      ],
+      "clock.pause": [
+        "F"
+      ]
+    }
+  }
+}
+

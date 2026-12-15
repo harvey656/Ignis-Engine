@@ -27,6 +27,25 @@ ignis_editor --project samples/projects/terrain-sandbox/.ignisproject
 ignis_run --version
 ```
 
+## Project settings
+
+A project's core values live in `config/settings.json` (optional: without it everything has its default). `ignis_run --project` reads it,
+`--settings FILE` uses another file, and an option given on the command line wins over the file (`--present`, `--max-fps`, `--clusters`,
+`--occlusion`, `--gpu-hiz`, `--hiz-two-phase`, `--stream`, `--stream-radius`, `--audio-channels`, `--binaural`, `--no-audio`). The editor's
+Project Settings window edits the same file (0.1.2).
+
+| Section | Settings |
+|---|---|
+| `rendering` | `present` (`"vsync"`, `"fast"`, `"off"`), `max_fps` (0: no cap); effect switches `shadows`, `ssao`, `bloom`, `taa`, `dof`, `auto_exposure` (off turns the effect off in every scene, on lets scenes use it); `clusters`, `cluster_pixels`, `occlusion`, `gpu_hiz`, `hiz_two_phase`; `scene_defaults`: the keys of a scene's `"render"` block, for scenes that do not set them |
+| `engine` | `physics_hz` (fixed steps per second), `max_physics_steps` (per frame), `time_scale` (game seconds per real second), `max_frame_time` (a longer frame counts as this long), `job_threads` (0: one per core), `streaming`, `stream_budget_mb`, `stream_radius` |
+| `window` | `width`, `height`, `mode` (`"windowed"`, `"borderless"`, `"fullscreen"`), `resizable`, `maximized`, `title` (empty: the project's name) |
+| `audio` | `enabled`, `channels` (1, 2, 4, 6, 8), `binaural`, `master_db`, `sfx_db`, `music_db`, `voice_db`, `ambient_db` |
+| `input` | `mouse_sensitivity`, `invert_y`, `actions`: named actions and their keys, `{"jump": ["Space"], "fire": ["MouseLeft", "Ctrl"]}` |
+
+Every key is optional. A damaged or partly wrong file never stops the game: what is valid is used, the rest is reported (`project settings: ...`
+on stderr) and keeps its default, and values out of range are clamped. The Day and Night sample has a settings file to start from.
+Game time (`time_scale`) drives the simulation, scripts, the sky's clock and particles; the fly camera and networking keep real time.
+
 ## Sample projects
 
 `samples/projects/` holds eight self-contained projects, installed with the engine and offered by the launcher as templates: **Beacon Hunt** (the playable level),

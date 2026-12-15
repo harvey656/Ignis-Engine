@@ -49,6 +49,11 @@ public:
   void restore();
   void maximize();
   bool maximized() const;
+  // Display mode: Windowed, Borderless (covers the display, the desktop's resolution) or Fullscreen (the display switches to the closest mode to the
+  // window's size). False when the system refused (a fullscreen mode falls back to borderless first).
+  enum class Mode { Windowed, Borderless, Fullscreen };
+  bool set_mode(Mode m);
+  void set_resizable(bool on);
   // Custom frame (the editor draws its own title bar): no system border; the window system asks `hit` what lies under a point (window
   // coordinates, as SDL and Dear ImGui use them: not pixels on a HiDPI display). Edges `border` wide resize the window while it is not
   // maximized, whatever `hit` says.

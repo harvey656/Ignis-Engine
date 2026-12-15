@@ -1,0 +1,7 @@
+{
+  "format": "ignis-project-settings",
+  "version": 1,
+  "engine": { "time_scale": 0.5, "physics_hz": 60 },
+  "rendering": { "shadows": false, "present": "fast" },
+  "window": { "title": "Slow motion" }
+}
