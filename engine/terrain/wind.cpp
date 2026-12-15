@@ -19,6 +19,19 @@ WindComponents register_wind_components(World& world, SceneSchema& schema) {
   return c;
 }
 
+void mean_wind(World& world, float out_xz[2]) {
+  out_xz[0] = out_xz[1] = 0.f;
+  bool found = false;
+  world.each<Wind>([&](Entity, Wind& w) {
+    if (found) return;
+    found = true;
+    if (w.paused || !std::isfinite(w.direction) || !std::isfinite(w.speed)) return;
+    const float a = w.direction * 0.017453293f;
+    out_xz[0] = std::cos(a) * w.speed;
+    out_xz[1] = std::sin(a) * w.speed;
+  });
+}
+
 void wind_field(const Wind& w, float x, float z, float t, const float shelter[2], float phase, float out[2]) {
   const float a = w.direction * 3.14159265f / 180.f;
   const float dx = std::cos(a), dz = std::sin(a);

@@ -11,6 +11,7 @@
 
 namespace ignis::sky {
 namespace {
+constexpr float kPiF = 3.14159265358979f;
 Entity first_sky(World& world) {
   Entity e;
   world.each<Sky>([&](Entity x, Sky&) { if (!e.valid()) e = x; });
@@ -32,6 +33,7 @@ SkyComponents register_sky_components(World& world, SceneSchema& schema) {
                            F(mie, F32), F(mie_g, F32), F(ozone, F32), F(ground_albedo, F32), F(altitude, F32), F(aerial_scale, F32), F(drive_light, U32),
                            F(auto_exposure, U32), F(exposure_bias, F32), F(exposure_min, F32), F(exposure_max, F32), F(adapt_speed, F32)});
 #undef F
+  c.clouds = register_cloud_components(world, schema).clouds;
   return c;
 }
 
@@ -167,11 +169,34 @@ void SkySystem::update(World& world, float dt, bool advance) {
       finish_products(build_sky_products(*l, h, ls));
     }
   }
+  // the driven light: the sun until it is just under the horizon, then the moon while it is up
+  state_.moon_drives_light = c.sun_elevation < -1.f && c.moon_elevation > 0.f;
+  // clouds: drift with the wind while the clock runs; the driven light's path through them above the origin
+  {
+    const Clouds* cl = nullptr;
+    world.each<Clouds>([&](Entity, Clouds& x) { if (!cl) cl = &x; });
+    if (cl) {
+      if (advance && frame_dt_ > 0.f) {
+        const float a = finite_or(cl->wind_direction, 0.f) * (kPiF / 180.f), sp = std::clamp(finite_or(cl->wind_speed, 0.f), -500.f, 500.f);
+        const float ws = std::clamp(finite_or(cl->wind_scale, 3.f), -100.f, 100.f);
+        const float tile = kCloudTileMetres * std::clamp(finite_or(cl->scale, 1.f), 0.01f, 100.f);
+        const float v[2] = {std::cos(a) * sp + wind_[0] * ws, std::sin(a) * sp + wind_[1] * ws};
+        for (int i = 0; i < 2; ++i) {
+          // the shaders move the pattern against the offset: (x + offset) / tile, so drifting along v subtracts
+          cloud_offset_[i] = std::fmod(cloud_offset_[i] - v[i] * frame_dt_, tile);
+          if (!std::isfinite(cloud_offset_[i])) cloud_offset_[i] = 0.f;
+        }
+      }
+      state_.clouds = cloud_params_from(*cl, cloud_offset_);
+    } else {
+      state_.clouds = CloudParams{};
+    }
+    const float origin[3] = {0.f, 0.f, 0.f};
+    state_.cloud_transmittance = cloud_transmittance(state_.clouds, origin, state_.moon_drives_light ? c.moon_dir : c.sun_dir);
+  }
   fill_frame();
 
-  // the driven light: the sun until it is just under the horizon, then the moon while it is up
   state_.light = Entity{};
-  state_.moon_drives_light = c.sun_elevation < -1.f && c.moon_elevation > 0.f;
   if (!s.drive_light) return;
   world.each<::ignis::Light, Transform>([&](Entity le, ::ignis::Light& l, Transform&) {
     if (!state_.light.valid() && l.type == uint32_t(LightType::Directional)) state_.light = le;
@@ -182,8 +207,10 @@ void SkySystem::update(World& world, float dt, bool advance) {
   const float* dir = state_.moon_drives_light ? c.moon_dir : c.sun_dir;
   const float* g = state_.moon_drives_light ? state_.moon_ground : state_.sun_ground;
   rotation_towards(dir, t->rotation);
-  const float m = std::max(g[0], std::max(g[1], g[2]));
+  float m = std::max(g[0], std::max(g[1], g[2]));
   l->intensity = m;
+  // clouds dim it: per pixel through the cloud shadows (shadow strength), evenly by the transmittance above the origin for the rest
+  if (state_.clouds.mode != CloudMode::Off) l->intensity *= state_.cloud_transmittance + (1.f - state_.cloud_transmittance) * state_.clouds.shadow;
   if (m > 1e-6f)
     for (int i = 0; i < 3; ++i) l->color[i] = g[i] / m;
 }
@@ -199,7 +226,6 @@ void put_rgba16f(TextureData* t, uint32_t w, uint32_t h, const std::vector<float
   auto* hp = reinterpret_cast<uint16_t*>(t->mips[0].data());
   for (size_t i = 0; i < size_t(w) * h * 4; ++i) hp[i] = float_to_half(std::isfinite(rgba[i]) ? std::min(std::max(rgba[i], 0.f), 60000.f) : 0.f);
 }
-constexpr float kPiF = 3.14159265358979f;
 constexpr float kAerialRangeKm = 32.f;
 }  // namespace
 
@@ -329,6 +355,36 @@ void SkySystem::fill_frame() {
   f.v[19] = kAerialRangeKm;
   for (int i = 0; i < 3; ++i) { f.v[20 + i] = c.star_rotation[i]; f.v[24 + i] = c.star_rotation[3 + i]; f.v[28 + i] = c.star_rotation[6 + i]; }
   f.v[23] = state_.star_intensity * state_.star_visibility;
+  // clouds
+  const CloudParams& cp = state_.clouds;
+  f.cloud_noise = nullptr;
+  f.cloud_noise_id = 0;
+  if (cp.mode != CloudMode::Off) {
+    f.cloud_noise = &cloud_noise();
+    f.cloud_noise_id = kCloudNoiseId;
+    f.v[32] = float(uint32_t(cp.mode));
+    f.v[33] = cp.coverage;
+    f.v[34] = cp.sigma;
+    f.v[36] = cp.base;
+    f.v[37] = cp.thickness;
+    f.v[38] = cp.inv_tile;
+    f.v[39] = cp.shadow;
+    f.v[40] = cp.offset[0];
+    f.v[41] = cp.offset[1];
+    f.v[42] = cp.detail;
+    float y[9];
+    const float up[3] = {0.f, 1.f, 0.f};
+    sh_basis(up, y);
+    for (int k = 0; k < 3; ++k) {
+      float a = 0.f;
+      for (int i = 0; i < 9; ++i) a += state_.sh[3 * i + k] * y[i];
+      f.v[44 + k] = std::max(a, 0.f);
+    }
+    const bool moon = state_.moon_drives_light;
+    const float* g = moon ? state_.moon_ground : state_.sun_ground;
+    const float* d = moon ? c.moon_dir : c.sun_dir;
+    for (int k = 0; k < 3; ++k) { f.v[48 + k] = g[k]; f.v[52 + k] = d[k]; }
+  }
 }
 
 void SkySystem::apply(SceneRenderOptions* ro) const {
@@ -337,7 +393,8 @@ void SkySystem::apply(SceneRenderOptions* ro) const {
   ro->sky = f;
   ro->env.map = products_->env.get();
   ro->env.rotation = 0.f;
-  ro->env.intensity = 1.f;
+  // clouds lit by the sun brighten the sky's light on the ground (the ambient and reflections; the drawn sky has its own clouds)
+  ro->env.intensity = state_.clouds.mode != CloudMode::Off ? 1.f + 1.2f * state_.clouds.coverage : 1.f;
   ro->env.draw_background = true;
   const bool moon = state_.moon_drives_light;
   const float* g = moon ? state_.moon_ground : state_.sun_ground;

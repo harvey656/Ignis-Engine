@@ -201,6 +201,10 @@ private:
   GpuTexture sky_view_tex_{}, sky_aer_tex_{};
   uint32_t sky_view_slot_ = ~0u, sky_aer_slot_ = ~0u;
   void release_sky();
+  uint64_t cloud_id_ = 0;                     // the cloud noise (SkyFrame::cloud_noise), uploaded once per id
+  GpuTexture cloud_tex_{};
+  uint32_t cloud_slot_ = ~0u;
+  void release_clouds();
   // TAA history (RGBA16F, owned here, imported into the graph each frame)
   GpuTexture hist_{};
   uint32_t hist_w_ = 0, hist_h_ = 0;

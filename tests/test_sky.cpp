@@ -296,6 +296,98 @@ int main() {
     }
     CHECK(changed);
   }
+  // ---- step 4: clouds (noise, shape, shadows, drift, the dimmed light, the frame)
+  {
+    const TextureData& n = cloud_noise();
+    CHECK(n.width == 128 && n.height == 128 && !n.srgb && n.mips.size() == 8);
+    Clouds cc;
+    const float zero[2] = {0.f, 0.f};
+    CloudParams cp = cloud_params_from(cc, zero);
+    CHECK(cp.mode == CloudMode::Volume && near(cp.sigma, kCloudSigma, 1e-7) && near(cp.inv_tile, 1.0 / kCloudTileMetres, 1e-12));
+    // the pattern tiles
+    for (float x : {0.f, 1234.f, -777.f}) CHECK(near(cloud_shape(cp, x, 50.f), cloud_shape(cp, x + kCloudTileMetres, 50.f - 2.f * kCloudTileMetres), 1e-4));
+    // more coverage, more cloud; none at 0 (off), nearly all at 1
+    auto cloudy = [&](float cov) {
+      Clouds c2 = cc;
+      c2.coverage = cov;
+      const CloudParams q = cloud_params_from(c2, zero);
+      int k = 0;
+      for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) k += cloud_shape(q, i * 190.f, j * 190.f) > 0.f;
+      return k / 4096.f;
+    };
+    const float f0 = cloudy(0.f), f2 = cloudy(0.2f), f45 = cloudy(0.45f), f8 = cloudy(0.8f), f1 = cloudy(1.f);
+    std::printf("cloud cover at coverage 0/0.2/0.45/0.8/1: %.2f %.2f %.2f %.2f %.2f\n", f0, f2, f45, f8, f1);
+    CHECK(f0 == 0.f && f2 < f45 && f45 < f8 && f8 <= f1 && f45 > 0.15f && f45 < 0.7f && f1 > 0.97f);
+    CHECK(cloud_params_from(Clouds{0}, zero).mode == CloudMode::Off);
+    // shadows: find a clear and a cloudy spot straight under the deck at noon
+    const float up[3] = {0.f, 1.f, 0.f};
+    float clear_t = 0.f, cloud_t = 1.f;
+    for (int i = 0; i < 400; ++i) {
+      const float p[3] = {i * 97.f, 0.f, i * 53.f};
+      const float t = cloud_transmittance(cp, p, up);
+      clear_t = std::max(clear_t, t);
+      cloud_t = std::min(cloud_t, t);
+    }
+    CHECK(clear_t == 1.f && cloud_t < 0.2f);
+    const float above[3] = {0.f, 5000.f, 0.f}, low_sun[3] = {0.f, 0.01f, -0.99995f};
+    CHECK(cloud_transmittance(cp, above, up) == 1.f);
+    const float at0[3] = {0.f, 0.f, 0.f};
+    CHECK(cloud_transmittance(cp, at0, low_sun) == 1.f);   // a sun at the horizon is not shadowed (the shaders agree)
+    // the system: drift with the wind (only while the clock runs), the frame, the dimmed light, the brighter ambient
+    World world;
+    SceneSchema schema;
+    register_sky_components(world, schema);
+    CHECK(schema.find("Clouds") != kInvalidComponent);
+    Transform lt;
+    ::ignis::Light light;
+    const Entity le = world.create(lt, light);
+    Sky s;
+    s.year = 2026; s.month = 6; s.day = 21; s.time = 13.f; s.utc_offset = 2.f; s.latitude = 48.f; s.longitude = 11.f;
+    Clouds c;
+    c.shadow = 0.f;     // dim the light evenly
+    c.wind_scale = 3.f;
+    const Entity se = world.create(s, c);
+    SkySystem ss;
+    ss.update(world, 0.f, false);
+    const float lit = ss.state().cloud_transmittance;
+    CHECK(ss.state().clouds.mode == CloudMode::Volume && ss.frame() && ss.frame()->cloud_noise == &cloud_noise() && ss.frame()->v[32] == 2.f);
+    CHECK(near(ss.frame()->v[52], ss.state().sun_dir[0], 1e-6) && ss.frame()->v[48] > 0.f && ss.frame()->v[45] > 0.f);
+    float ground[3];
+    for (int i = 0; i < 3; ++i) ground[i] = ss.state().sun_ground[i];
+    const float full = std::max(ground[0], std::max(ground[1], ground[2]));
+    std::printf("clouds over the origin let %.3f of the sun through; light %.3f of %.3f\n", lit, world.get<::ignis::Light>(le)->intensity, full);
+    CHECK(near(world.get<::ignis::Light>(le)->intensity, full * lit, 1e-4));
+    world.get<Clouds>(se)->shadow = 1.f;   // per pixel instead: the light keeps its strength
+    ss.update(world, 0.f, false);
+    CHECK(near(world.get<::ignis::Light>(le)->intensity, full, 1e-4));
+    ss.set_wind(10.f, -4.f);
+    ss.update(world, 1.f, false);
+    CHECK(ss.state().clouds.offset[0] == 0.f);
+    ss.update(world, 0.5f, true);
+    CHECK(near(ss.state().clouds.offset[0], -15.0, 1e-3) && near(ss.state().clouds.offset[1], 6.0, 1e-3));
+    world.get<Clouds>(se)->wind_speed = 2.f; world.get<Clouds>(se)->wind_direction = 90.f;   // its own drift, along +Z
+    ss.update(world, 1.f, true);
+    CHECK(near(ss.state().clouds.offset[0], -45.0, 1e-3) && near(ss.state().clouds.offset[1], 6.0 + 12.0 - 2.0, 1e-3));
+    SceneRenderOptions ro;
+    ss.apply(&ro);
+    CHECK(near(ro.env.intensity, 1.0 + 1.2 * 0.45, 1e-5));
+    // a layer, then off
+    world.get<Clouds>(se)->mode = 1;
+    ss.update(world, 0.f, false);
+    CHECK(ss.frame()->v[32] == 1.f);
+    world.get<Clouds>(se)->mode = 0;
+    ss.update(world, 0.f, false);
+    ss.apply(&ro);
+    CHECK(ss.frame()->cloud_noise == nullptr && ss.frame()->v[32] == 0.f && ro.env.intensity == 1.f && ss.state().cloud_transmittance == 1.f);
+    // garbage stays harmless
+    Clouds* bad = world.get<Clouds>(se);
+    bad->mode = 2; bad->coverage = NAN; bad->density = INFINITY; bad->altitude = -INFINITY; bad->thickness = 0.f; bad->scale = 0.f;
+    bad->wind_speed = NAN; bad->wind_scale = INFINITY; bad->shadow = 9.f;
+    ss.update(world, 1.f, true);
+    CHECK(std::isfinite(ss.state().cloud_transmittance) && std::isfinite(ss.state().clouds.offset[0]) && std::isfinite(ss.frame()->v[34]));
+    CHECK(std::isfinite(world.get<::ignis::Light>(le)->intensity));
+  }
   std::printf("sky: ok\n");
   return 0;
 }

@@ -692,6 +692,8 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     put_u32(v4(kSky + 1) + 3, 1u);
     put_u32(v4(kSky + 4) + 0, in.sky_view_slot);
     put_u32(v4(kSky + 4) + 1, in.sky_aerial_slot);
+    if (in.sky_noise_slot != ~0u) put_u32(v4(kSky + 8) + 3, in.sky_noise_slot);
+    else v4(kSky + 8)[0] = 0.f;   // no noise texture: no clouds
   }
   if (in.wind) {
     std::memcpy(v4(kWind), in.wind->v, sizeof in.wind->v);

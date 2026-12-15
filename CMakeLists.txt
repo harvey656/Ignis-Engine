@@ -67,7 +67,7 @@ add_library(ignis_terrain STATIC engine/terrain/terrain.cpp engine/terrain/terra
 target_link_libraries(ignis_terrain PUBLIC ignis_render ignis_cluster ignis_sky)
 
 # Sky (Lumina step 1): time of day, sun / moon / stars, the physical atmosphere model (docs/LIGHTING.md)
-add_library(ignis_sky STATIC engine/sky/celestial.cpp engine/sky/atmosphere.cpp engine/sky/sky.cpp)
+add_library(ignis_sky STATIC engine/sky/celestial.cpp engine/sky/atmosphere.cpp engine/sky/sky.cpp engine/sky/clouds.cpp)
 target_link_libraries(ignis_sky PUBLIC ignis_render)
 
 # Cluster geometry: meshes split into clusters with a simplification hierarchy for cracks-free, screen-error driven level of detail (docs/CLUSTERS.md).
@@ -625,6 +625,9 @@ if(IGNIS_BUILD_SAMPLES)
         # time of day: 120 frames at 1/60 s with half an hour per second of play moves the clock an hour; the directional light follows the sun
         add_test(NAME run_sky_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_vulkan.png --frames 120 --validation)
         set_tests_properties(run_sky_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "sky: 2026-06-21 18:30, sun elevation 2[45]\\.[0-9], moon [0-9]+% lit at [-0-9.]+, light sun 2\\.[0-9]+")
+        # clouds drifting with the wind, drawn volumetrically from a camera looking up (validation on)
+        add_test(NAME run_clouds_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_vulkan.png --frames 60 --validation)
+        set_tests_properties(run_clouds_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "clouds: volume, coverage 0\\.50, [0-9]+% of the light through")
         if(IGNIS_ASSETS)  # a skinned, animated glTF played by the runner (validation on)
           add_test(NAME run_anim_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --play --headless run_anim_vulkan.png --frames 90 --validation)
           add_test(NAME run_morph_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/morph_sheet.gltf --play --headless run_morph_vulkan.png --frames 70 --validation)
@@ -677,6 +680,8 @@ if(IGNIS_BUILD_SAMPLES)
         # time of day: 120 frames at 1/60 s with half an hour per second of play moves the clock an hour; the directional light follows the sun
         add_test(NAME run_sky_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_d3d12.png --frames 120)
         set_tests_properties(run_sky_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "sky: 2026-06-21 18:30, sun elevation 2[45]\\.[0-9], moon [0-9]+% lit at [-0-9.]+, light sun 2\\.[0-9]+")
+        add_test(NAME run_clouds_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_d3d12.png --frames 60)
+        set_tests_properties(run_clouds_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "clouds: volume, coverage 0\\.50, [0-9]+% of the light through")
         add_test(NAME run_script_d3d12 COMMAND ignis_run --api d3d12 --script $<TARGET_FILE:script_plugin_1> --headless run_script_d3d12.png --frames 5)
         if(IGNIS_ASSETS)
           add_test(NAME run_anim_d3d12 COMMAND ignis_run --api d3d12 --gltf ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --play --headless run_anim_d3d12.png --frames 90)

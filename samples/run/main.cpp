@@ -528,6 +528,7 @@ int run(const Options& opt) {
     ai_sys.update(world, dt, ai::AIInputs{&nav_sys, &hs.physics});   // decisions first: they set the agents' destinations for the nav update below
     nav_sys.update(world, dt, nav::NavInputs{&terrain_sys, &hs.physics});   // agents walk before the physics step sees them
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
+    { float w[2]; terrain::mean_wind(world, w); sky_sys.set_wind(w[0], w[1]); }   // the clouds drift with the wind
     sky_sys.update(world, dt, true);
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
@@ -610,6 +611,9 @@ int run(const Options& opt) {
                 (mins / 60) % 24, mins % 60, double(ss.celestial.sun_elevation), double(ss.celestial.moon_illuminated) * 100.0, double(ss.celestial.moon_elevation),
                 !ss.light.valid() ? "none" : ss.moon_drives_light ? "moon" : "sun",
                 ss.light.valid() && world.get<Light>(ss.light) ? double(world.get<Light>(ss.light)->intensity) : 0.0);
+    if (ss.clouds.mode != sky::CloudMode::Off)
+      std::printf("clouds: %s, coverage %.2f, %.0f%% of the light through above the origin\n", ss.clouds.mode == sky::CloudMode::Layer ? "layer" : "volume",
+                  double(ss.clouds.coverage), double(ss.cloud_transmittance) * 100.0);
   }
   if (nav_sys.ready()) {
     const nav::Stats ns = nav_sys.mesh.stats();

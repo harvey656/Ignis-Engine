@@ -6,6 +6,7 @@
 // Time: the component holds the start time; while the game runs the clock advances `time_speed` game seconds per real second (60 = a
 // day in 24 minutes). The editor does not move it outside play.
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "scene/scene.h"
 #include "sky/atmosphere.h"
 #include "sky/celestial.h"
+#include "sky/clouds.h"
 
 namespace ignis::sky {
 
@@ -49,7 +51,7 @@ struct Sky {
   float adapt_speed = 1.5f;     // 1/s to a darker image (brightening takes twice as long)
 };
 
-struct SkyComponents { ComponentId sky; };
+struct SkyComponents { ComponentId sky, clouds; };   // registers Clouds (sky/clouds.h) too
 SkyComponents register_sky_components(World& world, SceneSchema& schema);
 
 AtmosphereParams atmosphere_from(const Sky& s);
@@ -72,6 +74,8 @@ struct SkyState {
   float exposure_bias = 0.f, exposure_min = -4.f, exposure_max = 6.f, adapt_speed = 1.5f;
   float star_visibility = 0.f;             // 0 by day .. 1 at night
   bool moon_drives_light = false;          // the driven light follows the moon
+  CloudParams clouds;                      // the first Clouds component (mode Off: none), with its drift
+  float cloud_transmittance = 1.f;         // of the driven light's path through the deck above the world origin
   Entity light;                            // the driven directional light (invalid: none / drive_light off)
 };
 
@@ -107,6 +111,8 @@ class SkySystem {
   // Rebuild the sky images on a worker thread (the editor, interactive runs): the sky then lags the clock by a frame or so. Off (the default),
   // update() builds them before it returns, so a frame always matches its time (tests, headless captures).
   void set_async(bool on) { async_ = on; }
+  // The scene's mean wind (m/s, x and z) for the cloud drift; hosts pass terrain::mean_wind() each frame.
+  void set_wind(float vx, float vz) { wind_[0] = std::isfinite(vx) ? vx : 0.f; wind_[1] = std::isfinite(vz) ? vz : 0.f; }
   // The renderer's view of the sky: null until the first images exist.
   const SkyFrame* frame() const { return state_.active && products_ ? &frame_ : nullptr; }
   const EnvironmentMap* environment() const { return state_.active && products_ ? products_->env.get() : nullptr; }
@@ -123,6 +129,7 @@ class SkySystem {
   bool async_ = false, want_products_ = false;
   SkyFrame frame_;
   double elapsed_ = 0.0;
+  float wind_[2] = {0.f, 0.f}, cloud_offset_[2] = {0.f, 0.f};
   float frame_dt_ = 0.f;   // the last update's dt, for auto exposure
   float last_sun_[3] = {0, 0, 0}, last_moon_[3] = {0, 0, 0}, last_moon_light_ = -1.f, last_sun_light_ = -1.f, last_altitude_ = -1.f;
   uint32_t lut_builds_ = 0, ambient_builds_ = 0;

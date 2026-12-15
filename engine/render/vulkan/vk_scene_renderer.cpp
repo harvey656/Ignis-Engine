@@ -230,6 +230,7 @@ VkSceneRenderer::~VkSceneRenderer() {
   release_content();
   release_env();
   release_sky();
+  release_clouds();
   release_history();
   release_ae();
   be_->wait_idle();
@@ -343,6 +344,18 @@ void VkSceneRenderer::release_sky() {
     *s = ~0u;
   }
   sky_id_ = 0;
+}
+
+void VkSceneRenderer::release_clouds() {
+  if (!cloud_tex_.image) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  vkDestroyImageView(ctx.device, cloud_tex_.view, nullptr);
+  vmaDestroyImage(ctx.vma, cloud_tex_.image, cloud_tex_.alloc);
+  cloud_tex_ = {};
+  if (cloud_slot_ != ~0u) be_->bindless_remove_image(cloud_slot_);
+  cloud_slot_ = ~0u;
+  cloud_id_ = 0;
 }
 
 void VkSceneRenderer::release_env() {
@@ -1071,6 +1084,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   } else if (!opt.sky && sky_view_tex_.image) {
     release_sky();
   }
+  if (opt.sky && opt.sky->cloud_noise && opt.sky->cloud_noise_id != cloud_id_) {
+    release_clouds();
+    cloud_tex_ = upload_texture(*opt.sky->cloud_noise);
+    cloud_slot_ = be_->bindless_add_image(cloud_tex_.view, samplers_[0]);   // repeat: the pattern tiles
+    cloud_id_ = opt.sky->cloud_noise_id;
+  }
   st->has_sky = opt.sky && sky_view_tex_.image;
   if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
@@ -1387,6 +1406,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.sky = st->has_sky ? &st->sky : nullptr;
     in.sky_view_slot = sky_view_slot_;
     in.sky_aerial_slot = sky_aer_slot_;
+    in.sky_noise_slot = cloud_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;

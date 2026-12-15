@@ -17,7 +17,7 @@ layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 169u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 175u,
            kMaterialStride = 6u;
 
 vec3 envRotate(vec3 d) {
@@ -111,6 +111,23 @@ vec3 skyBackground(vec3 d) {
 
 // ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block -----------------------------------
 float linearDepth(vec4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
+// ---- clouds (sky/clouds.h; SkyFrame [8..13]) ----------------------------------------------------------------------------------------
+vec4 cloudNoise(vec2 xz, float lod) {
+  return textureLod(textures[nonuniformEXT(floatBitsToUint(S[kSky + 8u].w))], (xz + S[kSky + 10u].xy) * S[kSky + 9u].z, lod);
+}
+float cloudShapeN(vec4 n) {
+  float cov = S[kSky + 8u].y;
+  return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
+}
+// Transmittance of the cloud deck for a directional light (L: towards the light) at P: the deck's shape where the light crosses its middle.
+float cloudShadow(vec3 P, vec3 L) {
+  if (!skyOn() || S[kSky + 8u].x < 0.5 || S[kSky + 9u].w <= 0.0 || L.y <= 0.02) return 1.0;
+  float t = (S[kSky + 9u].x + 0.5 * S[kSky + 9u].y - P.y) / L.y;
+  if (t < 0.0) return 1.0;
+  vec3 p = P + L * t;
+  float sh = cloudShapeN(cloudNoise(p.xz, 2.0));
+  return mix(1.0, exp(-sh * S[kSky + 8u].z * S[kSky + 9u].y * 0.15), S[kSky + 9u].w);
+}
 float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   vec4 tp = S[kTileParams + tile];
   vec4 rect = S[kTileRects + tile];
@@ -283,6 +300,7 @@ void main() {
       if (i == sunLight) sh = sunShadow(vWorld, N, nl, shadowSlot);
       else if (l3.z >= 0.0) sh = type == 1u ? pointShadow(uint(l3.z + 0.5), l0.xyz, vWorld, N, nl, shadowSlot) : shadowTile(uint(l3.z + 0.5), vWorld, N, nl, shadowSlot);
     }
+    if (type == 0u) sh *= cloudShadow(vWorld, L);
     Lo += (diff + spec) * l2.rgb * (att * nl * sh);
   }
 

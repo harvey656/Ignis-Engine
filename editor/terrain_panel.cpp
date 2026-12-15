@@ -72,6 +72,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   appended |= water_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   wind_.update(doc_.world, &terrain_, in_dt);
+  { float w[2]; terrain::mean_wind(doc_.world, w); sky_.set_wind(w[0], w[1]); }   // the clouds drift with the wind
   sky_.update(doc_.world, in_dt, sim_ && !sim_paused_);
   if (!sim_) sky_.reset();   // outside play the sky shows the time saved in the component
   if (doc_.mesh_names.size() != doc_.assets.meshes.size()) doc_.mesh_names.resize(doc_.assets.meshes.size(), "(terrain)");

@@ -69,6 +69,87 @@ vec3 skyBackground(vec3 d) {
   }
   return col;
 }
+// ---- clouds (sky/clouds.h; SkyFrame [8..13]) ----------------------------------------------------------------------------------------
+vec4 cloudNoise(vec2 xz, float lod) {
+  return textureLod(textures[nonuniformEXT(floatBitsToUint(S[kSky + 8u].w))], (xz + S[kSky + 10u].xy) * S[kSky + 9u].z, lod);
+}
+float cloudShapeN(vec4 n) {
+  float cov = S[kSky + 8u].y;
+  return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
+}
+// Extinction per metre inside the deck: rises from the base to `shape` of the thickness, edges eroded by the detail channels.
+float cloudSigma(vec3 p, float lod) {
+  float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
+  float h = (p.y - base) / thick;
+  if (h <= 0.0 || h >= 1.0) return 0.0;
+  float sh = cloudShapeN(cloudNoise(p.xz, lod));
+  if (sh <= 0.0) return 0.0;
+  float d = clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h);   // the top follows the shape: domes
+  float det = S[kSky + 10u].z;
+  if (d > 0.0 && det > 0.0) {
+    vec4 e = cloudNoise(p.xz * 4.7 + vec2(0.7, 0.4) * (h * thick * 4.7), lod);
+    d = clamp(d - det * 0.45 * (0.6 * e.b + 0.4 * e.a) * (1.0 - d), 0.0, 1.0);
+  }
+  return d * S[kSky + 8u].z;
+}
+float hgPhase(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
+float cloudPhase(float c) { return mix(hgPhase(c, 0.6), hgPhase(c, -0.25), 0.3); }
+// Light scattered towards the eye per unit of extinction: the light through `od` of cloud (single scattering plus a soft multiple-scattering
+// term) and the sky's light, less near the base.
+vec3 cloudLight(float od, float h, float ph) {
+  return S[kSky + 12u].rgb * (ph * exp(-od) + 0.08 * exp(-0.25 * od)) + S[kSky + 11u].rgb * (0.5 + 0.5 * h);
+}
+// Both return rgb = light added, a = transmittance of what is behind.
+vec4 cloudLayer(vec3 ro, vec3 d) {
+  float thick = S[kSky + 9u].y;
+  if (abs(d.y) < 1e-4) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t = (S[kSky + 9u].x + 0.5 * thick - ro.y) / d.y;
+  if (t <= 0.0 || t > 60000.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  vec3 p = ro + d * t;
+  float lod = clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0);
+  float sh = cloudShapeN(cloudNoise(p.xz, lod));
+  if (sh <= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  float sg = S[kSky + 8u].z;
+  vec3 L = S[kSky + 13u].xyz;
+  float shl = cloudShapeN(cloudNoise(p.xz + L.xz * (thick * 0.6), lod + 1.0));   // towards the light: self-shadowing
+  vec3 c = cloudLight(shl * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
+  float tr = exp(-sh * sg * thick * 0.5 / max(abs(d.y), 0.08));
+  float fade = exp(-t / 30000.0);   // far clouds sink into the haze
+  return vec4(c * (1.0 - tr) * fade, mix(1.0, tr, fade));
+}
+vec4 cloudVolume(vec3 ro, vec3 d) {
+  float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
+  if (abs(d.y) < 1e-4) return vec4(0.0, 0.0, 0.0, 1.0);
+  float ta = (base - ro.y) / d.y, tb = (base + thick - ro.y) / d.y;
+  float t0 = max(min(ta, tb), 0.0), t1 = min(max(ta, tb), 60000.0);
+  if (t1 <= t0) return vec4(0.0, 0.0, 0.0, 1.0);
+  const int N = 40;
+  float dt = (t1 - t0) / float(N);
+  float t = t0 + dt * skyHash(vec3(gl_FragCoord.xy, 7.0));
+  vec3 L = S[kSky + 13u].xyz;
+  float ph = cloudPhase(dot(d, L)), lod = clamp(log2(t0 / 4000.0 + 1.0), 0.0, 4.0), ls = thick * 0.12;
+  vec3 acc = vec3(0.0);
+  float T = 1.0;
+  for (int i = 0; i < N && T > 0.01; ++i) {
+    vec3 p = ro + d * t;
+    t += dt;
+    float sg = cloudSigma(p, lod);
+    if (sg <= 0.0) continue;
+    float od = 0.0;
+    for (int j = 0; j < 3; ++j) od += cloudSigma(p + L * (ls * (float(j) + 0.5)), lod + 1.0) * ls;
+    float tr = exp(-sg * dt);
+    acc += T * cloudLight(od, (p.y - base) / thick, ph) * (1.0 - tr);
+    T *= tr;
+  }
+  float fade = exp(-t0 / 30000.0);
+  return vec4(acc * fade, mix(1.0, T, fade));
+}
+vec3 skyClouds(vec3 col, vec3 d) {
+  float m = S[kSky + 8u].x;
+  if (m < 0.5) return col;
+  vec4 c = m < 1.5 ? cloudLayer(S[kCamera].xyz, d) : cloudVolume(S[kCamera].xyz, d);
+  return col * c.a + c.rgb;
+}
 void main() {
   mat4 inv = mat4(S[20], S[21], S[22], S[23]);
   vec4 w = inv * vec4(vNdc, 1.0, 1.0);
@@ -76,7 +157,7 @@ void main() {
   uvec4 ep = floatBitsToUint(S[12]);
   vec3 col;
   if (skyOn()) {
-    col = skyBackground(d);
+    col = skyClouds(skyBackground(d), d);
   } else if ((ep.w & 1u) != 0u) {
     float rot = S[12].z, c = cos(rot), s = sin(rot);
     vec3 r = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);

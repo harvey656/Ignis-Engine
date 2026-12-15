@@ -86,6 +86,41 @@ read back to the CPU):
 The pass is in `SceneRenderOptions` (`auto_exposure`, `ae_min_ev`, `ae_max_ev`, `ae_bias`, `ae_speed`, `frame_dt`), so it can also be
 used without a sky; `SkySystem::apply` fills it from the component.
 
+## Clouds
+
+Add a `Clouds` component to the same entity as the `Sky` (`engine/sky/clouds.h`). It draws a deck of clouds over the whole sky on
+Vulkan and D3D12:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mode` | 2 | 0 off, 1 layer (one flat sheet, cheap), 2 volume (raymarched, high quality) |
+| `coverage` | 0.45 | share of the sky covered, 0..1 (it is linear: 0.2 covers about a fifth of it) |
+| `density` | 1 | how thick the clouds are: darker bases, harder shadows |
+| `altitude` | 1500 | height of the cloud base in metres |
+| `thickness` | 1200 | depth of the deck in metres |
+| `scale` | 1 | size of the cloud shapes (the pattern repeats every 12 km at 1) |
+| `detail` | 0.5 | how much the small-scale noise frays the edges |
+| `wind_scale` | 3 | how much faster than the scene's `Wind` the clouds drift (wind is stronger up there) |
+| `wind_direction`, `wind_speed` | 0, 0 | the clouds' own drift in degrees and m/s, added to the wind |
+| `shadow` | 1 | cloud shadows on the ground, 0..1 (towards 0 the clouds dim the whole scene evenly instead) |
+
+How it works:
+
+- The shapes come from one tileable 128 x 128 noise texture (Perlin and Worley fBm, built once on the CPU, `cloud_noise()`). Its
+  shape channel is equalised, so `coverage` maps straight onto the covered fraction.
+- The layer mode reads the shape on one plane at mid-height. The volume mode marches 40 steps through the deck with 3 steps towards
+  the light for each, with domed tops, flat bases, a two-lobe phase function (the bright silver lining towards the sun) and the sky's
+  ambient light underneath. Far clouds fade into the haze.
+- The deck drifts with the scene's first `Wind` (times `wind_scale`) plus its own wind, while the clock runs.
+- Cloud shadows: every surface lit by the directional light looks up through the deck along the light and is shaded by it, so
+  shadows move over the ground with the clouds.
+- Clouds dim the sun: `SkySystem` works out how much light gets through above the scene origin (`SkyState::cloud_transmittance`).
+  With `shadow` at 1 the moving shadows do the dimming; turned down, the driven light is lowered evenly by that amount instead (at 0
+  the whole scene darkens as a cloud passes the origin). It also raises the sky's ambient light a little with the coverage, because an overcast sky scatters light down.
+
+The environment map used for reflections and ambient light does not show the clouds yet; `run_clouds_vulkan` / `run_clouds_d3d12`
+render `samples/assets/clouds_scene.json` and report how much light gets through.
+
 ## The driven light
 
 With `drive_light` on, `SkySystem` takes the scene's first directional `Light`:
@@ -101,8 +136,11 @@ Turn `drive_light` off to keep a hand-placed light while the sky still moves.
 - `test_sky`: the calendar, the sun against known solstice and equinox positions, January 2024's moon phases, Polaris, the
   transmittance table against brute force, sky colours at noon and sunset, ambient light, and `SkySystem`, including garbage values;
   the sky images (view table against the raymarched reference, the aerial table, determinism), the frame `apply` hands the renderer,
-  and rebuilds on the worker thread; the auto exposure settings it hands on.
+  and rebuilds on the worker thread; the auto exposure settings it hands on; the cloud noise (tiling, coverage), cloud shadows, the
+  dimmed light, the drift with the wind, and the layer and off modes.
 - `vulkan_scene` / `d3d12_scene` (lighting checks): auto exposure lifts a scene 5 stops darker but keeps it darker, the bias
   brightens, the exposure eases over time and settles, and switching it off gives back the exact image without it.
+- `run_clouds_vulkan` / `run_clouds_d3d12`: `samples/assets/clouds_scene.json` with a volumetric deck at coverage 0.5 drifting in the
+  wind; the run reports the light through the clouds above the origin.
 - `run_sky_vulkan` / `run_sky_d3d12`: `samples/assets/sky_scene.json` in `ignis_run` with the clock at half an hour per second. After
   two seconds of play it is 18:30 in Munich and the light follows the sun.

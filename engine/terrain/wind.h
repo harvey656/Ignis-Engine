@@ -41,6 +41,9 @@ WindComponents register_wind_components(World& world, SceneSchema& schema);
 // The CPU twin of the shaders' field. `shelter` is the (vector) factor from the shelter map, (d.x, d.z) when there is none. phase decorrelates turbulence per instance.
 void wind_field(const Wind& w, float x, float z, float t, const float shelter[2], float phase, float out_xz[2]);
 
+// The first Wind's mean velocity (direction * speed, x and z; zero without one or while paused): what the cloud deck drifts with.
+void mean_wind(World& world, float out_xz[2]);
+
 // 3D flow around obstacles by pressure projection (potential flow: no viscosity, so no wakes, but valleys and lee sides lose wind and the flow bends around hills).
 struct WindGrid {
   uint32_t nx = 0, ny = 0, nz = 0;

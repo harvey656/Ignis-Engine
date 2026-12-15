@@ -71,19 +71,24 @@ struct WindFrame {
   std::vector<float> map;
   uint32_t map_nx = 0, map_nz = 0;
 };
-// Physical sky (Lumina, sky/sky.h): eight float4 in the scene block at sceneblock::kSky. With it the background is the sky (sun disc, moon with its phase, stars)
+// Physical sky (Lumina, sky/sky.h): fourteen float4 in the scene block at sceneblock::kSky. With it the background is the sky (sun disc, moon with its phase, stars)
 // and lit surfaces fade into the air with distance (aerial perspective). [0] unit direction to the sun, cos of its angular radius | [1] sun disc radiance, flags (uint
 // bits; written by pack_scene_block: 1 = sky on) | [2] direction to the moon, cos of its angular radius | [3] moon disc radiance, 0 | [4] sky-view slot, aerial slot (uint
 // bits; written by pack_scene_block), km of atmosphere per world metre, aerial table range (km) | [5..7] xyz: star rotation columns (equatorial -> world), [5].w star
 // brightness. The two tables are RGBA16F images: the sky view (kSkyViewW x kSkyViewH; u = azimuth as in an equirect map, v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) with l
 // the elevation) and the aerial perspective (kAerialSlices slices of kAerialDirs x kAerialDirs side by side; directions as the sky view, slice s at
 // range * ((s + 1) / kAerialSlices)^2; rgb in-scattered light, a transmittance).
+// Clouds (sky/clouds.h): [8] mode (0 off, 1 layer, 2 volume), coverage, extinction per metre, noise slot (uint bits; written by pack_scene_block) |
+// [9] base height (world m), thickness (m), 1 / pattern tile (1/m), shadow strength | [10] drift offset x, z (m), detail erosion, 0 |
+// [11] ambient light on the clouds (rgb), 0 | [12] light reaching the clouds (rgb: the sun's or the moon's), 0 | [13] unit direction to that light, 0.
 struct SkyFrame {
   static constexpr uint32_t kSkyViewW = 192, kSkyViewH = 108, kAerialDirs = 32, kAerialSlices = 16;
   uint64_t lut_id = 0;                      // changes whenever the tables are rewritten: renderers upload them again
   const TextureData* view_lut = nullptr;    // kSkyViewW x kSkyViewH
   const TextureData* aerial_lut = nullptr;  // kAerialDirs * kAerialSlices x kAerialDirs
-  float v[32] = {};
+  const TextureData* cloud_noise = nullptr; // tileable cloud noise (RGBA8 with mips, wrapping), uploaded once per cloud_noise_id
+  uint64_t cloud_noise_id = 0;
+  float v[56] = {};
 };
 
 // Adds the frame's mesh particles to the draw list as unkeyed items (frustum culled; one per submesh). Particles whose colour is not white get a tinted
@@ -257,8 +262,8 @@ constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] directi
 constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (float4 index, uint bits), y ambient-occlusion strength, z shadow softness (PCSS), w skin palette base
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
-constexpr uint32_t kSky = 161;          // 8 float4: see SkyFrame
-constexpr uint32_t kMaterials = 169;
+constexpr uint32_t kSky = 161;          // 14 float4: see SkyFrame
+constexpr uint32_t kMaterials = 175;
 constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4,  // bits 4..5: WrapMode
@@ -334,7 +339,7 @@ struct SceneBlockInputs {
   const SkinPalette* palette = nullptr;  // joint matrices appended to the block (kPost.w = current base, kPost.x = previous base)
   const WindFrame* wind = nullptr;       // may be null
   const SkyFrame* sky = nullptr;         // may be null
-  uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
+  uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u, sky_noise_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);
