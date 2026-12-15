@@ -1,0 +1,222 @@
+// Lumina sky, step 1: calendar, sun / moon / star positions, the atmosphere model (tables, radiance, ambient) and SkySystem.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+#include "check.h"
+#include "scene/transform.h"
+#include "sky/sky.h"
+using namespace ignis;
+using namespace ignis::sky;
+
+static bool near(double a, double b, double e) { return std::fabs(a - b) < e; }
+static float lum(const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+
+int main() {
+  // ---- calendar
+  {
+    CHECK(near(julian_day(CivilTime{2000, 1, 1, 12.0, 0.f}), 2451545.0, 1e-9));
+    CHECK(near(julian_day(CivilTime{1987, 1, 27, 0.0, 0.f}), 2446822.5, 1e-9));   // Meeus example 7.a
+    CHECK(near(julian_day(CivilTime{2024, 3, 1, 0.0, 0.f}) - julian_day(CivilTime{2024, 2, 28, 0.0, 0.f}), 2.0, 1e-9));   // a leap year
+    CHECK(near(julian_day(CivilTime{2026, 6, 21, 14.0, 2.f}), julian_day(CivilTime{2026, 6, 21, 12.0, 0.f}), 1e-9));        // time zones
+    const CivilTime t = civil_from_julian(julian_day(CivilTime{2026, 12, 31, 23.5, 1.f}) + 1.0 / 24.0, 1.f);
+    CHECK(t.year == 2027 && t.month == 1 && t.day == 1 && near(t.hours, 0.5, 1e-6));
+  }
+  // ---- the sun
+  {
+    // Greenwich at the June 2024 solstice, 12:00 UTC: solar noon is about 12:02, elevation 90 - 51.48 + 23.44
+    const Celestial c = compute_celestial(CivilTime{2024, 6, 20, 12.0, 0.f}, Place{51.4769f, 0.f, 0.f});
+    std::printf("greenwich solstice noon: elevation %.2f azimuth %.2f\n", c.sun_elevation, c.sun_azimuth);
+    CHECK(near(c.sun_elevation, 61.96, 0.2) && near(c.sun_azimuth, 180.0, 2.0));
+    CHECK(c.sun_dir[2] > 0.4f && std::fabs(c.sun_dir[0]) < 0.05f);   // due south = +Z
+    // the afternoon sun is in the west (-X), the morning sun in the east
+    CHECK(compute_celestial(CivilTime{2024, 6, 20, 16.0, 0.f}, Place{51.4769f, 0.f, 0.f}).sun_dir[0] < -0.3f);
+    CHECK(compute_celestial(CivilTime{2024, 6, 20, 8.0, 0.f}, Place{51.4769f, 0.f, 0.f}).sun_dir[0] > 0.3f);
+    // turning the world: with north on +X, south is -X
+    CHECK(compute_celestial(CivilTime{2024, 6, 20, 12.0, 0.f}, Place{51.4769f, 0.f, 90.f}).sun_dir[0] < -0.4f);
+    // the equator at the March equinox: overhead at noon (within the equation of time), rising at 6 and setting at 18 (solar)
+    const Place eq{0.f, 0.f, 0.f};
+    CHECK(compute_celestial(CivilTime{2024, 3, 20, 12.12, 0.f}, eq).sun_elevation > 88.5f);
+    CHECK(near(compute_celestial(CivilTime{2024, 3, 20, 6.12, 0.f}, eq).sun_elevation, 0.0, 0.6));
+    CHECK(near(compute_celestial(CivilTime{2024, 3, 20, 18.12, 0.f}, eq).sun_elevation, 0.0, 0.6));
+    // longitude moves the clock: 15 degrees east is an hour earlier in UTC
+    const float a = compute_celestial(CivilTime{2024, 9, 1, 10.0, 0.f}, Place{40.f, 15.f, 0.f}).sun_elevation;
+    const float b = compute_celestial(CivilTime{2024, 9, 1, 11.0, 0.f}, Place{40.f, 0.f, 0.f}).sun_elevation;
+    CHECK(near(a, b, 0.1));
+    // southern hemisphere midsummer noon sun is in the north (-Z)
+    CHECK(compute_celestial(CivilTime{2024, 12, 21, 12.0, 0.f}, Place{-35.f, 0.f, 0.f}).sun_dir[2] < -0.1f);
+  }
+  // ---- the moon: phases of January 2024 and its place opposite the sun when full
+  {
+    const Place p{45.f, 0.f, 0.f};
+    const Celestial full = compute_celestial(CivilTime{2024, 1, 25, 17.9, 0.f}, p);
+    const Celestial fresh = compute_celestial(CivilTime{2024, 1, 11, 11.95, 0.f}, p);
+    const Celestial first = compute_celestial(CivilTime{2024, 1, 18, 3.9, 0.f}, p);
+    std::printf("moon: full %.3f (phase %.3f), new %.3f, first quarter %.3f (phase %.3f)\n", full.moon_illuminated, full.moon_phase,
+                fresh.moon_illuminated, first.moon_illuminated, first.moon_phase);
+    CHECK(full.moon_illuminated > 0.98f && near(full.moon_phase, 0.5, 0.02));
+    CHECK(fresh.moon_illuminated < 0.02f);
+    CHECK(near(first.moon_illuminated, 0.5, 0.05) && near(first.moon_phase, 0.25, 0.02));
+    const float d = full.sun_dir[0] * full.moon_dir[0] + full.sun_dir[1] * full.moon_dir[1] + full.sun_dir[2] * full.moon_dir[2];
+    CHECK(d < -0.99f);
+  }
+  // ---- stars: Polaris stands at the latitude, due north; the rotation matrix agrees with the direct transform
+  {
+    const CivilTime t{2026, 2, 3, 21.0, 0.f};
+    const Place p{45.f, 10.f, 0.f};
+    float dir[3], el = 0, az = 0;
+    equatorial_to_world(37.95, 89.264, julian_day(t), p, dir, &el, &az);
+    CHECK(near(el, 45.0, 1.0) && (az < 2.f || az > 358.f) && dir[2] < -0.6f);
+    const Celestial c = compute_celestial(t, p);
+    const double ra = 279.23 * 3.14159265358979 / 180, dec = 38.78 * 3.14159265358979 / 180;   // Vega
+    const float e[3] = {float(std::cos(dec) * std::cos(ra)), float(std::cos(dec) * std::sin(ra)), float(std::sin(dec))};
+    float w[3];
+    for (int i = 0; i < 3; ++i) w[i] = c.star_rotation[i] * e[0] + c.star_rotation[3 + i] * e[1] + c.star_rotation[6 + i] * e[2];
+    equatorial_to_world(279.23, 38.78, c.julian_day, p, dir);
+    CHECK(near(w[0], dir[0], 1e-4) && near(w[1], dir[1], 1e-4) && near(w[2], dir[2], 1e-4));
+  }
+  // ---- the atmosphere
+  const AtmosphereParams ap;
+  AtmosphereLuts luts;
+  const auto t0 = std::chrono::steady_clock::now();
+  build_luts(ap, &luts);
+  std::printf("luts built in %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  {
+    // the table against brute force, from the ground and from 30 km, over a range of angles
+    float worst = 0.f;
+    for (float h : {0.01f, 1.f, 30.f})
+      for (float mu : {1.f, 0.5f, 0.2f, 0.05f, 0.f}) {
+        float a[3], b[3];
+        sample_transmittance(luts, ap.bottom_radius + h, mu, a);
+        transmittance_reference(ap, ap.bottom_radius + h, mu, b);
+        for (int c = 0; c < 3; ++c) worst = std::max(worst, std::fabs(a[c] - b[c]));
+      }
+    std::printf("transmittance table error: %.4f\n", worst);
+    CHECK(worst < 0.01f);
+    float z[3], hz[3];
+    transmittance_reference(ap, ap.bottom_radius, 1.f, z);
+    transmittance_reference(ap, ap.bottom_radius, 0.02f, hz);
+    std::printf("zenith transmittance %.3f %.3f %.3f, near the horizon %.3f %.3f %.3f\n", z[0], z[1], z[2], hz[0], hz[1], hz[2]);
+    CHECK(z[0] > z[1] && z[1] > z[2] && near(z[2], 0.76, 0.04) && z[0] > 0.9f);   // blue is scattered most
+    CHECK(hz[2] < 0.1f && hz[0] > hz[2] * 4.f);
+  }
+  {
+    // noon: a blue sky, about a few percent of the sun per steradian at the zenith, white-ish sunlight at the ground
+    SkyLight sun;
+    const float el = 60.f * 3.14159265f / 180.f;
+    sun.dir[0] = 0.f; sun.dir[1] = std::sin(el); sun.dir[2] = std::cos(el);
+    const float up[3] = {0, 1, 0};
+    float zen[3];
+    sky_radiance(luts, 0.f, up, &sun, 1, 1e9f, false, zen);
+    std::printf("noon zenith radiance %.4f %.4f %.4f\n", zen[0], zen[1], zen[2]);
+    CHECK(zen[2] > zen[1] && zen[1] > zen[0]);
+    CHECK(lum(zen) > 0.02f * 3.f * 0.2f && lum(zen) < 0.2f * 3.f);
+    float g[3];
+    light_at(luts, 0.f, sun, g);
+    CHECK(g[0] > 2.5f && g[0] < 3.f && g[2] > 0.7f * g[0]);
+    // sunset: the sun 2 degrees up is red, so is the sky towards it near the horizon; the sky opposite stays bluer
+    SkyLight low;
+    const float e2 = 2.f * 3.14159265f / 180.f;
+    low.dir[0] = 0.f; low.dir[1] = std::sin(e2); low.dir[2] = std::cos(e2);
+    light_at(luts, 0.f, low, g);
+    std::printf("sunset sunlight %.3f %.3f %.3f\n", g[0], g[1], g[2]);
+    CHECK(g[0] > 2.f * g[2] && g[0] < 3.f);
+    const float toward[3] = {0.f, 0.05f, 0.9987f}, away[3] = {0.f, 0.05f, -0.9987f};
+    float lt[3], la[3];
+    sky_radiance(luts, 0.f, toward, &low, 1, 1e9f, false, lt);
+    sky_radiance(luts, 0.f, away, &low, 1, 1e9f, false, la);
+    std::printf("sunset horizon towards the sun %.4f %.4f %.4f, away %.4f %.4f %.4f\n", lt[0], lt[1], lt[2], la[0], la[1], la[2]);
+    CHECK(lt[0] > lt[2] && lum(lt) > lum(la));
+    // below the horizon: the sun gives no light at the ground, the sky dims to nothing
+    SkyLight night;
+    night.dir[0] = 0.f; night.dir[1] = -0.3f; night.dir[2] = 0.954f;
+    light_at(luts, 0.f, night, g);
+    CHECK(g[0] == 0.f && g[1] == 0.f && g[2] == 0.f);
+    sky_radiance(luts, 0.f, up, &night, 1, 1e9f, false, zen);
+    CHECK(lum(zen) < 1e-3f);
+    // multiple scattering adds light, but not most of it at noon
+    AtmosphereLuts single = luts;
+    for (float& v : single.multiscatter) v = 0.f;
+    float zs[3];
+    sky_radiance(single, 0.f, up, &sun, 1, 1e9f, false, zs);
+    sky_radiance(luts, 0.f, up, &sun, 1, 1e9f, false, zen);
+    std::printf("zenith luminance single %.4f, with multiple scattering %.4f\n", lum(zs), lum(zen));
+    CHECK(lum(zen) > lum(zs) * 1.1f && lum(zen) < lum(zs) * 1.8f);
+    // aerial perspective: a short segment barely changes the view, a long one hazes it
+    const float flat[3] = {1.f, 0.f, 0.f};
+    float near_t[3], far_t[3], ins[3];
+    sky_radiance(luts, 0.f, flat, &sun, 1, 0.05f, false, ins, near_t);
+    sky_radiance(luts, 0.f, flat, &sun, 1, 20.f, false, ins, far_t);
+    CHECK(near_t[1] > 0.99f && far_t[1] < 0.9f && far_t[2] < far_t[0]);
+    // ambient: lit from above more than below, bluish, and the irradiance at a fraction of the sun's
+    float sh[27];
+    sky_ambient_sh(luts, 0.f, &sun, 1, sh, 12);
+    const float b_up[9] = {0.282095f, 0.488603f, 0, 0, 0, 0, 0.315392f * -1.f, 0, 0.546274f * -1.f};
+    const float b_dn[9] = {0.282095f, -0.488603f, 0, 0, 0, 0, 0.315392f * -1.f, 0, 0.546274f * -1.f};
+    float irr_up[3] = {0, 0, 0}, irr_dn[3] = {0, 0, 0};
+    for (int i = 0; i < 9; ++i)
+      for (int c = 0; c < 3; ++c) { irr_up[c] += sh[3 * i + c] * b_up[i]; irr_dn[c] += sh[3 * i + c] * b_dn[i]; }
+    std::printf("ambient (irradiance / pi) up %.4f %.4f %.4f, down %.4f %.4f %.4f\n", irr_up[0], irr_up[1], irr_up[2], irr_dn[0], irr_dn[1], irr_dn[2]);
+    // from above: the blue sky; from below: the sunlit grey ground (brighter than the sky: it bounces 30% of the sun)
+    CHECK(irr_up[2] > 2.f * irr_up[0] && irr_dn[0] > 0.f && std::fabs(irr_dn[0] - irr_dn[2]) < 0.3f * irr_dn[0]);
+    CHECK(lum(irr_up) * 3.14159f > 0.05f * 2.6f && lum(irr_up) * 3.14159f < 0.5f * 2.6f);
+  }
+  // ---- the system: the time, the date rolling over, the light it drives
+  {
+    World world;
+    SceneSchema schema;
+    register_sky_components(world, schema);
+    SkySystem ss;
+    ss.update(world, 0.016f, true);
+    CHECK(!ss.active());
+    Transform lt;
+    ::ignis::Light light;
+    const Entity le = world.create(lt, light);
+    Sky s;
+    s.year = 2026; s.month = 6; s.day = 21; s.time = 23.5f; s.utc_offset = 2.f; s.latitude = 48.f; s.longitude = 11.f;
+    s.time_speed = 3600.f;   // an hour a second
+    const Entity se = world.create(s);
+    ss.update(world, 0.f, true);
+    CHECK(ss.active() && ss.lut_builds() == 1 && ss.state().now.day == 21);
+    const uint32_t amb = ss.ambient_builds();
+    ss.update(world, 0.f, true);
+    CHECK(ss.lut_builds() == 1 && ss.ambient_builds() == amb);   // nothing moved: no rebuilds
+    ss.update(world, 1.f, false);
+    CHECK(near(ss.elapsed(), 0.0, 1e-9));                            // the editor outside play: the clock stands still
+    ss.update(world, 1.f, true);
+    CHECK(ss.state().now.day == 22 && near(ss.state().now.hours, 0.5, 1e-4));
+    CHECK(ss.state().star_visibility > 0.9f && ss.state().sun_ground[0] == 0.f);
+    // midday: the light points along the sun, white-ish and bright
+    world.get<Sky>(se)->time = 13.f;
+    ss.reset();
+    ss.update(world, 0.f, false);
+    const SkyState& st = ss.state();
+    CHECK(st.light == le && !st.moon_drives_light && st.star_visibility == 0.f);
+    const Mat4 m = compose(*world.get<Transform>(le));
+    const float fwd[3] = {-m.m[8], -m.m[9], -m.m[10]};   // -Z: where the light shines
+    CHECK(near(fwd[0], -st.sun_dir[0], 1e-4) && near(fwd[1], -st.sun_dir[1], 1e-4) && near(fwd[2], -st.sun_dir[2], 1e-4));
+    const ::ignis::Light* l = world.get<::ignis::Light>(le);
+    std::printf("midday light: intensity %.3f colour %.3f %.3f %.3f, sun elevation %.1f\n", l->intensity, l->color[0], l->color[1], l->color[2],
+                st.celestial.sun_elevation);
+    CHECK(l->intensity > 2.5f && l->intensity < 3.2f && l->color[2] > 0.75f);
+    // a late evening with the moon up drives the moon's light instead; switching drive_light off leaves the light alone
+    world.get<Sky>(se)->year = 2024; world.get<Sky>(se)->month = 1; world.get<Sky>(se)->day = 25; world.get<Sky>(se)->time = 23.f;
+    world.get<Sky>(se)->utc_offset = 0.f; world.get<Sky>(se)->longitude = 0.f;
+    ss.update(world, 0.f, false);
+    std::printf("full moon night: moon elevation %.1f, light %.4f\n", ss.state().celestial.moon_elevation, world.get<::ignis::Light>(le)->intensity);
+    CHECK(ss.state().moon_drives_light && world.get<::ignis::Light>(le)->intensity > 0.f && world.get<::ignis::Light>(le)->intensity < 0.2f);
+    world.get<::ignis::Light>(le)->intensity = 7.f;
+    world.get<Sky>(se)->drive_light = 0;
+    ss.update(world, 0.f, false);
+    CHECK(world.get<::ignis::Light>(le)->intensity == 7.f && !ss.state().light.valid());
+    // garbage in the component stays harmless
+    Sky* bad = world.get<Sky>(se);
+    bad->month = 99; bad->day = 0; bad->time = NAN; bad->latitude = 500.f; bad->rayleigh = -3.f; bad->mie_g = 7.f; bad->time_speed = INFINITY;
+    ss.update(world, 1.f, true);
+    CHECK(std::isfinite(ss.state().sun_dir[0]) && std::isfinite(ss.state().sh[0]));
+    // the schema knows the component (scenes save and load it)
+    CHECK(schema.find("Sky") != kInvalidComponent);
+  }
+  std::printf("sky: ok\n");
+  return 0;
+}

@@ -73,6 +73,7 @@ Document::Document() {
   water = terrain::register_water_components(world, schema);
   scatter = terrain::register_scatter_components(world, schema);
   wind = terrain::register_wind_components(world, schema);
+  sky = sky::register_sky_components(world, schema);
   nav = nav::register_nav_components(world, schema);
   ai = ai::register_ai_components(world, schema);
   net_identity = net::register_net_components(world, schema);

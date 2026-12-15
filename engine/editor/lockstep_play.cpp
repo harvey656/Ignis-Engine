@@ -16,6 +16,7 @@ void register_scene_components(World& w, SceneSchema& s) {
   terrain::register_water_components(w, s);
   terrain::register_scatter_components(w, s);
   terrain::register_wind_components(w, s);
+  sky::register_sky_components(w, s);
   nav::register_nav_components(w, s);
   ai::register_ai_components(w, s);
   net::register_net_components(w, s);

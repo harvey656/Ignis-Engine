@@ -202,6 +202,7 @@ public:
   terrain::TerrainSystem& terrain() { return terrain_; }
   const WindFrame* wind_frame() const { return wind_.frame(); }   // SceneRenderOptions::wind
   terrain::WindSystem& wind() { return wind_; }
+  sky::SkySystem& sky() { return sky_; }
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
   void set_sculpt(bool on) { sculpt_ = on; }
   bool sculpting() const { return sculpt_ && !doc_.locked(); }
@@ -398,6 +399,7 @@ private:
   terrain::WaterSystem water_;
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
+  sky::SkySystem sky_;      // time of day + atmosphere; the clock runs only while playing
   nav::NavSystem nav_{doc_.nav};
   bool show_navmesh_ = false, show_nav_gizmos_ = true;
   uint64_t nav_test_a_ = 0, nav_test_b_ = 0;

@@ -23,6 +23,7 @@
 #include "nav/nav_scene.h"
 #include "net/replication.h"
 #include "physics/physics.h"
+#include "sky/sky.h"
 #include "render/scene_assets.h"
 #include "scene/prefab_spawn.h"
 #include "scene/project_manifest.h"
@@ -185,6 +186,7 @@ bool load_scene(const json::Value& doc, const std::string& base_dir) {
   terrain::register_water_components(world, schema);
   terrain::register_scatter_components(world, schema);
   terrain::register_wind_components(world, schema);
+  sky::register_sky_components(world, schema);   // parsed only: the system builds tables (slow) and is tested in test_sky
   nav::NavSystem nav_sys(nav::register_nav_components(world, schema));
   ai::AISystem ai_sys(ai::register_ai_components(world, schema));
   ai_sys.set_base_dir(base_dir);

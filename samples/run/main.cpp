@@ -75,6 +75,7 @@
 #include "terrain/voxel.h"
 #include "terrain/water.h"
 #include "terrain/scatter.h"
+#include "sky/sky.h"
 #include "terrain/wind.h"
 #include "nav/nav_scene.h"
 #include "ai/ai_scene.h"
@@ -241,6 +242,8 @@ int run(const Options& opt) {
   terrain::register_scatter_components(world, cpp_schema(cworld));
   terrain::ScatterSystem scatter_sys;
   terrain::register_wind_components(world, cpp_schema(cworld));
+  sky::register_sky_components(world, cpp_schema(cworld));
+  sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
@@ -524,6 +527,7 @@ int run(const Options& opt) {
     ai_sys.update(world, dt, ai::AIInputs{&nav_sys, &hs.physics});   // decisions first: they set the agents' destinations for the nav update below
     nav_sys.update(world, dt, nav::NavInputs{&terrain_sys, &hs.physics});   // agents walk before the physics step sees them
     wind_sys.update(world, &terrain_sys, dt);  // bodies with WindDrag feel the wind before the step
+    sky_sys.update(world, dt, true);
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     bool water_moved = false;
@@ -596,6 +600,14 @@ int run(const Options& opt) {
     sync_ms_total += stats.sync_ms;
     sync_ms_max = std::max<double>(sync_ms_max, stats.sync_ms);
     ++frame;
+  }
+  if (sky_sys.active()) {
+    const sky::SkyState& ss = sky_sys.state();
+    const int mins = int(ss.now.hours * 60.0 + 0.5);
+    std::printf("sky: %04d-%02u-%02u %02d:%02d, sun elevation %.1f, moon %.0f%% lit at %.1f, light %s %.3f\n", int(ss.now.year), ss.now.month, ss.now.day,
+                (mins / 60) % 24, mins % 60, double(ss.celestial.sun_elevation), double(ss.celestial.moon_illuminated) * 100.0, double(ss.celestial.moon_elevation),
+                !ss.light.valid() ? "none" : ss.moon_drives_light ? "moon" : "sun",
+                ss.light.valid() && world.get<Light>(ss.light) ? double(world.get<Light>(ss.light)->intensity) : 0.0);
   }
   if (nav_sys.ready()) {
     const nav::Stats ns = nav_sys.mesh.stats();
