@@ -7,8 +7,12 @@
 // day in 24 minutes). The editor does not move it outside play.
 #pragma once
 #include <cstdint>
+#include <future>
+#include <memory>
 
 #include "core/ecs.h"
+#include "render/env_map.h"
+#include "render/scene_view.h"
 #include "scene/scene.h"
 #include "sky/atmosphere.h"
 #include "sky/celestial.h"
@@ -64,25 +68,55 @@ struct SkyState {
   Entity light;                            // the driven directional light (invalid: none / drive_light off)
 };
 
+// The renderer's inputs, built on the CPU from the atmosphere tables: the sky view and aerial perspective tables (SkyFrame) and a small
+// prefiltered environment map of the sky (and lit ground) for ambient light and reflections. Pure: safe on a worker thread.
+struct SkyProducts {
+  TextureData view_lut, aerial_lut;
+  std::shared_ptr<EnvironmentMap> env;
+  uint64_t id = 0;
+};
+std::shared_ptr<SkyProducts> build_sky_products(const AtmosphereLuts& luts, float height_km, const SkyLight lights[2]);
+// The sky view table's direction mapping (render/scene_view.h, SkyFrame), CPU side.
+void sky_view_uv(const float dir[3], float* u, float* v);
+void sky_view_dir(float u, float v, float dir[3]);
+
 class SkySystem {
  public:
+  SkySystem() = default;
+  ~SkySystem();
+  SkySystem(const SkySystem&) = delete;
+  SkySystem& operator=(const SkySystem&) = delete;
   // `advance`: let the clock run (play). Recomputes positions every call; the tables only when the atmosphere changes, the ambient
   // when the lights moved by more than a small angle.
   void update(World& world, float dt, bool advance);
   const SkyState& state() const { return state_; }
-  const AtmosphereLuts& luts() const { return luts_; }
+  const AtmosphereLuts& luts() const { return *luts_; }
   bool active() const { return state_.active; }
   double elapsed() const { return elapsed_; }   // game seconds the clock has run since the component's time
   void set_elapsed(double s) { elapsed_ = s; }
   void reset() { elapsed_ = 0.0; }
   uint32_t lut_builds() const { return lut_builds_; }
-  uint32_t ambient_builds() const { return ambient_builds_; }
+  uint32_t ambient_builds() const { return ambient_builds_; }   // sky images (and the ambient light) built
+  // Rebuild the sky images on a worker thread (the editor, interactive runs): the sky then lags the clock by a frame or so. Off (the default),
+  // update() builds them before it returns, so a frame always matches its time (tests, headless captures).
+  void set_async(bool on) { async_ = on; }
+  // The renderer's view of the sky: null until the first images exist.
+  const SkyFrame* frame() const { return state_.active && products_ ? &frame_ : nullptr; }
+  const EnvironmentMap* environment() const { return state_.active && products_ ? products_->env.get() : nullptr; }
+  // Points the render options at the sky: background, ambient and reflections from it, and the default sun (for scenes without a directional light).
+  void apply(SceneRenderOptions* ro) const;
 
  private:
+  void finish_products(std::shared_ptr<SkyProducts> p);
+  void fill_frame();
   SkyState state_;
-  AtmosphereLuts luts_;
+  std::shared_ptr<AtmosphereLuts> luts_ = std::make_shared<AtmosphereLuts>();
+  std::shared_ptr<SkyProducts> products_;
+  std::future<std::shared_ptr<SkyProducts>> pending_;
+  bool async_ = false, want_products_ = false;
+  SkyFrame frame_;
   double elapsed_ = 0.0;
-  float last_sun_[3] = {0, 0, 0}, last_moon_[3] = {0, 0, 0}, last_moon_light_ = -1.f, last_sun_light_ = -1.f;
+  float last_sun_[3] = {0, 0, 0}, last_moon_[3] = {0, 0, 0}, last_moon_light_ = -1.f, last_sun_light_ = -1.f, last_altitude_ = -1.f;
   uint32_t lut_builds_ = 0, ambient_builds_ = 0;
 };
 

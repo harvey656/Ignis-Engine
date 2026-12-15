@@ -71,6 +71,21 @@ struct WindFrame {
   std::vector<float> map;
   uint32_t map_nx = 0, map_nz = 0;
 };
+// Physical sky (Lumina, sky/sky.h): eight float4 in the scene block at sceneblock::kSky. With it the background is the sky (sun disc, moon with its phase, stars)
+// and lit surfaces fade into the air with distance (aerial perspective). [0] unit direction to the sun, cos of its angular radius | [1] sun disc radiance, flags (uint
+// bits; written by pack_scene_block: 1 = sky on) | [2] direction to the moon, cos of its angular radius | [3] moon disc radiance, 0 | [4] sky-view slot, aerial slot (uint
+// bits; written by pack_scene_block), km of atmosphere per world metre, aerial table range (km) | [5..7] xyz: star rotation columns (equatorial -> world), [5].w star
+// brightness. The two tables are RGBA16F images: the sky view (kSkyViewW x kSkyViewH; u = azimuth as in an equirect map, v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) with l
+// the elevation) and the aerial perspective (kAerialSlices slices of kAerialDirs x kAerialDirs side by side; directions as the sky view, slice s at
+// range * ((s + 1) / kAerialSlices)^2; rgb in-scattered light, a transmittance).
+struct SkyFrame {
+  static constexpr uint32_t kSkyViewW = 192, kSkyViewH = 108, kAerialDirs = 32, kAerialSlices = 16;
+  uint64_t lut_id = 0;                      // changes whenever the tables are rewritten: renderers upload them again
+  const TextureData* view_lut = nullptr;    // kSkyViewW x kSkyViewH
+  const TextureData* aerial_lut = nullptr;  // kAerialDirs * kAerialSlices x kAerialDirs
+  float v[32] = {};
+};
+
 // Adds the frame's mesh particles to the draw list as unkeyed items (frustum culled; one per submesh). Particles whose colour is not white get a tinted
 // copy of their material, appended to `extra_materials` (indices follow assets.materials, see material_at); copies are shared between equal colours.
 // Call before the list is jittered / sorted for anything else; the blend list is re-sorted back-to-front.
@@ -105,6 +120,9 @@ struct Environment {
   const EnvironmentMap* map = nullptr;  // not owned; must outlive the frame. Overrides the gradient for lighting.
   float rotation = 0.f;                 // radians about +Y (map only)
   bool draw_background = false;         // paint the sky / map instead of the clear colour
+  // With implicit_sun: the default light's travel direction and colour * intensity (sun_override_set), e.g. from the physical sky.
+  bool sun_override_set = false;
+  float sun_override_dir[3] = {0, -1, 0}, sun_override_radiance[3] = {0, 0, 0};
 };
 
 struct ParticleFrame;  // render/particle_view.h
@@ -138,6 +156,7 @@ struct SceneRenderOptions {
   const ParticleFrame* particles = nullptr;
   // Wind for vertex sway, copied by add_passes(); may be null (still air).
   const WindFrame* wind = nullptr;
+  const SkyFrame* sky = nullptr;  // physical sky (needs env.draw_background for the background); null: the gradient / environment map
   // Clustered submeshes (SubMesh::cluster_count > 0, see cluster/cluster.h): the renderer picks the cut of each hierarchy on the GPU so that no cluster is off by
   // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
   bool clusters = true;
@@ -228,7 +247,8 @@ constexpr uint32_t kLightStride = 4;     // [0] position.xyz range | [1] directi
 constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (float4 index, uint bits), y ambient-occlusion strength, z shadow softness (PCSS), w skin palette base
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
-constexpr uint32_t kMaterials = 161;
+constexpr uint32_t kSky = 161;          // 8 float4: see SkyFrame
+constexpr uint32_t kMaterials = 169;
 constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4,  // bits 4..5: WrapMode
@@ -303,6 +323,8 @@ struct SceneBlockInputs {
   const Mat4* unjit_vp = nullptr;  // TAA: this frame's view-projection without jitter (null: list->view_proj)
   const SkinPalette* palette = nullptr;  // joint matrices appended to the block (kPost.w = current base, kPost.x = previous base)
   const WindFrame* wind = nullptr;       // may be null
+  const SkyFrame* sky = nullptr;         // may be null
+  uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);

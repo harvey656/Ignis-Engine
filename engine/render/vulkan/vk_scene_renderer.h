@@ -197,6 +197,10 @@ private:
   GpuTexture env_tex_{};
   uint32_t env_slot_ = ~0u;
   void release_env();
+  uint64_t sky_id_ = 0;                       // the physical sky's tables (SkyFrame), uploaded when lut_id changes
+  GpuTexture sky_view_tex_{}, sky_aer_tex_{};
+  uint32_t sky_view_slot_ = ~0u, sky_aer_slot_ = ~0u;
+  void release_sky();
   // TAA history (RGBA16F, owned here, imported into the graph each frame)
   GpuTexture hist_{};
   uint32_t hist_w_ = 0, hist_h_ = 0;

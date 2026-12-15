@@ -267,6 +267,7 @@ struct VulkanHost {
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
+      ui.sky().apply(&ro);
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;
@@ -492,6 +493,7 @@ struct D3D12Host {
       ro.env = doc.environment;
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
+      ui.sky().apply(&ro);
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;
@@ -648,6 +650,7 @@ int run(const Options& opt) {
   if (!host.init_imgui(window.get())) { std::fprintf(stderr, "imgui backend init failed\n"); return 1; }
 
   EditorUi ui(doc);
+  ui.sky().set_async(!headless);   // the window: sky images on a worker thread; headless runs stay deterministic
   ui.setup_style(host.srgb_backbuffer(), dpi);
   {
     const std::string sp = !opt.settings.empty() ? opt.settings : (headless ? std::string() : default_settings_path());

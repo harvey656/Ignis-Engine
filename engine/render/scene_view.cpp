@@ -310,6 +310,10 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
     for (int i = 0; i < 3; ++i) s.direction[i] = -to_light[i];
     normalize3(s.direction);
     s.radiance[0] = 3.f; s.radiance[1] = 2.85f; s.radiance[2] = 2.55f;
+    if (env.sun_override_set) {
+      for (int i = 0; i < 3; ++i) { s.direction[i] = env.sun_override_dir[i]; s.radiance[i] = env.sun_override_radiance[i]; }
+      normalize3(s.direction);
+    }
     s.shadow = want_shadows;
     out.push_back(s);
   }
@@ -682,6 +686,12 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     p[12] = l.spot_scale;
     p[13] = l.spot_offset;
     p[14] = !sh ? -1.f : (int(i) == spot_light ? float(sh->spot_tile) : (int(i) == point_light ? float(sh->point_tile) : -1.f));
+  }
+  if (in.sky && in.sky_view_slot != ~0u && in.sky_aerial_slot != ~0u) {
+    std::memcpy(v4(kSky), in.sky->v, sizeof in.sky->v);
+    put_u32(v4(kSky + 1) + 3, 1u);
+    put_u32(v4(kSky + 4) + 0, in.sky_view_slot);
+    put_u32(v4(kSky + 4) + 1, in.sky_aerial_slot);
   }
   if (in.wind) {
     std::memcpy(v4(kWind), in.wind->v, sizeof in.wind->v);

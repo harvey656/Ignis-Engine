@@ -7,7 +7,8 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ### Unreleased (towards 0.1.1)
 
-- Lumina, step 1 (the sky model): a `Sky` component with a date, a clock, a place on Earth and a physical atmosphere. It computes the sun, moon (with its phase) and star positions, and the sunlight and ambient light that come through the air. It aims and colours the scene's first directional light: the sun by day, the moon by night. The clock runs at `time_speed` while playing. Rendering the physical sky comes next. See [docs/LIGHTING.md](docs/LIGHTING.md).
+- Lumina, step 1 (the sky model): a `Sky` component with a date, a clock, a place on Earth and a physical atmosphere. It computes the sun, moon (with its phase) and star positions, and the sunlight and ambient light that come through the air. It aims and colours the scene's first directional light: the sun by day, the moon by night. The clock runs at `time_speed` while playing. See [docs/LIGHTING.md](docs/LIGHTING.md).
+- Lumina, step 1 (the drawn sky): scenes with a `Sky` draw the physical sky on Vulkan and D3D12, with the sun disc, the moon in its phase and the stars. Ambient light and reflections come from the sky, and distant surfaces fade into the air (aerial perspective). The sky images are rebuilt on a worker thread as the sun moves.
 - Editor: maximising the window with the custom title bar no longer covers the Windows taskbar (the window fills the monitor's work area; an auto-hide taskbar can still be revealed).
 - Editor: flying the camera (right mouse held) no longer lets the hidden pointer drift over other panels, highlighting or clicking them; when you let go the pointer is back where it started.
 

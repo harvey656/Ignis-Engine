@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstring>
 
 #include "scene/transform.h"
 
@@ -105,8 +108,10 @@ void SkySystem::update(World& world, float dt, bool advance) {
 
   const AtmosphereParams ap = atmosphere_from(s);
   bool rebuilt = false;
-  if (!luts_.valid() || !(luts_.params == ap)) {
-    build_luts(ap, &luts_);
+  if (!luts_->valid() || !(luts_->params == ap)) {
+    auto l = std::make_shared<AtmosphereLuts>();   // a new table: a build running on a worker keeps the old one
+    build_luts(ap, l.get());
+    luts_ = std::move(l);
     ++lut_builds_;
     rebuilt = true;
   }
@@ -118,10 +123,10 @@ void SkySystem::update(World& world, float dt, bool advance) {
   const float sun_i = std::max(finite_or(s.sun_intensity, 3.2f), 0.f);
   const float moon_i = sun_i * std::max(finite_or(s.moon_intensity, 0.05f), 0.f) * c.moon_illuminated;
   for (int i = 0; i < 3; ++i) { state_.sun_illuminance[i] = sun_i; state_.moon_illuminance[i] = moon_i; }
-  state_.altitude_km = std::max(finite_or(s.altitude, 0.f), 0.f) * 0.001f;
-  state_.sun_size = std::max(finite_or(s.sun_size, 1.f), 0.f);
+  state_.altitude_km = std::min(std::max(finite_or(s.altitude, 0.f), 0.f), 90000.f) * 0.001f;
+  state_.sun_size = std::min(std::max(finite_or(s.sun_size, 1.f), 0.f), 50.f);
   state_.star_intensity = std::max(finite_or(s.star_intensity, 1.f), 0.f);
-  state_.aerial_scale = std::max(finite_or(s.aerial_scale, 1.f), 0.f);
+  state_.aerial_scale = std::min(std::max(finite_or(s.aerial_scale, 1.f), 0.f), 1000.f);
   state_.star_visibility = smooth01(-2.f, -14.f, c.sun_elevation);
 
   SkyLight lights[2];
@@ -129,19 +134,33 @@ void SkySystem::update(World& world, float dt, bool advance) {
     lights[0].dir[i] = c.sun_dir[i]; lights[0].illuminance[i] = sun_i;
     lights[1].dir[i] = c.moon_dir[i]; lights[1].illuminance[i] = moon_i;
   }
-  light_at(luts_, state_.altitude_km, lights[0], state_.sun_ground);
-  light_at(luts_, state_.altitude_km, lights[1], state_.moon_ground);
+  light_at(*luts_, state_.altitude_km, lights[0], state_.sun_ground);
+  light_at(*luts_, state_.altitude_km, lights[1], state_.moon_ground);
 
-  // ambient: only when the lights have moved / changed enough to notice
+  // the sky images (and the ambient light): only when the lights have moved / changed enough to notice
   auto moved = [](const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0.99999f; };   // ~0.25 degrees
   auto changed = [](float a, float b) { return std::fabs(a - b) > 0.005f * std::max(std::fabs(b), 1e-4f); };
-  if (rebuilt || moved(c.sun_dir, last_sun_) || moved(c.moon_dir, last_moon_) || changed(sun_i, last_sun_light_) || changed(moon_i, last_moon_light_)) {
-    sky_ambient_sh(luts_, state_.altitude_km, lights, 2, state_.sh, 12);
-    ++ambient_builds_;
+  if (rebuilt || moved(c.sun_dir, last_sun_) || moved(c.moon_dir, last_moon_) || changed(sun_i, last_sun_light_) || changed(moon_i, last_moon_light_) ||
+      std::fabs(state_.altitude_km - last_altitude_) > 1e-4f) {
+    want_products_ = true;
     for (int i = 0; i < 3; ++i) { last_sun_[i] = c.sun_dir[i]; last_moon_[i] = c.moon_dir[i]; }
     last_sun_light_ = sun_i;
     last_moon_light_ = moon_i;
+    last_altitude_ = state_.altitude_km;
   }
+  if (pending_.valid() && (!async_ || pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) finish_products(pending_.get());
+  if (want_products_ && !pending_.valid()) {
+    want_products_ = false;
+    std::shared_ptr<const AtmosphereLuts> l = luts_;
+    const float h = state_.altitude_km;
+    const SkyLight ls[2] = {lights[0], lights[1]};
+    if (async_ && products_) {
+      pending_ = std::async(std::launch::async, [l, h, ls]() { return build_sky_products(*l, h, ls); });
+    } else {
+      finish_products(build_sky_products(*l, h, ls));
+    }
+  }
+  fill_frame();
 
   // the driven light: the sun until it is just under the horizon, then the moon while it is up
   state_.light = Entity{};
@@ -160,6 +179,164 @@ void SkySystem::update(World& world, float dt, bool advance) {
   l->intensity = m;
   if (m > 1e-6f)
     for (int i = 0; i < 3; ++i) l->color[i] = g[i] / m;
+}
+
+namespace {
+std::atomic<uint64_t> g_products_id{1};
+void put_rgba16f(TextureData* t, uint32_t w, uint32_t h, const std::vector<float>& rgba) {
+  t->width = w;
+  t->height = h;
+  t->srgb = false;
+  t->half_float = true;
+  t->mips.assign(1, std::vector<uint8_t>(size_t(w) * h * 8));
+  auto* hp = reinterpret_cast<uint16_t*>(t->mips[0].data());
+  for (size_t i = 0; i < size_t(w) * h * 4; ++i) hp[i] = float_to_half(std::isfinite(rgba[i]) ? std::min(std::max(rgba[i], 0.f), 60000.f) : 0.f);
+}
+constexpr float kPiF = 3.14159265358979f;
+constexpr float kAerialRangeKm = 32.f;
+}  // namespace
+
+void sky_view_uv(const float d[3], float* u, float* v) {
+  const float lat = std::asin(std::min(std::max(d[1], -1.f), 1.f));
+  *u = std::atan2(d[0], -d[2]) / (2.f * kPiF) + 0.5f;
+  const float x = std::sqrt(std::fabs(lat) / (0.5f * kPiF));
+  *v = 0.5f + 0.5f * (lat < 0.f ? -x : x);
+}
+
+void sky_view_dir(float u, float v, float d[3]) {
+  const float x = v * 2.f - 1.f;
+  const float lat = (x < 0.f ? -x * x : x * x) * 0.5f * kPiF;
+  const float phi = (u - 0.5f) * 2.f * kPiF;
+  d[0] = std::cos(lat) * std::sin(phi);
+  d[1] = std::sin(lat);
+  d[2] = -std::cos(lat) * std::cos(phi);
+}
+
+std::shared_ptr<SkyProducts> build_sky_products(const AtmosphereLuts& luts, float height_km, const SkyLight lights[2]) {
+  auto p = std::make_shared<SkyProducts>();
+  p->id = g_products_id++;
+  // ---- the sky view
+  const uint32_t W = SkyFrame::kSkyViewW, H = SkyFrame::kSkyViewH;
+  std::vector<float> view(size_t(W) * H * 4, 0.f);
+  for (uint32_t y = 0; y < H; ++y)
+    for (uint32_t x = 0; x < W; ++x) {
+      float d[3];
+      sky_view_dir((float(x) + 0.5f) / float(W), (float(y) + 0.5f) / float(H), d);
+      float* o = &view[(size_t(y) * W + x) * 4];
+      sky_radiance(luts, height_km, d, lights, 2, 1e9f, false, o, nullptr, 24);   // no lit ground: below the horizon fades through haze to dark
+      o[3] = 1.f;
+    }
+  put_rgba16f(&p->view_lut, W, H, view);
+  // ---- aerial perspective: march once per direction, record at each slice
+  const uint32_t N = SkyFrame::kAerialDirs, S = SkyFrame::kAerialSlices;
+  std::vector<float> aer(size_t(N) * S * N * 4, 0.f);
+  const float r0 = luts.params.bottom_radius + std::max(height_km, 0.001f);
+  for (uint32_t y = 0; y < N; ++y)
+    for (uint32_t x = 0; x < N; ++x) {
+      float d[3];
+      sky_view_dir((float(x) + 0.5f) / float(N), (float(y) + 0.5f) / float(N), d);
+      float L[3] = {0, 0, 0}, T[3] = {1, 1, 1};
+      float t_prev = 0.f;
+      for (uint32_t s = 0; s < S; ++s) {
+        const float f = (float(s) + 1.f) / float(S);
+        const float t_end = kAerialRangeKm * f * f;
+        for (int k = 0; k < 2; ++k) {   // two steps per slice
+          const float t1 = t_prev + (t_end - t_prev) * 0.5f;
+          const float dt = t1 - t_prev, t = 0.5f * (t_prev + t1);
+          const float pos[3] = {d[0] * t, r0 + d[1] * t, d[2] * t};
+          float Sc[3], ext[3];
+          inscatter_point(luts, pos, d, lights, 2, Sc, ext);
+          for (int c = 0; c < 3; ++c) {
+            const float st = std::exp(-ext[c] * dt);
+            L[c] += T[c] * Sc[c] * (1.f - st) / ext[c];
+            T[c] *= st;
+          }
+          t_prev = t1;
+        }
+        t_prev = t_end;
+        float* o = &aer[(size_t(y) * N * S + size_t(s) * N + x) * 4];
+        o[0] = L[0]; o[1] = L[1]; o[2] = L[2];
+        o[3] = (T[0] + T[1] + T[2]) / 3.f;
+      }
+    }
+  put_rgba16f(&p->aerial_lut, N * S, N, aer);
+  // ---- a small environment map for ambient light and reflections (from the sky view: no sun / moon discs, the lights do those)
+  const uint32_t EW = 128, EH = 64;
+  std::vector<float> eq(size_t(EW) * EH * 3);
+  for (uint32_t y = 0; y < EH; ++y)
+    for (uint32_t x = 0; x < EW; ++x) {
+      const float th = (float(y) + 0.5f) / float(EH) * kPiF, ph = ((float(x) + 0.5f) / float(EW) - 0.5f) * 2.f * kPiF;
+      const float d[3] = {std::sin(th) * std::sin(ph), std::cos(th), -std::sin(th) * std::cos(ph)};
+      if (d[1] < 0.f) {   // below the horizon the lighting sees the lit ground (bounce light)
+        sky_radiance(luts, height_km, d, lights, 2, 1e9f, true, &eq[(size_t(y) * EW + x) * 3], nullptr, 16);
+        continue;
+      }
+      float u, v;
+      sky_view_uv(d, &u, &v);
+      // bilinear in the view table
+      const float fx = u * float(W) - 0.5f, fy = std::min(std::max(v * float(H) - 0.5f, 0.f), float(H - 1));
+      const int x0 = int(std::floor(fx)), y0 = int(fy), y1 = std::min(y0 + 1, int(H) - 1);
+      const float ax = fx - float(x0), ay = fy - float(y0);
+      const uint32_t xa = uint32_t((x0 % int(W) + int(W)) % int(W)), xb = (xa + 1) % W;
+      for (int c = 0; c < 3; ++c) {
+        auto at = [&](uint32_t xx, int yy) { return view[(size_t(yy) * W + xx) * 4 + size_t(c)]; };
+        const float top = at(xa, y0) + (at(xb, y0) - at(xa, y0)) * ax, bot = at(xa, y1) + (at(xb, y1) - at(xa, y1)) * ax;
+        eq[(size_t(y) * EW + x) * 3 + size_t(c)] = top + (bot - top) * ay;
+      }
+    }
+  p->env = make_environment_map(eq.data(), EW, EH, "sky");
+  return p;
+}
+
+SkySystem::~SkySystem() {
+  if (pending_.valid()) pending_.wait();
+}
+
+void SkySystem::finish_products(std::shared_ptr<SkyProducts> p) {
+  if (!p) return;
+  products_ = std::move(p);
+  std::memcpy(state_.sh, products_->env->sh, sizeof state_.sh);
+  ++ambient_builds_;
+}
+
+void SkySystem::fill_frame() {
+  if (!products_) return;
+  SkyFrame& f = frame_;
+  f.lut_id = products_->id;
+  f.view_lut = &products_->view_lut;
+  f.aerial_lut = &products_->aerial_lut;
+  std::memset(f.v, 0, sizeof f.v);
+  const Celestial& c = state_.celestial;
+  // discs: the light that reaches the eye spread over the disc's solid angle (capped so bloom stays sane), the moon's lit by the sun in the shader
+  const float sun_r = 0.004654f * std::max(state_.sun_size, 0.05f), moon_r = 0.004521f * std::max(state_.sun_size, 0.05f);
+  const float sun_omega = 2.f * kPiF * (1.f - std::cos(sun_r)), moon_omega = 2.f * kPiF * (1.f - std::cos(moon_r));
+  for (int i = 0; i < 3; ++i) {
+    f.v[i] = c.sun_dir[i];
+    f.v[4 + i] = std::min(state_.sun_ground[i] / sun_omega, 2000.f);
+    f.v[8 + i] = c.moon_dir[i];
+    f.v[12 + i] = std::min(state_.moon_ground[i] / std::max(c.moon_illuminated, 0.02f) / moon_omega * 2.f, 200.f);   // a full moon's brightness, per lit texel
+  }
+  f.v[3] = std::cos(sun_r);
+  f.v[11] = std::cos(moon_r);
+  f.v[18] = 0.001f * state_.aerial_scale;
+  f.v[19] = kAerialRangeKm;
+  for (int i = 0; i < 3; ++i) { f.v[20 + i] = c.star_rotation[i]; f.v[24 + i] = c.star_rotation[3 + i]; f.v[28 + i] = c.star_rotation[6 + i]; }
+  f.v[23] = state_.star_intensity * state_.star_visibility;
+}
+
+void SkySystem::apply(SceneRenderOptions* ro) const {
+  const SkyFrame* f = frame();
+  if (!f) return;
+  ro->sky = f;
+  ro->env.map = products_->env.get();
+  ro->env.rotation = 0.f;
+  ro->env.intensity = 1.f;
+  ro->env.draw_background = true;
+  const bool moon = state_.moon_drives_light;
+  const float* g = moon ? state_.moon_ground : state_.sun_ground;
+  const float* d = moon ? state_.moon_dir : state_.sun_dir;
+  ro->env.sun_override_set = true;
+  for (int i = 0; i < 3; ++i) { ro->env.sun_override_dir[i] = -d[i]; ro->env.sun_override_radiance[i] = g[i]; }
 }
 
 }  // namespace ignis::sky

@@ -227,6 +227,7 @@ VkSceneRenderer::VkSceneRenderer(VulkanBackend& be, const SceneAssets& assets) :
 VkSceneRenderer::~VkSceneRenderer() {
   release_content();
   release_env();
+  release_sky();
   release_history();
   be_->wait_idle();
   for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
@@ -287,6 +288,23 @@ void VkSceneRenderer::ensure_history(uint32_t w, uint32_t h) {
   hist_w_ = w;
   hist_h_ = h;
   hist_valid_ = false;
+}
+
+void VkSceneRenderer::release_sky() {
+  if (!sky_view_tex_.image && !sky_aer_tex_.image) return;
+  be_->wait_idle();
+  vk::Context& ctx = be_->context();
+  for (auto* t : {&sky_view_tex_, &sky_aer_tex_}) {
+    if (!t->image) continue;
+    vkDestroyImageView(ctx.device, t->view, nullptr);
+    vmaDestroyImage(ctx.vma, t->image, t->alloc);
+    *t = {};
+  }
+  for (uint32_t* s : {&sky_view_slot_, &sky_aer_slot_}) {
+    if (*s != ~0u) be_->bindless_remove_image(*s);
+    *s = ~0u;
+  }
+  sky_id_ = 0;
 }
 
 void VkSceneRenderer::release_env() {
@@ -888,6 +906,8 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     VkDescriptorSet block = VK_NULL_HANDLE;
     ParticleFrame particles;
     WindFrame wind;
+    SkyFrame sky;   // valid when has_sky (its table pointers are not used after the upload)
+    bool has_sky = false;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
     struct GpuJob {
       GpuEmitter* em;
@@ -998,6 +1018,19 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     release_env();
   }
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
+  // physical sky: (re)upload its tables when they changed
+  if (opt.sky && opt.sky->view_lut && opt.sky->aerial_lut && opt.sky->lut_id != sky_id_) {
+    release_sky();
+    sky_view_tex_ = upload_texture(*opt.sky->view_lut);
+    sky_view_slot_ = be_->bindless_add_image(sky_view_tex_.view, samplers_[0]);   // repeat: azimuth wraps
+    sky_aer_tex_ = upload_texture(*opt.sky->aerial_lut);
+    sky_aer_slot_ = be_->bindless_add_image(sky_aer_tex_.view, samplers_[1]);     // clamp
+    sky_id_ = opt.sky->lut_id;
+  } else if (!opt.sky && sky_view_tex_.image) {
+    release_sky();
+  }
+  st->has_sky = opt.sky && sky_view_tex_.image;
+  if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
@@ -1309,6 +1342,9 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.shadow_softness = softness;
     in.palette = &st->palette;
     in.wind = &st->wind;
+    in.sky = st->has_sky ? &st->sky : nullptr;
+    in.sky_view_slot = sky_view_slot_;
+    in.sky_aerial_slot = sky_aer_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;

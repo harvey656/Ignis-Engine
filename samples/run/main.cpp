@@ -244,6 +244,7 @@ int run(const Options& opt) {
   terrain::register_wind_components(world, cpp_schema(cworld));
   sky::register_sky_components(world, cpp_schema(cworld));
   sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
+  sky_sys.set_async(!headless);   // interactive: rebuild the sky images on a worker; headless captures stay exact
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
@@ -590,6 +591,7 @@ int run(const Options& opt) {
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
+    sky_sys.apply(&ro);   // a Sky entity: the physical sky replaces the background and the ambient light
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
     if (opt.occlusion) ro.occlusion = &occlusion;
     ro.gpu_hiz = opt.gpu_hiz;

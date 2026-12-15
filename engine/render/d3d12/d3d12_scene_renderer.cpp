@@ -634,7 +634,7 @@ cbuffer PC : register(b0) { uint4 c[7]; };
 static const float PI = 3.14159265359;
 static const uint kCamera = 4, kCameraFwd = 5, kEnvTop = 6, kEnvHorizon = 7, kEnvGround = 8, kCounts = 9, kShadowParams = 10, kSplits = 11,
                   kEnvParams = 12, kEnvSH = 13, kSkyInv = 20, kShadowVP = 24, kTileParams = 64, kTileRects = 74, kLights = 84, kLightStride = 4,
-                  kPost = 148, kMotion = 149, kWind = 157, kMaterials = 161, kMaterialStride = 6;
+                  kPost = 148, kMotion = 149, kWind = 157, kSky = 161, kMaterials = 169, kMaterialStride = 6;
 
 float4 S(uint i) { return asfloat(gScene.Load4(i * 16)); }
 uint4 SU(uint i) { return gScene.Load4(i * 16); }
@@ -747,6 +747,68 @@ float3 gradient(float3 d, float rough) {
   float3 avg = (S(kEnvTop).rgb + S(kEnvHorizon).rgb + S(kEnvGround).rgb) * (1.0 / 3.0);
   return lerp(g, avg, rough * rough);
 }
+// ---- physical sky (Lumina; render/scene_view.h SkyFrame). Mirrors the sky block of shaders/mesh.frag + sky.frag ----------------------
+bool skyOn() { return (SU(kSky + 1).w & 1u) != 0u; }
+float2 skyUV(float3 d) {
+  float lat = asin(clamp(d.y, -1.0, 1.0));
+  float x = sqrt(abs(lat) / (0.5 * PI));
+  return float2(atan2(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 + 0.5 * (lat < 0.0 ? -x : x));
+}
+float3 aerial(float3 col, float3 wpos) {
+  if (!skyOn()) return col;
+  float3 v = wpos - S(kCamera).xyz;
+  float len = length(v);
+  if (len < 1e-4) return col;
+  float dist = len * S(kSky + 4).z;
+  float2 uv = skyUV(v / len);
+  const float N = 32.0, SL = 16.0;
+  float u = clamp(uv.x, 0.5 / N, 1.0 - 0.5 / N), w = clamp(uv.y, 0.5 / N, 1.0 - 0.5 / N);
+  float sl = sqrt(min(dist / S(kSky + 4).w, 1.0)) * SL - 1.0;
+  float s0 = floor(sl), f = sl - s0;
+  uint slot = SU(kSky + 4).y;
+  float4 a = s0 < 0.0 ? float4(0.0, 0.0, 0.0, 1.0) : gTextures[NonUniformResourceIndex(slot)].SampleLevel(sClamp, float2((s0 + u) / SL, w), 0.0);
+  float4 b = gTextures[NonUniformResourceIndex(slot)].SampleLevel(sClamp, float2((min(s0 + 1.0, SL - 1.0) + u) / SL, w), 0.0);
+  float4 r = lerp(a, b, f);
+  return col * r.a + r.rgb;
+}
+float skyHash(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }
+float3 skyStars(float3 e) {
+  float3 q = e * 180.0, c = floor(q);
+  if (skyHash(c) > 0.03) return float3(0.0, 0.0, 0.0);
+  float3 o = float3(skyHash(c + 17.1), skyHash(c + 41.7), skyHash(c + 73.3)) * 0.6 + 0.2;
+  float3 p = normalize(c + o);
+  float3 dv = e - p;
+  float b = exp(-dot(dv, dv) / (0.0011 * 0.0011));
+  float mag = pow(skyHash(c + 5.3), 10.0) * 30.0 + 0.3;
+  float3 tint = lerp(float3(1.0, 0.82, 0.62), float3(0.72, 0.82, 1.0), skyHash(c + 9.9));
+  return tint * (b * mag * 0.01);
+}
+float3 skyBackground(float3 d) {
+  uint vs = SU(kSky + 4).x;
+  float2 uv = skyUV(d);
+  uv.y = clamp(uv.y, 0.5 + 0.5 / 108.0, 1.0 - 0.5 / 108.0);  // below the horizon: the horizon colour, darkening towards the ground
+  float3 col = gTextures[NonUniformResourceIndex(vs)].SampleLevel(sRepeat, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
+  float horizon = smoothstep(-0.01, 0.02, d.y);
+  float sb = S(kSky + 5).w;
+  if (sb > 0.0) col += skyStars(float3(dot(S(kSky + 5).xyz, d), dot(S(kSky + 6).xyz, d), dot(S(kSky + 7).xyz, d))) * (sb * horizon);
+  float3 m = S(kSky + 2).xyz;
+  float mc = S(kSky + 2).w, dm = dot(d, m);
+  if (dm > mc) {
+    float sr2 = 1.0 - mc * mc;
+    float3 t = d - m * dm;
+    float x2 = clamp(dot(t, t) / sr2, 0.0, 1.0);
+    float3 n = t * rsqrt(sr2) - m * sqrt(1.0 - x2);
+    col = col * 0.2 + S(kSky + 3).rgb * (0.02 + max(dot(n, S(kSky).xyz), 0.0)) * horizon;
+  }
+  float3 s = S(kSky).xyz;
+  float sc = S(kSky).w, ds = dot(d, s);
+  if (ds > sc) {
+    float x2 = clamp((1.0 - ds * ds) / (1.0 - sc * sc), 0.0, 1.0);
+    col += S(kSky + 1).rgb * (1.0 - 0.6 * (1.0 - sqrt(1.0 - x2))) * horizon;
+  }
+  return col;
+}
+
 bool hasMap() { return (SU(kEnvParams).w & 1u) != 0u; }
 float3 envDiffuse(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
 float3 envSpecular(float3 r, float rough) {
@@ -936,7 +998,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
   float3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
-  return float4(Lo + ambient + emissive, base.a);
+  return float4(aerial(Lo + ambient + emissive, i.world), base.a);
 }
 
 struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -974,7 +1036,9 @@ float4 SkyPS(KOut i) : SV_Target {
   float4 w = S(kSkyInv) * i.ndc.x + S(kSkyInv + 1) * i.ndc.y + S(kSkyInv + 2) + S(kSkyInv + 3);
   float3 d = normalize(w.xyz / w.w - S(kCamera).xyz);
   float3 col;
-  if (hasMap()) {
+  if (skyOn()) {
+    col = skyBackground(d);
+  } else if (hasMap()) {
     float3 r = envRotate(d);
     col = gTextures[NonUniformResourceIndex(SU(kEnvParams).x)].SampleLevel(sRepeat, equirect(r), 0.0).rgb * S(kCameraFwd).w;
   } else {
@@ -1490,6 +1554,18 @@ void D3D12SceneRenderer::ensure_history(uint32_t w, uint32_t h) {
   hist_valid_ = false;
 }
 
+void D3D12SceneRenderer::release_sky() {
+  if (!sky_view_tex_ && !sky_aer_tex_) return;
+  be_->wait_idle();
+  for (uint32_t* s : {&sky_view_slot_, &sky_aer_slot_}) {
+    if (*s != ~0u) be_->bindless_remove_image(*s);
+    *s = ~0u;
+  }
+  sky_view_tex_.Reset();
+  sky_aer_tex_.Reset();
+  sky_id_ = 0;
+}
+
 void D3D12SceneRenderer::release_env() {
   if (!env_tex_) return;
   be_->wait_idle();
@@ -1567,6 +1643,7 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
   if (gpu_data_.resource) be_->destroy_device_buffer(gpu_data_);
   release_content();
   release_env();
+  release_sky();
   release_history();
   be_->bindless_remove_image(white_slot_);
 }
@@ -1883,6 +1960,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
     ParticleFrame particles;
     WindFrame wind;
+    SkyFrame sky;   // valid when has_sky (its table pointers are not used after the upload)
+    bool has_sky = false;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
     struct GpuJob {
       GpuEmitter* em;
@@ -1984,6 +2063,19 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     release_env();
   }
   st->env_slot = opt.env.map ? env_slot_ : ~0u;
+  // physical sky: (re)upload its tables when they changed
+  if (opt.sky && opt.sky->view_lut && opt.sky->aerial_lut && opt.sky->lut_id != sky_id_) {
+    release_sky();
+    sky_view_tex_ = upload_texture(*be_, *opt.sky->view_lut);
+    sky_view_slot_ = be_->bindless_add_image(sky_view_tex_.Get());
+    sky_aer_tex_ = upload_texture(*be_, *opt.sky->aerial_lut);
+    sky_aer_slot_ = be_->bindless_add_image(sky_aer_tex_.Get());
+    sky_id_ = opt.sky->lut_id;
+  } else if (!opt.sky && sky_view_tex_) {
+    release_sky();
+  }
+  st->has_sky = opt.sky && sky_view_tex_;
+  if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
     st->dl = build_draw_list(world, *assets_, view, &st->palette);
@@ -2289,6 +2381,9 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.shadow_softness = softness;
     in.palette = &st->palette;
     in.wind = &st->wind;
+    in.sky = st->has_sky ? &st->sky : nullptr;
+    in.sky_view_slot = sky_view_slot_;
+    in.sky_aerial_slot = sky_aer_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;

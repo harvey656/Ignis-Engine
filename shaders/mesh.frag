@@ -17,7 +17,7 @@ layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kMaterials = 161u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 169u,
            kMaterialStride = 6u;
 
 vec3 envRotate(vec3 d) {
@@ -44,6 +44,69 @@ vec3 envSpecular(vec3 r, float rough) {
   if (!hasMap()) return gradient(r, rough);
   uint slot = floatBitsToUint(S[kEnvParams]).x;
   return textureLod(textures[nonuniformEXT(slot)], equirect(envRotate(r)), rough * S[kEnvParams].y).rgb * S[kCameraFwd].w;
+}
+
+// ---- physical sky (Lumina; render/scene_view.h SkyFrame) ---------------------------------------------------------------------------
+bool skyOn() { return (floatBitsToUint(S[kSky + 1u].w) & 1u) != 0u; }
+vec2 skyUV(vec3 d) {
+  float lat = asin(clamp(d.y, -1.0, 1.0));
+  float x = sqrt(abs(lat) / (0.5 * PI));
+  return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 + 0.5 * (lat < 0.0 ? -x : x));
+}
+// Distant surfaces fade into the air: the aerial perspective table holds in-scattered light and transmittance by direction and distance.
+vec3 aerial(vec3 col, vec3 wpos) {
+  if (!skyOn()) return col;
+  vec3 v = wpos - S[kCamera].xyz;
+  float len = length(v);
+  if (len < 1e-4) return col;
+  float dist = len * S[kSky + 4u].z;
+  vec2 uv = skyUV(v / len);
+  const float N = 32.0, SL = 16.0;
+  float u = clamp(uv.x, 0.5 / N, 1.0 - 0.5 / N), w = clamp(uv.y, 0.5 / N, 1.0 - 0.5 / N);
+  float sl = sqrt(min(dist / S[kSky + 4u].w, 1.0)) * SL - 1.0;
+  float s0 = floor(sl), f = sl - s0;
+  uint slot = floatBitsToUint(S[kSky + 4u].y);
+  vec4 a = s0 < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : textureLod(textures[nonuniformEXT(slot)], vec2((s0 + u) / SL, w), 0.0);
+  vec4 b = textureLod(textures[nonuniformEXT(slot)], vec2((min(s0 + 1.0, SL - 1.0) + u) / SL, w), 0.0);
+  vec4 r = mix(a, b, f);
+  return col * r.a + r.rgb;
+}
+float skyHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+vec3 skyStars(vec3 e) {
+  vec3 q = e * 180.0, c = floor(q);
+  if (skyHash(c) > 0.03) return vec3(0.0);
+  vec3 o = vec3(skyHash(c + 17.1), skyHash(c + 41.7), skyHash(c + 73.3)) * 0.6 + 0.2;
+  vec3 p = normalize(c + o);
+  vec3 dv = e - p;
+  float b = exp(-dot(dv, dv) / (0.0011 * 0.0011));
+  float mag = pow(skyHash(c + 5.3), 10.0) * 30.0 + 0.3;
+  vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.72, 0.82, 1.0), skyHash(c + 9.9));
+  return tint * (b * mag * 0.01);
+}
+vec3 skyBackground(vec3 d) {
+  uint vs = floatBitsToUint(S[kSky + 4u].x);
+  vec2 uv = skyUV(d);
+  uv.y = clamp(uv.y, 0.5 + 0.5 / 108.0, 1.0 - 0.5 / 108.0);  // below the horizon: the horizon colour, darkening towards the ground
+  vec3 col = textureLod(textures[nonuniformEXT(vs)], uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
+  float horizon = smoothstep(-0.01, 0.02, d.y);
+  float sb = S[kSky + 5u].w;
+  if (sb > 0.0) col += skyStars(vec3(dot(S[kSky + 5u].xyz, d), dot(S[kSky + 6u].xyz, d), dot(S[kSky + 7u].xyz, d))) * (sb * horizon);
+  vec3 m = S[kSky + 2u].xyz;
+  float mc = S[kSky + 2u].w, dm = dot(d, m);
+  if (dm > mc) {  // the moon: a sphere lit by the sun, with a little earthshine
+    float sr2 = 1.0 - mc * mc;
+    vec3 t = d - m * dm;
+    float x2 = clamp(dot(t, t) / sr2, 0.0, 1.0);
+    vec3 n = t * inversesqrt(sr2) - m * sqrt(1.0 - x2);
+    col = col * 0.2 + S[kSky + 3u].rgb * (0.02 + max(dot(n, S[kSky].xyz), 0.0)) * horizon;
+  }
+  vec3 s = S[kSky].xyz;
+  float sc = S[kSky].w, ds = dot(d, s);
+  if (ds > sc) {  // the sun disc, darker at the limb
+    float x2 = clamp((1.0 - ds * ds) / (1.0 - sc * sc), 0.0, 1.0);
+    col += S[kSky + 1u].rgb * (1.0 - 0.6 * (1.0 - sqrt(1.0 - x2))) * horizon;
+  }
+  return col;
 }
 
 // ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block -----------------------------------
@@ -231,5 +294,5 @@ void main() {
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
   vec3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
 
-  outColor = vec4(Lo + ambient + emissive, base.a);
+  outColor = vec4(aerial(Lo + ambient + emissive, vWorld), base.a);
 }

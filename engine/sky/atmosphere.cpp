@@ -191,6 +191,25 @@ void light_at(const AtmosphereLuts& l, float height_km, const SkyLight& light, f
   for (int c = 0; c < 3; ++c) out[c] = light.illuminance[c] * t[c];
 }
 
+void inscatter_point(const AtmosphereLuts& l, const float p[3], const float view[3], const SkyLight* lights, uint32_t light_count, float S[3], float ext[3]) {
+  const AtmosphereParams& a = l.params;
+  const float ri = std::max(std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]), 1e-3f);
+  const Medium m = medium_at(a, ri - a.bottom_radius);
+  const float up[3] = {p[0] / ri, p[1] / ri, p[2] / ri};
+  S[0] = S[1] = S[2] = 0.f;
+  for (uint32_t k = 0; k < light_count; ++k) {
+    const float c = dot3(view, lights[k].dir);
+    const float pr = rayleigh_phase(c), pm = mie_phase(c, a.mie_g);
+    const float mu_l = dot3(up, lights[k].dir);
+    float ts[3] = {0, 0, 0}, ms[3];
+    if (distance_to_ground(a, ri, mu_l) < 0.f) sample_transmittance(l, ri, mu_l, ts);
+    sample_multiscatter(l, ri, mu_l, ms);
+    for (int ch = 0; ch < 3; ++ch)
+      S[ch] += lights[k].illuminance[ch] * ((m.rayleigh[ch] * pr + m.mie * pm) * ts[ch] + (m.rayleigh[ch] + m.mie) * ms[ch]);
+  }
+  for (int ch = 0; ch < 3; ++ch) ext[ch] = std::max(m.extinction[ch], 1e-7f);
+}
+
 void sky_radiance(const AtmosphereLuts& l, float height_km, const float view[3], const SkyLight* lights, uint32_t light_count, float max_km,
                   bool include_ground, float out[3], float transmittance[3], uint32_t steps) {
   const AtmosphereParams& a = l.params;
@@ -202,12 +221,6 @@ void sky_radiance(const AtmosphereLuts& l, float height_km, const float view[3],
   const float tmax = std::min(tg >= 0.f ? tg : ttop, max_km);
   float L[3] = {0, 0, 0}, T[3] = {1, 1, 1};
   steps = std::max(steps, 1u);
-  float phase_r[4], phase_m[4];
-  for (uint32_t k = 0; k < light_count && k < 4; ++k) {
-    const float c = dot3(view, lights[k].dir);
-    phase_r[k] = rayleigh_phase(c);
-    phase_m[k] = mie_phase(c, a.mie_g);
-  }
   float t_prev = 0.f;
   for (uint32_t s = 0; s < steps; ++s) {
     // quadratic spacing: short steps near the eye, where the air is densest
@@ -216,23 +229,12 @@ void sky_radiance(const AtmosphereLuts& l, float height_km, const float view[3],
     const float dt = t1 - t_prev;
     const float t = 0.5f * (t_prev + t1);
     t_prev = t1;
-    const float px = view[0] * t, py = r + view[1] * t, pz = view[2] * t;
-    const float ri = std::sqrt(px * px + py * py + pz * pz);
-    const Medium m = medium_at(a, ri - a.bottom_radius);
-    const float up[3] = {px / ri, py / ri, pz / ri};
-    float S[3] = {0, 0, 0};
-    for (uint32_t k = 0; k < light_count && k < 4; ++k) {
-      const float mu_l = dot3(up, lights[k].dir);
-      float ts[3] = {0, 0, 0}, ms[3];
-      if (distance_to_ground(a, ri, mu_l) < 0.f) sample_transmittance(l, ri, mu_l, ts);
-      sample_multiscatter(l, ri, mu_l, ms);
-      for (int c = 0; c < 3; ++c)
-        S[c] += lights[k].illuminance[c] * ((m.rayleigh[c] * phase_r[k] + m.mie * phase_m[k]) * ts[c] + (m.rayleigh[c] + m.mie) * ms[c]);
-    }
+    const float p[3] = {view[0] * t, r + view[1] * t, view[2] * t};
+    float S[3], ext[3];
+    inscatter_point(l, p, view, lights, light_count, S, ext);
     for (int c = 0; c < 3; ++c) {
-      const float ext = std::max(m.extinction[c], 1e-7f);
-      const float st = std::exp(-ext * dt);
-      L[c] += T[c] * S[c] * (1.f - st) / ext;
+      const float st = std::exp(-ext[c] * dt);
+      L[c] += T[c] * S[c] * (1.f - st) / ext[c];
       T[c] *= st;
     }
   }

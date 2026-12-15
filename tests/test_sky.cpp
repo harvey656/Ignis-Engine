@@ -2,8 +2,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <thread>
+#include <algorithm>
 
 #include "check.h"
+#include "render/env_map.h"
 #include "scene/transform.h"
 #include "sky/sky.h"
 using namespace ignis;
@@ -216,6 +219,75 @@ int main() {
     CHECK(std::isfinite(ss.state().sun_dir[0]) && std::isfinite(ss.state().sh[0]));
     // the schema knows the component (scenes save and load it)
     CHECK(schema.find("Sky") != kInvalidComponent);
+  }
+  // ---- step 2: the sky images the renderer draws (view table, aerial perspective table, environment map) and the frame it reads
+  {
+    AtmosphereLuts luts;
+    build_luts(AtmosphereParams{}, &luts);
+    float sd[3] = {0.f, std::sin(0.4f), -std::cos(0.4f)};   // 23 degrees up, due north
+    SkyLight lights[2] = {{{sd[0], sd[1], sd[2]}, {2.6f, 2.6f, 2.6f}}, {{0.f, -1.f, 0.f}, {0.f, 0.f, 0.f}}};
+    const auto p = build_sky_products(luts, 0.1f, lights);
+    CHECK(p && p->view_lut.width == SkyFrame::kSkyViewW && p->view_lut.height == SkyFrame::kSkyViewH);
+    CHECK(p->aerial_lut.width == SkyFrame::kAerialDirs * SkyFrame::kAerialSlices && p->aerial_lut.height == SkyFrame::kAerialDirs);
+    CHECK(p->env && p->env->mips() > 0 && p->id != 0);
+    // the view table round-trips directions and reads like the reference radiance
+    const auto texel = [](const TextureData& t, uint32_t x, uint32_t y, float out[4]) {
+      const uint16_t* h = reinterpret_cast<const uint16_t*>(t.mips[0].data()) + (size_t(y) * t.width + x) * 4;
+      for (int i = 0; i < 4; ++i) out[i] = half_to_float(h[i]);
+    };
+    float u, v, d2[3];
+    const float up45[3] = {0.5f, 0.70710678f, -0.5f};
+    sky_view_uv(up45, &u, &v);
+    sky_view_dir(u, v, d2);
+    CHECK(near(d2[0], up45[0], 1e-4) && near(d2[1], up45[1], 1e-4) && near(d2[2], up45[2], 1e-4));
+    const uint32_t tx = std::min<uint32_t>(uint32_t(u * SkyFrame::kSkyViewW), SkyFrame::kSkyViewW - 1);
+    const uint32_t ty = std::min<uint32_t>(uint32_t(v * SkyFrame::kSkyViewH), SkyFrame::kSkyViewH - 1);
+    float c[4], ref[3], tr[3];
+    texel(p->view_lut, tx, ty, c);
+    sky_view_dir((tx + 0.5f) / SkyFrame::kSkyViewW, (ty + 0.5f) / SkyFrame::kSkyViewH, d2);
+    sky_radiance(luts, 0.1f, d2, lights, 2, 1e9f, false, ref, tr, 64);
+    std::printf("view table %.4f %.4f %.4f vs reference %.4f %.4f %.4f\n", c[0], c[1], c[2], ref[0], ref[1], ref[2]);
+    for (int i = 0; i < 3; ++i) CHECK(std::isfinite(c[i]) && near(c[i], ref[i], 0.1 * ref[i] + 1e-3));
+    // the aerial table: nothing in front of the camera at the first slice, more air (less transmittance, more light) further away
+    float a0[4], a1[4];
+    texel(p->aerial_lut, 16, 16, a0);
+    texel(p->aerial_lut, 15 * SkyFrame::kAerialDirs + 16, 16, a1);
+    std::printf("aerial: near %.4f t %.3f, far %.4f t %.3f\n", a0[2], a0[3], a1[2], a1[3]);
+    CHECK(a0[3] > 0.95f && a1[3] < a0[3] && a1[3] > 0.f && a1[2] > a0[2]);
+    // the same input builds the same images
+    const auto q = build_sky_products(luts, 0.1f, lights);
+    CHECK(q->view_lut.mips[0] == p->view_lut.mips[0] && q->aerial_lut.mips[0] == p->aerial_lut.mips[0]);
+    // the system hands the renderer a frame, the environment and the default sun
+    World world;
+    SceneSchema schema;
+    register_sky_components(world, schema);
+    SkySystem ss;
+    SceneRenderOptions ro;
+    ss.apply(&ro);
+    CHECK(ro.sky == nullptr && !ro.env.draw_background);   // no sky: nothing changes
+    Sky s;
+    s.year = 2026; s.month = 6; s.day = 21; s.time = 12.f; s.utc_offset = 2.f; s.latitude = 48.f; s.longitude = 11.f;
+    world.create(s);
+    ss.update(world, 0.f, false);
+    ss.apply(&ro);
+    CHECK(ro.sky == ss.frame() && ro.sky && ro.env.map == ss.environment() && ro.env.draw_background && ro.env.sun_override_set);
+    CHECK(near(ro.sky->v[0], ss.state().sun_dir[0], 1e-6) && near(ro.sky->v[1], ss.state().sun_dir[1], 1e-6) && ro.sky->v[4] > 0.f);
+    CHECK(near(ro.env.sun_override_dir[1], -ss.state().sun_dir[1], 1e-6) && ro.sky->lut_id != 0);
+    // an hour later the images are rebuilt (with a new id); async rebuilds land within a few updates
+    const uint64_t id0 = ro.sky->lut_id;
+    world.each<Sky>([](Entity, Sky& k) { k.time = 13.f; });
+    ss.update(world, 0.f, false);
+    CHECK(ss.frame()->lut_id != id0);
+    ss.set_async(true);
+    const uint64_t id1 = ss.frame()->lut_id;
+    world.each<Sky>([](Entity, Sky& k) { k.time = 14.f; });
+    bool changed = false;
+    for (int i = 0; i < 400 && !changed; ++i) {
+      ss.update(world, 0.f, false);
+      changed = ss.frame()->lut_id != id1;
+      if (!changed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(changed);
   }
   std::printf("sky: ok\n");
   return 0;

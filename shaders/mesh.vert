@@ -31,7 +31,7 @@ vec3 skin(uint base, vec3 p, vec3 normal, out vec3 n) {
 }
 #endif
 #define kWindBase 157u
-#define kMat0 161u
+#define kMat0 169u
 // Vertex sway in the global wind (see WindFrame in render/scene_view.h; mirrored in the D3D12 HLSL and terrain::wind_at): uv.y = stiffness,
 // uv.x inside its 8-texel palette block = per-instance phase. Only materials with the wind flag and wind_strength > 0 move.
 vec3 windSway(vec3 world, vec2 uv, uint material) {

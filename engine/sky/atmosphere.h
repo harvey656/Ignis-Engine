@@ -63,6 +63,9 @@ struct SkyLight {
 void sky_radiance(const AtmosphereLuts& l, float height_km, const float view[3], const SkyLight* lights, uint32_t light_count, float max_km,
                   bool include_ground, float out[3], float transmittance[3] = nullptr, uint32_t steps = 32);
 
+// In-scattered radiance per km (S) and extinction (ext) at `p` (km, relative to the planet's centre) for light seen along `view`.
+void inscatter_point(const AtmosphereLuts& l, const float p[3], const float view[3], const SkyLight* lights, uint32_t light_count, float S[3], float ext[3]);
+
 // Light from `light` that reaches a point `height_km` up (sun colour at the ground): illuminance * transmittance, zero below the horizon.
 void light_at(const AtmosphereLuts& l, float height_km, const SkyLight& light, float out[3]);
 
