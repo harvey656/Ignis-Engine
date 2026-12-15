@@ -81,6 +81,12 @@ Images, AI, Scripts). Double-click opens what a tile holds: a scene, a glTF impo
 or a UI file in the designer. Drag a glTF or prefab into the viewport to add it; right-click for Open / Copy path. The folder is re-read
 every few seconds.
 
+Tiles show a picture of what the file holds: images are scaled down, and models (`.gltf` / `.glb`), prefabs and scenes (`.ignis`, through
+their first camera when they have one) are rendered by the GPU, one per frame, with the same renderer as the viewport. Pictures are kept in
+a `thumbnails` folder next to the settings file, named after the file's path, size and modification time, so a changed file is drawn again;
+delete the folder to clear them. A file with nothing to draw (a terrain-only scene, a failed import) keeps its icon and says why in the
+Console. `--thumb-dir DIR` (or `none`: memory only) picks the folder and prints a summary; the `editor_thumbnails_*` CTest uses it.
+
 ## Layers & rendering passes
 
 The Layers panel lists the passes the viewport ran last frame (shadows, depth pre-pass, ambient occlusion, opaque, lighting, image-based

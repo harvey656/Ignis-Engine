@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -53,6 +53,8 @@ struct Options {
   bool workspace_tour = false;  // --workspace-tour: visit every workspace (3 frames each) and check its panels are docked
   std::string hide, lock;    // --hide NAME / --lock NAME: outliner eye / lock on that entity at frame 3 (prints the draw counts before and after)
   std::string assets_dir;    // --assets-dir DIR: the folder the Assets panel opens on
+  std::string thumb_dir;     // --thumb-dir DIR: the thumbnail cache folder ("none": memory only); prints what the content browser made
+  bool thumb_report = false;
   std::string tool;          // --tool ID: the viewport tool to start with (select, move, ..., eyedropper); prints the tool's last result
   int place_kind = 1;        // --place-kind K: what the Place tool puts down (0 empty .. 7 spot light, -1 the selected prefab)
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
@@ -119,6 +121,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--assets-dir")) { const char* v = next(); if (!v) return false; o->assets_dir = v; }
     else if (!std::strcmp(argv[i], "--hide")) { const char* v = next(); if (!v) return false; o->hide = v; }
     else if (!std::strcmp(argv[i], "--lock")) { const char* v = next(); if (!v) return false; o->lock = v; }
+    else if (!std::strcmp(argv[i], "--thumb-dir")) { const char* v = next(); if (!v) return false; o->thumb_dir = v; o->thumb_report = true; }
     else if (!std::strcmp(argv[i], "--tool")) { const char* v = next(); if (!v) return false; o->tool = v; }
     else if (!std::strcmp(argv[i], "--place-kind")) { const char* v = next(); if (!v) return false; o->place_kind = std::atoi(v); }
     else if (!std::strcmp(argv[i], "--frames")) { const char* v = next(); if (!v) return false; o->frames = std::atoi(v); }
@@ -160,6 +163,9 @@ struct VulkanHost {
   std::unique_ptr<VulkanBackend> be;
   std::unique_ptr<VkSceneRenderer> renderer;
   std::unique_ptr<VkUiRenderer> uir;   // UI designer preview (made on first use)
+  std::unique_ptr<VkSceneRenderer> thumb_r;   // content browser thumbnails (made on first use)
+  HostBuffer thumb_buf{};
+  uint64_t thumb_id = 0;
   VkDescriptorSetLayout vp_layout = VK_NULL_HANDLE;
   VkDescriptorSet vp_set = VK_NULL_HANDLE;
   bool imgui_ready = false;
@@ -215,7 +221,7 @@ struct VulkanHost {
     ii.Device = be->device();
     ii.QueueFamily = be->context().family;
     ii.Queue = be->context().queue;
-    ii.DescriptorPoolSize = 64;
+    ii.DescriptorPoolSize = 512;   // one set per texture: the font atlas and the content browser thumbnails
     ii.MinImageCount = 2;
     ii.ImageCount = 3;
     ii.PipelineCache = be->pipeline_cache();
@@ -279,6 +285,39 @@ struct VulkanHost {
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
     }
+    // one content browser thumbnail per frame, with its own renderer and assets; copied into a host buffer
+    EditorUi::ThumbJob* tj = ui.thumbnail_job();
+    if (tj) {
+      constexpr uint32_t S = EditorUi::kThumbSize;
+      if (!thumb_r) {
+        thumb_r = std::make_unique<VkSceneRenderer>(*be);
+        thumb_buf = be->create_host_buffer(VkDeviceSize(S) * S * 4);
+      }
+      if (tj->id != thumb_id) {
+        be->wait_idle();
+        thumb_r->set_assets(&tj->doc->assets);
+        thumb_r->sync();
+        thumb_id = tj->id;
+      }
+      ResourceHandle ti = g.create_image("thumbnail", {S, S, Format::RGBA8_SRGB});
+      SceneRenderOptions ro;
+      ro.clear_color[0] = 0.018f; ro.clear_color[1] = 0.02f; ro.clear_color[2] = 0.026f;
+      ro.env = tj->env;
+      thumb_r->add_passes(g, tj->doc->world, tj->view, ti, S, S, ro);
+      const VkBuffer dst = thumb_buf.buffer;
+      g.add_pass("thumbnail_copy", QueueType::Graphics,
+                 [=](PassBuilder& b) {
+                   b.read(ti, Usage::TransferSrc);
+                   b.side_effect();
+                 },
+                 [=](PassContext& c) {
+                   auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                   VkBufferImageCopy r{};
+                   r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                   r.imageExtent = {S, S, 1};
+                   vkCmdCopyImageToBuffer(vkb.cmd(), vkb.image(ti).image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1, &r);
+                 });
+    }
     ImDrawData* dd = ImGui::GetDrawData();
     VkDescriptorSet set = vp_set;
     g.add_pass("imgui", QueueType::Graphics,
@@ -318,6 +357,10 @@ struct VulkanHost {
     if (readback) be->request_readback();
     CompiledGraph plan = g.compile();
     g.execute(plan, *be);
+    if (tj) {   // rare (once per asset, then cached): wait for it
+      be->wait_idle();
+      ui.thumbnail_rendered(static_cast<const uint8_t*>(thumb_buf.ptr), EditorUi::kThumbSize, EditorUi::kThumbSize, size_t(EditorUi::kThumbSize) * 4);
+    }
     return stats;
   }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
@@ -325,6 +368,7 @@ struct VulkanHost {
   void shutdown(Window* window) {
     be->wait_idle();
     uir.reset();
+    thumb_r.reset();
     renderer.reset();
     if (imgui_ready) ImGui_ImplVulkan_Shutdown();
     if (window) ImGui_ImplSDL3_Shutdown();
@@ -335,16 +379,19 @@ struct VulkanHost {
 #ifdef IGNIS_WITH_D3D12_BACKEND
 struct D3D12Host {
   static constexpr WindowApi kApi = WindowApi::None;
-  static constexpr uint32_t kHeapSize = 64, kViewportSlots = 4;  // slots [0, 4) rotate for the viewport texture, the rest are ImGui's
+  static constexpr uint32_t kHeapSize = 512, kViewportSlots = 4;  // ImGui's slots also hold the content browser thumbnails  // slots [0, 4) rotate for the viewport texture, the rest are ImGui's
   std::unique_ptr<D3D12Backend> be;
   std::unique_ptr<D3D12SceneRenderer> renderer;
   std::unique_ptr<D3D12UiRenderer> uir;   // UI designer preview (made on first use)
+  std::unique_ptr<D3D12SceneRenderer> thumb_r;   // content browser thumbnails (made on first use)
+  D3D12HostBuffer thumb_buf{};
+  uint64_t thumb_id = 0;
   ComPtr<ID3D12DescriptorHeap> heap;
   uint32_t inc = 0, frame_counter = 0, cur_slot = 0;
   std::vector<uint32_t> free_slots;
   bool imgui_ready = false;
 
-  ~D3D12Host() { uir.reset(); renderer.reset(); }  // before the backend
+  ~D3D12Host() { uir.reset(); thumb_r.reset(); renderer.reset(); }  // before the backend
   bool init(Window* window, const Options& opt, std::string* err) {
     D3D12BackendDesc bd;
     bd.app_name = "Ignis Editor";
@@ -463,6 +510,46 @@ struct D3D12Host {
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
     }
+    // one content browser thumbnail per frame, with its own renderer and assets; copied into a readback buffer (rows 256-byte aligned)
+    EditorUi::ThumbJob* tj = ui.thumbnail_job();
+    constexpr uint32_t kThumbPitch = (EditorUi::kThumbSize * 4 + 255u) & ~255u;
+    if (tj) {
+      constexpr uint32_t S = EditorUi::kThumbSize;
+      if (!thumb_r) {
+        thumb_r = std::make_unique<D3D12SceneRenderer>(*be);
+        thumb_buf = be->create_host_buffer(uint64_t(kThumbPitch) * S);
+      }
+      if (tj->id != thumb_id) {
+        be->wait_idle();
+        thumb_r->set_assets(&tj->doc->assets);
+        thumb_r->sync();
+        thumb_id = tj->id;
+      }
+      ResourceHandle ti = g.create_image("thumbnail", {S, S, Format::RGBA8_SRGB});
+      SceneRenderOptions ro;
+      ro.clear_color[0] = 0.018f; ro.clear_color[1] = 0.02f; ro.clear_color[2] = 0.026f;
+      ro.env = tj->env;
+      thumb_r->add_passes(g, tj->doc->world, tj->view, ti, S, S, ro);
+      ID3D12Resource* dst = thumb_buf.resource;
+      g.add_pass("thumbnail_copy", QueueType::Graphics,
+                 [=](PassBuilder& b) {
+                   b.read(ti, Usage::TransferSrc);
+                   b.side_effect();
+                 },
+                 [=](PassContext& c) {
+                   auto& d = static_cast<D3D12Backend&>(c.backend);
+                   D3D12_TEXTURE_COPY_LOCATION src{};
+                   src.pResource = d.image(ti).resource;
+                   src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                   src.SubresourceIndex = 0;
+                   D3D12_TEXTURE_COPY_LOCATION dl{};
+                   dl.pResource = dst;
+                   dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                   dl.PlacedFootprint.Offset = 0;
+                   dl.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, S, S, 1, kThumbPitch};
+                   d.cmd()->CopyTextureRegion(&dl, 0, 0, 0, &src, nullptr);
+                 });
+    }
     ImDrawData* dd = ImGui::GetDrawData();
     const D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = cpu_at(cur_slot);
     ID3D12DescriptorHeap* heap_ptr = heap.Get();
@@ -497,6 +584,10 @@ struct D3D12Host {
     if (readback) be->request_readback();
     CompiledGraph plan = g.compile();
     g.execute(plan, *be);
+    if (tj) {   // rare (once per asset, then cached): wait for it
+      be->wait_idle();
+      ui.thumbnail_rendered(static_cast<const uint8_t*>(thumb_buf.ptr), EditorUi::kThumbSize, EditorUi::kThumbSize, kThumbPitch);
+    }
     return stats;
   }
   bool read_back(std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) { return be->read_back(px, w, h); }
@@ -504,6 +595,7 @@ struct D3D12Host {
   void shutdown(Window* window) {
     be->wait_idle();
     uir.reset();
+    thumb_r.reset();
     renderer.reset();
     if (imgui_ready) ImGui_ImplDX12_Shutdown();
     if (window) ImGui_ImplSDL3_Shutdown();
@@ -554,6 +646,7 @@ int run(const Options& opt) {
   if (opt.preferences) ui.open_preferences();
   if (!opt.assets_dir.empty()) ui.set_assets_dir(opt.assets_dir);
   ui.set_place_kind(opt.place_kind);
+  if (opt.thumb_report) ui.set_thumbnail_dir(opt.thumb_dir == "none" ? std::string() : opt.thumb_dir);
   if (!opt.tool.empty() && !ui.set_tool(opt.tool)) { std::fprintf(stderr, "unknown --tool %s\n", opt.tool.c_str()); return 1; }
   if (!opt.workspace.empty()) {
     if (!find_workspace(opt.workspace)) { std::fprintf(stderr, "unknown workspace %s\n", opt.workspace.c_str()); return 1; }
@@ -1174,6 +1267,7 @@ int run(const Options& opt) {
         std::printf("outliner: draws before %u after %u, hidden %d, locked %d\n", draws_before_hide, stats.draws, h ? int(ui.hidden(h)) : -1, l ? int(ui.locked(l)) : -1);
         if (!opt.hide.empty() && (!h || stats.draws >= draws_before_hide)) rc = 7;
       }
+      if (opt.thumb_report) std::printf("%s\n", ui.thumbnail_report().c_str());
       if (!opt.tool.empty()) std::printf("tool: %s, %s\n", EditorUi::tool_id(ui.tool()), ui.tool_report().empty() ? "no result" : ui.tool_report().c_str());
       if (opt.workspace_tour) {
         std::printf("workspaces: %d / %zu ok%s%s\n", tour_ok, kWorkspaceCount, tour_bad.empty() ? "" : " - ", tour_bad.c_str());
@@ -1191,6 +1285,7 @@ int run(const Options& opt) {
   }
   if (!headless) ui.save_settings();
   host.shutdown(window.get());
+  ui.release_thumbnails();   // the renderer backend freed their GPU textures
   ImGui::DestroyContext();
   return rc;
 }

@@ -98,6 +98,24 @@ public:
   static const char* tool_id(Tool t);
   const std::string& tool_report() const { return tool_report_; }
   void set_place_kind(int k) { place_kind_ = k; }   // Place tool: the primitive kind of create_primitive (0 empty .. 7 spot light), -1 the selected prefab
+  // Content browser thumbnails (editor/thumbnails.cpp, docs/EDITOR.md#content-browser): models, prefabs and scenes are rendered by the host with
+  // a second scene renderer, one per frame: thumbnail_job() hands out the next one (its own document, view and environment), and the host
+  // returns the sRGB RGBA8 pixels with thumbnail_rendered() (or thumbnail_failed()). Images are scaled on the CPU. Results are cached as PNG
+  // files keyed by path, size and modification time.
+  struct ThumbJob {
+    uint64_t id = 0;
+    std::string path;
+    std::unique_ptr<Document> doc;
+    ViewSpec view;
+    Environment env;
+  };
+  static constexpr uint32_t kThumbSize = 128;
+  ThumbJob* thumbnail_job() { return thumb_job_.get(); }
+  void thumbnail_rendered(const uint8_t* rgba_srgb, uint32_t w, uint32_t h, size_t row_pitch);
+  void thumbnail_failed();
+  void set_thumbnail_dir(const std::string& dir) { thumb_dir_ = dir; thumb_dir_set_ = true; }   // "" disables the disk cache
+  std::string thumbnail_report() const;
+  void release_thumbnails();   // after the ImGui renderer backend shut down (it frees the GPU textures), before the ImGui context goes
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
@@ -358,7 +376,22 @@ private:
   void cb_scan(const std::filesystem::path& dir);
   void cb_tree(const std::filesystem::path& dir, int depth);
   void cb_activate(const std::string& path);
-  ImTextureID thumbnail(const std::string& path) { (void)path; return ImTextureID(0); }   // rendered previews: stage 6   // the chips' area last frame: clicks there do not pick
+  // thumbnails.cpp: content browser previews
+  bool thumbnail(const std::string& path, ImTextureRef* out);   // true with the picture once it is ready; else queues it (false meanwhile)
+  void thumb_update();                                          // once per frame: cache loads, image decodes, the next GPU job
+  struct Thumb {
+    ImTextureData* tex = nullptr;
+    int state = 0;   // 0 queued, 1 ready, 2 none (unsupported, failed, over the limit)
+  };
+  std::unordered_map<std::string, Thumb> thumbs_;
+  std::deque<std::string> thumb_queue_;
+  std::unique_ptr<ThumbJob> thumb_job_, thumb_retired_;
+  uint64_t thumb_next_id_ = 1;
+  std::string thumb_dir_;
+  bool thumb_dir_set_ = false;
+  size_t thumb_rendered_ = 0, thumb_from_cache_ = 0, thumb_textures_ = 0;
+  bool thumb_make_texture(Thumb& t, const uint8_t* rgba_srgb, uint32_t w, uint32_t h);
+  std::string thumb_cache_path(const std::string& path) const;
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;

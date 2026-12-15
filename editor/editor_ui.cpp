@@ -662,6 +662,7 @@ void EditorUi::frame(const FrameInput& in) {
     }
   }
   shortcuts();
+  thumb_update();
   preferences_window();
   sync_settings(in.dt);
   modals();

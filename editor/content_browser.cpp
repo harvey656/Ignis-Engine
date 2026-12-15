@@ -261,8 +261,9 @@ void EditorUi::assets_panel() {
       // tile
       if (selected || hovered) dl->AddRectFilled(p, ImVec2(p.x + cell_w, p.y + cell_h), selected ? theme::accent(0.22f) : theme::col(1, 1, 1, 0.05f), 5.f);
       const ImVec2 t0(p.x + 6.f, p.y + 6.f), t1(t0.x + tile, t0.y + tile);
-      const ImTextureID thumb = e.dir ? ImTextureID(0) : thumbnail(e.path);
-      if (thumb) {
+      ImTextureRef thumb;
+      if (!e.dir && thumbnail(e.path, &thumb)) {
+        dl->AddRectFilled(t0, t1, theme::frame_bg(), 4.f);
         dl->AddImageRounded(thumb, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 4.f);
       } else {
         dl->AddRectFilled(t0, t1, e.dir ? theme::col(0.13f, 0.145f, 0.17f) : theme::frame_bg(), 4.f);
