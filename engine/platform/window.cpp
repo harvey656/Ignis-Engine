@@ -4,6 +4,14 @@
 #ifdef IGNIS_WITH_VULKAN
 #include <SDL3/SDL_vulkan.h>
 #endif
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#endif
 
 namespace ignis {
 
@@ -16,7 +24,47 @@ struct Window::Impl {
   bool custom_frame = false;
   float border = 6.f;
   std::function<Window::HitArea(float, float)> hit;
+  float look_x = 0, look_y = 0;  // where the pointer was when looking started: it goes back there afterwards
+  bool subclassed = false;       // Windows: our window procedure sits in front of SDL's (see work_area_proc)
 };
+
+#ifdef _WIN32
+namespace {
+// SDL maximises a borderless window to the whole monitor (it answers WM_GETMINMAXINFO with the screen size), which covers the
+// taskbar. With the custom frame on, this procedure runs after SDL's and shrinks the maximised rectangle to the monitor's work
+// area; an auto-hide taskbar keeps a 1 pixel strip on its edge so the pointer can still reveal it.
+LRESULT CALLBACK work_area_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+  const LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+  if (msg == WM_GETMINMAXINFO && !(GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION)) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+      RECT work = mi.rcWork;
+      const UINT edges[4] = {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM};
+      for (UINT edge : edges) {
+        APPBARDATA abd{};
+        abd.cbSize = sizeof(abd);
+        abd.uEdge = edge;
+        abd.rc = mi.rcMonitor;
+        if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &abd)) continue;
+        if (edge == ABE_LEFT) work.left += 1;
+        if (edge == ABE_TOP) work.top += 1;
+        if (edge == ABE_RIGHT) work.right -= 1;
+        if (edge == ABE_BOTTOM) work.bottom -= 1;
+      }
+      auto* info = reinterpret_cast<MINMAXINFO*>(lp);
+      info->ptMaxPosition.x = work.left - mi.rcMonitor.left;   // relative to the monitor
+      info->ptMaxPosition.y = work.top - mi.rcMonitor.top;
+      info->ptMaxSize.x = work.right - work.left;
+      info->ptMaxSize.y = work.bottom - work.top;
+      if (info->ptMaxTrackSize.x < info->ptMaxSize.x) info->ptMaxTrackSize.x = info->ptMaxSize.x;
+      if (info->ptMaxTrackSize.y < info->ptMaxSize.y) info->ptMaxTrackSize.y = info->ptMaxSize.y;
+    }
+  }
+  return r;
+}
+}  // namespace
+#endif
 
 
 
@@ -44,6 +92,9 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t w, uin
 }
 
 Window::~Window() {
+#ifdef _WIN32
+  if (impl_ && impl_->subclassed) RemoveWindowSubclass(static_cast<HWND>(native_handle()), work_area_proc, 1);
+#endif
   if (impl_ && impl_->win) SDL_DestroyWindow(impl_->win);
   SDL_Quit();
 }
@@ -58,23 +109,14 @@ bool Window::pump() {
       else running = false;
     }
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE && impl_->quit_on_escape) running = false;
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) {
-      impl_->looking = true;
-      SDL_SetWindowRelativeMouseMode(impl_->win, true);
-    }
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) {
-      impl_->looking = false;
-      SDL_SetWindowRelativeMouseMode(impl_->win, false);
-    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) set_looking(true);
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT && impl_->auto_look) set_looking(false);
     if (e.type == SDL_EVENT_MOUSE_MOTION && impl_->looking) {
       impl_->mouse_dx += e.motion.xrel;
       impl_->mouse_dy += e.motion.yrel;
     }
     if (e.type == SDL_EVENT_MOUSE_WHEEL) impl_->wheel += e.wheel.y;
-    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && impl_->looking) {
-      impl_->looking = false;
-      SDL_SetWindowRelativeMouseMode(impl_->win, false);
-    }
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && impl_->looking) set_looking(false);
   }
   return running;
 }
@@ -134,7 +176,11 @@ void Window::set_auto_look(bool on) { impl_->auto_look = on; }
 void Window::set_looking(bool on) {
   if (impl_->looking == on) return;
   impl_->looking = on;
+  if (on) SDL_GetMouseState(&impl_->look_x, &impl_->look_y);
   SDL_SetWindowRelativeMouseMode(impl_->win, on);
+  // In relative mode SDL still moves its own pointer position (clamped to the window) and leaves the cursor there afterwards;
+  // put it back where looking started so it does not reappear over another panel.
+  if (!on) SDL_WarpMouseInWindow(impl_->win, impl_->look_x, impl_->look_y);
 }
 void Window::set_title(const std::string& title) { SDL_SetWindowTitle(impl_->win, title.c_str()); }
 void Window::set_intercept_close(bool on) { impl_->intercept_close = on; }
@@ -178,6 +224,11 @@ void Window::set_custom_frame(bool on, std::function<HitArea(float, float)> hit,
   impl_->custom_frame = on;
   SDL_SetWindowBordered(impl_->win, !on);
   SDL_SetWindowHitTest(impl_->win, on ? hit_test : nullptr, on ? impl_.get() : nullptr);
+#ifdef _WIN32
+  if (on && !impl_->subclassed) {
+    if (HWND hwnd = static_cast<HWND>(native_handle())) impl_->subclassed = SetWindowSubclass(hwnd, work_area_proc, 1, 0) != FALSE;
+  }
+#endif
 }
 bool Window::custom_frame() const { return impl_->custom_frame; }
 

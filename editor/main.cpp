@@ -633,7 +633,17 @@ int run(const Options& opt) {
   if (window) {
     dpi = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(window->sdl_window()));
     if (!(dpi > 0.f)) dpi = 1.f;
-    window->set_event_hook([](const void* e) { ImGui_ImplSDL3_ProcessEvent(static_cast<const SDL_Event*>(e)); });
+    // While the camera is flown (right button held) the mouse belongs to the viewport: SDL keeps moving its pointer position in
+    // relative mode, so ImGui would see it slide over other panels and highlight or click them. It gets no motion or other
+    // buttons until looking ends (the pointer is put back where it started).
+    window->set_event_hook([w = window.get()](const void* p) {
+      const auto* e = static_cast<const SDL_Event*>(p);
+      if (w->looking()) {
+        if (e->type == SDL_EVENT_MOUSE_MOTION) return;
+        if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) && e->button.button != SDL_BUTTON_RIGHT) return;
+      }
+      ImGui_ImplSDL3_ProcessEvent(e);
+    });
   }
   if (!host.init_imgui(window.get())) { std::fprintf(stderr, "imgui backend init failed\n"); return 1; }
 

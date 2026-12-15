@@ -5,6 +5,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
+### Unreleased (towards 0.1.1)
+
+- Editor: maximising the window with the custom title bar no longer covers the Windows taskbar (the window fills the monitor's work area; an auto-hide taskbar can still be revealed).
+- Editor: flying the camera (right mouse held) no longer lets the hidden pointer drift over other panels, highlighting or clicking them; when you let go the pointer is back where it started.
+
 ### 0.1.0 (2026-12-15)
 
 The editor is redesigned around workspaces, with its own window frame, a tool strip, a content browser with rendered thumbnails and per-user
