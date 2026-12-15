@@ -153,7 +153,7 @@ void EditorUi::cb_tree(const fs::path& dir, int depth) {
 void EditorUi::assets_panel() {
   if (!ImGui::Begin(panel_id("Assets").c_str())) { ImGui::End(); return; }
   const ImGuiStyle& st = ImGui::GetStyle();
-  const fs::path root = doc_.project_path().empty() ? fs::current_path() : fs::path(doc_.project_path()).parent_path();
+  const fs::path root = !doc_.project_path().empty() ? fs::absolute(fs::path(doc_.project_path())).parent_path() : !cb_root_.empty() ? cb_root_ : fs::current_path();
   const fs::path dir = files_.dir();
   cb_scan_age_ += ImGui::GetIO().DeltaTime;
   if (cb_scanned_ != dir || cb_scan_age_ > 3.f) cb_scan(dir);   // a cheap re-scan every few seconds picks up files written outside

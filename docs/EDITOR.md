@@ -3,6 +3,8 @@
 `ignis_editor` edits a *project* (`.ignis`, JSON): a scene plus the glTF files it uses and the environment. Everything you change goes through
 the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/editor_ui.cpp`) only calls into the document.
 
+![Level Design](images/editor-level-design.png)
+
 ## Everyday editing
 
 * Hierarchy: click to select, Ctrl+click toggles, drag to reparent, double-click renames, the filter box searches by name.
@@ -56,6 +58,8 @@ The strip on the left of the window holds the viewport tools (hover one for its 
 | Foliage | Shift+G | Paint where the selected scatter grows; Shift erases |
 | Place | P | Click a surface to put an empty, a primitive, a camera, a light or the prefab selected in Assets there |
 | Eyedropper | I | Click an object: its material goes to every selected object (one undo step); with nothing selected it opens in Materials |
+
+![the terrain paint brush and its bar](images/editor-terrain.png)
 
 The brushes and Place show a bar along the top of the viewport with their settings (mode, layer, radius, strength, falloff; what to
 place). At the bottom of the strip are the snap toggle and the gizmo's local / world space. Brush strokes keep their own undo history,

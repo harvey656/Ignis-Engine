@@ -80,7 +80,7 @@ public:
   bool title_bar_drag_at(float x, float y) const;
   // Workspaces (editor/workspaces.h): switching keeps each one's layout. Unknown ids are ignored.
   void set_workspace(const std::string& id);
-  void set_assets_dir(const std::string& dir) { files_.set_dir(dir); }
+  void set_assets_dir(const std::string& dir) { files_.set_dir(dir); cb_root_ = std::filesystem::absolute(dir); }   // also the folder tree's root (without a project)
   const Workspace& current_workspace() const;
   std::string check_workspace() const;
   // Outliner eye / lock (editor state, not saved): hidden entities are not drawn, locked ones cannot be picked in the viewport; both cover children.
@@ -369,7 +369,7 @@ private:
   // Content browser (editor/content_browser.cpp); the folder shown is files_.dir().
   struct CbEntry { std::string path, name; bool dir = false; int kind = -1; };
   std::vector<CbEntry> cb_entries_;
-  std::filesystem::path cb_scanned_;
+  std::filesystem::path cb_scanned_, cb_root_;
   float cb_scan_age_ = 0.f, cb_tile_ = 84.f;
   int cb_kind_ = 0;
   char cb_search_[128] = "";

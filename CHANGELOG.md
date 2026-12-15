@@ -5,9 +5,13 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased
+### 0.1.0 (2026-12-15)
 
-* Editor (towards 0.1.0): a new look (Inter text, Lucide icons, a darker theme with a selectable accent colour) and a Preferences window
+The editor is redesigned around workspaces, with its own window frame, a tool strip, a content browser with rendered thumbnails and per-user
+preferences (see [docs/EDITOR.md](docs/EDITOR.md)). Projects and scenes from 0.0.x open unchanged; the editor's old `ignis_editor.ini` is
+no longer read (layouts start fresh).
+
+* Editor: a new look (Inter text, Lucide icons, a darker theme with a selectable accent colour) and a Preferences window
   for the accent, UI scale, snaps, fly speed and rebindable shortcuts. Preferences, recent projects and the layout now live in a per-user
   settings file instead of `ignis_editor.ini`; see [docs/EDITOR.md](docs/EDITOR.md#preferences).
 * Editor: its own title bar (borderless window with drag and resize areas; the system frame stays one setting away), a toolbar with the

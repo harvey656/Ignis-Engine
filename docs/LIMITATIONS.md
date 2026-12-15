@@ -24,6 +24,8 @@ Kept honest on purpose; update it when something changes. Each area's own docume
 * Morph targets: tangents are ignored, at most 32 targets per mesh (24 on D3D12, where the weights ride in the 32 root constants; larger meshes fall back to the CPU path). The GPU path widens culling bounds conservatively.
 * Editor animation preview: preview only (no clip authoring or timeline). Morph weights are per mesh, not per entity, for imported models, and clips are re-read from the glTF file on disk (a moved or missing file hides its clips).
 * `PoseBlender` and the animation graph ignore morph weights channels; play such clips with an `Animator` or set weights from a script.
+* Editor workspaces ([docs/EDITOR.md](EDITOR.md#workspaces)): Material Graph, Sequencer, Lighting and Scripting are previews (a placeholder panel next to the existing tools), and the Layers panel has one Default layer; named layers, node-based materials, timelines, light baking and an in-editor script editor are not there yet.
+* Editor thumbnails: rendered with the default sky and the scene's own lights only; terrain, water, scatter and particles do not appear in them (those are built by editor systems the thumbnail document does not run). The custom title bar's resize and snap behaviour depends on the window manager; Preferences can switch back to the system frame.
 
 ## Terrain, VFX and UI
 
