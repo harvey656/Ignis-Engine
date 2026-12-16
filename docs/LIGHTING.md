@@ -109,14 +109,20 @@ Vulkan and D3D12:
 | `wind_scale` | 3 | how much faster than the scene's `Wind` the clouds drift (wind is stronger up there) |
 | `wind_direction`, `wind_speed` | 0, 0 | the clouds' own drift in degrees and m/s, added to the wind |
 | `shadow` | 1 | cloud shadows on the ground, 0..1 (towards 0 the clouds dim the whole scene evenly instead) |
+| `quality` | 2 | volume mode only: 0 low (32 steps), 1 medium (48), 2 high (64), 3 epic (128); each level costs more GPU time |
 
 How it works:
 
 - The shapes come from one tileable 128 x 128 noise texture (Perlin and Worley fBm, built once on the CPU, `cloud_noise()`). Its
   shape channel is equalised, so `coverage` maps straight onto the covered fraction.
-- The layer mode reads the shape on one plane at mid-height. The volume mode marches 40 steps through the deck with 3 steps towards
-  the light for each, with domed tops, flat bases, a two-lobe phase function (the bright silver lining towards the sun) and the sky's
-  ambient light underneath. Far clouds fade into the haze.
+- The layer mode reads the shape on one plane at mid-height. The volume mode marches through the deck (`quality` sets the steps, with
+  2 to 5 shape-only steps towards the light for each), with domed tops, flat bases, a two-lobe phase function (the bright silver
+  lining towards the sun) and the sky's ambient light underneath. Far clouds fade into the haze.
+- The steps are short near the camera and long far away, and each reads the noise at a mip that matches its length, so a long step
+  averages the cloud instead of landing in or out of it. The start of each ray is offset by interleaved gradient noise, an even
+  per-pixel pattern that TAA smooths out, instead of random grain.
+- Stars, the moon and the sun's disc sit behind the clouds: they are dimmed by the marched transmittance and by the deck's smooth
+  coarse shape, so a frayed edge never lets a star through.
 - The deck drifts with the scene's first `Wind` (times `wind_scale`) plus its own wind, while the clock runs.
 - Cloud shadows: every surface lit by the directional light looks up through the deck along the light and is shaded by it, so
   shadows move over the ground with the clouds.

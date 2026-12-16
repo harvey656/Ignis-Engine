@@ -185,6 +185,12 @@ void EditorUi::sky_panel() {
       ImGui::SameLine();
       ch |= ImGui::RadioButton("Volumetric", &mode, 2);
       c.mode = uint32_t(mode);
+      if (c.mode == 2) {
+        int q = int(c.quality > 3 ? 3 : c.quality);
+        static const char* kQuality[] = {"Low (32 samples)", "Medium (48 samples)", "High (64 samples)", "Epic (128 samples)"};
+        if (ImGui::Combo("Quality", &q, kQuality, 4)) { c.quality = uint32_t(q); ch = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Samples per pixel through the volume: more is smoother and slower.");
+      }
       if (st.weather_active) {
         ImGui::TextDisabled("Coverage, density, height, thickness and detail come from the weather.");
       } else {

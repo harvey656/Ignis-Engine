@@ -783,28 +783,28 @@ float3 skyStars(float3 e) {
   float3 tint = lerp(float3(1.0, 0.82, 0.62), float3(0.72, 0.82, 1.0), skyHash(c + 9.9));
   return tint * (b * mag * 0.01);
 }
-float3 skyBackground(float3 d) {
+float3 skyBackground(float3 d, float discs) {
   uint vs = SU(kSky + 4).x;
   float2 uv = skyUV(d);
   uv.y = clamp(uv.y, 0.5 + 0.5 / 108.0, 1.0 - 0.5 / 108.0);  // below the horizon: the horizon colour, darkening towards the ground
   float3 col = gTextures[NonUniformResourceIndex(vs)].SampleLevel(sRepeat, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
   float horizon = smoothstep(-0.01, 0.02, d.y);
   float sb = S(kSky + 5).w;
-  if (sb > 0.0) col += skyStars(float3(dot(S(kSky + 5).xyz, d), dot(S(kSky + 6).xyz, d), dot(S(kSky + 7).xyz, d))) * (sb * horizon);
+  if (sb > 0.0 && discs > 0.0) col += skyStars(float3(dot(S(kSky + 5).xyz, d), dot(S(kSky + 6).xyz, d), dot(S(kSky + 7).xyz, d))) * (sb * horizon * discs);
   float3 m = S(kSky + 2).xyz;
   float mc = S(kSky + 2).w, dm = dot(d, m);
-  if (dm > mc) {
+  if (dm > mc && discs > 0.0) {
     float sr2 = 1.0 - mc * mc;
     float3 t = d - m * dm;
     float x2 = clamp(dot(t, t) / sr2, 0.0, 1.0);
     float3 n = t * rsqrt(sr2) - m * sqrt(1.0 - x2);
-    col = col * 0.2 + S(kSky + 3).rgb * (0.02 + max(dot(n, S(kSky).xyz), 0.0)) * horizon;
+    col = lerp(col, col * 0.2 + S(kSky + 3).rgb * (0.02 + max(dot(n, S(kSky).xyz), 0.0)) * horizon, discs);
   }
   float3 s = S(kSky).xyz;
   float sc = S(kSky).w, ds = dot(d, s);
-  if (ds > sc) {
+  if (ds > sc && discs > 0.0) {
     float x2 = clamp((1.0 - ds * ds) / (1.0 - sc * sc), 0.0, 1.0);
-    col += S(kSky + 1).rgb * (1.0 - 0.6 * (1.0 - sqrt(1.0 - x2))) * horizon;
+    col += S(kSky + 1).rgb * (1.0 - 0.6 * (1.0 - sqrt(1.0 - x2))) * (horizon * discs);
   }
   return col;
 }
@@ -839,48 +839,66 @@ float cloudSigma(float3 p, float lod) {
   }
   return d * S(kSky + 8).z;
 }
+float cloudSigmaShape(float3 p, float lod) {
+  float h = (p.y - S(kSky + 9).x) / S(kSky + 9).y;
+  if (h <= 0.0 || h >= 1.0) return 0.0;
+  float sh = cloudShapeN(cloudNoise(p.xz, lod));
+  return clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h) * S(kSky + 8).z;
+}
 float hgPhase(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
 float cloudPhase(float c) { return lerp(hgPhase(c, 0.6), hgPhase(c, -0.25), 0.3); }
 float3 cloudLight(float od, float h, float ph) {
   return S(kSky + 12).rgb * (ph * exp(-od) + 0.08 * exp(-0.25 * od)) + S(kSky + 11).rgb * (0.5 + 0.5 * h);
 }
-float4 cloudLayer(float3 ro, float3 d) {
+int cloudSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 32 : q == 1 ? 48 : q == 2 ? 64 : 128; }
+int cloudLightSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 2 : q == 1 ? 3 : q == 2 ? 3 : 5; }
+float cloudIGN(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
+float cloudLod(float len) { return clamp(log2(max(len * S(kSky + 9).z * 128.0, 1.0)), 0.0, 5.0); }
+float cloudCoarse(float3 ro, float3 d) {
+  if (d.y * ((S(kSky + 9).x + 0.5 * S(kSky + 9).y) - ro.y) <= 0.0 || abs(d.y) < 1e-4) return 0.0;
+  float t = (S(kSky + 9).x + 0.5 * S(kSky + 9).y - ro.y) / d.y;
+  if (t > 200000.0) return 0.0;
+  return cloudShapeN(cloudNoise((ro + d * t).xz, max(cloudLod(t * 0.004), 2.5)));
+}
+float4 cloudLayer(float3 ro, float3 d, out float T) {
+  T = 1.0;
   float thick = S(kSky + 9).y;
   if (abs(d.y) < 1e-4) return float4(0.0, 0.0, 0.0, 1.0);
   float t = (S(kSky + 9).x + 0.5 * thick - ro.y) / d.y;
   if (t <= 0.0 || t > 60000.0) return float4(0.0, 0.0, 0.0, 1.0);
   float3 p = ro + d * t;
-  float lod = clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0);
+  float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(t * 0.002 / max(abs(d.y), 0.05)));
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
   if (sh <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
   float sg = S(kSky + 8).z;
   float3 L = S(kSky + 13).xyz;
   float shl = cloudShapeN(cloudNoise(p.xz + L.xz * (thick * 0.6), lod + 1.0));
   float3 c = cloudLight(shl * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
-  float tr = exp(-sh * sg * thick * 0.5 / max(abs(d.y), 0.08));
+  T = exp(-sh * sg * thick * 0.5 / max(abs(d.y), 0.08));
   float fade = exp(-t / 30000.0);
-  return float4(c * (1.0 - tr) * fade, lerp(1.0, tr, fade));
+  return float4(c * (1.0 - T) * fade, lerp(1.0, T, fade));
 }
-float4 cloudVolume(float3 ro, float3 d, float2 px) {
+float4 cloudVolume(float3 ro, float3 d, float2 px, out float T) {
+  T = 1.0;
   float base = S(kSky + 9).x, thick = S(kSky + 9).y;
   if (abs(d.y) < 1e-4) return float4(0.0, 0.0, 0.0, 1.0);
   float ta = (base - ro.y) / d.y, tb = (base + thick - ro.y) / d.y;
   float t0 = max(min(ta, tb), 0.0), t1 = min(max(ta, tb), 60000.0);
   if (t1 <= t0) return float4(0.0, 0.0, 0.0, 1.0);
-  const int N = 40;
-  float dt = (t1 - t0) / float(N);
-  float t = t0 + dt * skyHash(float3(px, 7.0));
+  int N = cloudSteps(), NL = cloudLightSteps();
+  float len = t1 - t0, j = cloudIGN(px);
   float3 L = S(kSky + 13).xyz;
-  float ph = cloudPhase(dot(d, L)), lod = clamp(log2(t0 / 4000.0 + 1.0), 0.0, 4.0), ls = thick * 0.12;
+  float ph = cloudPhase(dot(d, L)), ls = thick * 0.36 / float(NL);
   float3 acc = float3(0.0, 0.0, 0.0);
-  float T = 1.0;
-  for (int k = 0; k < N && T > 0.01; ++k) {
+  for (int i = 0; i < N && T > 0.01; ++i) {
+    float u = (float(i) + j) / float(N);
+    float t = t0 + len * u * u, dt = len * 2.0 * u / float(N) + len / float(N * N);
     float3 p = ro + d * t;
-    t += dt;
+    float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(dt * 0.5));
     float sg = cloudSigma(p, lod);
     if (sg <= 0.0) continue;
     float od = 0.0;
-    for (int j = 0; j < 3; ++j) od += cloudSigma(p + L * (ls * (float(j) + 0.5)), lod + 1.0) * ls;
+    for (int k = 0; k < NL; ++k) od += cloudSigmaShape(p + L * (ls * (float(k) + 0.5)), lod + 1.0) * ls;
     float tr = exp(-sg * dt);
     acc += T * cloudLight(od, (p.y - base) / thick, ph) * (1.0 - tr);
     T *= tr;
@@ -888,11 +906,14 @@ float4 cloudVolume(float3 ro, float3 d, float2 px) {
   float fade = exp(-t0 / 30000.0);
   return float4(acc * fade, lerp(1.0, T, fade));
 }
-float3 skyClouds(float3 col, float3 d, float2 px) {
+float3 skyWithClouds(float3 d, float2 px) {
   float m = S(kSky + 8).x;
-  if (m < 0.5) return col;
-  float4 c = m < 1.5 ? cloudLayer(S(kCamera).xyz, d) : cloudVolume(S(kCamera).xyz, d, px);
-  return col * c.a + c.rgb;
+  if (m < 0.5) return skyBackground(d, 1.0);
+  float3 ro = S(kCamera).xyz;
+  float T;
+  float4 c = m < 1.5 ? cloudLayer(ro, d, T) : cloudVolume(ro, d, px, T);
+  float discs = T * T * (1.0 - smoothstep(0.0, 0.35, cloudCoarse(ro, d)));
+  return skyBackground(d, discs) * c.a + c.rgb;
 }
 bool hasMap() { return (SU(kEnvParams).w & 1u) != 0u; }
 float3 envDiffuse(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
@@ -1123,7 +1144,7 @@ float4 SkyPS(KOut i) : SV_Target {
   float3 d = normalize(w.xyz / w.w - S(kCamera).xyz);
   float3 col;
   if (skyOn()) {
-    col = skyClouds(skyBackground(d), d, i.pos.xy);
+    col = skyWithClouds(d, i.pos.xy);
   } else if (hasMap()) {
     float3 r = envRotate(d);
     col = gTextures[NonUniformResourceIndex(SU(kEnvParams).x)].SampleLevel(sRepeat, equirect(r), 0.0).rgb * S(kCameraFwd).w;

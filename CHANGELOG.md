@@ -5,6 +5,13 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
+### Unreleased
+
+* Clouds: stars, the moon and the sun's disc no longer show through the clouds (volume and layer mode).
+* Clouds: the volume is no longer grainy: steps grow with distance and read a matching mip, and the start offset is an even
+  per-pixel pattern instead of random noise.
+* Clouds: new `quality` field (Low 32 / Medium 48 / High 64 / Epic 128 steps; default High), in the Sky panel and scene files.
+
 ### 0.1.2 (2026-12-16)
 
 Projects get Unreal-style **Project Settings** (rendering, effects, performance, engine, streaming, window, audio and input, with named input

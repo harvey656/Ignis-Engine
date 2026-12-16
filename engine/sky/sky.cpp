@@ -408,6 +408,7 @@ void SkySystem::fill_frame() {
     f.v[40] = cp.offset[0];
     f.v[41] = cp.offset[1];
     f.v[42] = cp.detail;
+    f.v[43] = float(cp.quality);
     float y[9];
     const float up[3] = {0.f, 1.f, 0.f};
     sh_basis(up, y);

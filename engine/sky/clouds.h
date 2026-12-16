@@ -33,6 +33,7 @@ struct Clouds {
   float wind_direction = 0.f;   // own drift, degrees like Wind (0 = +X, 90 = +Z), added to the Wind's
   float wind_speed = 0.f;       // m/s
   float shadow = 1.f;           // cloud shadows on the ground, 0..1 (0: the clouds dim the driven light evenly instead)
+  uint32_t quality = 2;         // volumetric samples per pixel: 0 low (32), 1 medium (48), 2 high (64), 3 epic (128)
 };
 struct CloudComponents { ComponentId clouds; };
 CloudComponents register_cloud_components(World& world, SceneSchema& schema);
@@ -49,6 +50,7 @@ const TextureData& cloud_noise();
 struct CloudParams {
   CloudMode mode = CloudMode::Off;
   float coverage = 0.f, sigma = 0.f, base = 1500.f, thickness = 1200.f, inv_tile = 1.f / kCloudTileMetres, detail = 0.f, shadow = 0.f;
+  uint32_t quality = 2;   // 0..3
   float offset[2] = {0.f, 0.f};   // metres the pattern has drifted
 };
 CloudParams cloud_params_from(const Clouds& c, const float offset[2]);

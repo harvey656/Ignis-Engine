@@ -12,7 +12,7 @@ CloudComponents register_cloud_components(World& world, SceneSchema& schema) {
 #define F(name, type) {#name, FieldType::type, uint32_t(offsetof(Clouds, name)), 1}
   c.clouds = schema.add<Clouds>(world, "Clouds",
                                 {F(mode, U32), F(coverage, F32), F(density, F32), F(altitude, F32), F(thickness, F32), F(scale, F32), F(detail, F32),
-                                 F(wind_scale, F32), F(wind_direction, F32), F(wind_speed, F32), F(shadow, F32)});
+                                 F(wind_scale, F32), F(wind_direction, F32), F(wind_speed, F32), F(shadow, F32), F(quality, U32)});
 #undef F
   return c;
 }
@@ -112,6 +112,7 @@ CloudParams cloud_params_from(const Clouds& c, const float offset[2]) {
   p.inv_tile = 1.f / (kCloudTileMetres * clampf(finite_or(c.scale, 1.f), 0.01f, 100.f));
   p.detail = clampf(finite_or(c.detail, 0.5f), 0.f, 1.f);
   p.shadow = clampf(finite_or(c.shadow, 1.f), 0.f, 1.f);
+  p.quality = std::min(c.quality, 3u);
   for (int i = 0; i < 2; ++i) p.offset[i] = std::isfinite(offset[i]) ? offset[i] : 0.f;
   if (p.coverage <= 0.f || p.sigma <= 0.f) p.mode = CloudMode::Off;
   return p;

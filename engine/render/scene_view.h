@@ -79,7 +79,7 @@ struct WindFrame {
 // the elevation) and the aerial perspective (kAerialSlices slices of kAerialDirs x kAerialDirs side by side; directions as the sky view, slice s at
 // range * ((s + 1) / kAerialSlices)^2; rgb in-scattered light, a transmittance).
 // Clouds (sky/clouds.h): [8] mode (0 off, 1 layer, 2 volume), coverage, extinction per metre, noise slot (uint bits; written by pack_scene_block) |
-// [9] base height (world m), thickness (m), 1 / pattern tile (1/m), shadow strength | [10] drift offset x, z (m), detail erosion, 0 |
+// [9] base height (world m), thickness (m), 1 / pattern tile (1/m), shadow strength | [10] drift offset x, z (m), detail erosion, quality (0..3) |
 // [11] ambient light on the clouds (rgb), 0 | [12] light reaching the clouds (rgb: the sun's or the moon's), 0 | [13] unit direction to that light, 0.
 struct SkyFrame {
   static constexpr uint32_t kSkyViewW = 192, kSkyViewH = 108, kAerialDirs = 32, kAerialSlices = 16;
