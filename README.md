@@ -10,6 +10,8 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ![the editor's Level Design workspace](docs/images/editor-level-design.png)
 
+![Project Settings in 0.1.2: the Day and Night sample's input actions](docs/images/editor-project-settings.png)
+
 ![Lumina's sky in 0.1.1: a valley at sunrise, morning, late afternoon and by moonlight](docs/images/lumina-day-night.png)
 
 ## What works today

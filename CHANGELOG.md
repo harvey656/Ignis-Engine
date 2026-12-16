@@ -5,7 +5,16 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased (towards 0.1.2)
+### 0.1.2 (2026-12-16)
+
+Projects get Unreal-style **Project Settings** (rendering, effects, performance, engine, streaming, window, audio and input, with named input
+actions for scripts), the sky no longer stutters while its clock runs, VSync can be turned off, and **plugins** take their first step: native
+plugins with a versioned C interface, turned on per project in Edit > Plugins. Projects from 0.1.1 open unchanged; a project without
+`config/settings.json` runs with the same values as before.
+
+![Edit > Project Settings, the Input page of the Day and Night sample](docs/images/editor-project-settings.png)
+
+![Edit > Plugins with the sample plugin's panel](docs/images/editor-plugins.png)
 
 - Fixed: microstutter while the sky's clock runs (the Day and Night sample, the editor's Simulate). Each time the sky's images were rebuilt
   (several times a second at a fast clock) the renderers waited for the whole GPU twice; the old images are now freed once the frames in
@@ -32,6 +41,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   drawn through a small immediate-mode UI table, so it needs no UI library. `ignis_run` loads the runtime ones (`--enable-plugin`,
   `--disable-plugin`, `--plugin-dir`). A sample plugin in C (`samples/plugins/hello`) ships in `plugins/hello`, off by default
   ([docs/PLUGINS.md](docs/PLUGINS.md)).
+- Editor: opening a scene written by hand (every sample's main scene) no longer warns that its entities "had missing or duplicate ids";
+  only real duplicates are reported.
+- Samples: every sample project now asks for engine 0.1.2.
 - `ignis_run --frame-stats` times every frame and prints the median, 99th percentile, worst frame, hitch count and whole-GPU waits at exit.
 
 ### 0.1.1 (2026-12-15)

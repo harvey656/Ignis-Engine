@@ -154,6 +154,8 @@ The editor's text is Inter and its icons are Lucide, both built into the executa
 
 ## Project Settings
 
+![Project Settings: the Input page](images/editor-project-settings.png)
+
 Edit > Project Settings... edits the project's `config/settings.json` ([PROJECTS.md](PROJECTS.md#project-settings)), the engine's core values for
 this project, like Unreal's Project Settings. The pages on the left are Rendering, Effects, Performance, Scene defaults, Engine, Streaming, Window,
 Audio and Input; the search box at the top looks in every page (all words, any case, in names, descriptions and keys) and lists the matches by page.
@@ -180,6 +182,8 @@ a value as the window would, and `--project-root DIR` picks the folder; a headle
 back the same (the `editor_project_settings_*` CTests).
 
 ## Plugins
+
+![Edit > Plugins and the sample plugin's panel](images/editor-plugins.png)
 
 Edit > Plugins... lists the native plugins found in the engine's `plugins/` folder and the project's own `plugins/` folder. Each one can be
 turned on or off per project; the choice is loaded or unloaded at once and kept in `config/plugins.json`. A loaded plugin can add its own panel,

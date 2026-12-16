@@ -12,6 +12,8 @@ Plugins are not script plugins ([SCRIPTING.md](SCRIPTING.md)):
 
 Both are native code with full access to the machine, so only turn on plugins you trust.
 
+![Edit > Plugins with the sample plugin turned on and its panel open](images/editor-plugins.png)
+
 ## A plugin folder
 
 ```

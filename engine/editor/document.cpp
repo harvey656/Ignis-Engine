@@ -1045,13 +1045,14 @@ void Document::finish_loaded(const std::vector<Entity>& fresh) {
   std::set<uint64_t> used;
   uint64_t max_uid = 0;
   std::vector<Entity> need;
+  size_t duplicates = 0;   // a scene written by hand has no ids at all, which is fine; the same id twice means something was copied wrongly
   for (Entity e : fresh) {
     auto* u = static_cast<Uid*>(world.get_raw(e, uid_comp));
     if (u && u->value != 0 && used.insert(u->value).second) max_uid = std::max(max_uid, u->value);
-    else need.push_back(e);
+    else { need.push_back(e); duplicates += u && u->value != 0; }
   }
   next_uid_ = max_uid + 1;
-  if (!need.empty()) warnings_.push_back(std::to_string(need.size()) + " entities had missing or duplicate ids; reassigned");
+  if (duplicates) warnings_.push_back(std::to_string(duplicates) + " entities had duplicate ids; given new ones");
   for (Entity e : need) {
     Uid u{next_uid_++};
     if (world.has_raw(e, uid_comp)) *static_cast<Uid*>(world.get_raw(e, uid_comp)) = u;

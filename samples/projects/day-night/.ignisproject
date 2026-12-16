@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Day and Night",
   "description": "A valley through a whole day: the physical sky, sun, moon and stars, volumetric clouds and weather that changes every few hours. Lumina's sky, driven by a small Rust script.",
-  "engine": "0.1.1",
+  "engine": "0.1.2",
   "main_scene": "scenes/main.json",
   "thumbnail": "thumbnail.png",
   "script": "script/target/release/{lib:daynight}"
