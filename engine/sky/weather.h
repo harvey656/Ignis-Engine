@@ -1,6 +1,6 @@
 // Weather presets (Lumina, weather part 2): a `Weather` component names a preset ("clear", "fair", "cloudy", "overcast", "hazy",
 // "storm"); SkySystem blends from the weather it shows towards that preset over `transition` seconds while the clock runs. A preset sets
-// the clouds (coverage, density, height, thickness, detail), the haze of the atmosphere, the exposure and, with `drive_wind`, the
+// the clouds (coverage, density, height, thickness, detail and type: fair weather cumulus, overcast stratus, storm cumulonimbus), the haze of the atmosphere, the exposure and, with `drive_wind`, the
 // scene's wind. The Clouds component keeps the rest (mode, scale, drift, shadow); without one the weather uses volumetric clouds.
 #pragma once
 #include <cstddef>
@@ -22,6 +22,7 @@ WeatherComponents register_weather_components(World& world, SceneSchema& schema)
 // What a preset sets; the blend runs on these numbers.
 struct WeatherValues {
   float coverage = 0.35f, density = 1.f, altitude = 1500.f, thickness = 1200.f, detail = 0.5f;   // the Clouds fields of the same name
+  float type = 2.f;       // Clouds::type: 0 stratus, 1 stratocumulus, 2 cumulus, 3 cumulonimbus
   float haze = 1.f;       // multiplies Sky::mie (aerosols: a hazy sky is whiter, the distance fades sooner)
   float exposure = 0.f;   // stops added to the auto exposure bias (a storm stays dark instead of being metered up to mid grey)
   float wind = 5.f;       // m/s: Wind::speed

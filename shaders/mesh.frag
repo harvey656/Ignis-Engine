@@ -119,6 +119,15 @@ float cloudShapeN(vec4 n) {
   float cov = S[kSky + 8u].y;
   return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
 }
+// How much of the deck's thickness the cloud fills over a point of shape `sh` (sky/clouds.cpp cloud_column; the type in [12].w).
+float cloudColumn(float sh) {
+  if (sh <= 0.0) return 0.0;
+  float t = clamp(S[kSky + 12u].w, 0.0, 3.0);
+  const vec2 r0 = vec2(0.12, 0.10), r1 = vec2(0.20, 0.30), r2 = vec2(0.0, 1.0), r3 = vec2(0.35, 0.65);
+  vec2 tp = t < 1.0 ? mix(r0, r1, t) : t < 2.0 ? mix(r1, r2, t - 1.0) : mix(r2, r3, t - 2.0);
+  float x = min(sh / 0.25, 1.0);
+  return min(tp.x * x * x * (3.0 - 2.0 * x) + tp.y * sh, 1.0);
+}
 // Transmittance of the cloud deck for a directional light (L: towards the light) at P: the deck's shape where the light crosses its middle.
 float cloudShadow(vec3 P, vec3 L) {
   if (!skyOn() || S[kSky + 8u].x < 0.5 || S[kSky + 9u].w <= 0.0 || L.y <= 0.02) return 1.0;
@@ -126,7 +135,7 @@ float cloudShadow(vec3 P, vec3 L) {
   if (t < 0.0) return 1.0;
   vec3 p = P + L * t;
   float sh = cloudShapeN(cloudNoise(p.xz, 2.0));
-  return mix(1.0, exp(-sh * S[kSky + 8u].z * S[kSky + 9u].y * 0.15), S[kSky + 9u].w);
+  return mix(1.0, exp(-cloudColumn(sh) * S[kSky + 8u].z * S[kSky + 9u].y * 0.15), S[kSky + 9u].w);
 }
 float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   vec4 tp = S[kTileParams + tile];

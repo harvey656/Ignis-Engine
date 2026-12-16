@@ -817,33 +817,60 @@ float cloudShapeN(float4 n) {
   float cov = S(kSky + 8).y;
   return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
 }
+float4 cloudType() {
+  float t = clamp(S(kSky + 12).w, 0.0, 3.0);
+  const float4 r0 = float4(0.12, 0.10, 0.25, 0.0), r1 = float4(0.20, 0.30, 0.55, 0.0), r2 = float4(0.0, 1.0, 0.80, 0.0), r3 = float4(0.35, 0.65, 0.60, 1.0);
+  return t < 1.0 ? lerp(r0, r1, t) : t < 2.0 ? lerp(r1, r2, t - 1.0) : lerp(r2, r3, t - 2.0);
+}
+float cloudColumn(float sh) {
+  if (sh <= 0.0) return 0.0;
+  float4 tp = cloudType();
+  float x = min(sh / 0.25, 1.0);
+  return min(tp.x * x * x * (3.0 - 2.0 * x) + tp.y * sh, 1.0);
+}
 float cloudShadow(float3 P, float3 L) {
   if (!skyOn() || S(kSky + 8).x < 0.5 || S(kSky + 9).w <= 0.0 || L.y <= 0.02) return 1.0;
   float t = (S(kSky + 9).x + 0.5 * S(kSky + 9).y - P.y) / L.y;
   if (t < 0.0) return 1.0;
   float3 p = P + L * t;
   float sh = cloudShapeN(cloudNoise(p.xz, 2.0));
-  return lerp(1.0, exp(-sh * S(kSky + 8).z * S(kSky + 9).y * 0.15), S(kSky + 9).w);
+  return lerp(1.0, exp(-cloudColumn(sh) * S(kSky + 8).z * S(kSky + 9).y * 0.15), S(kSky + 9).w);
 }
-float cloudSigma(float3 p, float lod) {
+bool cloud3DOn() { return SU(kSky + 11).w != 0xFFFFFFFFu; }
+float4 cloud3D(float3 p) {
+  uint slot = SU(kSky + 11).w;
+  float3 q = frac(p) * 32.0;
+  float zf = q.z - 0.5, z0 = floor(zf), fz = zf - z0;
+  int s0 = int(z0) & 31, s1 = (int(z0) + 1) & 31;
+  const float2 inv = float2(1.0 / 272.0, 1.0 / 136.0);
+  float2 a = (float2(float(s0 % 8), float(s0 / 8)) * 34.0 + 1.0 + q.xy) * inv;
+  float2 b = (float2(float(s1 % 8), float(s1 / 8)) * 34.0 + 1.0 + q.xy) * inv;
+  return lerp(gTextures[NonUniformResourceIndex(slot)].SampleLevel(sClamp, a, 0.0), gTextures[NonUniformResourceIndex(slot)].SampleLevel(sClamp, b, 0.0), fz);
+}
+float cloudSigma(float3 p, float lod, bool full) {
   float base = S(kSky + 9).x, thick = S(kSky + 9).y;
   float h = (p.y - base) / thick;
   if (h <= 0.0 || h >= 1.0) return 0.0;
+  float4 tp = cloudType();
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
-  if (sh <= 0.0) return 0.0;
-  float d = clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h);   // the top follows the shape: domes
-  float det = S(kSky + 10).z;
-  if (d > 0.0 && det > 0.0) {
-    float4 e = cloudNoise(p.xz * 4.7 + float2(0.7, 0.4) * (h * thick * 4.7), lod);
-    d = clamp(d - det * 0.45 * (0.6 * e.b + 0.4 * e.a) * (1.0 - d), 0.0, 1.0);
+  float x = min(sh / 0.25, 1.0);
+  float d = sh > 0.0 ? (tp.x * x * x * (3.0 - 2.0 * x) + tp.y * sh - h) * 4.0 : -1.0;
+  float an = tp.w * smoothstep(0.6, 0.85, h) * (1.0 - smoothstep(0.92, 1.0, h));
+  if (an > 0.0) d = max(d, an * smoothstep(0.0, 0.3, cloudShapeN(cloudNoise(p.xz, lod + 2.5))) * 1.5);
+  if (d <= 0.0) return 0.0;
+  d *= smoothstep(0.0, 0.08, h);
+  if (full && cloud3DOn()) {
+    float3 q = float3(p.x + S(kSky + 10).x, p.y, p.z + S(kSky + 10).y) * (S(kSky + 9).z * 12.0);
+    float fb = (1.0 - smoothstep(1.5, 3.0, lod)) * tp.z;
+    if (fb > 0.0 && d < 1.6) d -= (1.0 - cloud3D(q).r) * fb * 1.5;
+    d = clamp(d, 0.0, 1.0);
+    float det = S(kSky + 10).z * (1.0 - smoothstep(0.5, 2.0, lod));
+    if (d > 0.0 && d < 1.0 && det > 0.0) {
+      float4 e = cloud3D(q * 4.3 + float3(0.0, -0.4 * h, 0.0));
+      d = clamp(d - det * 0.45 * (0.6 * e.g + 0.4 * e.b) * (1.0 - d), 0.0, 1.0);
+    }
   }
-  return d * S(kSky + 8).z;
-}
-float cloudSigmaShape(float3 p, float lod) {
-  float h = (p.y - S(kSky + 9).x) / S(kSky + 9).y;
-  if (h <= 0.0 || h >= 1.0) return 0.0;
-  float sh = cloudShapeN(cloudNoise(p.xz, lod));
-  return clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h) * S(kSky + 8).z;
+  return clamp(d, 0.0, 1.0) * S(kSky + 8).z;
 }
 float hgPhase(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
 float cloudPhase(float c) { return lerp(hgPhase(c, 0.6), hgPhase(c, -0.25), 0.3); }
@@ -873,8 +900,8 @@ float4 cloudLayer(float3 ro, float3 d, out float T) {
   float sg = S(kSky + 8).z;
   float3 L = S(kSky + 13).xyz;
   float shl = cloudShapeN(cloudNoise(p.xz + L.xz * (thick * 0.6), lod + 1.0));
-  float3 c = cloudLight(shl * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
-  T = exp(-sh * sg * thick * 0.5 / max(abs(d.y), 0.08));
+  float3 c = cloudLight(cloudColumn(shl) * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
+  T = exp(-cloudColumn(sh) * sg * thick * 0.5 / max(abs(d.y), 0.08));
   float fade = exp(-t / 30000.0);
   return float4(c * (1.0 - T) * fade, lerp(1.0, T, fade));
 }
@@ -888,18 +915,21 @@ float4 cloudVolume(float3 ro, float3 d, float2 px, out float T) {
   int N = cloudSteps(), NL = cloudLightSteps();
   float len = t1 - t0, j = cloudIGN(px);
   float3 L = S(kSky + 13).xyz;
-  float ph = cloudPhase(dot(d, L)), ls = thick * 0.36 / float(NL);
+  float ph = cloudPhase(dot(d, L)), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);
   float3 acc = float3(0.0, 0.0, 0.0);
   for (int i = 0; i < N && T > 0.01; ++i) {
     float u = (float(i) + j) / float(N);
     float t = t0 + len * u * u, dt = len * 2.0 * u / float(N) + len / float(N * N);
     float3 p = ro + d * t;
     float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(dt * 0.5));
-    float sg = cloudSigma(p, lod);
+    float sg = cloudSigma(p, lod, true);
     if (sg <= 0.0) continue;
     float od = 0.0;
-    for (int k = 0; k < NL; ++k) od += cloudSigmaShape(p + L * (ls * (float(k) + 0.5)), lod + 1.0) * ls;
-    float tr = exp(-sg * dt);
+    for (int k = 0; k < NL; ++k) {
+      float l = ls * exp2(float(k));
+      od += cloudSigma(p + L * (ls * (exp2(float(k)) - 1.0) + 0.5 * l), lod + min(float(k), 2.0), false) * l;
+    }
+    float tr = exp(-min(sg * dt, 1.5));
     acc += T * cloudLight(od, (p.y - base) / thick, ph) * (1.0 - tr);
     T *= tr;
   }
@@ -1731,6 +1761,10 @@ void D3D12SceneRenderer::release_clouds() {
   cloud_slot_ = ~0u;
   be_->retire_resource(std::move(cloud_tex_));
   cloud_tex_.Reset();
+  if (cloud_detail_slot_ != ~0u) be_->bindless_remove_image(cloud_detail_slot_);
+  cloud_detail_slot_ = ~0u;
+  if (cloud_detail_tex_) be_->retire_resource(std::move(cloud_detail_tex_));
+  cloud_detail_tex_.Reset();
   cloud_id_ = 0;
 }
 
@@ -2259,6 +2293,10 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     release_clouds();
     cloud_tex_ = upload_texture(*be_, *opt.sky->cloud_noise);
     cloud_slot_ = be_->bindless_add_image(cloud_tex_.Get());
+    if (opt.sky->cloud_detail) {
+      cloud_detail_tex_ = upload_texture(*be_, *opt.sky->cloud_detail);
+      cloud_detail_slot_ = be_->bindless_add_image(cloud_detail_tex_.Get());
+    }
     cloud_id_ = opt.sky->cloud_noise_id;
   }
   st->has_sky = opt.sky && sky_view_tex_;
@@ -2572,6 +2610,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.sky_view_slot = sky_view_slot_;
     in.sky_aerial_slot = sky_aer_slot_;
     in.sky_noise_slot = cloud_slot_;
+    in.sky_detail_slot = cloud_detail_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;

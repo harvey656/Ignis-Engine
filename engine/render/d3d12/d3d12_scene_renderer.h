@@ -109,8 +109,8 @@ private:
   uint32_t sky_view_slot_ = ~0u, sky_aer_slot_ = ~0u;
   void release_sky();
   uint64_t cloud_id_ = 0;                     // the cloud noise (SkyFrame::cloud_noise), uploaded once per id
-  ComPtr<ID3D12Resource> cloud_tex_;
-  uint32_t cloud_slot_ = ~0u;
+  ComPtr<ID3D12Resource> cloud_tex_, cloud_detail_tex_;
+  uint32_t cloud_slot_ = ~0u, cloud_detail_slot_ = ~0u;
   void release_clouds();
   // TAA history (RGBA16F, owned here, imported into the graph each frame)
   ComPtr<ID3D12Resource> hist_;

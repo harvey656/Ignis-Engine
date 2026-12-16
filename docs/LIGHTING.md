@@ -109,6 +109,7 @@ Vulkan and D3D12:
 | `wind_scale` | 3 | how much faster than the scene's `Wind` the clouds drift (wind is stronger up there) |
 | `wind_direction`, `wind_speed` | 0, 0 | the clouds' own drift in degrees and m/s, added to the wind |
 | `shadow` | 1 | cloud shadows on the ground, 0..1 (towards 0 the clouds dim the whole scene evenly instead) |
+| `type` | 2 | 0 stratus (a thin, even sheet), 1 stratocumulus (low lumpy rolls), 2 cumulus (domes), 3 cumulonimbus (towers with an anvil); fractions blend |
 | `quality` | 2 | volume mode only: 0 low (32 steps), 1 medium (48), 2 high (64), 3 epic (128); each level costs more GPU time |
 
 How it works:
@@ -118,6 +119,13 @@ How it works:
 - The layer mode reads the shape on one plane at mid-height. The volume mode marches through the deck (`quality` sets the steps, with
   2 to 5 shape-only steps towards the light for each), with domed tops, flat bases, a two-lobe phase function (the bright silver
   lining towards the sun) and the sky's ambient light underneath. Far clouds fade into the haze.
+- The type sets how high the cloud rises over each point (`top_min + top_shape * shape` of the deck's thickness, `cloud_type_params()`),
+  and a tileable 3D noise (32^3 Perlin-Worley and Worley, packed into a 2D atlas of bordered slices because the engine has no 3D textures,
+  `cloud_detail_noise()`) carves billows into the surface and frays the edges. The 3D noise has no mips, so it fades out with distance:
+  far clouds keep their shape and lose the small billows. Light is marched in steps that start short and double outwards, so the lit
+  side of a dense storm cloud is resolved.
+- Shadows, the sun's dimming and the layer mode use the type's column (`cloud_column()`): a stratus sheet shades less than a cumulus
+  tower over the same spot.
 - The steps are short near the camera and long far away, and each reads the noise at a mip that matches its length, so a long step
   averages the cloud instead of landing in or out of it. The start of each ray is offset by interleaved gradient noise, an even
   per-pixel pattern that TAA smooths out, instead of random grain.
@@ -143,16 +151,16 @@ A `Weather` component on the sky's entity (`engine/sky/weather.h`) picks a prese
 | `transition` | 60 | seconds to blend to a new preset while the clock runs (0: at once) |
 | `drive_wind` | 1 | the weather sets the speed and gusts of the scene's `Wind` while playing |
 
-| Preset | Coverage | Density | Base / thickness (m) | Haze | Exposure | Wind (m/s) |
-|---|---|---|---|---|---|---|
-| clear | 0 | - | - | 0.8 | 0 | 3 |
-| fair | 0.35 | 1 | 1500 / 1200 | 1 | 0 | 5 |
-| cloudy | 0.62 | 1.2 | 1400 / 1500 | 1.3 | -0.2 | 7 |
-| overcast | 0.90 | 1.6 | 1100 / 1600 | 1.8 | -0.4 | 6 |
-| hazy | 0.15 | 0.8 | 1800 / 900 | 4 | 0 | 2 |
-| storm | 0.97 | 3 | 900 / 2600 | 2.5 | -0.9 | 16 |
+| Preset | Coverage | Density | Base / thickness (m) | Type | Haze | Exposure | Wind (m/s) |
+|---|---|---|---|---|---|---|---|
+| clear | 0 | - | - | - | 0.8 | 0 | 3 |
+| fair | 0.35 | 1 | 1500 / 1200 | 2 cumulus | 1 | 0 | 5 |
+| cloudy | 0.62 | 1.2 | 1400 / 1500 | 1.3 stratocumulus, lumpier | 1.3 | -0.2 | 7 |
+| overcast | 0.90 | 1.6 | 1100 / 1600 | 0.3 stratus | 1.8 | -0.4 | 6 |
+| hazy | 0.15 | 0.8 | 1800 / 900 | 1 stratocumulus | 4 | 0 | 2 |
+| storm | 0.97 | 3 | 900 / 2600 | 3 cumulonimbus | 2.5 | -0.9 | 16 |
 
-- A preset sets the cloud coverage, density, height, thickness and detail, the haze (it multiplies `Sky.mie`: a hazy sky is whiter and the distance fades
+- A preset sets the cloud coverage, density, height, thickness, detail and type, the haze (it multiplies `Sky.mie`: a hazy sky is whiter and the distance fades
   sooner), a change of exposure (a storm stays dark rather than being metered up to mid grey) and the wind's speed and gusts. The `Clouds` component keeps the
   rest (layer or volumetric, size, drift, shadows); without one the weather draws volumetric clouds.
 - When the preset changes while the clock runs, every value eases (smoothstep) from what the sky shows at that moment to the new preset over `transition`

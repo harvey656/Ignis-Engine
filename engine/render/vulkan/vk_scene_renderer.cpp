@@ -357,6 +357,9 @@ void VkSceneRenderer::release_clouds() {
   if (cloud_slot_ != ~0u) be_->bindless_remove_image(cloud_slot_);
   cloud_slot_ = ~0u;
   retire_texture(&cloud_tex_);
+  if (cloud_detail_slot_ != ~0u) be_->bindless_remove_image(cloud_detail_slot_);
+  cloud_detail_slot_ = ~0u;
+  if (cloud_detail_tex_.image) retire_texture(&cloud_detail_tex_);
   cloud_id_ = 0;
 }
 
@@ -1085,6 +1088,10 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     release_clouds();
     cloud_tex_ = upload_texture(*opt.sky->cloud_noise);
     cloud_slot_ = be_->bindless_add_image(cloud_tex_.view, samplers_[0]);   // repeat: the pattern tiles
+    if (opt.sky->cloud_detail) {   // the 3D atlas wraps by its borders: clamp keeps the slices apart
+      cloud_detail_tex_ = upload_texture(*opt.sky->cloud_detail);
+      cloud_detail_slot_ = be_->bindless_add_image(cloud_detail_tex_.view, samplers_[1]);
+    }
     cloud_id_ = opt.sky->cloud_noise_id;
   }
   st->has_sky = opt.sky && sky_view_tex_.image;
@@ -1404,6 +1411,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.sky_view_slot = sky_view_slot_;
     in.sky_aerial_slot = sky_aer_slot_;
     in.sky_noise_slot = cloud_slot_;
+    in.sky_detail_slot = cloud_detail_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     std::vector<float> data;

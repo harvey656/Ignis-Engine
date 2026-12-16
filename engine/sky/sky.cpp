@@ -208,6 +208,7 @@ void SkySystem::update(World& world, float dt, bool advance) {
       weathered.altitude = wv.altitude;
       weathered.thickness = wv.thickness;
       weathered.detail = wv.detail;
+      weathered.type = wv.type;
     }
     const Clouds* cl = state_.weather_active ? &weathered : found;
     if (cl) {
@@ -394,9 +395,11 @@ void SkySystem::fill_frame() {
   // clouds
   const CloudParams& cp = state_.clouds;
   f.cloud_noise = nullptr;
+  f.cloud_detail = nullptr;
   f.cloud_noise_id = 0;
   if (cp.mode != CloudMode::Off) {
     f.cloud_noise = &cloud_noise();
+    f.cloud_detail = &cloud_detail_noise();
     f.cloud_noise_id = kCloudNoiseId;
     f.v[32] = float(uint32_t(cp.mode));
     f.v[33] = cp.coverage;
@@ -426,6 +429,7 @@ void SkySystem::fill_frame() {
     const float* g = moon ? state_.moon_ground : state_.sun_ground;
     const float* d = moon ? c.moon_dir : c.sun_dir;
     for (int k = 0; k < 3; ++k) { f.v[48 + k] = g[k]; f.v[52 + k] = d[k]; }
+    f.v[51] = cp.type;
   }
 }
 
@@ -505,6 +509,7 @@ bool SkySystem::set_weather(World& world, const char* preset, float seconds) {
       v.altitude = finite_or(c->altitude, 1500.f);
       v.thickness = finite_or(c->thickness, 1200.f);
       v.detail = finite_or(c->detail, 0.5f);
+      v.type = std::clamp(finite_or(c->type, 2.f), 0.f, 3.f);
     }
     weather_seen_ = true;
     weather_now_ = weather_from_ = weather_to_ = v;

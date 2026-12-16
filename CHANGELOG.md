@@ -11,6 +11,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 * Clouds: the volume is no longer grainy: steps grow with distance and read a matching mip, and the start offset is an even
   per-pixel pattern instead of random noise.
 * Clouds: new `quality` field (Low 32 / Medium 48 / High 64 / Epic 128 steps; default High), in the Sky panel and scene files.
+* Clouds: 3D shapes. A tileable 3D noise carves billows into the volume and frays its edges, so clouds no longer look like extruded flat
+  shapes.
+* Clouds: cloud types. New `Clouds.type` (stratus, stratocumulus, cumulus, cumulonimbus; fractions blend), and the weather presets set it:
+  fair weather cumulus, cloudy stratocumulus, overcast stratus, storm cumulonimbus with an anvil. Shadows and the sun's dimming follow the type.
 
 ### 0.1.2 (2026-12-16)
 

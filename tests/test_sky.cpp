@@ -350,6 +350,60 @@ int main() {
     CHECK(cloud_transmittance(cp, above, up) == 1.f);
     const float at0[3] = {0.f, 0.f, 0.f};
     CHECK(cloud_transmittance(cp, at0, low_sun) == 1.f);   // a sun at the horizon is not shadowed (the shaders agree)
+    // cloud types: the rows at whole numbers, blends between, clamped outside 0..3; cumulus keeps the old column (= shape)
+    {
+      const CloudTypeParams st = cloud_type_params(0.f), cu = cloud_type_params(2.f), cb = cloud_type_params(9.f), mid = cloud_type_params(1.5f);
+      CHECK(near(st.top_min, 0.12, 1e-6) && near(cu.top_shape, 1.0, 1e-6) && cu.top_min == 0.f && near(cb.anvil, 1.0, 1e-6));
+      CHECK(near(mid.top_shape, 0.65, 1e-6) && cloud_type_params(-3.f).top_min == st.top_min && std::isfinite(cloud_type_params(NAN).billow));
+      CHECK(cloud_column(cp, 0.f) == 0.f && near(cloud_column(cp, 0.4f), 0.4, 1e-6) && near(cloud_column(cp, 1.f), 1.0, 1e-6));
+      Clouds sc = cc;
+      sc.type = 0.f;
+      const CloudParams sp = cloud_params_from(sc, zero);
+      CHECK(sp.type == 0.f && cloud_column(sp, 1.f) < 0.25f && cloud_column(sp, 0.05f) < cloud_column(sp, 0.3f));   // a thin sheet, no walls
+      sc.type = 7.f;
+      CHECK(cloud_params_from(sc, zero).type == 3.f);
+      // a stratus deck shades less than towering cumulus over the same spot
+      float p0[3] = {0.f, 0.f, 0.f}, best = 2.f;
+      for (int i = 0; i < 400; ++i) {
+        const float p[3] = {i * 97.f, 0.f, i * 53.f};
+        const float t = cloud_transmittance(cp, p, up);
+        if (t < best) { best = t; p0[0] = p[0]; p0[2] = p[2]; }
+      }
+      CHECK(best < 0.2f && cloud_transmittance(sp, p0, up) > 0.25f);
+    }
+    // the 3D noise: an atlas of bordered slices, wrapping in all three axes, trilinear between texel centres
+    {
+      const TextureData& dn = cloud_detail_noise();
+      CHECK(dn.width == kCloud3DSlice * kCloud3DCols && dn.height == kCloud3DSlice * kCloud3DRows && !dn.srgb && !dn.mips.empty());
+      float a[4], b[4], lo = 1.f, hi = 0.f;
+      bool wraps = true, varies = false, inside = true;
+      for (int i = 0; i < 200; ++i) {
+        const float p[3] = {i * 0.0371f - 2.f, i * 0.0213f + 0.5f, 1.f - i * 0.0187f};
+        const float q[3] = {p[0] + 1.f, p[1] - 2.f, p[2] + 3.f};
+        cloud_detail_sample(p, a);
+        cloud_detail_sample(q, b);
+        for (int c = 0; c < 4; ++c) {
+          wraps = wraps && near(a[c], b[c], 2e-3);
+          inside = inside && a[c] >= 0.f && a[c] <= 1.f;
+        }
+        lo = std::min(lo, a[0]); hi = std::max(hi, a[0]);
+      }
+      varies = hi - lo > 0.3f;
+      CHECK(wraps && varies && inside);
+      // across the seam of a slice (x = 0 = 1) and between slices (z) the noise is continuous
+      float e0[4], e1[4];
+      const float s0[3] = {0.9995f, 0.3f, 0.6f}, s1[3] = {0.0005f, 0.3f, 0.6f};
+      cloud_detail_sample(s0, e0); cloud_detail_sample(s1, e1);
+      const float z0[3] = {0.3f, 0.7f, 0.9995f}, z1[3] = {0.3f, 0.7f, 0.0005f};
+      cloud_detail_sample(z0, a); cloud_detail_sample(z1, b);
+      bool seam = true;
+      for (int c = 0; c < 4; ++c) seam = seam && near(e0[c], e1[c], 0.03) && near(a[c], b[c], 0.03);
+      CHECK(seam);
+      // the texel at a voxel centre is that voxel: the border repeats the opposite edge
+      const uint8_t* m = dn.mips[0].data();
+      CHECK(m[(size_t(1) * dn.width + 0) * 4] == m[(size_t(1) * dn.width + kCloud3DSize) * 4] &&
+            m[(size_t(1) * dn.width + kCloud3DSize + 1) * 4] == m[(size_t(1) * dn.width + 1) * 4]);
+    }
     // the system: drift with the wind (only while the clock runs), the frame, the dimmed light, the brighter ambient
     World world;
     SceneSchema schema;
@@ -467,6 +521,7 @@ int main() {
     std::snprintf(world.get<Weather>(se)->preset, sizeof w.preset, "snow?");
     ss.update(world, 1.f, true);
     CHECK(!std::strcmp(ss.state().weather, "storm") && near(ss.state().clouds.coverage, 0.97, 1e-6));
+    CHECK(near(ss.state().clouds.type, 3.0, 1e-6) && ss.frame()->v[51] == 3.f && ss.frame()->cloud_detail == &cloud_detail_noise());   // storm: cumulonimbus
     // the setter: a transition of its own; the Clouds component keeps its mode
     Clouds c;
     c.mode = 1;

@@ -80,13 +80,15 @@ struct WindFrame {
 // range * ((s + 1) / kAerialSlices)^2; rgb in-scattered light, a transmittance).
 // Clouds (sky/clouds.h): [8] mode (0 off, 1 layer, 2 volume), coverage, extinction per metre, noise slot (uint bits; written by pack_scene_block) |
 // [9] base height (world m), thickness (m), 1 / pattern tile (1/m), shadow strength | [10] drift offset x, z (m), detail erosion, quality (0..3) |
-// [11] ambient light on the clouds (rgb), 0 | [12] light reaching the clouds (rgb: the sun's or the moon's), 0 | [13] unit direction to that light, 0.
+// [11] ambient light on the clouds (rgb), 3D noise slot (uint bits; written by pack_scene_block, ~0u: none) | [12] light reaching the clouds (rgb: the
+// sun's or the moon's), cloud type (0..3) | [13] unit direction to that light, 0.
 struct SkyFrame {
   static constexpr uint32_t kSkyViewW = 192, kSkyViewH = 108, kAerialDirs = 32, kAerialSlices = 16;
   uint64_t lut_id = 0;                      // changes whenever the tables are rewritten: renderers upload them again
   const TextureData* view_lut = nullptr;    // kSkyViewW x kSkyViewH
   const TextureData* aerial_lut = nullptr;  // kAerialDirs * kAerialSlices x kAerialDirs
   const TextureData* cloud_noise = nullptr; // tileable cloud noise (RGBA8 with mips, wrapping), uploaded once per cloud_noise_id
+  const TextureData* cloud_detail = nullptr; // the 3D noise atlas (sky/clouds.h cloud_detail_noise()), uploaded with cloud_noise under its id
   uint64_t cloud_noise_id = 0;
   float v[56] = {};
 };
@@ -339,7 +341,7 @@ struct SceneBlockInputs {
   const SkinPalette* palette = nullptr;  // joint matrices appended to the block (kPost.w = current base, kPost.x = previous base)
   const WindFrame* wind = nullptr;       // may be null
   const SkyFrame* sky = nullptr;         // may be null
-  uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u, sky_noise_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
+  uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u, sky_noise_slot = ~0u, sky_detail_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);

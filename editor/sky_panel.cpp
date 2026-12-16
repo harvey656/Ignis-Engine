@@ -1,6 +1,8 @@
 // The Sky & Weather panel (Lighting workspace): the clock, date and place of the scene's Sky, a time-lapse preview, the weather presets
 // with their blend, the clouds and the camera's auto exposure. Everything it changes is an undoable component edit; the preview only moves
 // the sky the editor shows and never the saved scene.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -11,6 +13,13 @@
 namespace ignis::editor {
 
 namespace {
+// The nearest cloud type's name, for the Type slider's label and the weather line.
+const char* cloud_type_name(float t) {
+  static const char* kNames[] = {"Stratus", "Stratocumulus", "Cumulus", "Cumulonimbus"};
+  const int i = std::isfinite(t) ? int(std::lround(std::min(std::max(t, 0.f), 3.f))) : 2;
+  return kNames[i];
+}
+
 const char* preset_icon(const char* name) {
   if (!std::strcmp(name, "clear")) return ICON_SUN;
   if (!std::strcmp(name, "fair")) return ICON_CLOUD_SUN;
@@ -157,8 +166,9 @@ void EditorUi::sky_panel() {
           std::snprintf(ov, sizeof ov, "%s", st.weather[0] ? st.weather : "(holding)");
         ImGui::ProgressBar(st.weather_progress, ImVec2(-1, 0), ov);
         const sky::WeatherValues& v = st.weather_values;
-        ImGui::TextDisabled("coverage %.2f, density %.1f, base %.0f m, %.0f m thick, haze %.2f, exposure %+.1f, wind %.1f m/s", double(v.coverage),
-                            double(v.density), double(v.altitude), double(v.thickness), double(v.haze), double(v.exposure), double(v.wind));
+        ImGui::TextDisabled("%s, coverage %.2f, density %.1f, base %.0f m, %.0f m thick, haze %.2f, exposure %+.1f, wind %.1f m/s", cloud_type_name(v.type),
+                            double(v.coverage), double(v.density), double(v.altitude), double(v.thickness), double(v.haze), double(v.exposure),
+                            double(v.wind));
         if (!doc_.simulating() && !sky_preview_) ImGui::TextDisabled("Outside play a new preset shows at once; turn on the time-lapse to watch the blend.");
       }
     }
@@ -192,8 +202,13 @@ void EditorUi::sky_panel() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Samples per pixel through the volume: more is smoother and slower.");
       }
       if (st.weather_active) {
-        ImGui::TextDisabled("Coverage, density, height, thickness and detail come from the weather.");
+        ImGui::TextDisabled("Type, coverage, density, height, thickness and detail come from the weather.");
       } else {
+        ch |= ImGui::SliderFloat("Type", &c.type, 0.f, 3.f, cloud_type_name(c.type));
+        grouped("Cloud type");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("0 stratus (a thin, even sheet), 1 stratocumulus (low rolls), 2 cumulus (domes), 3 cumulonimbus (towers with an anvil).\n"
+                            "In-between values blend the two neighbours.");
         ch |= ImGui::SliderFloat("Coverage", &c.coverage, 0.f, 1.f, "%.2f");
         grouped("Cloud coverage");
         ch |= ImGui::SliderFloat("Density", &c.density, 0.f, 5.f, "%.2f");

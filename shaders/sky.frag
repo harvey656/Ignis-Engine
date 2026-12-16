@@ -78,27 +78,59 @@ float cloudShapeN(vec4 n) {
   float cov = S[kSky + 8u].y;
   return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
 }
-// Extinction per metre inside the deck: rises from the base to `shape` of the thickness, edges eroded by the detail channels.
-float cloudSigma(vec3 p, float lod) {
+// Cloud types (sky/clouds.cpp cloud_type_params): top_min, top_shape, billow, anvil, blended by [12].w (0 stratus .. 3 cumulonimbus).
+vec4 cloudType() {
+  float t = clamp(S[kSky + 12u].w, 0.0, 3.0);
+  const vec4 r0 = vec4(0.12, 0.10, 0.25, 0.0), r1 = vec4(0.20, 0.30, 0.55, 0.0), r2 = vec4(0.0, 1.0, 0.80, 0.0), r3 = vec4(0.35, 0.65, 0.60, 1.0);
+  return t < 1.0 ? mix(r0, r1, t) : t < 2.0 ? mix(r1, r2, t - 1.0) : mix(r2, r3, t - 2.0);
+}
+// How much of the deck's thickness the cloud fills over a point of shape `sh` (sky/clouds.cpp cloud_column).
+float cloudColumn(float sh) {
+  if (sh <= 0.0) return 0.0;
+  vec4 tp = cloudType();
+  float x = min(sh / 0.25, 1.0);
+  return min(tp.x * x * x * (3.0 - 2.0 * x) + tp.y * sh, 1.0);
+}
+// The tileable 3D noise (sky/clouds.h cloud_detail_noise): 32^3 in an 8 x 4 atlas of 34^2 slices whose borders wrap. p in periods.
+bool cloud3DOn() { return floatBitsToUint(S[kSky + 11u].w) != 0xFFFFFFFFu; }
+vec4 cloud3D(vec3 p) {
+  uint slot = floatBitsToUint(S[kSky + 11u].w);
+  vec3 q = fract(p) * 32.0;
+  float zf = q.z - 0.5, z0 = floor(zf), fz = zf - z0;
+  int s0 = int(z0) & 31, s1 = (int(z0) + 1) & 31;
+  const vec2 inv = vec2(1.0 / 272.0, 1.0 / 136.0);
+  vec2 a = (vec2(float(s0 % 8), float(s0 / 8)) * 34.0 + 1.0 + q.xy) * inv;
+  vec2 b = (vec2(float(s1 % 8), float(s1 / 8)) * 34.0 + 1.0 + q.xy) * inv;
+  return mix(textureLod(textures[nonuniformEXT(slot)], a, 0.0), textureLod(textures[nonuniformEXT(slot)], b, 0.0), fz);
+}
+// Extinction per metre inside the deck. The type sets the top over each point (top_min + top_shape * shape); under it the cloud is dense, and
+// within a quarter of the deck of its surface the 3D noise carves billows and frays the edges (`full`: the view march; the light march reads
+// the shape alone). Storm clouds spread out under the top (the anvil, from a blurred read of the shape). The 3D noise fades out with `lod`
+// (it has no mips): far clouds keep their shape and lose the small billows.
+float cloudSigma(vec3 p, float lod, bool full) {
   float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
   float h = (p.y - base) / thick;
   if (h <= 0.0 || h >= 1.0) return 0.0;
+  vec4 tp = cloudType();
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
-  if (sh <= 0.0) return 0.0;
-  float d = clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h);   // the top follows the shape: domes
-  float det = S[kSky + 10u].z;
-  if (d > 0.0 && det > 0.0) {
-    vec4 e = cloudNoise(p.xz * 4.7 + vec2(0.7, 0.4) * (h * thick * 4.7), lod);
-    d = clamp(d - det * 0.45 * (0.6 * e.b + 0.4 * e.a) * (1.0 - d), 0.0, 1.0);
+  float x = min(sh / 0.25, 1.0);   // the type's minimum height grows in over the edge (no walls)
+  float d = sh > 0.0 ? (tp.x * x * x * (3.0 - 2.0 * x) + tp.y * sh - h) * 4.0 : -1.0;
+  float an = tp.w * smoothstep(0.6, 0.85, h) * (1.0 - smoothstep(0.92, 1.0, h));
+  if (an > 0.0) d = max(d, an * smoothstep(0.0, 0.3, cloudShapeN(cloudNoise(p.xz, lod + 2.5))) * 1.5);
+  if (d <= 0.0) return 0.0;
+  d *= smoothstep(0.0, 0.08, h);
+  if (full && cloud3DOn()) {
+    vec3 q = vec3(p.x + S[kSky + 10u].x, p.y, p.z + S[kSky + 10u].y) * (S[kSky + 9u].z * 12.0);
+    float fb = (1.0 - smoothstep(1.5, 3.0, lod)) * tp.z;
+    if (fb > 0.0 && d < 1.6) d -= (1.0 - cloud3D(q).r) * fb * 1.5;   // billows: carve the surface
+    d = clamp(d, 0.0, 1.0);
+    float det = S[kSky + 10u].z * (1.0 - smoothstep(0.5, 2.0, lod));
+    if (d > 0.0 && d < 1.0 && det > 0.0) {   // fine detail frays the thin edges
+      vec4 e = cloud3D(q * 4.3 + vec3(0.0, -0.4 * h, 0.0));
+      d = clamp(d - det * 0.45 * (0.6 * e.g + 0.4 * e.b) * (1.0 - d), 0.0, 1.0);
+    }
   }
-  return d * S[kSky + 8u].z;
-}
-// The same without the detail erosion: what the light marches through (one texture read a sample instead of two).
-float cloudSigmaShape(vec3 p, float lod) {
-  float h = (p.y - S[kSky + 9u].x) / S[kSky + 9u].y;
-  if (h <= 0.0 || h >= 1.0) return 0.0;
-  float sh = cloudShapeN(cloudNoise(p.xz, lod));
-  return clamp((sh - h) * 4.0, 0.0, 1.0) * smoothstep(0.0, 0.08, h) * S[kSky + 8u].z;
+  return clamp(d, 0.0, 1.0) * S[kSky + 8u].z;
 }
 float hgPhase(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
 float cloudPhase(float c) { return mix(hgPhase(c, 0.6), hgPhase(c, -0.25), 0.3); }
@@ -136,8 +168,8 @@ vec4 cloudLayer(vec3 ro, vec3 d, out float T) {
   float sg = S[kSky + 8u].z;
   vec3 L = S[kSky + 13u].xyz;
   float shl = cloudShapeN(cloudNoise(p.xz + L.xz * (thick * 0.6), lod + 1.0));   // towards the light: self-shadowing
-  vec3 c = cloudLight(shl * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
-  T = exp(-sh * sg * thick * 0.5 / max(abs(d.y), 0.08));
+  vec3 c = cloudLight(cloudColumn(shl) * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
+  T = exp(-cloudColumn(sh) * sg * thick * 0.5 / max(abs(d.y), 0.08));
   float fade = exp(-t / 30000.0);   // far clouds sink into the haze
   return vec4(c * (1.0 - T) * fade, mix(1.0, T, fade));
 }
@@ -153,18 +185,22 @@ vec4 cloudVolume(vec3 ro, vec3 d, out float T) {
   int N = cloudSteps(), NL = cloudLightSteps();
   float len = t1 - t0, j = cloudIGN(gl_FragCoord.xy);
   vec3 L = S[kSky + 13u].xyz;
-  float ph = cloudPhase(dot(d, L)), ls = thick * 0.36 / float(NL);
+  float ph = cloudPhase(dot(d, L)), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);   // first light step; each next one twice as long
   vec3 acc = vec3(0.0);
   for (int i = 0; i < N && T > 0.01; ++i) {
     float u = (float(i) + j) / float(N);
     float t = t0 + len * u * u, dt = len * 2.0 * u / float(N) + len / float(N * N);
     vec3 p = ro + d * t;
     float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(dt * 0.5));
-    float sg = cloudSigma(p, lod);
+    float sg = cloudSigma(p, lod, true);
     if (sg <= 0.0) continue;
     float od = 0.0;
-    for (int k = 0; k < NL; ++k) od += cloudSigmaShape(p + L * (ls * (float(k) + 0.5)), lod + 1.0) * ls;
-    float tr = exp(-sg * dt);
+    // towards the light: short steps first (the lit surface of a dense cloud is resolved), doubling outwards
+    for (int k = 0; k < NL; ++k) {
+      float l = ls * exp2(float(k));
+      od += cloudSigma(p + L * (ls * (exp2(float(k)) - 1.0) + 0.5 * l), lod + min(float(k), 2.0), false) * l;
+    }
+    float tr = exp(-min(sg * dt, 1.5));   // a dense surface spreads over a few steps instead of the step that hits it
     acc += T * cloudLight(od, (p.y - base) / thick, ph) * (1.0 - tr);
     T *= tr;
   }
