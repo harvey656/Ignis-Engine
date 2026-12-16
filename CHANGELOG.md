@@ -15,6 +15,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   shapes.
 * Clouds: cloud types. New `Clouds.type` (stratus, stratocumulus, cumulus, cumulonimbus; fractions blend), and the weather presets set it:
   fair weather cumulus, cloudy stratocumulus, overcast stratus, storm cumulonimbus with an anvil. Shadows and the sun's dimming follow the type.
+* Clouds: new lighting: three orders of scattering, a stronger silver lining round clouds in front of the sun, powder darkening on
+  sunlit skins, sky light that dims towards the base and a little ground bounce. Moonlit clouds are a cool grey-blue instead of brown.
+* Clouds: the layer mode (the cheap one) looks like cumulus instead of a flat sheet: frayed edges, lumpy light, dark middles and
+  bright edges seen from below, lit like the volume.
 
 ### 0.1.2 (2026-12-16)
 

@@ -873,9 +873,24 @@ float cloudSigma(float3 p, float lod, bool full) {
   return clamp(d, 0.0, 1.0) * S(kSky + 8).z;
 }
 float hgPhase(float c, float g) { float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
-float cloudPhase(float c) { return lerp(hgPhase(c, 0.6), hgPhase(c, -0.25), 0.3); }
-float3 cloudLight(float od, float h, float ph) {
-  return S(kSky + 12).rgb * (ph * exp(-od) + 0.08 * exp(-0.25 * od)) + S(kSky + 11).rgb * (0.5 + 0.5 * h);
+// A strong forward lobe (the silver lining round a cloud in front of the sun), a broad one and a little back-scatter. k < 1 widens the
+// lobes for the higher orders of scattering, which spread the light out.
+float cloudPhase(float c, float k) { return 0.4 * hgPhase(c, 0.85 * k) + 0.3 * hgPhase(c, 0.35 * k) + 0.3 * hgPhase(c, -0.25 * k); }
+float3 cloudPhases(float c) { return float3(cloudPhase(c, 1.0), cloudPhase(c, 0.5), 0.08); }   // the third order: about isotropic (1 / 4 pi)
+// Light scattered towards the eye per unit of extinction, at a point with `od` of cloud towards the light, at height h (0 base .. 1 top), of
+// local density dn (0..1 of the full density), seen at cos `cv` from the light:
+// - the direct light in three orders of scattering (each weaker, through less of the optical depth, with a wider phase: the light that
+//   wanders through a cloud lights its inside and its shaded side);
+// - powder: the sunlit skin of a dense cloud is darker than just inside it, where scattered light has built up (not seen against the light);
+// - the sky's light from above, dimmer towards the base and inside dense cloud, and a little light bounced up from the ground below.
+float3 cloudLight(float od, float h, float dn, float3 ph, float cv) {
+  float direct = ph.x * exp(-od) + 0.5 * ph.y * exp(-0.5 * od) + ph.z * exp(-0.25 * od);
+  float pw = 1.0 - exp(-1.5 * od - 6.0 * dn);
+  direct *= lerp(1.0, 0.7 + 0.3 * pw, 1.0 - smoothstep(-0.3, 0.7, cv));
+  float3 Lc = S(kSky + 12).rgb;
+  float3 amb = S(kSky + 11).rgb * (lerp(0.45, 1.0, pow(clamp(h, 0.0, 1.0), 0.7)) * (1.0 - 0.2 * dn));
+  float3 bounce = Lc * (0.02 * max(S(kSky + 13).y, 0.0) * (1.0 - 0.6 * S(kSky + 8).y) * (1.0 - h) * (1.0 - h));   // the ground under a deck is in shade
+  return Lc * direct + amb + bounce;
 }
 int cloudSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 32 : q == 1 ? 48 : q == 2 ? 64 : 128; }
 int cloudLightSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 2 : q == 1 ? 3 : q == 2 ? 3 : 5; }
@@ -889,20 +904,38 @@ float cloudCoarse(float3 ro, float3 d) {
 }
 float4 cloudLayer(float3 ro, float3 d, out float T) {
   T = 1.0;
-  float thick = S(kSky + 9).y;
+  float base = S(kSky + 9).x, thick = S(kSky + 9).y;
   if (abs(d.y) < 1e-4) return float4(0.0, 0.0, 0.0, 1.0);
-  float t = (S(kSky + 9).x + 0.5 * thick - ro.y) / d.y;
+  float4 tp = cloudType();
+  float hm = 0.5 * min(tp.x + tp.y, 1.0);
+  float t = (base + hm * thick - ro.y) / d.y;
   if (t <= 0.0 || t > 60000.0) return float4(0.0, 0.0, 0.0, 1.0);
   float3 p = ro + d * t;
   float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(t * 0.002 / max(abs(d.y), 0.05)));
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
   if (sh <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
-  float sg = S(kSky + 8).z;
+  float det = S(kSky + 10).z * (1.0 - smoothstep(1.0, 3.5, lod));
+  float lump = 0.5;
+  if (det > 0.0) {
+    float4 e = cloudNoise(p.xz * 5.3 + float2(0.37, 0.71) * thick, lod);
+    lump = 0.6 * e.b + 0.4 * e.a;
+    sh = clamp(sh - det * 0.6 * lump * (1.0 - sh), 0.0, 1.0);
+    if (sh <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
+  }
+  float sg = S(kSky + 8).z, col = cloudColumn(sh);
   float3 L = S(kSky + 13).xyz;
-  float shl = cloudShapeN(cloudNoise(p.xz + L.xz * (thick * 0.6), lod + 1.0));
-  float3 c = cloudLight(cloudColumn(shl) * sg * thick * 0.35, 0.6, cloudPhase(dot(d, L)));
-  T = exp(-cloudColumn(sh) * sg * thick * 0.5 / max(abs(d.y), 0.08));
-  float fade = exp(-t / 30000.0);
+  // the light's path from the plane up and out of the cloud, sideways: read the shape a third and all the way along it
+  float2 run = L.xz / max(L.y, 0.15) * (max(tp.x + tp.y - hm, 0.1) * thick);
+  float l1 = cloudColumn(cloudShapeN(cloudNoise(p.xz + run * 0.35, lod + 0.5)));
+  float l2 = cloudColumn(cloudShapeN(cloudNoise(p.xz + run, lod + 1.0)));
+  // looking up, the base shows: lit through the whole column; low over the horizon, the sides: lit along the path towards the light
+  float up = smoothstep(0.08, 0.5, abs(d.y));
+  float od = lerp(0.6 * l1 + 0.4 * l2 + 0.2 * col, col, up) * sg * thick * 0.25 * (0.6 + 0.8 * det * lump);
+  float cv = dot(d, L);
+  float h = d.y > 0.0 ? lerp(0.5, 0.1 + 0.4 * (1.0 - col), up) : 0.85;
+  float3 c = cloudLight(od, h, min(col * 1.5, 1.0), cloudPhases(cv), cv);
+  T = exp(-col * sg * thick * 0.5 / max(abs(d.y), 0.08));
+  float fade = exp(-t / 30000.0);   // far clouds sink into the haze
   return float4(c * (1.0 - T) * fade, lerp(1.0, T, fade));
 }
 float4 cloudVolume(float3 ro, float3 d, float2 px, out float T) {
@@ -915,7 +948,9 @@ float4 cloudVolume(float3 ro, float3 d, float2 px, out float T) {
   int N = cloudSteps(), NL = cloudLightSteps();
   float len = t1 - t0, j = cloudIGN(px);
   float3 L = S(kSky + 13).xyz;
-  float ph = cloudPhase(dot(d, L)), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);
+  float cv = dot(d, L), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);
+  float3 ph = cloudPhases(cv);
+  float isg = 1.0 / max(S(kSky + 8).z, 1e-6);
   float3 acc = float3(0.0, 0.0, 0.0);
   for (int i = 0; i < N && T > 0.01; ++i) {
     float u = (float(i) + j) / float(N);
@@ -930,7 +965,7 @@ float4 cloudVolume(float3 ro, float3 d, float2 px, out float T) {
       od += cloudSigma(p + L * (ls * (exp2(float(k)) - 1.0) + 0.5 * l), lod + min(float(k), 2.0), false) * l;
     }
     float tr = exp(-min(sg * dt, 1.5));
-    acc += T * cloudLight(od, (p.y - base) / thick, ph) * (1.0 - tr);
+    acc += T * cloudLight(od, (p.y - base) / thick, min(sg * isg, 1.0), ph, cv) * (1.0 - tr);
     T *= tr;
   }
   float fade = exp(-t0 / 30000.0);

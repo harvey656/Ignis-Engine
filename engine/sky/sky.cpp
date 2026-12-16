@@ -429,6 +429,11 @@ void SkySystem::fill_frame() {
     const float* g = moon ? state_.moon_ground : state_.sun_ground;
     const float* d = moon ? c.moon_dir : c.sun_dir;
     for (int k = 0; k < 3; ++k) { f.v[48 + k] = g[k]; f.v[52 + k] = d[k]; }
+    if (moon) {   // moonlight on the clouds: as bright, but seen with night vision, a cool grey-blue rather than the low moon's orange
+      const float lum = 0.2126f * g[0] + 0.7152f * g[1] + 0.0722f * g[2];
+      const float tint[3] = {0.74f, 0.86f, 1.12f};   // luminance 0.853: divided out to keep the brightness
+      for (int k = 0; k < 3; ++k) f.v[48 + k] += (lum * tint[k] / 0.8533f - f.v[48 + k]) * 0.8f;
+    }
     f.v[51] = cp.type;
   }
 }

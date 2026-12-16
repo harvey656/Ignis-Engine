@@ -116,9 +116,21 @@ How it works:
 
 - The shapes come from one tileable 128 x 128 noise texture (Perlin and Worley fBm, built once on the CPU, `cloud_noise()`). Its
   shape channel is equalised, so `coverage` maps straight onto the covered fraction.
-- The layer mode reads the shape on one plane at mid-height. The volume mode marches through the deck (`quality` sets the steps, with
-  2 to 5 shape-only steps towards the light for each), with domed tops, flat bases, a two-lobe phase function (the bright silver
-  lining towards the sun) and the sky's ambient light underneath. Far clouds fade into the haze.
+- The volume mode marches through the deck (`quality` sets the steps, with 2 to 5 shape-only steps towards the light for each). Each
+  sample is lit by (`cloudLight` in the shaders):
+  - the sun or moon in three orders of scattering, each weaker, through less of the optical depth and with a wider phase function
+    (the light that wanders through a cloud lights its inside and its shaded side);
+  - a three-lobe phase function: a strong forward lobe (the silver lining round a cloud in front of the sun), a broad one and some
+    back-scatter;
+  - powder: the sunlit skin of a dense cloud is a little darker than just inside it (not when seen against the light);
+  - the sky's light from above, dimmer towards the base and inside dense cloud, and a little light bounced up from the ground.
+  Far clouds fade into the haze.
+- The layer mode is the cheap one: one plane through the middle of the clouds, read five times per pixel. The type's column gives
+  the cloud's depth; the detail channels fray the thin edges and make the light lumpy; two reads along the light's path up through the
+  cloud shade the side away from it. Looking up you see the base, lit through the whole column (dark middles, bright edges); low over
+  the horizon you see the sides. It uses the same lighting as the volume.
+- At night the moon lights the clouds as brightly as its light reaches the ground, but in a cool grey-blue (night vision) rather than
+  the orange of a low moon.
 - The type sets how high the cloud rises over each point (`top_min + top_shape * shape` of the deck's thickness, `cloud_type_params()`),
   and a tileable 3D noise (32^3 Perlin-Worley and Worley, packed into a 2D atlas of bordered slices because the engine has no 3D textures,
   `cloud_detail_noise()`) carves billows into the surface and frays the edges. The 3D noise has no mips, so it fades out with distance:
