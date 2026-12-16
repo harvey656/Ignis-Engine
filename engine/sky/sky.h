@@ -146,6 +146,7 @@ class SkySystem {
   SkyFrame frame_;
   double elapsed_ = 0.0;
   float wind_[2] = {0.f, 0.f}, cloud_offset_[2] = {0.f, 0.f};
+  double twinkle_clock_ = 0.0;   // seconds of real time, for the stars' twinkle
   float frame_dt_ = 0.f;   // the last update's dt, for auto exposure
   float speed_override_ = NAN;
   void update_weather(World& world, bool advance);

@@ -19,6 +19,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   sunlit skins, sky light that dims towards the base and a little ground bounce. Moonlit clouds are a cool grey-blue instead of brown.
 * Clouds: the layer mode (the cheap one) looks like cumulus instead of a flat sheet: frayed edges, lumpy light, dark middles and
   bright edges seen from below, lit like the volume.
+* Clouds: the deck follows the Earth's curve and reaches the horizon, where it fades into the haze (the air in front of the clouds now
+  uses the aerial perspective, instead of a fixed fade with distance). Rays that meet the ground show no clouds below the horizon.
+* Night sky: the Milky Way (along the real galactic plane, with dust lanes and a brighter core in Sagittarius), twinkling stars, and
+  stars dimmed by the air towards the horizon and by haze.
 
 ### 0.1.2 (2026-12-16)
 

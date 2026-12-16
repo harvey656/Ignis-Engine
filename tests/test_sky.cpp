@@ -522,6 +522,12 @@ int main() {
     ss.update(world, 1.f, true);
     CHECK(!std::strcmp(ss.state().weather, "storm") && near(ss.state().clouds.coverage, 0.97, 1e-6));
     CHECK(near(ss.state().clouds.type, 3.0, 1e-6) && ss.frame()->v[51] == 3.f && ss.frame()->cloud_detail == &cloud_detail_noise());   // storm: cumulonimbus
+    CHECK(near(ss.frame()->v[55], ss.state().weather_values.haze, 1e-6));   // the haze dims the stars
+    {   // the stars' twinkle clock runs in real time, also while the sky's clock stands still
+      const float t0 = ss.frame()->v[15];
+      ss.update(world, 0.25f, false);
+      CHECK(near(ss.frame()->v[15], t0 + 0.25, 1e-4));
+    }
     // the setter: a transition of its own; the Clouds component keeps its mode
     Clouds c;
     c.mode = 1;
@@ -540,6 +546,7 @@ int main() {
     const Entity s2 = w2.create(Sky{}, c2);
     SkySystem s2s;
     s2s.update(w2, 0.f, false);
+    CHECK(s2s.frame()->v[55] == 1.f);   // no weather: haze 1
     CHECK(s2s.set_weather(w2, "storm", 4.f) && w2.get<Weather>(s2));
     s2s.update(w2, 1.f, true);
     CHECK(s2s.state().weather_active && near(s2s.state().weather_progress, 0.25, 1e-5));

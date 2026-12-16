@@ -63,9 +63,13 @@ in the Inspector moves the sun.
 atmosphere changes:
 
 - **The sky-view table** (192 x 108, RGBA16F): sky radiance by direction, with more rows near the horizon. The background reads it
-  and adds the stars (rotated with the sidereal time, faded at the horizon and by daylight), the moon (a sphere lit by the sun, so it
+  and adds the night sky (rotated with the sidereal time, faded by daylight), the moon (a sphere lit by the sun, so it
   shows its phase) and the sun's disc (limb-darkened, `sun_size` scales both discs). Below the horizon the background keeps the
   horizon colour and darkens towards the ground.
+- **The night sky**: the stars twinkle (most near the horizon) and the Milky Way lies along the real galactic plane, a band of
+  unresolved stars that is brightest and warmest towards the galactic centre in Sagittarius, split by dark dust lanes. Both are dimmed by
+  the air they shine through: the airmass grows towards the horizon, and the weather's haze dims them further, so a hazy night shows
+  only the bright stars and no stars show below the horizon.
 - **The aerial-perspective table** (16 slices of 32 x 32): the light scattered into a view ray and its transmittance at 16 distances
   out to 32 km. Every lit surface is blended through it, so distant hills turn blue by day and orange at sunset. `aerial_scale`
   stretches the world for it (1 = one metre per world unit; raise it for small scenes that should look large).
@@ -124,7 +128,11 @@ How it works:
     back-scatter;
   - powder: the sunlit skin of a dense cloud is a little darker than just inside it (not when seen against the light);
   - the sky's light from above, dimmer towards the base and inside dense cloud, and a little light bounced up from the ground.
-  Far clouds fade into the haze.
+- The deck follows the Earth's curve (radius 6360 km: altitude is `y + r^2 / 2R` at horizontal distance r from the camera), so it
+  reaches the horizon instead of ending at a cut-off distance, and the ground hides the part beyond. The volume marches the first 120 km
+  of the path through the deck. The air in front of a cloud is added with the aerial perspective table (at the cloud's
+  transmittance-weighted distance); beyond the table's range the clouds sink into the sky's own colour, so a deck fades into the haze at
+  the horizon.
 - The layer mode is the cheap one: one plane through the middle of the clouds, read five times per pixel. The type's column gives
   the cloud's depth; the detail channels fray the thin edges and make the light lumpy; two reads along the light's path up through the
   cloud shade the side away from it. Looking up you see the base, lit through the whole column (dark middles, bright edges); low over

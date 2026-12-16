@@ -72,7 +72,15 @@ vec3 aerial(vec3 col, vec3 wpos) {
   return col * r.a + r.rgb;
 }
 float skyHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
-vec3 skyStars(vec3 e) {
+// Smooth value noise on the unit lattice (for the Milky Way's clouds of stars and dust).
+float skyNoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(skyHash(i), skyHash(i + vec3(1, 0, 0)), f.x), mix(skyHash(i + vec3(0, 1, 0)), skyHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(skyHash(i + vec3(0, 0, 1)), skyHash(i + vec3(1, 0, 1)), f.x), mix(skyHash(i + vec3(0, 1, 1)), skyHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+// Stars on a grid of cells in equatorial coordinates `e`; `tw` how much they twinkle, with the clock in [3].w.
+vec3 skyStars(vec3 e, float tw) {
   vec3 q = e * 180.0, c = floor(q);
   if (skyHash(c) > 0.03) return vec3(0.0);
   vec3 o = vec3(skyHash(c + 17.1), skyHash(c + 41.7), skyHash(c + 73.3)) * 0.6 + 0.2;
@@ -81,7 +89,31 @@ vec3 skyStars(vec3 e) {
   float b = exp(-dot(dv, dv) / (0.0011 * 0.0011));
   float mag = pow(skyHash(c + 5.3), 10.0) * 30.0 + 0.3;
   vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.72, 0.82, 1.0), skyHash(c + 9.9));
-  return tint * (b * mag * 0.01);
+  float t = S[kSky + 3u].w, h1 = skyHash(c + 2.7), h2 = skyHash(c + 8.1);
+  float flicker = 1.0 + tw * (0.6 * sin(t * (5.0 + 6.0 * h1) + 6.283 * h2) + 0.4 * sin(t * (11.0 + 9.0 * h2) + 6.283 * h1));
+  return tint * (b * mag * 0.01 * max(flicker, 0.0));
+}
+// The night sky towards d: the stars and the Milky Way (the galactic plane from the real galactic pole and centre: a band of unresolved
+// stars, brightest and warmest towards the centre in Sagittarius, split by dark dust lanes), dimmed by the air they shine through (the
+// airmass grows towards the horizon; [13].w is the haze, so a hazy night hides the faint ones). Stars twinkle, most near the horizon.
+vec3 skyNight(vec3 d) {
+  vec3 e = vec3(dot(S[kSky + 5u].xyz, d), dot(S[kSky + 6u].xyz, d), dot(S[kSky + 7u].xyz, d));
+  float cz = max(d.y, 0.0);
+  float X = 1.0 / (cz + 0.025 * exp(-11.0 * cz));
+  float ext = exp(-0.22 * max(S[kSky + 13u].w, 0.0) * X);
+  if (ext < 1e-4) return vec3(0.0);
+  vec3 col = skyStars(e, 0.15 + 0.45 * (1.0 - smoothstep(0.05, 0.5, cz)));
+  const vec3 ngp = vec3(-0.86767, -0.19808, 0.45598), gcen = vec3(-0.05488, -0.87344, -0.48383);
+  float sb = dot(e, ngp), bulge = exp((dot(e, gcen) - 1.0) * 5.0);
+  float band = exp(-sb * sb / (2.0 * 0.11 * 0.11));
+  if (band > 0.002 || bulge > 0.01) {
+    float n = 0.5 * skyNoise(e * 7.0) + 0.3 * skyNoise(e * 15.0) + 0.2 * skyNoise(e * 31.0);
+    float glow = band * (0.3 + 0.7 * n) * (0.4 + 1.6 * bulge) + 0.25 * bulge * exp(-sb * sb / (2.0 * 0.25 * 0.25));
+    float lane = exp(-sb * sb / (2.0 * 0.035 * 0.035)) * smoothstep(0.35, 0.75, skyNoise(e * 11.0 + 3.1));
+    glow *= 1.0 - 0.75 * lane * min(0.5 + bulge, 1.0);
+    col += mix(vec3(0.62, 0.72, 1.0), vec3(1.0, 0.85, 0.66), bulge) * (glow * 0.004);
+  }
+  return col * ext;
 }
 vec3 skyBackground(vec3 d) {
   uint vs = floatBitsToUint(S[kSky + 4u].x);
@@ -90,7 +122,7 @@ vec3 skyBackground(vec3 d) {
   vec3 col = textureLod(textures[nonuniformEXT(vs)], uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
   float horizon = smoothstep(-0.01, 0.02, d.y);
   float sb = S[kSky + 5u].w;
-  if (sb > 0.0) col += skyStars(vec3(dot(S[kSky + 5u].xyz, d), dot(S[kSky + 6u].xyz, d), dot(S[kSky + 7u].xyz, d))) * (sb * horizon);
+  if (sb > 0.0) col += skyNight(d) * (sb * horizon);
   vec3 m = S[kSky + 2u].xyz;
   float mc = S[kSky + 2u].w, dm = dot(d, m);
   if (dm > mc) {  // the moon: a sphere lit by the sun, with a little earthshine

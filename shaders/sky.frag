@@ -15,13 +15,10 @@ vec2 skyUV(vec3 d) {
   return vec2(atan(d.x, -d.z) / (2.0 * PI) + 0.5, 0.5 + 0.5 * (lat < 0.0 ? -x : x));
 }
 // Distant surfaces fade into the air: the aerial perspective table holds in-scattered light and transmittance by direction and distance.
-vec3 aerial(vec3 col, vec3 wpos) {
-  if (!skyOn()) return col;
-  vec3 v = wpos - S[kCamera].xyz;
-  float len = length(v);
-  if (len < 1e-4) return col;
+// The table along direction `dir` (unit) at `len` world metres: rgb in-scattered light, a transmittance.
+vec4 aerialAlong(vec3 dir, float len) {
   float dist = len * S[kSky + 4u].z;
-  vec2 uv = skyUV(v / len);
+  vec2 uv = skyUV(dir);
   const float N = 32.0, SL = 16.0;
   float u = clamp(uv.x, 0.5 / N, 1.0 - 0.5 / N), w = clamp(uv.y, 0.5 / N, 1.0 - 0.5 / N);
   float sl = sqrt(min(dist / S[kSky + 4u].w, 1.0)) * SL - 1.0;
@@ -29,11 +26,26 @@ vec3 aerial(vec3 col, vec3 wpos) {
   uint slot = floatBitsToUint(S[kSky + 4u].y);
   vec4 a = s0 < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : textureLod(textures[nonuniformEXT(slot)], vec2((s0 + u) / SL, w), 0.0);
   vec4 b = textureLod(textures[nonuniformEXT(slot)], vec2((min(s0 + 1.0, SL - 1.0) + u) / SL, w), 0.0);
-  vec4 r = mix(a, b, f);
+  return mix(a, b, f);
+}
+vec3 aerial(vec3 col, vec3 wpos) {
+  if (!skyOn()) return col;
+  vec3 v = wpos - S[kCamera].xyz;
+  float len = length(v);
+  if (len < 1e-4) return col;
+  vec4 r = aerialAlong(v / len, len);
   return col * r.a + r.rgb;
 }
 float skyHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
-vec3 skyStars(vec3 e) {
+// Smooth value noise on the unit lattice (for the Milky Way's clouds of stars and dust).
+float skyNoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(skyHash(i), skyHash(i + vec3(1, 0, 0)), f.x), mix(skyHash(i + vec3(0, 1, 0)), skyHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(skyHash(i + vec3(0, 0, 1)), skyHash(i + vec3(1, 0, 1)), f.x), mix(skyHash(i + vec3(0, 1, 1)), skyHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+// Stars on a grid of cells in equatorial coordinates `e`; `tw` how much they twinkle, with the clock in [3].w.
+vec3 skyStars(vec3 e, float tw) {
   vec3 q = e * 180.0, c = floor(q);
   if (skyHash(c) > 0.03) return vec3(0.0);
   vec3 o = vec3(skyHash(c + 17.1), skyHash(c + 41.7), skyHash(c + 73.3)) * 0.6 + 0.2;
@@ -42,7 +54,31 @@ vec3 skyStars(vec3 e) {
   float b = exp(-dot(dv, dv) / (0.0011 * 0.0011));
   float mag = pow(skyHash(c + 5.3), 10.0) * 30.0 + 0.3;
   vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.72, 0.82, 1.0), skyHash(c + 9.9));
-  return tint * (b * mag * 0.01);
+  float t = S[kSky + 3u].w, h1 = skyHash(c + 2.7), h2 = skyHash(c + 8.1);
+  float flicker = 1.0 + tw * (0.6 * sin(t * (5.0 + 6.0 * h1) + 6.283 * h2) + 0.4 * sin(t * (11.0 + 9.0 * h2) + 6.283 * h1));
+  return tint * (b * mag * 0.01 * max(flicker, 0.0));
+}
+// The night sky towards d: the stars and the Milky Way (the galactic plane from the real galactic pole and centre: a band of unresolved
+// stars, brightest and warmest towards the centre in Sagittarius, split by dark dust lanes), dimmed by the air they shine through (the
+// airmass grows towards the horizon; [13].w is the haze, so a hazy night hides the faint ones). Stars twinkle, most near the horizon.
+vec3 skyNight(vec3 d) {
+  vec3 e = vec3(dot(S[kSky + 5u].xyz, d), dot(S[kSky + 6u].xyz, d), dot(S[kSky + 7u].xyz, d));
+  float cz = max(d.y, 0.0);
+  float X = 1.0 / (cz + 0.025 * exp(-11.0 * cz));
+  float ext = exp(-0.22 * max(S[kSky + 13u].w, 0.0) * X);
+  if (ext < 1e-4) return vec3(0.0);
+  vec3 col = skyStars(e, 0.15 + 0.45 * (1.0 - smoothstep(0.05, 0.5, cz)));
+  const vec3 ngp = vec3(-0.86767, -0.19808, 0.45598), gcen = vec3(-0.05488, -0.87344, -0.48383);
+  float sb = dot(e, ngp), bulge = exp((dot(e, gcen) - 1.0) * 5.0);
+  float band = exp(-sb * sb / (2.0 * 0.11 * 0.11));
+  if (band > 0.002 || bulge > 0.01) {
+    float n = 0.5 * skyNoise(e * 7.0) + 0.3 * skyNoise(e * 15.0) + 0.2 * skyNoise(e * 31.0);
+    float glow = band * (0.3 + 0.7 * n) * (0.4 + 1.6 * bulge) + 0.25 * bulge * exp(-sb * sb / (2.0 * 0.25 * 0.25));
+    float lane = exp(-sb * sb / (2.0 * 0.035 * 0.035)) * smoothstep(0.35, 0.75, skyNoise(e * 11.0 + 3.1));
+    glow *= 1.0 - 0.75 * lane * min(0.5 + bulge, 1.0);
+    col += mix(vec3(0.62, 0.72, 1.0), vec3(1.0, 0.85, 0.66), bulge) * (glow * 0.004);
+  }
+  return col * ext;
 }
 // `discs`: how much of the stars, moon and sun gets through (the clouds in front of them; 1 clear).
 vec3 skyBackground(vec3 d, float discs) {
@@ -52,7 +88,7 @@ vec3 skyBackground(vec3 d, float discs) {
   vec3 col = textureLod(textures[nonuniformEXT(vs)], uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
   float horizon = smoothstep(-0.01, 0.02, d.y);
   float sb = S[kSky + 5u].w;
-  if (sb > 0.0 && discs > 0.0) col += skyStars(vec3(dot(S[kSky + 5u].xyz, d), dot(S[kSky + 6u].xyz, d), dot(S[kSky + 7u].xyz, d))) * (sb * horizon * discs);
+  if (sb > 0.0 && discs > 0.0) col += skyNight(d) * (sb * horizon * discs);
   vec3 m = S[kSky + 2u].xyz;
   float mc = S[kSky + 2u].w, dm = dot(d, m);
   if (dm > mc && discs > 0.0) {  // the moon: a sphere lit by the sun, with a little earthshine
@@ -77,6 +113,32 @@ vec4 cloudNoise(vec2 xz, float lod) {
 float cloudShapeN(vec4 n) {
   float cov = S[kSky + 8u].y;
   return clamp((n.r - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0);
+}
+// The deck follows the Earth's curve, so it reaches the horizon instead of ending at a cut-off distance. Altitude above the ground under
+// the camera: y + r^2 / 2R (r the horizontal distance from the camera; exact enough out to hundreds of km, and well within float precision).
+const float kEarthR = 6360000.0;
+float cloudAlt(vec3 p) { vec2 r = p.xz - S[kCamera].xz; return p.y + dot(r, r) * (0.5 / kEarthR); }
+// Distances along the ray from ro (the camera) where the altitude is H: roots of k t^2 + d.y t + (ro.y - H) = 0, k = |d.xz|^2 / 2R; the
+// smaller in .x, the larger in .y; (-1, -1) none.
+vec2 cloudShellRoots(vec3 ro, vec3 d, float H) {
+  float k = dot(d.xz, d.xz) * (0.5 / kEarthR), c = ro.y - H;
+  if (k < 1e-12) { float t = abs(d.y) > 1e-6 ? -c / d.y : -1.0; return vec2(t, t); }
+  float disc = d.y * d.y - 4.0 * k * c;
+  if (disc < 0.0) return vec2(-1.0);
+  float q = sqrt(disc);
+  return vec2((-d.y - q) / (2.0 * k), (-d.y + q) / (2.0 * k));
+}
+// Where the ray meets the ground (altitude 0), or a huge distance if it does not: the curved deck goes on below the horizon, the ground hides it.
+float cloudGround(vec3 ro, vec3 d) { vec2 g = cloudShellRoots(ro, d, 0.0); return ro.y > 0.0 && g.x > 0.0 ? g.x : 1e30; }
+// The part of the ray inside the deck between altitudes lo and hi (the first such span, before the ground), t0 < t1, or t1 <= t0 for none.
+vec2 cloudShellSpan(vec3 ro, vec3 d, float lo, float hi) {
+  vec2 a = cloudShellRoots(ro, d, lo), b = cloudShellRoots(ro, d, hi), r;
+  if (ro.y < lo) r = vec2(max(a.y, 0.0), b.y);                         // below: up through the base, out through the top
+  else if (ro.y < hi) r = vec2(0.0, a.x > 0.0 ? min(a.x, b.y) : b.y);  // inside: out through the top, or down through the base
+  else if (b.x <= 0.0) r = vec2(0.0, -1.0);                            // above, looking past it
+  else r = vec2(b.x, a.x > 0.0 ? a.x : b.y);                           // above: in through the top, out through the base or the top
+  r.y = min(r.y, cloudGround(ro, d));
+  return r;
 }
 // Cloud types (sky/clouds.cpp cloud_type_params): top_min, top_shape, billow, anvil, blended by [12].w (0 stratus .. 3 cumulonimbus).
 vec4 cloudType() {
@@ -109,7 +171,7 @@ vec4 cloud3D(vec3 p) {
 // (it has no mips): far clouds keep their shape and lose the small billows.
 float cloudSigma(vec3 p, float lod, bool full) {
   float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
-  float h = (p.y - base) / thick;
+  float h = (cloudAlt(p) - base) / thick;
   if (h <= 0.0 || h >= 1.0) return 0.0;
   vec4 tp = cloudType();
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
@@ -161,25 +223,27 @@ float cloudIGN(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.0671105
 float cloudLod(float len) { return clamp(log2(max(len * S[kSky + 9u].z * 128.0, 1.0)), 0.0, 5.0); }
 // Where the view ray crosses the middle of the deck: the deck's coarse shape there (0 none), for hiding stars, moon and sun smoothly.
 float cloudCoarse(vec3 ro, vec3 d) {
-  if (d.y * ((S[kSky + 9u].x + 0.5 * S[kSky + 9u].y) - ro.y) <= 0.0 || abs(d.y) < 1e-4) return 0.0;
-  float t = (S[kSky + 9u].x + 0.5 * S[kSky + 9u].y - ro.y) / d.y;
-  if (t > 200000.0) return 0.0;
+  vec2 r = cloudShellRoots(ro, d, S[kSky + 9u].x + 0.5 * S[kSky + 9u].y);
+  float t = ro.y < S[kSky + 9u].x + 0.5 * S[kSky + 9u].y ? r.y : r.x;
+  if (t <= 0.0 || t > 400000.0 || t > cloudGround(ro, d)) return 0.0;
   return cloudShapeN(cloudNoise((ro + d * t).xz, max(cloudLod(t * 0.004), 2.5)));
 }
-// All return rgb = light added (faded into the haze with distance), a = transmittance of what is behind; `T` is the transmittance before that
-// fade (what hides stars, moon and sun).
+// Both return rgb = light the clouds send towards the eye, a = transmittance of what is behind them (T, the same), and in `tm` the
+// distance to the cloud (transmittance-weighted), where skyWithClouds puts the air in front of it.
 // The cheap layer: one plane through the middle of the clouds, read a few times. The type's column gives the cloud's depth there (how
 // much it hides); the detail channels fray the thin edges and make the light lumpy (cauliflower tops) instead of flat; two reads towards the
 // light along its path up through the cloud shade the side away from it and the thick middle, so a cloud has a bright rim on the lit side
 // and a darker base, lit like the volume (cloudLight).
-vec4 cloudLayer(vec3 ro, vec3 d, out float T) {
+vec4 cloudLayer(vec3 ro, vec3 d, out float T, out float tm) {
   T = 1.0;
+  tm = 0.0;
   float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
-  if (abs(d.y) < 1e-4) return vec4(0.0, 0.0, 0.0, 1.0);
   vec4 tp = cloudType();
   float hm = 0.5 * min(tp.x + tp.y, 1.0);
-  float t = (base + hm * thick - ro.y) / d.y;
-  if (t <= 0.0 || t > 60000.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  vec2 rr = cloudShellRoots(ro, d, base + hm * thick);
+  float t = ro.y < base + hm * thick ? rr.y : rr.x;
+  if (t <= 0.0 || t > 400000.0 || t > cloudGround(ro, d)) return vec4(0.0, 0.0, 0.0, 1.0);
+  tm = t;
   vec3 p = ro + d * t;
   float lod = max(clamp(log2(t / 4000.0 + 1.0), 0.0, 4.0), cloudLod(t * 0.002 / max(abs(d.y), 0.05)));
   float sh = cloudShapeN(cloudNoise(p.xz, lod));
@@ -205,15 +269,14 @@ vec4 cloudLayer(vec3 ro, vec3 d, out float T) {
   float h = d.y > 0.0 ? mix(0.5, 0.1 + 0.4 * (1.0 - col), up) : 0.85;
   vec3 c = cloudLight(od, h, min(col * 1.5, 1.0), cloudPhases(cv), cv);
   T = exp(-col * sg * thick * 0.5 / max(abs(d.y), 0.08));
-  float fade = exp(-t / 30000.0);   // far clouds sink into the haze
-  return vec4(c * (1.0 - T) * fade, mix(1.0, T, fade));
+  return vec4(c * (1.0 - T), T);
 }
-vec4 cloudVolume(vec3 ro, vec3 d, out float T) {
+vec4 cloudVolume(vec3 ro, vec3 d, out float T, out float tm) {
   T = 1.0;
+  tm = 0.0;
   float base = S[kSky + 9u].x, thick = S[kSky + 9u].y;
-  if (abs(d.y) < 1e-4) return vec4(0.0, 0.0, 0.0, 1.0);
-  float ta = (base - ro.y) / d.y, tb = (base + thick - ro.y) / d.y;
-  float t0 = max(min(ta, tb), 0.0), t1 = min(max(ta, tb), 60000.0);
+  vec2 sp = cloudShellSpan(ro, d, base, base + thick);
+  float t0 = sp.x, t1 = min(sp.y, min(t0 + 120000.0, 400000.0));   // towards the horizon the path through the deck is long: march its first 120 km
   if (t1 <= t0) return vec4(0.0, 0.0, 0.0, 1.0);
   // Steps grow with distance (t = t0 + len u^2): short near the camera, where detail shows, long far away, where the noise is read at a coarser
   // mip that matches the step (so a long step averages the cloud instead of landing in or out of it).
@@ -224,6 +287,7 @@ vec4 cloudVolume(vec3 ro, vec3 d, out float T) {
   vec3 ph = cloudPhases(cv);
   float isg = 1.0 / max(S[kSky + 8u].z, 1e-6);
   vec3 acc = vec3(0.0);
+  float wt = 0.0, wsum = 0.0;
   for (int i = 0; i < N && T > 0.01; ++i) {
     float u = (float(i) + j) / float(N);
     float t = t0 + len * u * u, dt = len * 2.0 * u / float(N) + len / float(N * N);
@@ -238,22 +302,34 @@ vec4 cloudVolume(vec3 ro, vec3 d, out float T) {
       od += cloudSigma(p + L * (ls * (exp2(float(k)) - 1.0) + 0.5 * l), lod + min(float(k), 2.0), false) * l;
     }
     float tr = exp(-min(sg * dt, 1.5));   // a dense surface spreads over a few steps instead of the step that hits it
-    acc += T * cloudLight(od, (p.y - base) / thick, min(sg * isg, 1.0), ph, cv) * (1.0 - tr);
+    acc += T * cloudLight(od, (cloudAlt(p) - base) / thick, min(sg * isg, 1.0), ph, cv) * (1.0 - tr);
+    wt += T * (1.0 - tr) * t;
+    wsum += T * (1.0 - tr);
     T *= tr;
   }
-  float fade = exp(-t0 / 30000.0);
-  return vec4(acc * fade, mix(1.0, T, fade));
+  tm = wsum > 0.0 ? wt / wsum : t0;
+  return vec4(acc, T);
 }
 // The sky with its clouds: the stars, moon and sun are hidden by the marched transmittance and by the deck's coarse shape (smooth, so a
 // noisy edge never lets a star through), then the cloud light is added.
+// The air in front of the clouds: the aerial perspective table to its range, then beyond it the clouds sink into the sky's own colour
+// (which is the light of the whole path through the air), so a deck reaching the horizon fades into the haze there.
 vec3 skyWithClouds(vec3 d) {
   float m = S[kSky + 8u].x;
   if (m < 0.5) return skyBackground(d, 1.0);
   vec3 ro = S[kCamera].xyz;
-  float T;
-  vec4 c = m < 1.5 ? cloudLayer(ro, d, T) : cloudVolume(ro, d, T);
+  float T, tm;
+  vec4 c = m < 1.5 ? cloudLayer(ro, d, T, tm) : cloudVolume(ro, d, T, tm);
   float discs = T * T * (1.0 - smoothstep(0.0, 0.35, cloudCoarse(ro, d)));
-  return skyBackground(d, discs) * c.a + c.rgb;
+  vec3 col = skyBackground(d, discs) * T;
+  if (T < 1.0) {
+    vec4 ap = aerialAlong(d, tm);
+    vec3 cl = c.rgb * ap.a + ap.rgb * (1.0 - T);
+    float range = S[kSky + 4u].w / max(S[kSky + 4u].z, 1e-9);   // the table's range in world metres
+    float far = 1.0 - exp(-max(tm - range, 0.0) / (2.0 * range));
+    col += mix(cl, skyBackground(d, 0.0) * (1.0 - T), far);
+  }
+  return col;
 }
 void main() {
   mat4 inv = mat4(S[20], S[21], S[22], S[23]);

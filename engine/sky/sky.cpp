@@ -102,6 +102,7 @@ void rotation_towards(const float to_light[3], float q[4]) {
 
 void SkySystem::update(World& world, float dt, bool advance) {
   frame_dt_ = std::isfinite(dt) ? std::min(std::max(dt, 0.f), 1.f) : 0.f;
+  twinkle_clock_ += double(frame_dt_);   // real time, also while the sky's clock stands still
   const Entity e = first_sky(world);
   if (!e.valid()) {
     state_ = SkyState{};
@@ -392,6 +393,8 @@ void SkySystem::fill_frame() {
   f.v[19] = kAerialRangeKm;
   for (int i = 0; i < 3; ++i) { f.v[20 + i] = c.star_rotation[i]; f.v[24 + i] = c.star_rotation[3 + i]; f.v[28 + i] = c.star_rotation[6 + i]; }
   f.v[23] = state_.star_intensity * state_.star_visibility;
+  f.v[15] = float(std::fmod(twinkle_clock_, 3600.0));   // the stars' twinkle
+  f.v[55] = state_.weather_active ? std::clamp(state_.weather_values.haze, 0.f, 20.f) : 1.f;   // haze: how much the air dims the stars
   // clouds
   const CloudParams& cp = state_.clouds;
   f.cloud_noise = nullptr;

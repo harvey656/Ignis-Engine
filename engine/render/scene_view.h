@@ -73,7 +73,7 @@ struct WindFrame {
 };
 // Physical sky (Lumina, sky/sky.h): fourteen float4 in the scene block at sceneblock::kSky. With it the background is the sky (sun disc, moon with its phase, stars)
 // and lit surfaces fade into the air with distance (aerial perspective). [0] unit direction to the sun, cos of its angular radius | [1] sun disc radiance, flags (uint
-// bits; written by pack_scene_block: 1 = sky on) | [2] direction to the moon, cos of its angular radius | [3] moon disc radiance, 0 | [4] sky-view slot, aerial slot (uint
+// bits; written by pack_scene_block: 1 = sky on) | [2] direction to the moon, cos of its angular radius | [3] moon disc radiance, twinkle clock (s) | [4] sky-view slot, aerial slot (uint
 // bits; written by pack_scene_block), km of atmosphere per world metre, aerial table range (km) | [5..7] xyz: star rotation columns (equatorial -> world), [5].w star
 // brightness. The two tables are RGBA16F images: the sky view (kSkyViewW x kSkyViewH; u = azimuth as in an equirect map, v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) with l
 // the elevation) and the aerial perspective (kAerialSlices slices of kAerialDirs x kAerialDirs side by side; directions as the sky view, slice s at
@@ -81,7 +81,7 @@ struct WindFrame {
 // Clouds (sky/clouds.h): [8] mode (0 off, 1 layer, 2 volume), coverage, extinction per metre, noise slot (uint bits; written by pack_scene_block) |
 // [9] base height (world m), thickness (m), 1 / pattern tile (1/m), shadow strength | [10] drift offset x, z (m), detail erosion, quality (0..3) |
 // [11] ambient light on the clouds (rgb), 3D noise slot (uint bits; written by pack_scene_block, ~0u: none) | [12] light reaching the clouds (rgb: the
-// sun's or the moon's), cloud type (0..3) | [13] unit direction to that light, 0.
+// sun's or the moon's), cloud type (0..3) | [13] unit direction to that light, haze (dims the stars; 1 normal).
 struct SkyFrame {
   static constexpr uint32_t kSkyViewW = 192, kSkyViewH = 108, kAerialDirs = 32, kAerialSlices = 16;
   uint64_t lut_id = 0;                      // changes whenever the tables are rewritten: renderers upload them again
