@@ -336,6 +336,14 @@ int main() {
     std::printf("cloud cover at coverage 0/0.2/0.45/0.8/1: %.2f %.2f %.2f %.2f %.2f\n", f0, f2, f45, f8, f1);
     CHECK(f0 == 0.f && f2 < f45 && f45 < f8 && f8 <= f1 && f45 > 0.15f && f45 < 0.7f && f1 > 0.97f);
     CHECK(cloud_params_from(Clouds{0}, zero).mode == CloudMode::Off);
+    {   // the clouds' own pass: full size by default, half / quarter on request, anything larger clamps to quarter
+      CHECK(cp.resolution == 0 && !cp.temporal);
+      Clouds r = cc;
+      r.resolution = 7;
+      r.temporal = 5;
+      const CloudParams rp = cloud_params_from(r, zero);
+      CHECK(rp.resolution == 2 && rp.temporal);
+    }
     // shadows: find a clear and a cloudy spot straight under the deck at noon
     const float up[3] = {0.f, 1.f, 0.f};
     float clear_t = 0.f, cloud_t = 1.f;
@@ -523,6 +531,7 @@ int main() {
     CHECK(!std::strcmp(ss.state().weather, "storm") && near(ss.state().clouds.coverage, 0.97, 1e-6));
     CHECK(near(ss.state().clouds.type, 3.0, 1e-6) && ss.frame()->v[51] == 3.f && ss.frame()->cloud_detail == &cloud_detail_noise());   // storm: cumulonimbus
     CHECK(near(ss.frame()->v[55], ss.state().weather_values.haze, 1e-6));   // the haze dims the stars
+    CHECK(ss.frame()->cloud_resolution == 0 && !ss.frame()->cloud_temporal);
     {   // the stars' twinkle clock runs in real time, also while the sky's clock stands still
       const float t0 = ss.frame()->v[15];
       ss.update(world, 0.25f, false);
@@ -531,10 +540,13 @@ int main() {
     // the setter: a transition of its own; the Clouds component keeps its mode
     Clouds c;
     c.mode = 1;
+    c.resolution = 1;
+    c.temporal = 1;
     world.add(se, c);
     CHECK(ss.set_weather(world, "fair", 2.f) && !ss.set_weather(world, "nope", 1.f) && !std::strcmp(world.get<Weather>(se)->preset, "fair"));
     ss.update(world, 1.f, true);
     CHECK(ss.state().clouds.mode == CloudMode::Layer && near(ss.state().weather_progress, 0.5, 1e-5));
+    CHECK(ss.frame()->cloud_resolution == 1 && ss.frame()->cloud_temporal);   // the weather keeps the clouds' pass settings
     ss.update(world, 1.f, true);
     CHECK(ss.state().weather_progress == 1.f && near(ss.state().clouds.coverage, 0.35, 1e-6));
     // a sky without Weather: set_weather adds one and blends from the clouds it has

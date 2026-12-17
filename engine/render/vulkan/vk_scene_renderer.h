@@ -215,6 +215,15 @@ private:
   uint32_t taa_frame_ = 0;
   void ensure_history(uint32_t w, uint32_t h);
   void release_history();
+  // the clouds' own pass (SkyFrame::cloud_resolution / cloud_temporal): its pipeline, its history (RGBA16F at the pass's size, owned here
+  // and imported into the graph), last frame's view-projection and a frame count for the moving ray offsets
+  VkPipeline cloud_pipeline_ = VK_NULL_HANDLE;
+  GpuTexture cloud_hist_{};
+  uint32_t cloud_hist_w_ = 0, cloud_hist_h_ = 0;
+  bool cloud_hist_valid_ = false;
+  Mat4 cloud_prev_vp_{};
+  uint32_t cloud_frame_ = 0;
+  void ensure_cloud_history(uint32_t w, uint32_t h);
   // auto exposure: last frame's exposure (log2, R32F 1 x 1), the metering and adaptation pipelines
   GpuTexture ae_hist_{};
   bool ae_valid_ = false;

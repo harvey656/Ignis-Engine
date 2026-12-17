@@ -201,6 +201,15 @@ void EditorUi::sky_panel() {
         if (ImGui::Combo("Quality", &q, kQuality, 4)) { c.quality = uint32_t(q); ch = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Samples per pixel through the volume: more is smoother and slower.");
       }
+      if (c.mode != 0) {
+        int r = int(c.resolution > 2 ? 2 : c.resolution);
+        static const char* kRes[] = {"Full", "Half", "Quarter"};
+        if (ImGui::Combo("Resolution", &r, kRes, 3)) { c.resolution = uint32_t(r); ch = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw the clouds at a fraction of the screen size and scale them up: much faster, softer.");
+        bool tf = c.temporal != 0;
+        if (ImGui::Checkbox("Temporal", &tf)) { c.temporal = tf ? 1u : 0u; ch = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blend each frame's clouds with the previous ones: smooth even at half or quarter size; trails a little when the view turns fast.");
+      }
       if (st.weather_active) {
         ImGui::TextDisabled("Type, coverage, density, height, thickness and detail come from the weather.");
       } else {

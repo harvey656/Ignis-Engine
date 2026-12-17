@@ -90,6 +90,8 @@ struct SkyFrame {
   const TextureData* cloud_noise = nullptr; // tileable cloud noise (RGBA8 with mips, wrapping), uploaded once per cloud_noise_id
   const TextureData* cloud_detail = nullptr; // the 3D noise atlas (sky/clouds.h cloud_detail_noise()), uploaded with cloud_noise under its id
   uint64_t cloud_noise_id = 0;
+  uint32_t cloud_resolution = 0;   // the clouds' own pass (Clouds.resolution, .temporal): 0 full, 1 half, 2 quarter size;
+  bool cloud_temporal = false;     // with temporal, it blends with its last frame. Full size without temporal: the sky pass marches them.
   float v[56] = {};
 };
 

@@ -203,6 +203,7 @@ if(IGNIS_VULKAN)
   foreach(sh mesh shadow prepass)
     ignis_compile_shader_variant(IGNIS_SHADER_HEADERS shaders/${sh}.vert ${sh}_skin.vert SKINNED)
   endforeach()
+  ignis_compile_shader_variant(IGNIS_SHADER_HEADERS shaders/sky.frag sky_clouds.frag CLOUD_PASS)
   add_custom_target(ignis_shaders DEPENDS ${IGNIS_SHADER_HEADERS})
 
   add_library(ignis_vulkan STATIC

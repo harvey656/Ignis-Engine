@@ -49,10 +49,11 @@ endfunction()
 function(ignis_compile_shader_variant out_list src outname define)
   string(REPLACE "." "_" varname ${outname})
   set(hdr ${CMAKE_BINARY_DIR}/shaders/${outname}.spv.h)
-  get_filename_component(ext ${src} EXT)
+  get_filename_component(ext ${src} LAST_EXT)
+  string(SUBSTRING ${ext} 1 -1 stage)
   add_custom_command(OUTPUT ${hdr}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shaders
-    COMMAND ${IGNIS_GLSLANG} -V --target-env vulkan1.3 -D${define} -S vert --vn spv_${varname} -o ${hdr} ${CMAKE_SOURCE_DIR}/${src}
+    COMMAND ${IGNIS_GLSLANG} -V --target-env vulkan1.3 -D${define} -S ${stage} --vn spv_${varname} -o ${hdr} ${CMAKE_SOURCE_DIR}/${src}
     DEPENDS ${CMAKE_SOURCE_DIR}/${src} VERBATIM)
   set(${out_list} ${${out_list}} ${hdr} PARENT_SCOPE)
 endfunction()

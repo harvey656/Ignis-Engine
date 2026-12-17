@@ -121,6 +121,16 @@ private:
   uint32_t taa_frame_ = 0;
   void ensure_history(uint32_t w, uint32_t h);
   void release_history();
+  // the clouds' own pass (SkyFrame::cloud_resolution / cloud_temporal): its history (RGBA16F at the pass's size), last frame's
+  // view-projection and a frame count for the moving ray offsets
+  ComPtr<ID3D12PipelineState> cloud_pso_;
+  ComPtr<ID3D12Resource> cloud_hist_;
+  uint32_t cloud_hist_w_ = 0, cloud_hist_h_ = 0;
+  bool cloud_hist_valid_ = false;
+  Mat4 cloud_prev_vp_{};
+  uint32_t cloud_frame_ = 0;
+  void ensure_cloud_history(uint32_t w, uint32_t h);
+  void release_cloud_history();
   // auto exposure: last frame's exposure (log2, R32F 1 x 1), the metering and adaptation pipelines
   ComPtr<ID3D12Resource> ae_hist_;
   bool ae_valid_ = false;

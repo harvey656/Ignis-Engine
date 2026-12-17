@@ -400,7 +400,11 @@ void SkySystem::fill_frame() {
   f.cloud_noise = nullptr;
   f.cloud_detail = nullptr;
   f.cloud_noise_id = 0;
+  f.cloud_resolution = 0;
+  f.cloud_temporal = false;
   if (cp.mode != CloudMode::Off) {
+    f.cloud_resolution = cp.resolution;
+    f.cloud_temporal = cp.temporal;
     f.cloud_noise = &cloud_noise();
     f.cloud_detail = &cloud_detail_noise();
     f.cloud_noise_id = kCloudNoiseId;

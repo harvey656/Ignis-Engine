@@ -21,6 +21,7 @@
 #include "shadow_skin.vert.spv.h"
 #include "shadow.frag.spv.h"
 #include "sky.frag.spv.h"
+#include "sky_clouds.frag.spv.h"
 #include "sky.vert.spv.h"
 #include "shadow.vert.spv.h"
 #include "post_tonemap.frag.spv.h"
@@ -234,6 +235,12 @@ VkSceneRenderer::~VkSceneRenderer() {
   release_history();
   release_ae();
   be_->wait_idle();
+  if (cloud_hist_.image) {
+    vk::Context& c = be_->context();
+    vkDestroyImageView(c.device, cloud_hist_.view, nullptr);
+    vmaDestroyImage(c.vma, cloud_hist_.image, cloud_hist_.alloc);
+    cloud_hist_ = {};
+  }
   for (uint32_t s : owned_slots_) be_->bindless_remove_image(s);
   vk::Context& ctx = be_->context();
   if (white_.view) vkDestroyImageView(ctx.device, white_.view, nullptr);
@@ -327,6 +334,35 @@ void VkSceneRenderer::ensure_history(uint32_t w, uint32_t h) {
   hist_w_ = w;
   hist_h_ = h;
   hist_valid_ = false;
+}
+
+// The clouds' history, at the cloud pass's size; a new size frees the old image once the frames using it have retired.
+void VkSceneRenderer::ensure_cloud_history(uint32_t w, uint32_t h) {
+  if (cloud_hist_.image && cloud_hist_w_ == w && cloud_hist_h_ == h) return;
+  retire_texture(&cloud_hist_);
+  vk::Context& ctx = be_->context();
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = hdr_format_;
+  ii.extent = {w, h, 1};
+  ii.mipLevels = 1;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VmaAllocationCreateInfo ac{};
+  ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  IGNIS_VK(vmaCreateImage(ctx.vma, &ii, &ac, &cloud_hist_.image, &cloud_hist_.alloc, nullptr));
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = cloud_hist_.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = hdr_format_;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  IGNIS_VK(vkCreateImageView(ctx.device, &vi, nullptr, &cloud_hist_.view));
+  cloud_hist_w_ = w;
+  cloud_hist_h_ = h;
+  cloud_hist_valid_ = false;
 }
 
 // The sky, cloud and environment images are replaced while rendering (the sky's several times a second while its clock runs): the old image is freed
@@ -862,6 +898,8 @@ void VkSceneRenderer::make_pipelines() {
     VkShaderModule kvs = be.create_shader_module(spv_sky_vert, sizeof(spv_sky_vert));
     VkShaderModule kfs = be.create_shader_module(spv_sky_frag, sizeof(spv_sky_frag));
     sky_pipeline_ = make_pipeline(be, kvs, kfs, layout_, hdr_format_, depth_format_, false, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS_OR_EQUAL, false);
+    VkShaderModule cfs = be.create_shader_module(spv_sky_clouds_frag, sizeof(spv_sky_clouds_frag));
+    cloud_pipeline_ = make_pipeline(be, kvs, cfs, layout_, hdr_format_, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   }
   shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
   shadow_skin_pipeline_ = make_pipeline(be, skin_svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
@@ -1842,9 +1880,58 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                });
   }
 
+  // ---- the clouds in their own pass: smaller than the screen and/or blended with the last frame's; the sky pass scales them up ----
+  const bool sky_clouds = background && st->has_sky && st->sky.v[32] >= 0.5f;
+  const bool want_clouds = sky_clouds && cloud_pipeline_ != VK_NULL_HANDLE && (st->sky.cloud_resolution > 0 || st->sky.cloud_temporal);
+  const bool cloud_temporal = want_clouds && st->sky.cloud_temporal;
+  const uint32_t cloud_frame = cloud_frame_++;
+  ResourceHandle cloud_img{}, cloud_hist{};
+  bool cloud_hist_ok = false;
+  const Mat4 cloud_pvp = cloud_prev_vp_;
+  cloud_prev_vp_ = st->dl.view_proj;
+  if (want_clouds) {
+    const uint32_t div = 1u << std::min(st->sky.cloud_resolution, 2u);
+    const uint32_t cw = std::max(1u, (width + div - 1) / div), ch = std::max(1u, (height + div - 1) / div);
+    cloud_img = g.create_image("clouds", {cw, ch, Format::RGBA16_FLOAT});
+    if (cloud_temporal) {
+      ensure_cloud_history(cw, ch);
+      cloud_hist_ok = cloud_hist_valid_;
+      cloud_hist = g.import_resource("cloud_history", cloud_hist_ok ? Usage::ShaderRead : Usage::Undefined, Usage::ShaderRead);
+      be_->bind_image(cloud_hist, ImageRef{cloud_hist_.image, cloud_hist_.view, hdr_format_, cw, ch});
+      cloud_hist_valid_ = true;
+    }
+    g.add_pass("clouds", QueueType::Graphics,
+               [=](PassBuilder& b) { if (cloud_temporal) b.read(cloud_hist, Usage::ShaderRead); b.write(cloud_img, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 ensure_block(~0u);
+                 PostConstants pcs = blank();
+                 pcs.tex[1] = cloud_frame;
+                 pcs.tex[2] = cloud_temporal ? 3u : 0u;
+                 pcs.tex[3] = cloud_hist_ok ? sampled(vkb, cloud_hist, vkb.linear_sampler()) : ~0u;
+                 pcs.tex[4] = cw;
+                 pcs.tex[5] = ch;
+                 std::memcpy(pcs.p, cloud_pvp.m, 64);
+                 run_post(vkb, cloud_pipeline_, vkb.image(cloud_img), pcs);
+               });
+    if (cloud_temporal)
+      g.add_pass("clouds_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(cloud_img, Usage::TransferSrc); b.write(cloud_hist, Usage::TransferDst); },
+                 [=](PassContext& c) {
+                   auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                   ImageRef src = vkb.image(cloud_img), dst = vkb.image(cloud_hist);
+                   VkImageCopy r{};
+                   r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                   r.extent = {src.width, src.height, 1};
+                   vkCmdCopyImage(vkb.cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+                 });
+  } else {
+    cloud_hist_valid_ = false;
+  }
+
   g.add_pass("forward", QueueType::Graphics,
              [=, this](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
+               if (want_clouds) b.read(cloud_img, Usage::ShaderRead);
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
                if (want_ssao) b.read(ao_img, Usage::ShaderRead);
@@ -1880,6 +1967,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                VkPipeline bound = VK_NULL_HANDLE;
                draw_items(cb, st->dl.opaque, 0, 0, 0, &bound, st->ao_slot);
                if (background) {
+                 // the cloud pass's image, or march the clouds here (their ray offsets move every frame under TAA, which averages them)
+                 PostConstants sp = blank();
+                 sp.tex[0] = want_clouds ? sampled(vkb, cloud_img, vkb.linear_sampler()) : ~0u;
+                 sp.tex[1] = cloud_frame;
+                 sp.tex[2] = want_taa && !want_clouds ? 1u : 0u;
+                 vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
                  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipeline_);
                  vkCmdDraw(cb, 3, 1, 0, 0);
                  bound = sky_pipeline_;

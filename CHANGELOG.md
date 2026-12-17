@@ -23,6 +23,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   uses the aerial perspective, instead of a fixed fade with distance). Rays that meet the ground show no clouds below the horizon.
 * Night sky: the Milky Way (along the real galactic plane, with dust lanes and a brighter core in Sagittarius), twinkling stars, and
   stars dimmed by the air towards the horizon and by haze.
+* Clouds: new `resolution` (full, half, quarter) and `temporal` fields, in the Sky panel and scene files. Below full size, or with
+  temporal on, the clouds get their own pass and the sky scales them up; temporal blends each frame with the last one. Under TAA the
+  ray offsets move every frame, so TAA smooths the remaining dither pattern.
 
 ### 0.1.2 (2026-12-16)
 

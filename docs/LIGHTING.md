@@ -115,6 +115,8 @@ Vulkan and D3D12:
 | `shadow` | 1 | cloud shadows on the ground, 0..1 (towards 0 the clouds dim the whole scene evenly instead) |
 | `type` | 2 | 0 stratus (a thin, even sheet), 1 stratocumulus (low lumpy rolls), 2 cumulus (domes), 3 cumulonimbus (towers with an anvil); fractions blend |
 | `quality` | 2 | volume mode only: 0 low (32 steps), 1 medium (48), 2 high (64), 3 epic (128); each level costs more GPU time |
+| `resolution` | 0 | 0 full, 1 half, 2 quarter: the clouds are drawn at that fraction of the screen size and scaled up (about 2.5x and 4x faster, softer) |
+| `temporal` | 0 | 1: each frame's clouds are blended with the previous ones (smooth even at half or quarter size; trails a little when the view turns fast) |
 
 How it works:
 
@@ -148,7 +150,12 @@ How it works:
   tower over the same spot.
 - The steps are short near the camera and long far away, and each reads the noise at a mip that matches its length, so a long step
   averages the cloud instead of landing in or out of it. The start of each ray is offset by interleaved gradient noise, an even
-  per-pixel pattern that TAA smooths out, instead of random grain.
+  per-pixel pattern, instead of random grain. When something averages frames (TAA, or the clouds' own temporal filter) the offsets move
+  on by the golden ratio every frame, so the remaining pattern averages away.
+- At full size without `temporal` the sky pass marches the clouds itself. Otherwise they get their own pass first: into an image at the
+  chosen size (rgb their light with the air in front, a their transmittance), which the sky pass scales up; the stars, moon and sun
+  stay sharp at full size. With `temporal` each frame's rays also start at another point inside the pixel, and the result is blended
+  (10% new) with the last frame's, found where the clouds were (reprojected by their distance with last frame's camera).
 - Stars, the moon and the sun's disc sit behind the clouds: they are dimmed by the marched transmittance and by the deck's smooth
   coarse shape, so a frayed edge never lets a star through.
 - The deck drifts with the scene's first `Wind` (times `wind_scale`) plus its own wind, while the clock runs.

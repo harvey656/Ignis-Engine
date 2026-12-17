@@ -38,7 +38,10 @@ struct Clouds {
   float shadow = 1.f;           // cloud shadows on the ground, 0..1 (0: the clouds dim the driven light evenly instead)
   uint32_t quality = 2;         // volumetric samples per pixel: 0 low (32), 1 medium (48), 2 high (64), 3 epic (128)
   float type = 2.f;             // CloudType, fractions blend: 0 stratus, 1 stratocumulus, 2 cumulus, 3 cumulonimbus (a Weather sets it)
+  uint32_t resolution = 0;      // CloudResolution: 0 full, 1 half, 2 quarter (the clouds are drawn at that size and scaled up)
+  uint32_t temporal = 0;        // 1: blend each frame's clouds with the last ones (smooth, fewer samples needed; trails a little when the view turns fast)
 };
+enum class CloudResolution : uint32_t { Full = 0, Half = 1, Quarter = 2 };
 enum class CloudType : uint32_t { Stratus = 0, Stratocumulus = 1, Cumulus = 2, Cumulonimbus = 3 };
 // What a type does to the volume (also in the shaders' cloudType()): the top of the cloud over a point is top_min + top_shape * shape
 // (in deck thicknesses), `billow` how deeply the 3D noise carves it, `anvil` how much it spreads out under the top.
@@ -70,6 +73,8 @@ struct CloudParams {
   float coverage = 0.f, sigma = 0.f, base = 1500.f, thickness = 1200.f, inv_tile = 1.f / kCloudTileMetres, detail = 0.f, shadow = 0.f;
   uint32_t quality = 2;   // 0..3
   float type = 2.f;       // 0..3
+  uint32_t resolution = 0;   // 0..2
+  bool temporal = false;
   float offset[2] = {0.f, 0.f};   // metres the pattern has drifted
 };
 CloudParams cloud_params_from(const Clouds& c, const float offset[2]);

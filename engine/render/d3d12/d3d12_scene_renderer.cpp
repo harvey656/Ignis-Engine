@@ -945,6 +945,13 @@ float3 cloudLight(float od, float h, float dn, float3 ph, float cv) {
 int cloudSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 32 : q == 1 ? 48 : q == 2 ? 64 : 128; }
 int cloudLightSteps() { int q = int(S(kSky + 10).w + 0.5); return q <= 0 ? 2 : q == 1 ? 3 : q == 2 ? 3 : 5; }
 float cloudIGN(float2 px) { return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))); }
+// The sky and cloud passes' constants (PostConstants, as sky.frag's): c[0].x the cloud image (~0u: march here), .y the frame, .z flags
+// (1: move the ray offsets every frame, 2: jitter inside the pixel), .w the history; c[1].xy the cloud pass's size; c[2..5] the previous
+// frame's view-projection.
+float cloudJitter(float2 px) {
+  float j = cloudIGN(px);
+  return (c[0].z & 1u) != 0u ? frac(j + 0.618034 * float(c[0].y & 1023u)) : j;
+}
 float cloudLod(float len) { return clamp(log2(max(len * S(kSky + 9).z * 128.0, 1.0)), 0.0, 5.0); }
 float cloudCoarse(float3 ro, float3 d) {
   float2 r = cloudShellRoots(ro, d, S(kSky + 9).x + 0.5 * S(kSky + 9).y);
@@ -997,7 +1004,7 @@ float4 cloudVolume(float3 ro, float3 d, float2 px, out float T, out float tm) {
   float t0 = sp.x, t1 = min(sp.y, min(t0 + 120000.0, 400000.0));
   if (t1 <= t0) return float4(0.0, 0.0, 0.0, 1.0);
   int N = cloudSteps(), NL = cloudLightSteps();
-  float len = t1 - t0, j = cloudIGN(px);
+  float len = t1 - t0, j = cloudJitter(px);
   float3 L = S(kSky + 13).xyz;
   float cv = dot(d, L), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);
   float3 ph = cloudPhases(cv);
@@ -1025,22 +1032,27 @@ float4 cloudVolume(float3 ro, float3 d, float2 px, out float T, out float tm) {
   tm = wsum > 0.0 ? wt / wsum : t0;
   return float4(acc, T);
 }
-float3 skyWithClouds(float3 d, float2 px) {
+static float cloudDist = 0.0;   // cloudTerm's distance to the clouds, for the cloud pass's reprojection
+float4 cloudTerm(float3 ro, float3 d, float2 px) {
+  float T, tm;
+  float4 lc = S(kSky + 8).x < 1.5 ? cloudLayer(ro, d, T, tm) : cloudVolume(ro, d, px, T, tm);
+  cloudDist = tm;
+  if (T >= 1.0) return float4(0.0, 0.0, 0.0, 1.0);
+  float4 ap = aerialAlong(d, tm);
+  float3 cl = lc.rgb * ap.a + ap.rgb * (1.0 - T);
+  float range = S(kSky + 4).w / max(S(kSky + 4).z, 1e-9);
+  float far = 1.0 - exp(-max(tm - range, 0.0) / (2.0 * range));
+  return float4(lerp(cl, skyBackground(d, 0.0) * (1.0 - T), far), T);
+}
+float3 skyWithClouds(float3 d, float2 px, float2 uv) {
   float m = S(kSky + 8).x;
   if (m < 0.5) return skyBackground(d, 1.0);
   float3 ro = S(kCamera).xyz;
-  float T, tm;
-  float4 c = m < 1.5 ? cloudLayer(ro, d, T, tm) : cloudVolume(ro, d, px, T, tm);
+  uint ct = c[0].x;
+  float4 cc = ct != 0xFFFFFFFFu ? gTextures[NonUniformResourceIndex(ct)].SampleLevel(sClamp, uv, 0.0) : cloudTerm(ro, d, px);
+  float T = saturate(cc.a);
   float discs = T * T * (1.0 - smoothstep(0.0, 0.35, cloudCoarse(ro, d)));
-  float3 col = skyBackground(d, discs) * T;
-  if (T < 1.0) {
-    float4 ap = aerialAlong(d, tm);
-    float3 cl = c.rgb * ap.a + ap.rgb * (1.0 - T);
-    float range = S(kSky + 4).w / max(S(kSky + 4).z, 1e-9);
-    float far = 1.0 - exp(-max(tm - range, 0.0) / (2.0 * range));
-    col += lerp(cl, skyBackground(d, 0.0) * (1.0 - T), far);
-  }
-  return col;
+  return skyBackground(d, discs) * T + cc.rgb;
 }
 bool hasMap() { return (SU(kEnvParams).w & 1u) != 0u; }
 float3 envDiffuse(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
@@ -1271,7 +1283,7 @@ float4 SkyPS(KOut i) : SV_Target {
   float3 d = normalize(w.xyz / w.w - S(kCamera).xyz);
   float3 col;
   if (skyOn()) {
-    col = skyWithClouds(d, i.pos.xy);
+    col = skyWithClouds(d, i.pos.xy, float2(0.5 + 0.5 * i.ndc.x, 0.5 - 0.5 * i.ndc.y));
   } else if (hasMap()) {
     float3 r = envRotate(d);
     col = gTextures[NonUniformResourceIndex(SU(kEnvParams).x)].SampleLevel(sRepeat, equirect(r), 0.0).rgb * S(kCameraFwd).w;
@@ -1279,6 +1291,30 @@ float4 SkyPS(KOut i) : SV_Target {
     col = gradient(d, 0.0);
   }
   return float4(col, 1.0);
+}
+// The clouds' own pass (sky.frag CLOUD_PASS): rgb their light, a their transmittance, blended with the last frame's when there is a history.
+float4 CloudPS(KOut i) : SV_Target {
+  float2 size = float2(float(c[1].x), float(c[1].y));
+  float2 ndc = i.ndc;
+  if ((c[0].z & 2u) != 0u) ndc += (frac(float2(0.7548777, 0.5698403) * float(c[0].y & 1023u) + 0.5) - 0.5) * float2(2.0, -2.0) / size;
+  float4 w = S(kSkyInv) * ndc.x + S(kSkyInv + 1) * ndc.y + S(kSkyInv + 2) + S(kSkyInv + 3);
+  float3 ro = S(kCamera).xyz;
+  float3 d = normalize(w.xyz / w.w - ro);
+  float4 cur = skyOn() && S(kSky + 8).x >= 0.5 ? cloudTerm(ro, d, i.pos.xy) : float4(0.0, 0.0, 0.0, 1.0);
+  uint hs = c[0].w;
+  if (hs != 0xFFFFFFFFu && all(cur == cur)) {
+    float tm = cur.a < 0.999 ? cloudDist : 0.0;
+    float4 P = tm > 0.0 ? float4(ro + d * tm, 1.0) : float4(d, 0.0);
+    float4 hp = asfloat(c[2]) * P.x + asfloat(c[3]) * P.y + asfloat(c[4]) * P.z + asfloat(c[5]) * P.w;
+    if (hp.w > 1e-6) {
+      float2 uv = float2(0.5 + 0.5 * hp.x / hp.w, 0.5 - 0.5 * hp.y / hp.w);
+      if (all(uv >= 0.0) && all(uv <= 1.0)) {
+        float4 h = gTextures[NonUniformResourceIndex(hs)].SampleLevel(sClamp, uv, 0.0);
+        if (all(h == h)) cur = lerp(h, cur, 0.1);
+      }
+    }
+  }
+  return cur;
 }
 
 // ---- depth pre-pass, SSAO, blur, bloom, tone mapping (fullscreen; constants = PostConstants: tex[0..7] then p[0..15]) ----
@@ -1711,6 +1747,8 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     auto kvs = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyVS", "vs_5_1");
     auto kps = D3D12Backend::compile_hlsl(kMeshHlsl, "SkyPS", "ps_5_1");
     sky_pso_ = make_sky_pso(be, kvs.Get(), kps.Get());
+    auto cps = D3D12Backend::compile_hlsl(kMeshHlsl, "CloudPS", "ps_5_1");
+    cloud_pso_ = make_post_pso(be, L"clouds", kvs.Get(), cps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
   }
   {
     try {  // particles are optional: if this does not build, scenes render without them
@@ -1830,6 +1868,34 @@ void D3D12SceneRenderer::ensure_ae() {
   rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
   check(be_->device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&ae_hist_)), "auto exposure");
   ae_valid_ = false;
+}
+
+void D3D12SceneRenderer::release_cloud_history() {
+  if (!cloud_hist_) return;
+  be_->wait_idle();
+  be_->forget_resource(cloud_hist_.Get());
+  cloud_hist_.Reset();
+  cloud_hist_w_ = cloud_hist_h_ = 0;
+  cloud_hist_valid_ = false;
+}
+
+void D3D12SceneRenderer::ensure_cloud_history(uint32_t w, uint32_t h) {
+  if (cloud_hist_ && cloud_hist_w_ == w && cloud_hist_h_ == h) return;
+  release_cloud_history();
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  rd.Width = w;
+  rd.Height = h;
+  rd.DepthOrArraySize = 1;
+  rd.MipLevels = 1;
+  rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  rd.SampleDesc = {1, 0};
+  rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  check(be_->device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&cloud_hist_)), "cloud history");
+  cloud_hist_w_ = w;
+  cloud_hist_h_ = h;
+  cloud_hist_valid_ = false;
 }
 
 void D3D12SceneRenderer::ensure_history(uint32_t w, uint32_t h) {
@@ -1956,6 +2022,7 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
   release_sky();
   release_clouds();
   release_history();
+  release_cloud_history();
   release_ae();
   be_->bindless_remove_image(white_slot_);
 }
@@ -3081,9 +3148,54 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                });
   }
 
+  // ---- the clouds in their own pass: smaller than the screen and/or blended with the last frame's; the sky pass scales them up ----
+  const bool sky_clouds = background && st->has_sky && st->sky.v[32] >= 0.5f;
+  const bool want_clouds = sky_clouds && cloud_pso_ && (st->sky.cloud_resolution > 0 || st->sky.cloud_temporal);
+  const bool cloud_temporal = want_clouds && st->sky.cloud_temporal;
+  const uint32_t cloud_frame = cloud_frame_++;
+  ResourceHandle cloud_img{}, cloud_hist{};
+  bool cloud_hist_ok = false;
+  const Mat4 cloud_pvp = cloud_prev_vp_;
+  cloud_prev_vp_ = st->dl.view_proj;
+  if (want_clouds) {
+    const uint32_t div = 1u << std::min(st->sky.cloud_resolution, 2u);
+    const uint32_t cw = std::max(1u, (width + div - 1) / div), ch = std::max(1u, (height + div - 1) / div);
+    cloud_img = g.create_image("clouds", {cw, ch, Format::RGBA16_FLOAT});
+    if (cloud_temporal) {
+      ensure_cloud_history(cw, ch);
+      cloud_hist_ok = cloud_hist_valid_;
+      cloud_hist = g.import_resource("cloud_history", Usage::Undefined, Usage::ShaderRead);
+      be_->bind_image(cloud_hist, D3D12ImageRef{cloud_hist_.Get(), {}, {}, DXGI_FORMAT_R16G16B16A16_FLOAT, cw, ch});
+      cloud_hist_valid_ = true;
+    }
+    g.add_pass("clouds", QueueType::Graphics,
+               [=](PassBuilder& b) { if (cloud_temporal) b.read(cloud_hist, Usage::ShaderRead); b.write(cloud_img, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 ensure_block(~0u);
+                 PostConstants pcs = blank();
+                 pcs.tex[1] = cloud_frame;
+                 pcs.tex[2] = cloud_temporal ? 3u : 0u;
+                 pcs.tex[3] = cloud_hist_ok ? sampled(d, cloud_hist) : ~0u;
+                 pcs.tex[4] = cw;
+                 pcs.tex[5] = ch;
+                 std::memcpy(pcs.p, cloud_pvp.m, 64);
+                 run_post(d, cloud_pso_.Get(), d.image(cloud_img), pcs);
+               });
+    if (cloud_temporal)
+      g.add_pass("clouds_store", QueueType::Graphics, [=](PassBuilder& b) { b.read(cloud_img, Usage::TransferSrc); b.write(cloud_hist, Usage::TransferDst); },
+                 [=](PassContext& c) {
+                   auto& d = static_cast<D3D12Backend&>(c.backend);
+                   d.cmd()->CopyResource(d.image(cloud_hist).resource, d.image(cloud_img).resource);
+                 });
+  } else {
+    cloud_hist_valid_ = false;
+  }
+
   g.add_pass("forward", QueueType::Graphics,
              [=](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
+               if (want_clouds) b.read(cloud_img, Usage::ShaderRead);
                b.write(depth, Usage::DepthTarget);
                if (use_shadow) b.read(sh_color, Usage::ShaderRead);
                if (want_ssao) b.read(ao_img, Usage::ShaderRead);
@@ -3113,6 +3225,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    cl->SetGraphicsRootShaderResourceView(3, st->block);
                    bound = true;
                  }
+                 // the cloud pass's image, or march the clouds here (their ray offsets move every frame under TAA, which averages them)
+                 PostConstants sp = blank();
+                 sp.tex[0] = want_clouds ? sampled(d, cloud_img) : ~0u;
+                 sp.tex[1] = cloud_frame;
+                 sp.tex[2] = want_taa && !want_clouds ? 1u : 0u;
+                 cl->SetGraphicsRoot32BitConstants(2, 24, &sp, 0);
                  cl->SetPipelineState(sky_pso_.Get());
                  bound_pso = sky_pso_.Get();
                  cl->DrawInstanced(3, 1, 0, 0);

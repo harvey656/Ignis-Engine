@@ -5,6 +5,10 @@ layout(set = 0, binding = 0) uniform sampler2D textures[];
 layout(set = 1, binding = 0, std430) readonly buffer Scene { vec4 S[]; };
 layout(location = 0) in vec2 vNdc;
 layout(location = 0) out vec4 outColor;
+// Fullscreen constants (the renderers' PostConstants): u[0] the cloud image the sky pass reads (~0u: march the clouds here), u[1] the frame
+// number, u[2] flags (1: shift the ray offsets every frame, for a temporal filter; 2: the cloud pass jitters its rays inside the pixel),
+// u[3] the cloud pass's history image (~0u none), u[4], u[5] the cloud pass's size, u[8..23] the previous frame's view-projection.
+layout(push_constant) uniform PC { uint u[24]; } pc;
 const float PI = 3.14159265359;
 const uint kCamera = 4u, kSky = 161u;
 // ---- physical sky (Lumina; render/scene_view.h SkyFrame) ---------------------------------------------------------------------------
@@ -219,6 +223,12 @@ int cloudSteps() { int q = int(S[kSky + 10u].w + 0.5); return q <= 0 ? 32 : q ==
 int cloudLightSteps() { int q = int(S[kSky + 10u].w + 0.5); return q <= 0 ? 2 : q == 1 ? 3 : q == 2 ? 3 : 5; }
 // Interleaved gradient noise: a per-pixel offset whose neighbours differ evenly (far less visible than white noise).
 float cloudIGN(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
+// The start offset of a pixel's ray: interleaved gradient noise, moved on by the golden ratio every frame when something averages frames
+// (TAA, or the clouds' own temporal filter), so the remaining pattern turns into noise that averages away instead of standing still.
+float cloudJitter(vec2 px) {
+  float j = cloudIGN(px);
+  return (pc.u[2] & 1u) != 0u ? fract(j + 0.618034 * float(pc.u[1] & 1023u)) : j;
+}
 // Mip level whose texels are about `len` metres (the pattern is 128 texels per tile).
 float cloudLod(float len) { return clamp(log2(max(len * S[kSky + 9u].z * 128.0, 1.0)), 0.0, 5.0); }
 // Where the view ray crosses the middle of the deck: the deck's coarse shape there (0 none), for hiding stars, moon and sun smoothly.
@@ -281,7 +291,7 @@ vec4 cloudVolume(vec3 ro, vec3 d, out float T, out float tm) {
   // Steps grow with distance (t = t0 + len u^2): short near the camera, where detail shows, long far away, where the noise is read at a coarser
   // mip that matches the step (so a long step averages the cloud instead of landing in or out of it).
   int N = cloudSteps(), NL = cloudLightSteps();
-  float len = t1 - t0, j = cloudIGN(gl_FragCoord.xy);
+  float len = t1 - t0, j = cloudJitter(gl_FragCoord.xy);
   vec3 L = S[kSky + 13u].xyz;
   float cv = dot(d, L), ls = thick * 0.4 / (exp2(float(NL)) - 1.0);   // first light step; each next one twice as long
   vec3 ph = cloudPhases(cv);
@@ -310,27 +320,64 @@ vec4 cloudVolume(vec3 ro, vec3 d, out float T, out float tm) {
   tm = wsum > 0.0 ? wt / wsum : t0;
   return vec4(acc, T);
 }
-// The sky with its clouds: the stars, moon and sun are hidden by the marched transmittance and by the deck's coarse shape (smooth, so a
-// noisy edge never lets a star through), then the cloud light is added.
-// The air in front of the clouds: the aerial perspective table to its range, then beyond it the clouds sink into the sky's own colour
-// (which is the light of the whole path through the air), so a deck reaching the horizon fades into the haze there.
-vec3 skyWithClouds(vec3 d) {
+// The clouds towards d: rgb the light they send to the eye with the air in front of them, a their transmittance. The air: the aerial
+// perspective table to its range, then beyond it the clouds sink into the sky's own colour (which is the light of the whole path through
+// the air), so a deck reaching the horizon fades into the haze there.
+float cloudDist = 0.0;   // cloudTerm's distance to the clouds, for the cloud pass's reprojection
+vec4 cloudTerm(vec3 ro, vec3 d) {
+  float T, tm;
+  vec4 c = S[kSky + 8u].x < 1.5 ? cloudLayer(ro, d, T, tm) : cloudVolume(ro, d, T, tm);
+  cloudDist = tm;
+  if (T >= 1.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  vec4 ap = aerialAlong(d, tm);
+  vec3 cl = c.rgb * ap.a + ap.rgb * (1.0 - T);
+  float range = S[kSky + 4u].w / max(S[kSky + 4u].z, 1e-9);   // the table's range in world metres
+  float far = 1.0 - exp(-max(tm - range, 0.0) / (2.0 * range));
+  return vec4(mix(cl, skyBackground(d, 0.0) * (1.0 - T), far), T);
+}
+// The sky with its clouds (marched here, or read from the cloud pass's image at uv): the stars, moon and sun are hidden by the clouds'
+// transmittance and by the deck's coarse shape (smooth, so a noisy edge never lets a star through), then the cloud light is added.
+vec3 skyWithClouds(vec3 d, vec2 uv) {
   float m = S[kSky + 8u].x;
   if (m < 0.5) return skyBackground(d, 1.0);
   vec3 ro = S[kCamera].xyz;
-  float T, tm;
-  vec4 c = m < 1.5 ? cloudLayer(ro, d, T, tm) : cloudVolume(ro, d, T, tm);
+  uint ct = pc.u[0];
+  vec4 c = ct != 0xFFFFFFFFu ? textureLod(textures[nonuniformEXT(ct)], uv, 0.0) : cloudTerm(ro, d);
+  float T = clamp(c.a, 0.0, 1.0);
   float discs = T * T * (1.0 - smoothstep(0.0, 0.35, cloudCoarse(ro, d)));
-  vec3 col = skyBackground(d, discs) * T;
-  if (T < 1.0) {
-    vec4 ap = aerialAlong(d, tm);
-    vec3 cl = c.rgb * ap.a + ap.rgb * (1.0 - T);
-    float range = S[kSky + 4u].w / max(S[kSky + 4u].z, 1e-9);   // the table's range in world metres
-    float far = 1.0 - exp(-max(tm - range, 0.0) / (2.0 * range));
-    col += mix(cl, skyBackground(d, 0.0) * (1.0 - T), far);
-  }
-  return col;
+  return skyBackground(d, discs) * T + c.rgb;
 }
+#ifdef CLOUD_PASS
+// The cloud pass: the clouds alone into their own image (full, half or quarter size), then the sky pass reads it. With a history it is a
+// temporal filter: each frame's rays start at another offset and sit at another point inside the pixel, and the result is blended with
+// last frame's, found where the cloud was (by the transmittance-weighted distance; along the direction when there is none).
+void main() {
+  vec2 size = vec2(float(pc.u[4]), float(pc.u[5]));
+  vec2 ndc = vNdc;
+  if ((pc.u[2] & 2u) != 0u) ndc += (fract(vec2(0.7548777, 0.5698403) * float(pc.u[1] & 1023u) + 0.5) - 0.5) * 2.0 / size;   // R2 sequence
+  mat4 inv = mat4(S[20], S[21], S[22], S[23]);
+  vec4 w = inv * vec4(ndc, 1.0, 1.0);
+  vec3 ro = S[kCamera].xyz;
+  vec3 d = normalize(w.xyz / w.w - ro);
+  vec4 cur = skyOn() && S[kSky + 8u].x >= 0.5 ? cloudTerm(ro, d) : vec4(0.0, 0.0, 0.0, 1.0);
+  uint hs = pc.u[3];
+  if (hs != 0xFFFFFFFFu && cur == cur) {
+    mat4 pvp;
+    for (int k = 0; k < 4; ++k) pvp[k] = uintBitsToFloat(uvec4(pc.u[8 + 4 * k], pc.u[9 + 4 * k], pc.u[10 + 4 * k], pc.u[11 + 4 * k]));
+    // where the clouds were: the distance to them, kept in the history's alpha would cost a channel, so take this frame's (they move slowly)
+    float tm = cur.a < 0.999 ? cloudDist : 0.0;
+    vec4 hp = tm > 0.0 ? pvp * vec4(ro + d * tm, 1.0) : pvp * vec4(d, 0.0);
+    if (hp.w > 1e-6) {
+      vec2 uv = hp.xy / hp.w * 0.5 + 0.5;
+      if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+        vec4 h = textureLod(textures[nonuniformEXT(hs)], uv, 0.0);
+        if (h == h) cur = mix(h, cur, 0.1);
+      }
+    }
+  }
+  outColor = cur;
+}
+#else
 void main() {
   mat4 inv = mat4(S[20], S[21], S[22], S[23]);
   vec4 w = inv * vec4(vNdc, 1.0, 1.0);
@@ -338,7 +385,7 @@ void main() {
   uvec4 ep = floatBitsToUint(S[12]);
   vec3 col;
   if (skyOn()) {
-    col = skyWithClouds(d);
+    col = skyWithClouds(d, vNdc * 0.5 + 0.5);
   } else if ((ep.w & 1u) != 0u) {
     float rot = S[12].z, c = cos(rot), s = sin(rot);
     vec3 r = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
@@ -350,3 +397,4 @@ void main() {
   }
   outColor = vec4(col, 1.0);
 }
+#endif
