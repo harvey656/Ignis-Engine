@@ -41,6 +41,7 @@ constexpr ToolInfo kTools[] = {
     {"foliage", ICON_TREES, "Foliage", "tool.foliage", "Paint where a scatter grows; Shift erases"},
     {"place", ICON_MAP_PIN_PLUS, "Place", "tool.place", "Click a surface to put the chosen object there"},
     {"eyedropper", ICON_PIPETTE, "Eyedropper", "tool.eyedropper", "Click an object to give its material to the selection (nothing selected: open it in Materials)"},
+    {"brush", ICON_HAMMER, "Brush", "tool.brush", "Drag on a surface to draw a brush; click a brush to pick it and a face; drag the face handles to resize"},
 };
 static_assert(sizeof(kTools) / sizeof(kTools[0]) == size_t(EditorUi::Tool::Count));
 
@@ -136,6 +137,8 @@ void EditorUi::tool_strip() {
     group_sep();
     button(size_t(Tool::Place));
     button(size_t(Tool::Eyedropper));
+    group_sep();
+    button(size_t(Tool::Brush));
     // snaps and gizmo space at the bottom
     const float bottom_h = sq.y * 2.f + ImGui::GetStyle().ItemSpacing.y * 2.f + 5.f;
     const float y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - st.WindowPadding.y - bottom_h;
@@ -294,6 +297,9 @@ void EditorUi::tool_viewport(ImDrawList* dl, const ViewSpec& v) {
     }
   }
 
+  if (tool_ == Tool::Brush) brush_tool_viewport(dl, v);
+  else { brush_press_ = brush_drawing_ = false; }
+
   // ---- eyedropper ----
   if (tool_ == Tool::Eyedropper) {
     if (vp_hovered_ && !looking_) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -342,11 +348,11 @@ void EditorUi::tool_viewport(ImDrawList* dl, const ViewSpec& v) {
 // Along the top of the viewport, under the header chips: the brush settings while a brush tool is on, the object to place for Place.
 void EditorUi::brush_bar(ImVec2 origin, ImVec2 avail) {
   brush_bar_min_ = brush_bar_max_ = ImVec2(0, 0);
-  if (!brush_tool() && tool_ != Tool::Place) return;
+  if (!brush_tool() && tool_ != Tool::Place && tool_ != Tool::Brush) return;
   const ImGuiStyle& st = ImGui::GetStyle();
   const float fh = ImGui::GetFrameHeight();
   const float y = std::max(origin.y, vp_header_max_.y) + 6.f;
-  const float w = std::min(avail.x - 16.f, fh * 26.f);
+  const float w = std::min(avail.x - 16.f, fh * (tool_ == Tool::Brush ? 34.f : 26.f));
   const ImVec2 p0(std::round(origin.x + (avail.x - w) * 0.5f), y);
   ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y));
   ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.f);
@@ -358,7 +364,9 @@ void EditorUi::brush_bar(ImVec2 origin, ImVec2 avail) {
   if (vis) {
     const float sw = fh * 4.2f;
     auto label = [&](const char* t) { ImGui::AlignTextToFramePadding(); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::text_dim()), "%s", t); ImGui::SameLine(); };
-    if (tool_ == Tool::Place) {
+    if (tool_ == Tool::Brush) {
+      brush_tool_bar();
+    } else if (tool_ == Tool::Place) {
       ImGui::AlignTextToFramePadding();
       ImGui::TextUnformatted(ICON_MAP_PIN_PLUS "  Place");
       ImGui::SameLine();

@@ -125,12 +125,21 @@ public:
   // Viewport tools (editor/tools.cpp, the strip on the left): Select (no gizmo), Move / Rotate / Scale, box select, measure, the terrain sculpt /
   // paint and foliage brushes, place, and the material eyedropper. tool_report() holds the last result of box select / measure / place /
   // eyedropper for scripted runs.
-  enum class Tool : uint8_t { Select, Move, Rotate, Scale, BoxSelect, Measure, Sculpt, Paint, Foliage, Place, Eyedropper, Count };
+  enum class Tool : uint8_t { Select, Move, Rotate, Scale, BoxSelect, Measure, Sculpt, Paint, Foliage, Place, Eyedropper, Brush, Count };
   void set_tool(Tool t);
   bool set_tool(const std::string& name);   // by its id ("select", "move", ..., "eyedropper"); false if unknown
   Tool tool() const { return tool_; }
   static const char* tool_id(Tool t);
   const std::string& tool_report() const { return tool_report_; }
+  // Brush tool (editor/brush_tools.cpp, docs/BRUSHES.md#in-the-editor): drag on a surface to draw a brush of the chosen shape; click a brush to select it and the face
+  // under the mouse; drag the face handles of the selected brush to move its faces. The selected face's material and texture alignment are in the inspector.
+  void set_brush_shape(int shape, bool subtract) { brush_shape_ = shape; brush_subtract_ = subtract; }
+  void set_brush_height(float h) { brush_height_ = h; }
+  int brush_face() const { return face_uid_ == doc_.primary() ? face_sel_ : -1; }
+  void select_brush_face(uint64_t uid, int face) { doc_.select(uid); face_uid_ = uid; face_sel_ = face; }
+  // New brush entities filling the world box mn..mx (stairs: one per step); selected; returns the first uid (0 if the box is too small).
+  uint64_t create_brush(int shape, bool subtract, const float mn[3], const float mx[3]);
+  const ::ignis::brush::BrushSystem& brush_system() const { return brushes_; }
   void set_place_kind(int k) { place_kind_ = k; }   // Place tool: the primitive kind of create_primitive (0 empty .. 7 spot light), -1 the selected prefab
   // Content browser thumbnails (editor/thumbnails.cpp, docs/EDITOR.md#content-browser): models, prefabs and scenes are rendered by the host with
   // a second scene renderer, one per frame: thumbnail_job() hands out the next one (its own document, view and environment), and the host
@@ -341,7 +350,24 @@ private:
   bool surface_hit(const ViewSpec& v, ImVec2 mouse, float out[3], uint64_t* uid, bool skip_locked);
   bool gizmo_tool() const { return tool_ == Tool::Move || tool_ == Tool::Rotate || tool_ == Tool::Scale; }
   bool brush_tool() const { return tool_ == Tool::Sculpt || tool_ == Tool::Paint || tool_ == Tool::Foliage; }
-  bool click_tool() const { return tool_ == Tool::Measure || tool_ == Tool::Place || tool_ == Tool::Eyedropper; }   // a click does not select
+  bool click_tool() const { return tool_ == Tool::Measure || tool_ == Tool::Place || tool_ == Tool::Eyedropper || tool_ == Tool::Brush; }   // a click does not select
+  // brush_tools.cpp
+  void brush_tool_viewport(ImDrawList* dl, const ViewSpec& v);
+  void brush_tool_bar();
+  void brush_inspector(uint64_t uid, void* brush_bytes, bool* changed, bool* begin, bool* end);
+  bool brush_pick(const ViewSpec& v, ImVec2 mouse, uint64_t* uid, int* face, float* t);
+  int brush_shape_ = 0;
+  bool brush_subtract_ = false;
+  float brush_height_ = 3.f, brush_grid_ = 0.5f;
+  int brush_sides_ = 12, brush_steps_ = 8;
+  bool brush_press_ = false, brush_drawing_ = false;
+  ImVec2 brush_press_pos_{};
+  float brush_a_[3] = {}, brush_b_[3] = {};
+  uint64_t face_uid_ = 0;
+  int face_sel_ = -1;
+  int face_drag_ = -1, face_hover_ = -1;
+  float face_drag_px_[2] = {}, face_drag_dir_[2] = {}, face_drag_units_ = 0.f, face_drag_done_ = 0.f;
+  std::vector<std::byte> face_drag_start_;
   Tool tool_ = Tool::Move;
   std::string tool_report_;
   bool box_drag_ = false, measure_drag_ = false, measure_has_ = false;

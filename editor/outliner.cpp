@@ -33,6 +33,7 @@ const char* EditorUi::entity_icon(uint64_t uid) {
   if (w.has<ai::AIAgent>(e) || w.has<nav::NavAgent>(e)) return ICON_USER;
   if (w.has<SkinRef>(e)) return ICON_BONE;
   if (w.has<MeshRenderer>(e)) return ICON_BOX;
+  if (w.has<brush::Brush>(e)) return ICON_HAMMER;
   if (w.has<Collider>(e)) return ICON_SHIELD;
   return ICON_MOVE_3D;   // an empty: only a transform
 }
@@ -54,10 +55,22 @@ void EditorUi::sync_hidden() {
   World& w = doc_.world;
   std::vector<Entity> drop;
   w.each<EditorHidden>([&](Entity e, EditorHidden&) {
+    if (w.has<brush::BrushSurface>(e)) return;   // below
     const uint64_t u = doc_.uid_of(e);
     if (!u || !hidden(u)) drop.push_back(e);
   });
   for (Entity e : drop) w.remove<EditorHidden>(e);
+  {   // a brush's generated surface hides with the brush
+    std::vector<Entity> on, off;
+    w.each<brush::BrushSurface>([&](Entity e, brush::BrushSurface& bs) {
+      const uint64_t u = doc_.uid_of(bs.brush);
+      const bool want = u && hidden(u);
+      if (want && !w.has<EditorHidden>(e)) on.push_back(e);
+      else if (!want && w.has<EditorHidden>(e)) off.push_back(e);
+    });
+    for (Entity e : on) w.add(e, EditorHidden{});
+    for (Entity e : off) w.remove<EditorHidden>(e);
+  }
   if (hidden_.empty()) return;
   for (uint64_t u : doc_.all_uids()) {
     const Entity e = doc_.find(u);

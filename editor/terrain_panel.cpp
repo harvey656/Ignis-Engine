@@ -72,7 +72,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   bool appended = terrain_.update(doc_.world, doc_.assets, tv, nullptr);
   appended |= voxel_.update(doc_.world, doc_.assets);
   appended |= water_.update(doc_.world, doc_.assets, &terrain_, in_dt);
-  appended |= brushes_.update(doc_.world, doc_.assets);
+  appended |= brushes_.update(doc_.world, doc_.assets, sim_ ? &sim_->physics() : nullptr);   // colliders only while simulating
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   wind_.update(doc_.world, &terrain_, in_dt);
   { float w[2]; terrain::mean_wind(doc_.world, w); sky_.set_wind(w[0], w[1]); }   // the clouds drift with the wind

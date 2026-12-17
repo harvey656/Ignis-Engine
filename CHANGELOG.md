@@ -39,6 +39,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   a material and texture alignment per face) and shapes (box, wedge, cylinder, cone, stairs). The new `BrushSystem` runs the CSG,
   keeps only the visible faces, builds a mesh per brush (a generated child entity, never saved) and a static mesh collider, and only
   rebuilds the brushes around a change. It runs in `ignis_run` and the editor. See [docs/BRUSHES.md](docs/BRUSHES.md).
+* Editor: a Brush tool (Shift+B). Drag on a surface to draw a box, wedge, cylinder, cone or stairs, as an add or a subtract (Shift flips
+  it), snapped to a grid. Click a brush to pick it and a face; drag a face's handle to resize it. The inspector sets the operation,
+  order and collision, and per face the material, texture shift, scale and rotation, with fit / reset / rotate 90 / to all faces.
+  Create > Brush adds any shape. Brushes are picked by their volume, subtractions are outlined in orange, and brushes collide while
+  simulating. See [docs/BRUSHES.md](docs/BRUSHES.md#in-the-editor).
 
 ### 0.1.2 (2026-12-16)
 

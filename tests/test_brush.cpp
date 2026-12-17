@@ -2,6 +2,7 @@
 // mesh slots reused on edits, colliders, removal, detach).
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 #include "brush/brush_scene.h"
 #include "check.h"
@@ -109,6 +110,61 @@ int main() {
     CHECK(!brush_valid(flat));
     const float zero[3] = {0, 0, 0};
     CHECK(!add_face(open, zero, 1));
+  }
+
+  // ---- editing helpers
+  {
+    float mn[3], mx[3];
+    const float lo[3] = {1, 0, -2}, hi[3] = {5, 3, 2};
+    for (uint32_t k = 0; k < uint32_t(BrushShape::Count); ++k) {
+      const auto bs = make_shape(BrushShape(k), lo, hi, 8, 4);
+      CHECK(!bs.empty() && std::string(shape_name(BrushShape(k))) != "?");
+      float a[3] = {1e9f, 1e9f, 1e9f}, z[3] = {-1e9f, -1e9f, -1e9f};
+      for (const Brush& b : bs) {
+        CHECK(brush_valid(b) && brush_bounds(b, mn, mx));
+        for (int i = 0; i < 3; ++i) { a[i] = std::min(a[i], mn[i]); z[i] = std::max(z[i], mx[i]); }
+      }
+      // fits the box (the octagon's corners sit on the x axis, so z of an 8-sided shape reaches cos(22.5 deg) of the box at least)
+      for (int i = 0; i < 3; ++i) CHECK(a[i] >= lo[i] - 1e-3f && z[i] <= hi[i] + 1e-3f);
+      CHECK(near(a[0], 1) && near(z[0], 5) && near(a[1], 0) && near(z[1], 3, 1e-3));
+    }
+    CHECK(make_shape(BrushShape::Stairs, lo, hi, 8, 4).size() == 4);
+
+    Brush b = box(1, 1, 1);
+    CHECK(move_face(b, 0, 2.f));            // +x out to 3
+    CHECK(brush_bounds(b, mn, mx) && near(mx[0], 3) && near(mn[0], -1));
+    CHECK(!move_face(b, 0, -5.f));          // past the -x face: inside out
+    CHECK(brush_bounds(b, mn, mx) && near(mx[0], 3));
+    CHECK(!move_face(b, 9, 1.f) && !move_face(b, 0, NAN));
+    // a cut corner that a face move would swallow
+    Brush w = box(1, 1, 1);
+    const float diag[3] = {1, 1, 0};
+    add_face(w, diag, 1.2f);
+    CHECK(brush_valid(w) && !face_polygon(w, 6).empty());
+    CHECK(!move_face(w, 0, -0.9f));         // +x in to 0.1: the cut would vanish
+    const float off[3] = {10, 0, 0};
+    translate_brush(b, off);
+    CHECK(brush_bounds(b, mn, mx) && near(mn[0], 9) && near(mx[0], 13));
+
+    // ray hits: in through -x of a box at (5, 0, 0), out through +x
+    Brush r = box(1, 1, 1);
+    BrushRayHit h;
+    const float o[3] = {0, 0, 0}, dx[3] = {1, 0, 0}, dy[3] = {0, 1, 0};
+    CHECK(ray_brush(r, at(5, 0, 0), o, dx, &h) && near(h.t_enter, 4) && near(h.t_exit, 6) && h.face_enter == 1 && h.face_exit == 0);
+    CHECK(!ray_brush(r, at(5, 0, 0), o, dy, &h));
+    const float back[3] = {-1, 0, 0};
+    CHECK(!ray_brush(r, at(5, 0, 0), o, back, &h));
+    CHECK(ray_brush(r, at(0, 0, 0, 2, 2, 2), o, dx, &h) && h.t_enter == 0 && h.face_enter == ~0u && near(h.t_exit, 2));  // from inside, scaled
+
+    // fit: the texture spans the face once
+    Brush f = box(2, 1, 0.5f);
+    const FaceUV fu = fit_face_uv(f, 2);  // +y: 4 x 1
+    CHECK(near(fu.scale[0], 4) && near(fu.scale[1], 1));
+    const float c0[3] = {-2, 1, 0.5f}, c1[3] = {2, 1, -0.5f};
+    float t0[2], t1[2];
+    face_texcoord(f.planes + 2 * 4, fu, c0, t0);
+    face_texcoord(f.planes + 2 * 4, fu, c1, t1);
+    CHECK(near(std::min(t0[0], t1[0]), 0) && near(std::max(t0[0], t1[0]), 1) && near(std::min(t0[1], t1[1]), 0) && near(std::max(t0[1], t1[1]), 1));
   }
 
   // ---- texture alignment

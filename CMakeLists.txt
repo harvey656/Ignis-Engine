@@ -798,7 +798,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -869,6 +869,13 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_tool_place_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_place_${api}.png
                  --import ${_cubes} --tool place --place-kind 2 --click 700,500 --frames 12 --validation)
         set_tests_properties(editor_tool_place_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "tool: place, place: Sphere at [-0-9.]+ -?0\\.00 ")
+        add_test(NAME editor_tool_brush_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_brush_${api}.png
+                 --tool brush --drag 600,600,900,700 --frames 16 --validation)
+        set_tests_properties(editor_tool_brush_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "tool: brush, brush: Box add [0-9.]+ x 3\\.00 x [0-9.]+")
+        add_test(NAME editor_brush_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_brush_${api}.png
+                 --brush-demo --brush-save ${CMAKE_BINARY_DIR}/brush_demo_${api}/p.ignis --frames 20 --validation)
+        set_tests_properties(editor_brush_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "brush-demo: brushes=3 surfaces=3 moved=6\\.00 undo=4\\.00 redo=6\\.00 .* rest=1\\.[23][0-9] roundtrip=ok")
         add_test(NAME editor_thumbnails_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_thumbnails_${api}.png
                  --assets-dir ${CMAKE_SOURCE_DIR}/samples/assets --thumb-dir none --size 1600x1400 --frames 30 --validation)
         set_tests_properties(editor_thumbnails_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "thumbnails: 5 ready \\(5 rendered")

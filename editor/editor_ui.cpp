@@ -433,6 +433,7 @@ void EditorUi::play_simulation() {
     sim_->set_sky(&sky_);
     sim_->set_wind(&wind_);
     sim_->set_nav(&nav_);
+    brushes_.update(doc_.world, doc_.assets, &sim_->physics());   // brush colliders from the first step (later edits follow in update_terrain)
     ai_.forget();
     sim_->set_ai(&ai_);
     net_error_.clear();
@@ -752,6 +753,7 @@ void EditorUi::shortcuts() {
     if (action("tool.paint")) set_tool(Tool::Paint);
     if (action("tool.foliage")) set_tool(Tool::Foliage);
     if (action("tool.place")) set_tool(Tool::Place);
+    if (action("tool.brush")) set_tool(Tool::Brush);
     if (action("tool.eyedropper")) set_tool(Tool::Eyedropper);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && (measure_has_ || box_drag_)) { measure_has_ = measure_drag_ = box_drag_ = false; }
     if (action("tool.space")) gizmo_local_ = !gizmo_local_;
@@ -1035,6 +1037,20 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Sphere")) create_primitive("Sphere", 2);
     if (ImGui::MenuItem("Plane")) create_primitive("Plane", 3);
     if (ImGui::MenuItem("Terrain")) create_terrain();
+    if (ImGui::BeginMenu("Brush")) {   // a 4 x 3 x 4 m brush in front of the camera; the Brush tool draws them
+      for (int k = 0; k < int(brush::BrushShape::Count); ++k)
+        for (int sub = 0; sub < 2; ++sub) {
+          const std::string item = std::string(brush::shape_name(brush::BrushShape(k))) + (sub ? " (subtract)" : "");
+          if (ImGui::MenuItem(item.c_str(), nullptr, false, !doc_.locked())) {
+            float p[3];
+            spawn_point(p);
+            for (float& c : p) c = std::round(c * 2.f) / 2.f;
+            const float mn[3] = {p[0] - 2.f, p[1], p[2] - 2.f}, mx[3] = {p[0] + 2.f, p[1] + 3.f, p[2] + 2.f};
+            create_brush(k, sub == 1, mn, mx);
+          }
+        }
+      ImGui::EndMenu();
+    }
     if (ImGui::MenuItem("Sky", nullptr, false, !doc_.locked())) {   // time of day, clouds and weather (one per scene)
       if (scene_sky().valid()) error("the scene already has a Sky");
       else add_sky();
@@ -1373,7 +1389,7 @@ const char* component_icon(const std::string& n) {
   static const M kMap[] = {{"Transform", ICON_MOVE_3D}, {"Name", ICON_TYPE}, {"MeshRenderer", ICON_BOX}, {"Camera", ICON_VIDEO}, {"Light", ICON_LIGHTBULB},
                            {"Collider", ICON_SHIELD}, {"RigidBody", ICON_ATOM}, {"Joint", ICON_LINK}, {"Skin", ICON_BONE}, {"Anim", ICON_PERSON_STANDING},
                            {"Audio", ICON_VOLUME_2}, {"Reverb", ICON_AUDIO_LINES}, {"Particle", ICON_SPARKLES}, {"Terrain", ICON_MOUNTAIN},
-                           {"Voxel", ICON_MOUNTAIN_SNOW}, {"Water", ICON_WAVES}, {"Scatter", ICON_TREES}, {"Nav", ICON_ROUTE}, {"AI", ICON_USER},
+                           {"Voxel", ICON_MOUNTAIN_SNOW}, {"Water", ICON_WAVES}, {"Brush", ICON_HAMMER}, {"Scatter", ICON_TREES}, {"Nav", ICON_ROUTE}, {"AI", ICON_USER},
                            {"Net", ICON_NETWORK}, {"Replic", ICON_NETWORK}, {"Ui", ICON_LAYOUT_TEMPLATE}, {"UI", ICON_LAYOUT_TEMPLATE}, {"Script", ICON_CODE_XML},
                            {"Wind", ICON_WIND}, {"Prefab", ICON_PUZZLE}};
   for (const M& m : kMap)
@@ -1513,6 +1529,8 @@ void EditorUi::component_ui(uint64_t uid, ComponentId comp) {
       bool sh = l->cast_shadows != 0;
       if (ImGui::Checkbox("Cast shadows", &sh)) { l->cast_shadows = sh ? 1u : 0u; tr.changed = true; tr.begin = tr.end = true; }
     }
+  } else if (comp == doc_.brush.brush) {
+    brush_inspector(uid, buf.data(), &tr.changed, &tr.begin, &tr.end);
   } else if (comp == cc.parent) {
     auto* p = reinterpret_cast<Parent*>(buf.data());
     const uint64_t pu = doc_.uid_of(p->entity);

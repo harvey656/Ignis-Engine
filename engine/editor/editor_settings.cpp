@@ -92,6 +92,7 @@ const std::vector<EditorAction>& editor_actions() {
       {"tool.foliage", "Foliage brush", "Tools", "Shift+G"},
       {"tool.place", "Place tool", "Tools", "P"},
       {"tool.eyedropper", "Material eyedropper", "Tools", "I"},
+      {"tool.brush", "Brush tool (level blockout)", "Tools", "Shift+B"},
       {"view.frame_selection", "Frame selection", "View", "F"},
       {"view.frame_all", "Frame all", "View", "Shift+F"},
       {"view.top", "Top view", "View", "Keypad7"},

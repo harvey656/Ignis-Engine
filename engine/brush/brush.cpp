@@ -160,6 +160,117 @@ std::vector<Brush> make_stairs(float length, float height, float width, uint32_t
   return out;
 }
 
+namespace {
+// The brush stretched by s (per local axis, all > 0) about the origin: n.p = d becomes (n / s).p' = d, normalised.
+void scale_brush(Brush& b, const float s[3]) {
+  for (uint32_t f = 0; f < b.face_count; ++f) {
+    float* p = b.planes + f * 4;
+    const double n[3] = {p[0] / double(s[0]), p[1] / double(s[1]), p[2] / double(s[2])};
+    const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(l > 0)) continue;
+    p[0] = float(n[0] / l); p[1] = float(n[1] / l); p[2] = float(n[2] / l); p[3] = float(p[3] / l);
+  }
+}
+}  // namespace
+
+const char* shape_name(BrushShape s) {
+  static const char* kNames[] = {"Box", "Wedge", "Cylinder", "Cone", "Stairs"};
+  return uint32_t(s) < uint32_t(BrushShape::Count) ? kNames[uint32_t(s)] : "?";
+}
+
+std::vector<Brush> make_shape(BrushShape s, const float mn[3], const float mx[3], uint32_t sides, uint32_t steps, uint32_t material) {
+  float c[3], h[3];
+  for (int a = 0; a < 3; ++a) { c[a] = 0.5f * (mn[a] + mx[a]); h[a] = std::max(0.5f * std::fabs(mx[a] - mn[a]), 1e-3f); }
+  std::vector<Brush> out;
+  switch (s) {
+    case BrushShape::Box: out.push_back(make_aabb(mn, mx, material)); return out;
+    case BrushShape::Wedge: out.push_back(make_wedge(h, material)); break;
+    case BrushShape::Cylinder: out.push_back(make_cylinder(1.f, 1.f, sides, material)); scale_brush(out.back(), h); break;
+    case BrushShape::Cone: out.push_back(make_cone(1.f, 1.f, sides, material)); scale_brush(out.back(), h); break;
+    case BrushShape::Stairs: {
+      out = make_stairs(2.f * h[0], 2.f * h[1], 2.f * h[2], steps, material);
+      const float o[3] = {std::min(mn[0], mx[0]), std::min(mn[1], mx[1]), c[2]};
+      for (Brush& b : out) translate_brush(b, o);
+      return out;
+    }
+    default: return out;
+  }
+  translate_brush(out.back(), c);
+  return out;
+}
+
+bool move_face(Brush& b, uint32_t face, float delta) {
+  if (face >= b.face_count || face >= kMaxBrushFaces || !std::isfinite(delta)) return false;
+  uint32_t before = 0;
+  for (uint32_t f = 0; f < b.face_count; ++f) before += face_polygon(b, f).empty() ? 0u : 1u;
+  Brush t = b;
+  t.planes[face * 4 + 3] += delta;
+  if (!brush_valid(t) || face_polygon(t, face).empty()) return false;
+  uint32_t after = 0;
+  for (uint32_t f = 0; f < t.face_count; ++f) after += face_polygon(t, f).empty() ? 0u : 1u;
+  if (after < before) return false;   // it swallowed another face
+  b = t;
+  return true;
+}
+
+void translate_brush(Brush& b, const float o[3]) {
+  for (uint32_t f = 0; f < b.face_count && f < kMaxBrushFaces; ++f) {
+    float* p = b.planes + f * 4;
+    p[3] += p[0] * o[0] + p[1] * o[1] + p[2] * o[2];
+  }
+}
+
+FaceUV fit_face_uv(const Brush& b, uint32_t face) {
+  FaceUV cur = face_uv(b, face), raw;
+  raw.rotation = cur.rotation;
+  const std::vector<Vec3d> poly = face_polygon(b, face);
+  if (poly.empty()) return cur;
+  const float* n = b.planes + face * 4;
+  float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+  for (const Vec3d& v : poly) {
+    const float p[3] = {float(v.x), float(v.y), float(v.z)};
+    float uv[2];
+    face_texcoord(n, raw, p, uv);
+    for (int k = 0; k < 2; ++k) { lo[k] = std::min(lo[k], uv[k]); hi[k] = std::max(hi[k], uv[k]); }
+  }
+  FaceUV out = raw;
+  for (int k = 0; k < 2; ++k) {
+    const float w = hi[k] - lo[k];
+    out.scale[k] = w > 1e-4f ? w : 1.f;
+    out.shift[k] = -lo[k] / out.scale[k];
+  }
+  return out;
+}
+
+bool ray_brush(const Brush& b, const Mat4& world, const float o[3], const float d[3], BrushRayHit* hit) {
+  if (b.face_count < 4 || b.face_count > kMaxBrushFaces) return false;
+  Mat4 inv;
+  if (!invert(world, &inv)) return false;
+  double lo[3], ld[3];
+  for (int r = 0; r < 3; ++r) {
+    lo[r] = double(inv.m[r]) * o[0] + double(inv.m[4 + r]) * o[1] + double(inv.m[8 + r]) * o[2] + inv.m[12 + r];
+    ld[r] = double(inv.m[r]) * d[0] + double(inv.m[4 + r]) * d[1] + double(inv.m[8 + r]) * d[2];
+  }
+  double t0 = -1e300, t1 = 1e300;
+  uint32_t f0 = ~0u, f1 = ~0u;
+  for (uint32_t f = 0; f < b.face_count; ++f) {
+    const float* p = b.planes + f * 4;
+    const double denom = p[0] * ld[0] + p[1] * ld[1] + p[2] * ld[2];
+    const double dist = p[0] * lo[0] + p[1] * lo[1] + p[2] * lo[2] - p[3];
+    if (std::fabs(denom) < 1e-12) {
+      if (dist > 0) return false;   // parallel and outside
+      continue;
+    }
+    const double t = -dist / denom;
+    if (denom < 0) { if (t > t0) { t0 = t; f0 = f; } }
+    else if (t < t1) { t1 = t; f1 = f; }
+  }
+  if (t0 > t1 || t1 < 0 || t1 > 1e299) return false;
+  if (t0 < 0) { t0 = 0; f0 = ~0u; }
+  if (hit) { hit->t_enter = float(t0); hit->t_exit = float(t1); hit->face_enter = f0; hit->face_exit = f1; }
+  return true;
+}
+
 FaceUV face_uv(const Brush& b, uint32_t f) {
   FaceUV u;
   if (f >= kMaxBrushFaces) return u;

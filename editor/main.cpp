@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -45,6 +45,8 @@ struct Options {
   bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false, voxel_demo = false, scatter_demo = false;
   std::string scatter_save;  // --scatter-save PATH.ignis: save the project (writes the density mask), open it again and check the instance count survived
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
+  bool brush_demo = false;   // --brush-demo [--brush-save PATH.ignis]: a room cut from a block; a face move with undo / redo, a face material and fit, a body
+  std::string brush_save;    // landing on the room's floor while simulating, and (with --brush-save) the brushes surviving a save and reopen
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
@@ -106,6 +108,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
     else if (!std::strcmp(argv[i], "--terrain-demo")) o->terrain_demo = true;
+    else if (!std::strcmp(argv[i], "--brush-demo")) o->brush_demo = true;
+    else if (!std::strcmp(argv[i], "--brush-save") && i + 1 < argc) o->brush_save = argv[++i];
     else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
     else if (!std::strcmp(argv[i], "--scatter-demo")) o->scatter_demo = true;
     else if (!std::strcmp(argv[i], "--scatter-save") && i + 1 < argc) o->scatter_save = argv[++i];
@@ -1108,6 +1112,23 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Terrain");
   }
+  uint64_t bd_block = 0, bd_room = 0;
+  if (opt.brush_demo) {  // a block with a room and a door cut out of it, the Brush tool on, the block selected
+    Document& d = doc;
+    if (!opt.brush_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.brush_save).parent_path());
+    d.new_project();
+    const float b0[3] = {-4, 0, -4}, b1[3] = {4, 4, 4}, r0[3] = {-3, 1, -3}, r1[3] = {3, 3.5f, 3}, d0[3] = {3, 1, -1}, d1[3] = {4.5f, 3, 1};
+    bd_block = ui.create_brush(0, false, b0, b1);
+    bd_room = ui.create_brush(0, true, r0, r1);
+    ui.create_brush(0, true, d0, d1);
+    d.update();
+    d.select(bd_block);
+    ui.set_tool("brush");
+    ui.camera().position[0] = 15.f; ui.camera().position[1] = 10.f; ui.camera().position[2] = 13.f;
+    const float look[3] = {0.f, 1.5f, 0.f};
+    ui.camera().look_at(look);
+    ui.focus_panel("Inspector");
+  }
   if (opt.scatter_demo) {  // a terrain with a conifer scatter, selected, with the paint tool on; dabs are applied in the frame loop once the instances are placed
     Document& d = doc;
     if (!opt.scatter_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.scatter_save).parent_path());
@@ -1160,6 +1181,20 @@ int run(const Options& opt) {
   else if (opt.view == "right") ui.view_preset(2);
 
   float hmax_before = -1e9f;
+  float bd_moved = 0.f, bd_undo = 0.f, bd_redo = 0.f, bd_fit[2] = {0, 0}, bd_rest = -1.f;
+  uint32_t bd_mat = ~0u;
+  bool bd_roundtrip = false;
+  int bd_brushes = 0;
+  auto bd_plane = [&](uint64_t u, uint32_t f) -> float {
+    const Entity e = doc.find(u);
+    const brush::Brush* b = e.valid() ? doc.world.get<brush::Brush>(e) : nullptr;
+    return b && f < b->face_count ? b->planes[f * 4 + 3] : NAN;
+  };
+  auto bd_named = [&](const char* name) -> uint64_t {
+    for (uint64_t u : doc.all_uids()) if (doc.name_of(u) == name && doc.world.has<brush::Brush>(doc.find(u))) return u;
+    return 0;
+  };
+  uint64_t bd_body = 0;
   size_t vox_before = 0;
   uint32_t scatter_before = 0;
   auto scatter_entity = [&] { Entity se; doc.world.each<terrain::Scatter>([&](Entity e, terrain::Scatter&) { se = e; }); return se; };
@@ -1290,6 +1325,62 @@ int run(const Options& opt) {
       if (frame == 4) ui.sculpt_stroke({{60.f, 0.f, 128.f}, {128.f, 0.f, 128.f}, {196.f, 0.f, 128.f}}, 1.5f);  // raise a ridge
       if (frame == 7) { ui.brush().mode = terrain::BrushMode::Paint; ui.brush().layer = 3; ui.brush().radius = 18.f; ui.sculpt_stroke({{128.f, 0.f, 90.f}, {128.f, 0.f, 170.f}}, 1.5f); }
     }
+    if (opt.brush_demo && headless) {
+      if (frame == 4) {   // the block's +x face (face 0) out by 2 m, as a handle drag does
+        const Entity e = doc.find(bd_block);
+        brush::Brush b = *doc.world.get<brush::Brush>(e);
+        if (brush::move_face(b, 0, 2.f)) { doc.begin_edit("Move brush face"); doc.set_component(bd_block, doc.brush.brush, &b); doc.end_edit(); }
+        bd_moved = bd_plane(bd_block, 0);
+      }
+      if (frame == 5) { doc.undo(); bd_undo = bd_plane(bd_block, 0); }
+      if (frame == 6) { doc.redo(); bd_redo = bd_plane(bd_block, 0); }
+      if (frame == 7) {   // the top face: the first material, fitted once across
+        ui.select_brush_face(bd_block, 2);
+        brush::Brush b = *doc.world.get<brush::Brush>(doc.find(bd_block));
+        if (!doc.assets.materials.empty() && doc.assets.materials.size() > 0) b.materials[2] = 0;
+        brush::set_face_uv(b, 2, brush::fit_face_uv(b, 2));
+        doc.begin_edit("Edit Brush");
+        doc.set_component(bd_block, doc.brush.brush, &b);
+        doc.end_edit();
+      }
+      if (!opt.brush_save.empty()) {
+        if (frame == 9 && !ui.save_project(opt.brush_save)) std::fprintf(stderr, "brush demo: save failed\n");
+        if (frame == 10 && !ui.open_project(opt.brush_save)) std::fprintf(stderr, "brush demo: reopen failed\n");
+        if (frame == 11) {
+          bd_block = bd_named("Box");
+          bd_room = bd_named("Box cut");
+          bd_roundtrip = bd_block && bd_room && std::fabs(bd_plane(bd_block, 0) - 6.f) < 1e-4f;
+        }
+      }
+      if (frame == 12) {
+        const Entity e = doc.find(bd_block);
+        if (const brush::Brush* b = e.valid() ? doc.world.get<brush::Brush>(e) : nullptr) {
+          const brush::FaceUV fu = brush::face_uv(*b, 2);
+          bd_fit[0] = fu.scale[0]; bd_fit[1] = fu.scale[1];
+          bd_mat = b->materials[2];
+        }
+        bd_brushes = 0;
+        doc.world.each<brush::Brush>([&](Entity, brush::Brush&) { ++bd_brushes; });
+        // a small dynamic box above the room's floor (y 1)
+        Transform t;
+        t.position[1] = 2.5f;
+        bd_body = doc.create_entity("Crate", 0, &t);
+        Collider c;
+        c.shape = uint32_t(ColliderShape::Box);
+        c.size[0] = c.size[1] = c.size[2] = 0.25f;
+        doc.add_component(bd_body, doc.world.component<Collider>());
+        doc.set_component(bd_body, doc.world.component<Collider>(), &c);
+        RigidBody rb;
+        doc.add_component(bd_body, doc.world.component<RigidBody>());
+        doc.set_component(bd_body, doc.world.component<RigidBody>(), &rb);
+      }
+      if (frame == 13) ui.simulate_steps(240);
+      if (frame == 14) {
+        const Entity e = doc.find(bd_body);
+        if (const Transform* t = e.valid() ? doc.world.get<Transform>(e) : nullptr) bd_rest = t->position[1];
+        ui.stop_simulation();
+      }
+    }
     if (opt.scatter_demo && headless) {
       const Entity se = scatter_entity();
       float y = 0.f, n[3];
@@ -1379,6 +1470,13 @@ int run(const Options& opt) {
                     doc.can_undo() ? 1 : 0);
         const sky::Sky* sk = se.valid() ? doc.world.get<sky::Sky>(se) : nullptr;
         if (!sk || sk->time != 16.5f || std::strcmp(ss.weather, "storm") != 0 || ss.weather_progress < 1.f) rc = 4;   // the preview never touches the scene's clock
+      }
+      if (opt.brush_demo) {
+        const auto& st = ui.brush_system().stats();
+        std::printf("brush-demo: brushes=%d surfaces=%u moved=%.2f undo=%.2f redo=%.2f material=%d fit=%.2fx%.2f rest=%.2f roundtrip=%s\n", bd_brushes, st.surfaces, bd_moved, bd_undo, bd_redo,
+                    bd_mat == ~0u ? -1 : int(bd_mat), bd_fit[0], bd_fit[1], bd_rest, opt.brush_save.empty() ? "skipped" : bd_roundtrip ? "ok" : "FAILED");
+        if (bd_brushes != 3 || std::fabs(bd_moved - 6.f) > 1e-4f || std::fabs(bd_undo - 4.f) > 1e-4f || std::fabs(bd_redo - 6.f) > 1e-4f || std::fabs(bd_rest - 1.25f) > 0.05f ||
+            (!opt.brush_save.empty() && !bd_roundtrip)) rc = 4;
       }
       if (opt.terrain_demo) {
         const auto st = ui.terrain().stats();

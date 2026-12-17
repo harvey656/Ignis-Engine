@@ -79,6 +79,14 @@ PickHit pick(Document& doc, const Ray& ray, const std::function<bool(uint64_t)>&
     auto* wm = w.get<WorldMatrix>(e);
     if (!wm) continue;
     float t_hit = std::numeric_limits<float>::max();
+    if (const brush::Brush* br = w.get<brush::Brush>(e); br && brush::brush_valid(*br)) {   // brushes: their solid (from inside: where the ray leaves it)
+      brush::BrushRayHit bh;
+      if (brush::ray_brush(*br, wm->m, ray.origin, ray.dir, &bh)) {
+        const float t = bh.t_enter > 0.f ? bh.t_enter : bh.t_exit;
+        if (t < best.distance) { best.distance = t; best.uid = uid; }
+      }
+      continue;
+    }
     auto* mr = w.get<MeshRenderer>(e);
     const bool has_mesh = mr && mr->mesh < doc.assets.meshes.size();
     if (has_mesh) {

@@ -69,11 +69,35 @@ The surviving pieces become triangle fans in the brush's local space, with flat 
   `reset` forgets everything.
 * `stats()` counts brushes, rebuilt brushes, surfaces, triangles and colliders, and gives the CSG's own counts.
 
+## In the editor
+
+![the brush tool with a room cut out of a block, and the face inspector](images/editor-brush.png)
+
+The **Brush** tool (hammer icon on the tool strip, Shift+B) is for blockout.
+
+* **Drawing.** Drag on any surface (or the ground) to draw a footprint; releasing makes a brush of the shape chosen in the bar. An add
+  brush rises from the surface and a subtract brush digs into it; Shift flips the direction. The footprint snaps to the bar's grid
+  (0.125 to 4 m); Ctrl turns the snap off. Each piece sits centred on its own entity and goes after every existing brush in the CSG order.
+* **The bar** along the top of the viewport: shape (box, wedge, cylinder, cone, stairs), Add / Subtract, height, grid, and the sides of a
+  cylinder or cone or the steps of a stair.
+* **Picking and resizing.** Clicking a brush selects it and the face under the cursor. The selected brush shows its outline, the selected
+  face filled, and a square handle on every face. Dragging a handle moves that face along its normal (snapped to the grid, Ctrl for free)
+  as one undo step; a move that would make the brush invalid or lose a face is refused. Brushes are picked by their whole volume, so a
+  subtract brush (outlined in orange) can be clicked though it draws nothing itself.
+* **Inspector.** The `Brush` component shows the operation, the CSG order, `collide`, the size, and **Fit textures (all faces)** /
+  **World-aligned (all)**. Below that, pick a face (or click it in the viewport) to set its material, texture shift, scale (metres per
+  tile) and rotation, with **Fit** (one tile across the face), **Reset**, **Rotate 90** and **To all faces**.
+* **Create > Brush** adds any shape, plain or as a subtraction, as a 4 x 3 x 4 m brush in front of the camera.
+* **Simulate** gives brushes with `collide` their colliders, so bodies rest on them and fall through the holes.
+
+Hidden brushes hide their surfaces. `--brush-demo` builds a block with a room and a door cut out, moves a face, undoes and redoes it,
+sets a material, saves and reopens the scene, and drops a crate on the floor; the `editor_brush_*` CTests check its numbers, and
+`editor_tool_brush_*` checks drawing a box.
+
 ## Limits
 
 * T-junctions are not fixed. Where a face was cut, the edges of the neighbouring pieces may not share vertices, so a pixel-wide crack
   can show at some angles.
 * Each rebuild re-runs the CSG over the touching brushes, which is fine for blockout-sized levels (hundreds of brushes). The mesh is not
   merged into larger polygons.
-* In the editor, brushes render but get no colliders while simulating. The brush tools (create, resize, face materials, UV alignment),
-  vertex editing, conversion to a static mesh, and BSP visibility culling are later stages.
+* Vertex and edge editing, extrude, clip, conversion to a static mesh, and BSP visibility culling are later stages.

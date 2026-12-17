@@ -50,6 +50,20 @@ Brush make_cone(float radius, float half_height, uint32_t sides, uint32_t materi
 // Stairs are not convex: one box per step, going up along +x from the origin (each `width` along z, the whole flight `length` x `height`).
 std::vector<Brush> make_stairs(float length, float height, float width, uint32_t steps, uint32_t material = kNoAsset);
 
+// The shapes the editor draws, fitted into a local box from mn to mx (stairs: several brushes, rising along +x). `sides` for cylinders and cones.
+enum class BrushShape : uint32_t { Box = 0, Wedge = 1, Cylinder = 2, Cone = 3, Stairs = 4, Count = 5 };
+const char* shape_name(BrushShape s);
+std::vector<Brush> make_shape(BrushShape s, const float mn[3], const float mx[3], uint32_t sides = 12, uint32_t steps = 8, uint32_t material = kNoAsset);
+
+// ---- editing ----
+// Moves face `face` along its normal by `delta` (positive: outward, the brush grows). False, and the brush unchanged, when the result would not be a
+// valid solid (it would turn inside out or lose a face) or `face` is out of range.
+bool move_face(Brush& b, uint32_t face, float delta);
+// Shifts every plane so the brush moves by `offset` in its local space (to re-centre a brush on its entity origin).
+void translate_brush(Brush& b, const float offset[3]);
+// Alignment that fits the texture once across the face (scale = the face's extent along u / v), its corner at the face's corner.
+FaceUV fit_face_uv(const Brush& b, uint32_t face);
+
 // ---- reading them ----
 FaceUV face_uv(const Brush& b, uint32_t face);
 void set_face_uv(Brush& b, uint32_t face, const FaceUV& uv);
@@ -61,6 +75,10 @@ bool brush_valid(const Brush& b);
 bool brush_bounds(const Brush& b, float mn[3], float mx[3]);
 // Strictly inside (by more than eps on every plane).
 bool point_inside(const Brush& b, const float p[3], float eps = 0.f);
+// Ray against a brush placed by `world` (o, d in world space; d need not be unit length: t is in units of d). Enter / exit distances along the ray and
+// the faces there; a ray that starts inside has t_enter 0 and face_enter ~0u. False when it misses, the brush is behind, or the brush is not valid.
+struct BrushRayHit { float t_enter = 0, t_exit = 0; uint32_t face_enter = ~0u, face_exit = ~0u; };
+bool ray_brush(const Brush& b, const Mat4& world, const float o[3], const float d[3], BrushRayHit* hit);
 // Texture coordinates of a local point on a face of normal n with the face's alignment.
 void face_texcoord(const float n[3], const FaceUV& uv, const float p[3], float out[2]);
 

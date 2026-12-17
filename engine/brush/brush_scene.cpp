@@ -135,7 +135,8 @@ bool BrushSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physic
     const bool moved = std::memcmp(in.world.m, l.m.m, sizeof l.m.m) != 0;
     const bool edited = std::memcmp(&in.snapshot, l.b, sizeof(Brush)) != 0;
     const bool lost_surface = in.built && in.mesh != kNoAsset && (in.mesh >= assets.meshes.size() || (in.surface.valid() && !world.alive(in.surface)));
-    if (!(fresh || moved || edited || lost_surface)) continue;
+    const bool new_physics = physics && l.b->collide && in.collider_for != physics;   // e.g. a simulation started: its world needs the colliders
+    if (!(fresh || moved || edited || lost_surface || new_physics)) continue;
     if (in.have_bounds) mark(in.mn, in.mx);
     in.entity = l.e;
     in.snapshot = *l.b;
@@ -238,7 +239,7 @@ bool BrushSystem::update(World& world, SceneAssets& assets, PhysicsWorld* physic
 }
 
 void BrushSystem::reset() {
-  inst_.clear();
+  inst_.clear();   // collider ids belong to PhysicsWorlds that may be gone: forgotten, not removed
   material_ = texture_ = kNoAsset;
   base_mesh_ = base_material_ = base_texture_ = ~size_t(0);
   material_count_ = 0;
@@ -253,6 +254,8 @@ void BrushSystem::detach(World& world, SceneAssets& assets) {
     in.mesh = kNoAsset;
     in.built = false;
     in.triangles = 0;
+    in.collider = ~0u;          // the world was restored (or the assets cut back): its colliders and their PhysicsWorld are not ours to free any more
+    in.collider_for = nullptr;
   }
   if (base_mesh_ != ~size_t(0) && base_mesh_ <= assets.meshes.size()) assets.meshes.resize(base_mesh_);
   if (base_material_ != ~size_t(0) && base_material_ <= assets.materials.size()) assets.materials.resize(base_material_);

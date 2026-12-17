@@ -57,14 +57,15 @@ The strip on the left of the window holds the viewport tools (hover one for its 
 | Paint terrain | Shift+P | Paint one of the terrain's four material layers |
 | Foliage | Shift+G | Paint where the selected scatter grows; Shift erases |
 | Place | P | Click a surface to put an empty, a primitive, a camera, a light or the prefab selected in Assets there |
+| Brush | Shift+B | Draw add / subtract brushes on a surface, pick a brush face and drag its handle to resize ([docs/BRUSHES.md](BRUSHES.md#in-the-editor)) |
 | Eyedropper | I | Click an object: its material goes to every selected object (one undo step); with nothing selected it opens in Materials |
 
 ![the terrain paint brush and its bar](images/editor-terrain.png)
 
-The brushes and Place show a bar along the top of the viewport with their settings (mode, layer, radius, strength, falloff; what to
+The terrain brushes, the Brush tool and Place show a bar along the top of the viewport with their settings (mode, layer, radius, strength, falloff; what to
 place). At the bottom of the strip are the snap toggle and the gizmo's local / world space. Brush strokes keep their own undo history,
 as before. `--tool ID` (`select`, `move`, `rotate`, `scale`, `box_select`, `measure`, `sculpt`, `paint`, `foliage`, `place`,
-`eyedropper`) starts with a tool and prints its last result; with `--drag` / `--click` that is what the `editor_tool_*` CTests check.
+`eyedropper`, `brush`) starts with a tool and prints its last result; with `--drag` / `--click` that is what the `editor_tool_*` CTests check.
 
 ## Inspector
 
