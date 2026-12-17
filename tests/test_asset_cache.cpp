@@ -231,7 +231,7 @@ void test_manifest(const fs::path& tmp) {
 }  // namespace
 
 int main() {
-  const fs::path tmp = fs::temp_directory_path() / ("ignis_asset_cache_test_" + std::to_string(std::random_device{}()));
+  const fs::path tmp = fs::canonical(fs::temp_directory_path()) / ("ignis_asset_cache_test_" + std::to_string(std::random_device{}()));
   fs::create_directories(tmp);
   test_round_trip();
   test_damaged();

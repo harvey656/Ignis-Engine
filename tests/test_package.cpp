@@ -55,7 +55,8 @@ static fs::path make_project(const fs::path& dir) {
 }
 
 int main(int argc, char** argv) {
-  const fs::path tmp = fs::temp_directory_path() / ("ignis_package_test_" + std::to_string(std::rand()));
+  // canonical: Windows runners name the temp folder with 8.3 short names (RUNNER~1), which the packager expands
+  const fs::path tmp = fs::canonical(fs::temp_directory_path()) / ("ignis_package_test_" + std::to_string(std::rand()));
   fs::remove_all(tmp);
   const fs::path proj = make_project(tmp / "proj");
 
@@ -78,7 +79,7 @@ int main(int argc, char** argv) {
     CHECK(steps > 3);
     const fs::path pkg = tmp / "out" / "crate-test";
     const fs::path game = pkg / "game";
-    CHECK(rep.folder == pkg.string());
+    CHECK(fs::equivalent(rep.folder, pkg));   // the same folder (Windows may spell a path differently)
     CHECK(rep.models_cooked == 1);
     CHECK(rep.executable.empty());
     CHECK(fs::exists(pkg / ".ignis-package"));
@@ -190,7 +191,7 @@ int main(int argc, char** argv) {
 #endif
 
     // the zip: every file, the same bytes, one top folder, the executable's mode
-    CHECK(rep.zip == (proj / "build" / ("crate-test-" + package_platform() + ".zip")).string());
+    CHECK(!rep.zip.empty() && fs::equivalent(rep.zip, proj / "build" / ("crate-test-" + package_platform() + ".zip")));
     mz_zip_archive zip{};
     CHECK(mz_zip_reader_init_file(&zip, rep.zip.c_str(), 0));
     std::set<std::string> names;
