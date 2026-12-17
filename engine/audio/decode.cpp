@@ -6,12 +6,9 @@
 #include <filesystem>
 #include <fstream>
 
-#define DR_WAV_IMPLEMENTATION
 #define DR_WAV_NO_STDIO_WIDE
-#include "dr_wav.h"
-#define DR_FLAC_IMPLEMENTATION
+#include "dr_wav.h"   // the implementations are compiled in dr_libs_impl.cpp
 #include "dr_flac.h"
-#define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
 extern "C" {
 #include "stb_vorbis.c"  // declarations only: the implementation is compiled as C in vorbis_impl.c

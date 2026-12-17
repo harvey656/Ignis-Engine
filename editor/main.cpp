@@ -1604,8 +1604,11 @@ int run(const Options& opt) {
         float root_pos[3] = {0, 0, 0};
         const uint64_t prim = doc.primary();
         if (prim) if (const Transform* t = doc.world.get<Transform>(doc.find(prim))) std::copy(t->position, t->position + 3, root_pos);
-        std::printf("import: imports=%zu drops=%u reimports=%u first=%s selected=%s at %.2f %.2f %.2f\n", doc.imported().size(), ui.drops_done(), ui.reimports(),
-                    first.c_str(), prim ? doc.name_of(prim).c_str() : "none", double(root_pos[0]), double(root_pos[1]), double(root_pos[2]));
+        const audio::AudioSource* snd = prim ? doc.world.get<audio::AudioSource>(doc.find(prim)) : nullptr;
+        const std::string env = doc.environment_map_path().empty() ? "none" : std::filesystem::path(doc.environment_map_path()).filename().string();
+        std::printf("import: imports=%zu drops=%u reimports=%u first=%s selected=%s at %.2f %.2f %.2f env=%s sound=%s%s\n", doc.imported().size(), ui.drops_done(), ui.reimports(),
+                    first.c_str(), prim ? doc.name_of(prim).c_str() : "none", double(root_pos[0]), double(root_pos[1]), double(root_pos[2]), env.c_str(),
+                    snd && snd->sound[0] ? snd->sound : "none", snd && snd->play_on_start ? " (plays on start)" : "");
       }
       if (opt.pvs || opt.show_portals) {
         const auto& t = ui.pvs().tree();

@@ -558,6 +558,7 @@ private:
   void remember_import_times();
   void watch_imports(float dt);
   void handle_drops(const ViewSpec& v);
+  void drop_audio_source(const std::string& path, const float at[3]);   // an entity with a playing AudioSource for a dropped clip
   void import_settings_window();
   void thumb_forget(const std::string& path) { thumbs_.erase(path); }
   uint32_t pvs_builds_ = 0;

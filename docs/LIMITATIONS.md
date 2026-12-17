@@ -85,7 +85,9 @@ Details in [docs/AUDIO.md](AUDIO.md#limits). In short:
   separate roughness / metalness / opacity maps, texture UV transforms, NURBS, lines and points are not imported; FBX animation is baked to
   linear keys (more keys than the file had). The axis change of a Z-up FBX stays as a rotation on its top-level nodes. A reimport replaces meshes, materials and textures in place but does not
   rebuild an instance's node hierarchy (nodes added to the file appear on the next import), and a model that grew keeps its old slot counts
-  unless it is the last import. The editor notices changes by polling modification times about once a second.
+  unless it is the last import. The editor notices changes by polling modification times about once a second. Images: only the
+  first image of a DDS / KTX2 (mip 0, first layer or face) and its own mips are not used; float images used as textures are clamped to 0..1;
+  PSD needs the flattened composite (no layers); KTX2 with Basis Universal or Zstandard, ASTC / ETC2 data and multi-part or deep EXR are refused.
 * Prefabs: an entity remembers at most four removed and four added components relative to its prefab; reparenting inside a prefab file by hand is not picked up by existing instances;
   references from a prefab to entities outside it are cleared; undo after *Apply* restores the instances but not the prefab file; prefab paths are relative to the project, so move them together.
 * Launcher ([docs/LAUNCHER.md](LAUNCHER.md)): downloads are checked against the release's SHA-256 manifest, but releases are not signed, so the trust is in the GitHub repository. The installers are not

@@ -415,6 +415,11 @@ struct Loader {
       for (const Value& t : array(*ts, "textures")) {
         Texture tx;
         int64_t src = int_or(t, "source", -1, "texture.source");
+        if (const Value* ext = get(t, "extensions"))   // MSFT_texture_dds: a DDS version of the image, preferred when present
+          if (const Value* dds = get(*ext, "MSFT_texture_dds")) {
+            const int64_t s2 = int_or(*dds, "source", -1, "MSFT_texture_dds.source");
+            if (s2 >= 0) src = s2;
+          }
         if (src < 0) {
           out.warnings.push_back("texture without a source image (extension-provided formats are not supported)");
         } else {
@@ -838,7 +843,7 @@ struct Loader {
   }
 
   void check_extensions() {
-    static const char* supported[] = {"KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual"};
+    static const char* supported[] = {"KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization", "KHR_lights_punctual", "MSFT_texture_dds"};
     auto known = [&](const std::string& e) { for (auto* s : supported) if (e == s) return true; return false; };
     if (const Value* req = get(doc, "extensionsRequired"))
       for (const Value& e : array(*req, "extensionsRequired"))

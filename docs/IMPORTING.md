@@ -2,8 +2,8 @@
 
 Models (glTF `.gltf` / `.glb`, FBX `.fbx` and Wavefront `.obj` with its `.mtl`) come into a project through the editor: **File > Import
 Model**, a double-click or a drag from the Assets panel, or a file dragged onto the editor window from the desktop. This page covers the
-**FBX and OBJ** support, how a model is turned into engine assets (its **import settings**), what happens when the file changes
-(**reimport**), and **drag and drop**.
+**FBX and OBJ** support, the **image** and **audio** formats, how a model is turned into engine assets (its **import settings**), what
+happens when the file changes (**reimport**), and **drag and drop**.
 
 ## FBX and OBJ
 
@@ -33,6 +33,41 @@ The samples in `samples/assets/import` (written by `tools/make_import_samples.py
 three bones, a blend shape, a texture found by its relative name, a light, a camera and a "Bend" animation) and `crate.obj` / `crate.mtl` with
 two materials. FBX and OBJ files are already converted to Y up, so leave the import settings' *Up axis* at Y for them
 (unless an OBJ was exported Z-up).
+
+## Images
+
+Textures (inside a model, next to it, or picked in the editor) and environment maps are decoded by `decode_image` / `decode_hdr`
+(`asset/image.h`); the containers beyond what stb_image reads are in `asset/image_formats.h`. The file's content decides, not its extension.
+
+| Format | Read | Notes |
+|---|---|---|
+| PNG, JPEG, BMP, GIF, TGA | stb_image | GIF: the first frame |
+| PSD | stb_image | the flattened composite only: save with *Maximize compatibility* |
+| Radiance `.hdr` | stb_image | float: environment maps |
+| DDS | `image_formats.cpp` | BC1-BC7 (blocks through [bcdec](https://github.com/iOrange/bcdec), MIT), the DX10 header and the legacy FourCCs (DXT1-5, ATI1/2, BC4U/S, BC5U/S), RGBA8 / BGRA8 / BGRX8, R8, RG8, A8, 5:6:5, 5:5:5:1, 4:4:4:4, 10:10:10:2, 11:11:10 float, 16-bit, half and float formats; the first image (mip 0, first slice or face) |
+| KTX2 | `image_formats.cpp` | the same pixel formats by VkFormat, uncompressed or zlib-supercompressed; level 0, first layer and face |
+| OpenEXR | [tinyexr](https://github.com/syoyo/tinyexr) v1.0.13 (BSD-3) with miniz (MIT) | scanline and tiled, all of OpenEXR's compressions; one part, no deep data |
+
+DDS, KTX2 and EXR files can also be referenced from a glTF file (by `uri` or in a buffer view) and from FBX / OBJ materials; the glTF
+`MSFT_texture_dds` extension is read (a DDS copy of a texture is used in place of its PNG / JPEG `source`), and `KHR_texture_basisu`
+textures fall back to their `source`.
+
+Float data (EXR, half / float DDS and KTX2, BC6H) makes an environment map: **File > Load HDR environment** and dropping the file on the
+editor take `.hdr`, `.exr` and float `.dds` / `.ktx2`. Used as a texture, float data is clamped to 0..1 and sRGB-encoded, and two-channel
+data (BC5, RG8) becomes a normal map with z rebuilt. Refused with a reason: Basis Universal (ETC1S or UASTC) and Zstandard-supercompressed
+KTX2 files (re-save them as BC7 / RGBA8, or with zlib), multi-part and deep EXR, ASTC / ETC2 and anything over 16384 pixels per side. Mip
+levels in the file are not used: the renderer builds its own.
+
+The samples in `samples/assets/import/formats` (written by `tools/make_image_samples.py`, byte by byte, so the tests know every pixel) are a
+checker in TGA, PSD, BC1 and BC7 DDS, and raw, BC7 and zlib KTX2; a BC6H `glow_bc6h.dds`; `sky.exr`, a small sky with a bright sun to use as an
+environment; and `wall.obj`, a quad textured with the BC7 DDS.
+
+## Audio
+
+Sounds are WAV (PCM, float, ADPCM), OGG Vorbis, FLAC and MP3 (see [AUDIO.md](AUDIO.md#formats)); the format is detected from the content.
+The editor's Assets panel lists them with the sounds; a double-click auditions one, and a clip dropped on the editor window becomes an entity
+with an `AudioSource` that plays it on start, placed where it was dropped (the path is stored relative to the working folder when it is
+inside it; at most 127 characters).
 
 ## Import settings
 
@@ -89,7 +124,8 @@ Files dragged onto the editor window from the desktop (or Explorer, Finder) are 
 |---|---|
 | `.gltf`, `.glb`, `.fbx`, `.obj` | Imported, its root placed on the surface under the pointer (or in front of the camera when dropped off the viewport). |
 | `.prefab` | An instance placed the same way. |
-| `.hdr` | Becomes the environment map. |
+| `.hdr`, `.exr`, float `.dds` / `.ktx2` | Becomes the environment map (an 8-bit DDS / KTX2 is refused with a message). |
+| `.wav`, `.ogg`, `.flac`, `.mp3` | An entity with an `AudioSource` playing the clip on start, placed like a model. |
 | `.ignis` | Opens the project (asking to save first). |
 | anything else | What double-clicking it in the Assets panel does (sounds play, effects and UI files open). |
 
@@ -103,4 +139,5 @@ SCALE` (the sidecar is written behind the editor's back at frame 5, and the watc
 `import:` line with the imports, drops, reimports and the first model's slots, scale and height. The `editor_drop_*`, `editor_reimport_*` and
 `editor_watch_*` CTests use them, and `editor_import_fbx_obj_*` drops the FBX and OBJ samples; `test_import_settings` covers the settings,
 the JSON and the document's reimport, and `test_fbx_obj` the FBX / OBJ conversion (units, axes, skin bind pose, blend shape, animation,
-materials, texture search) plus corrupted copies of both samples.
+materials, texture search) plus corrupted copies of both samples. `test_image_formats` decodes every image sample pixel by pixel, checks the
+refusals and `MSFT_texture_dds`, and feeds mutated copies of every image and audio sample to the decoders.

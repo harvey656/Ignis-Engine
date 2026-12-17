@@ -13,6 +13,7 @@
 
 #include "asset/import_settings.h"
 #include "asset/image.h"
+#include "asset/image_formats.h"
 #include "editor_ui.h"
 #include "png_write.h"
 #include "scene/transform.h"
@@ -28,7 +29,7 @@ enum class ThumbKind { None, Image, Model };
 ThumbKind thumb_kind(const std::string& path) {
   std::string ext = fs::path(path).extension().string();
   for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
-  if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp") return ThumbKind::Image;
+  if (is_image_file(path) && ext != ".hdr" && ext != ".exr") return ThumbKind::Image;   // float images: decode_image() clamps them, which shows little of a sky
   if (ext == ".gltf" || ext == ".glb" || ext == ".fbx" || ext == ".obj" || ext == ".prefab" || ext == ".ignis") return ThumbKind::Model;
   return ThumbKind::None;
 }

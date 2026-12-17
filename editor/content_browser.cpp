@@ -40,7 +40,7 @@ const Kind kKinds[] = {
     {"Audio", ICON_MUSIC, {".wav", ".ogg", ".flac", ".mp3", ".sound"}},
     {"Effects", ICON_SPARKLES, {".vfx"}},
     {"UI", ICON_LAYOUT_TEMPLATE, {".ui"}},
-    {"Images", ICON_IMAGE, {".png", ".jpg", ".jpeg", ".hdr", ".ktx2", ".dds"}},
+    {"Images", ICON_IMAGE, {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".gif", ".psd", ".hdr", ".exr", ".dds", ".ktx2"}},
     {"AI", ICON_WORKFLOW, {".ignisai"}},
     {"Scripts", ICON_CODE_XML, {".so", ".dll", ".dylib", ".rs", ".c", ".h", ".cpp"}},
 };

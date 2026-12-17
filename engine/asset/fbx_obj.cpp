@@ -1,5 +1,6 @@
 // FBX and OBJ/MTL to gltf::Asset through ufbx; see fbx_obj.h.
 #include "asset/fbx_obj.h"
+#include "asset/image_formats.h"
 
 #include <algorithm>
 #include <array>
@@ -97,9 +98,7 @@ bool read_file(const fs::path& p, std::vector<uint8_t>* out) {
 }
 
 std::string mime_of(const std::vector<uint8_t>& d) {
-  if (d.size() >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return "image/png";
-  if (d.size() >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return "image/jpeg";
-  return "";   // decode_image() still tries (stb reads TGA, BMP, PSD, ...)
+  return image_mime(sniff_image(d.data(), d.size()));   // "" for TGA: decode_image() still tries
 }
 
 class Converter {

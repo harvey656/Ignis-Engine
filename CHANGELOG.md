@@ -70,6 +70,12 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   embedded or nearby textures, skins, blend shapes, animation stacks (baked to linear keys), cameras and lights, converted to metres and
   Y up. They import, reimport, drop and preview like glTF files, with the same import settings (`load_model`, `asset/fbx_obj.h`). Samples
   `samples/assets/import/tentacle.fbx` and `crate.obj`. See [docs/IMPORTING.md](docs/IMPORTING.md#fbx-and-obj).
+* Importing: more image formats: DDS (BC1-BC7 through bcdec, and the uncompressed, half and float formats), KTX2 (uncompressed or zlib),
+  OpenEXR (tinyexr with miniz), PSD composites and TGA, as textures in glTF / FBX / OBJ files and in the editor. glTF `MSFT_texture_dds` is
+  read. EXR and float DDS / KTX2 files are environment maps too. Basis Universal and Zstandard KTX2 are refused with a reason. Samples in
+  `samples/assets/import/formats` (`tools/make_image_samples.py`). See [docs/IMPORTING.md](docs/IMPORTING.md#images).
+* Editor: dropping a `.wav`, `.ogg`, `.flac` or `.mp3` on the window adds an entity with an `AudioSource` playing it, where it landed;
+  dropping an `.exr` (or a float DDS / KTX2) sets the environment. The Assets panel lists and thumbnails the new image types.
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 

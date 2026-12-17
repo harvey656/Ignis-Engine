@@ -1163,7 +1163,7 @@ void EditorUi::main_menu() {
       const std::string& mp = doc_.environment_map_path();
       ImGui::TextDisabled("HDR map: %s", mp.empty() ? "(none: gradient sky)" : mp.substr(mp.find_last_of("/\\") == std::string::npos ? 0 : mp.find_last_of("/\\") + 1).c_str());
       if (ImGui::Button("Load HDR...")) {
-        dialog_.open(FileDialog::Mode::Open, "Load HDR environment", files_.dir(), {".hdr"}, "", [this](const std::string& p) {
+        dialog_.open(FileDialog::Mode::Open, "Load HDR environment", files_.dir(), {".hdr", ".exr", ".dds", ".ktx2"}, "", [this](const std::string& p) {
           std::string err;
           if (doc_.set_environment_map(p, &err)) log("environment " + p);
           else error(err);

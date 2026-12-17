@@ -8,7 +8,9 @@
 #include <imgui.h>
 
 #include "asset/fbx_obj.h"
+#include "asset/image_formats.h"
 #include "asset/import_settings.h"
+#include "audio/audio_scene.h"
 #include "editor_ui.h"
 
 namespace ignis::editor {
@@ -140,18 +142,43 @@ void EditorUi::handle_drops(const ViewSpec& v) {
       place_at_ = true;
       instantiate_prefab(d.path);
       place_at_ = false;
-    } else if (ext == ".hdr") {
+    } else if (is_environment_file(d.path)) {   // .hdr / .exr / float .dds / .ktx2 light the scene (an 8-bit DDS / KTX2 says why it cannot)
       std::string err;
       if (doc_.set_environment_map(d.path, &err)) log("environment " + d.path);
       else error(err);
     } else if (ext == ".ignis") {
       const std::string p = d.path;
       guard_unsaved([this, p] { open_project(p); });
+    } else if (AudioPreview::is_audio_file(d.path) && ext != ".sound") {   // a clip: a playing sound source where it landed
+      drop_audio_source(d.path, at);
     } else {
       cb_activate(d.path);   // whatever double-clicking it in the content browser does (sounds, effects, UI files)
     }
     ++drops_done_;
   }
+}
+
+void EditorUi::drop_audio_source(const std::string& path, const float at[3]) {
+  // keep the project portable: a path under the working folder is stored relative to it
+  std::error_code ec;
+  const fs::path rel = fs::path(path).lexically_relative(fs::current_path(ec));
+  std::string sound = (!ec && !rel.empty() && *rel.begin() != "..") ? rel.generic_string() : fs::path(path).generic_string();
+  audio::AudioSource as{};
+  if (sound.size() >= sizeof as.sound) {
+    error("dropped " + path + ": path too long for an audio source (" + std::to_string(sizeof as.sound - 1) + " characters at most)");
+    return;
+  }
+  std::snprintf(as.sound, sizeof as.sound, "%s", sound.c_str());
+  as.play_on_start = 1;
+  Transform t;
+  std::copy(at, at + 3, t.position);
+  doc_.begin_edit("Add audio source");
+  const uint64_t u = doc_.create_entity(fs::path(path).stem().string(), 0, &t);
+  doc_.add_component(u, doc_.audio.source);
+  doc_.set_component(u, doc_.audio.source, &as);
+  doc_.end_edit();
+  doc_.select(u);
+  log("audio source " + sound);
 }
 
 // ---- the Import settings window ------------------------------------------------------------------------------------------------------------

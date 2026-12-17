@@ -86,7 +86,7 @@ Images, AI, Scripts). Double-click opens what a tile holds: a scene, a model imp
 or a UI file in the designer. Drag a glTF or prefab into the viewport to add it where you let go; right-click for Open / Copy path, and on a
 model for Reimport and **Import settings...** (scale, up axis, normals, what to bring in; [docs/IMPORTING.md](IMPORTING.md)). The folder is
 re-read every few seconds. Imported models are reimported in place when they, or their import settings, change on disk. Files dragged onto
-the window from the desktop are handled by type: models are imported where they land, prefabs placed, an `.hdr` becomes the environment and
+the window from the desktop are handled by type: models are imported where they land, prefabs placed, an `.hdr` or `.exr` becomes the environment, a sound clip becomes a playing audio source and
 an `.ignis` opens ([docs/IMPORTING.md](IMPORTING.md#drag-and-drop)).
 
 Tiles show a picture of what the file holds: images are scaled down, and models (`.gltf` / `.glb`), prefabs and scenes (`.ignis`, through
