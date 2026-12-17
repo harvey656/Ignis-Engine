@@ -155,6 +155,17 @@ jobs:
         run: |
           mkdir -p out
           ctest --test-dir build -C Release --output-on-failure --timeout 300
+      - name: "Failed tests as annotations (the tail of each one's output)"
+        if: failure()
+        shell: bash
+        run: |
+          log=build/Testing/Temporary/LastTest.log
+          [ -f build/Testing/Temporary/LastTestsFailed.log ] || exit 0
+          while IFS=: read -r _ name; do
+            out=$(awk -v n="$name" '$0 ~ "Testing: "n"$" {on=1; next} on && /^"?Test (Passed|Failed)/ {on=0} on' "$log" | grep -v '^$' | tail -n 25)
+            out=${out//'%'/'%25'}; out=${out//$'\r'/}; out=${out//$'\n'/'%0A'}
+            echo "::error title=ctest $name::$out"
+          done < build/Testing/Temporary/LastTestsFailed.log
       - name: "Headless demo with a persisted pipeline cache, run cold then warm"
         shell: bash
         run: |
