@@ -97,6 +97,7 @@ void Simulation::run(float dt, const IgnisInput& input, const IgnisPointer* poin
   host_.ik.apply(doc_.world);
   if (host_.ai) host_.ai->update(doc_.world, dt, ai::AIInputs{host_.nav, &host_.physics});
   if (host_.nav) host_.nav->update(doc_.world, dt, nav::NavInputs{host_.terrain, &host_.physics});   // agents walk before the physics step sees them
+  host_.mesh_colliders.update(doc_.world, doc_.assets, host_.physics);
   host_.physics.update(doc_.world, dt);
   ++ticks_;
   finish_tick();

@@ -53,6 +53,7 @@ class TextureStreamer {
     uint32_t width = 0, height = 0, levels = 0;   // the full texture
     uint32_t wanted = 0, rev = 0;   // rev: the TextureData::revision we last wrote
     bool half_float = false;
+    TextureFormat format = TextureFormat::RGBA8;
   };
   float mesh_uv_density(const SceneAssets& assets, uint32_t mesh, uint32_t submesh);
   Manager* mgr_;

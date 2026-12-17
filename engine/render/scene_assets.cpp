@@ -104,6 +104,18 @@ uint32_t update_morphs(World& world, SceneAssets& assets, uint32_t gpu_max_targe
   return rewritten;
 }
 
+const char* texture_format_name(TextureFormat f) {
+  switch (f) {
+    case TextureFormat::RGBA8: return "RGBA8";
+    case TextureFormat::BC1: return "BC1";
+    case TextureFormat::BC3: return "BC3";
+    case TextureFormat::BC4: return "BC4";
+    case TextureFormat::BC5: return "BC5";
+    case TextureFormat::BC7: return "BC7";
+  }
+  return "?";
+}
+
 TextureData make_texture(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb) {
   TextureData t;
   t.width = width;

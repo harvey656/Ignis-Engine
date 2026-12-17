@@ -288,6 +288,8 @@ bool write_mesh_pack(const std::string& path, const SceneAssets& assets, const s
 
 namespace {
 void apply(MeshData& m, const MeshLod& l) {
+  clear_lods(m);   // imported LODs index the old triangles; the streamer's own levels replace them
+  m.uv1.clear();   // lightmap UVs belong to the full vertex list
   m.vertices = l.vertices;
   m.indices = l.indices;
   for (size_t s = 0; s < m.submeshes.size() && s * 2 + 1 < l.ranges.size(); ++s) {
@@ -328,6 +330,8 @@ bool MeshStreamer::add(SceneAssets& assets, uint32_t index, ResourceId id, uint3
       info.full_tris += cls[g].indices.size() / 3;
     }
     info.recs[d.baseline] = cls.back().clusters;
+    clear_lods(m);
+    m.uv1.clear();
     m.vertices = cls.back().vertices;      // everything finer is gone from memory until it is wanted
     m.indices = cls.back().indices;
     rebuild_clusters(m, info);

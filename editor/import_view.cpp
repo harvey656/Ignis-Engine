@@ -229,6 +229,44 @@ void EditorUi::import_settings_window() {
   int nm = int(s.normals);
   if (ImGui::Combo("Normals", &nm, "From the file\0Smooth (recompute)\0Flat (recompute)\0")) s.normals = ImportSettings::Normals(nm);
   ImGui::Checkbox("Flip V", &s.flip_v);
+  ImGui::SeparatorText("Collision");
+  int col = int(s.collision);
+  if (ImGui::Combo("Collider", &col, "None\0Box (bounds)\0Convex hull\0Convex decomposition\0Triangle mesh (static)\0")) s.collision = ImportSettings::Collision(col);
+  ImGui::SetItemTooltip("A MeshCollider on every unskinned mesh node of new imports; built when the simulation starts");
+  if (s.collision == ImportSettings::Collision::Decomposed) {
+    int hulls = int(s.collision_hulls);
+    if (ImGui::SliderInt("Max convex parts", &hulls, 1, 32)) s.collision_hulls = uint32_t(hulls);
+  }
+  ImGui::SeparatorText("Lightmap UVs");
+  ImGui::Checkbox("Generate (TEXCOORD_1)", &s.lightmap_uvs);
+  ImGui::SetItemTooltip("Non-overlapping second UV set for baked lighting; replaces the file's own. No baker uses it yet");
+  ImGui::BeginDisabled(!s.lightmap_uvs);
+  static const uint32_t kRes[] = {64, 128, 256, 512, 1024, 2048};
+  int ri = 2;
+  for (int i = 0; i < 6; ++i) if (kRes[i] == s.lightmap_resolution) ri = i;
+  if (ImGui::Combo("Lightmap size", &ri, "64\0" "128\0" "256\0" "512\0" "1024\0" "2048\0")) s.lightmap_resolution = kRes[ri];
+  ImGui::SetItemTooltip("Charts keep 2 texels apart at this size");
+  ImGui::EndDisabled();
+  ImGui::SeparatorText("Levels of detail");
+  int lods = int(s.lods);
+  if (ImGui::SliderInt("LODs", &lods, 0, 8, lods == 0 ? "off" : "%d")) s.lods = uint32_t(lods);
+  ImGui::BeginDisabled(s.lods == 0);
+  ImGui::SliderFloat("Triangles kept per level", &s.lod_reduction, 0.05f, 0.95f, "%.2f");
+  ImGui::SliderFloat("LOD 1 below screen size", &s.lod_screen_size, 0.02f, 2.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+  ImGui::SetItemTooltip("Bounding-sphere diameter over the viewport height; every further level halves it");
+  ImGui::EndDisabled();
+  ImGui::SeparatorText("Textures");
+  ImGui::BeginDisabled(!s.materials);
+  int tc = int(s.texture_compression);
+  if (ImGui::Combo("Compression", &tc, "None (RGBA8)\0Fast (BC1 / BC3)\0High quality (BC7)\0")) s.texture_compression = ImportSettings::Compression(tc);
+  ImGui::SetItemTooltip("Normal maps become BC5 and occlusion BC4 either way; sizes that are not a multiple of 4 stay RGBA8");
+  static const uint32_t kMax[] = {0, 256, 512, 1024, 2048, 4096};
+  int mi = 0;
+  for (int i = 0; i < 6; ++i) if (kMax[i] == s.max_texture_size) mi = i;
+  if (ImGui::Combo("Max size", &mi, "No limit\0" "256\0" "512\0" "1024\0" "2048\0" "4096\0")) s.max_texture_size = kMax[mi];
+  ImGui::SetItemTooltip("Larger textures drop their top mip levels until they fit");
+  ImGui::Checkbox("Renormalise normal-map mips", &s.normal_renormalize);
+  ImGui::EndDisabled();
   ImGui::SeparatorText("Content");
   ImGui::Checkbox("Materials and textures", &s.materials);
   ImGui::Checkbox("Animations", &s.animations);
@@ -242,7 +280,15 @@ void EditorUi::import_settings_window() {
   if (ImGui::Button("Revert")) open_import_settings(import_settings_path_);
   if (idx >= 0) {
     const auto& r = doc_.imported()[size_t(idx)];
-    ImGui::TextDisabled("In the scene: %u meshes, %u materials, %u textures", r.meshes, r.materials, r.textures);
+    size_t lod_levels = 0, tex_bytes = 0, compressed = 0;
+    for (uint32_t i = 0; i < r.meshes && r.mesh_base + i < doc_.assets.meshes.size(); ++i) lod_levels += doc_.assets.meshes[r.mesh_base + i].lods.size();
+    for (uint32_t i = 0; i < r.textures && r.texture_base + i < doc_.assets.textures.size(); ++i) {
+      const TextureData& t = doc_.assets.textures[r.texture_base + i];
+      for (const auto& m : t.mips) tex_bytes += m.size();
+      compressed += is_block_compressed(t.format) ? 1 : 0;
+    }
+    ImGui::TextDisabled("In the scene: %u meshes, %u materials, %u textures, %zu LOD levels", r.meshes, r.materials, r.textures, lod_levels);
+    ImGui::TextDisabled("Texture memory %.2f MB, %zu block-compressed", double(tex_bytes) / (1024.0 * 1024.0), compressed);
   }
   ImGui::End();
 }

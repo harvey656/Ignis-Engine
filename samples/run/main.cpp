@@ -36,6 +36,8 @@
 //                                           hierarchy and the GPU picks the level of detail per cluster, within PX pixels of error (default 1)
 //   --gpu-hiz                               GPU-built Hi-Z from the previous frame's depth for the cluster cull pass (needs --clusters; docs/OCCLUSION.md)
 //   --hiz-two-phase                         --gpu-hiz plus the second look within the frame (no one-frame lag; adds a depth pre-pass)
+//   --lod-scale=X                           multiply every mesh's screen size before the level-of-detail pick (> 1 keeps detail longer)
+//   --force-lod=N                           draw every mesh with levels of detail at level N (0 = full; clamped to what each has)
 //   --occlusion-stats                       print what the GPU cull jobs of the last frame dropped (main-view clusters / plain items, shadow casters; needs --clusters, reads back, slow)
 //   --plugin-dir DIR                        the engine's plugin folder (default: plugins/ next to ignis_run); a project's own plugins/ is looked in too
 //   --enable-plugin ID / --disable-plugin ID  turn a native plugin on / off for this run (docs/PLUGINS.md; the project's choice is not changed)
@@ -143,6 +145,8 @@ struct Options {
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
   float cluster_pixels = 1.f;
+  float lod_scale = 1.f;
+  int force_lod = -1;
   float cam[3] = {0, 0, 0}, look[3] = {0, 0, 0};
 };
 
@@ -616,6 +620,7 @@ int run(const Options& opt) {
     sky_sys.update(world, dt, true);
     if (sky_sys.state().weather_drives_wind)   // the weather sets the wind's strength (felt from the next frame)
       terrain::set_wind_strength(world, sky_sys.state().weather_values.wind, sky_sys.state().weather_values.gust);
+    hs.mesh_colliders.update(world, assets, hs.physics);
     hs.physics.update(world, dt);
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     bool water_moved = false;
@@ -696,6 +701,8 @@ int run(const Options& opt) {
       ro.shadows &= rs.shadows; ro.ssao &= rs.ssao; ro.bloom &= rs.bloom; ro.taa &= rs.taa; ro.dof &= rs.dof; ro.auto_exposure &= rs.auto_exposure;
     }
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
+    ro.lod_scale = opt.lod_scale;
+    ro.force_lod = opt.force_lod;
     const bool use_pvs = opt.pvs && pvs.tree() && !pvs.tree()->empty();
     if (use_pvs && opt.occlusion) ro.occlusion = &pvs_and_occlusion;
     else if (use_pvs) ro.occlusion = &pvs;
@@ -806,8 +813,9 @@ int run(const Options& opt) {
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     if (!app.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) { std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str()); return 1; }
-    std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u, occluded %u (%u occluders, %u tris, %u tested)\n", opt.headless_png.c_str(), w, h, frame,
-                stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages(), stats.occluded, occlusion.stats().occluders, occlusion.stats().occluder_tris, occlusion.stats().tested);
+    std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u, occluded %u (%u occluders, %u tris, %u tested), lod draws %u, mesh colliders %u, bc textures %u\n", opt.headless_png.c_str(), w, h, frame,
+                stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages(), stats.occluded, occlusion.stats().occluders, occlusion.stats().occluder_tris, occlusion.stats().tested, stats.lod_draws, hs.mesh_colliders.stats().colliders,
+                uint32_t(std::count_if(assets.textures.begin(), assets.textures.end(), [](const TextureData& t) { return is_block_compressed(t.format); })));
     if (pvs.tree() && !pvs.tree()->empty()) {
       const brush::BspStats& bs = pvs.tree()->stats();
       const int32_t cl = pvs.camera_leaf();
@@ -887,6 +895,8 @@ int main(int argc, char** argv) {
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
+    else if (!std::strncmp(argv[i], "--lod-scale=", 12)) opt.lod_scale = std::max(float(std::atof(argv[i] + 12)), 0.01f);
+    else if (!std::strncmp(argv[i], "--force-lod=", 12)) opt.force_lod = std::clamp(std::atoi(argv[i] + 12), 0, 8);
     else if (!std::strcmp(argv[i], "--no-pvs")) opt.pvs = false;
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;

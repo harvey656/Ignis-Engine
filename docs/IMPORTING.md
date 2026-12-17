@@ -83,6 +83,16 @@ imports with the defaults, exactly as the file says. Edit it in the editor: righ
 | Materials and textures | `materials` | `true` | Off: every primitive uses the default material and no images are loaded. |
 | Animations | `animations` | `true` | Off: the clips are dropped. |
 | Cameras and lights | `cameras_lights` | `true` | Off: the file's cameras and `KHR_lights_punctual` lights are dropped. |
+| Collider | `collision` | `"none"` | `"box"`, `"hull"`, `"decomposed"` or `"mesh"`: every unskinned mesh node gets a `MeshCollider` ([Collision](#collision)). |
+| Max convex parts | `collision_hulls` | `8` | `"decomposed"`: at most this many convex parts (1..32). |
+| Lightmap UVs | `lightmap_uvs` | `false` | Generate a second UV set (`TEXCOORD_1`) for baked lighting ([Lightmap UVs](#lightmap-uvs)). |
+| Lightmap size | `lightmap_resolution` | `256` | The lightmap size the padding is planned for (32..4096). |
+| LODs | `lods` | `0` | Levels of detail to generate per primitive (0..8; [Levels of detail](#levels-of-detail)). |
+| Triangles kept per level | `lod_reduction` | `0.5` | 0.05..0.95. |
+| LOD 1 below screen size | `lod_screen_size` | `0.4` | Bounding-sphere diameter over the view height below which LOD 1 is drawn; each further level halves it. |
+| Texture compression | `texture_compression` | `"none"` | `"fast"` (BC1 / BC3) or `"high"` (BC7) ([Textures](#textures)). |
+| Max texture size | `max_texture_size` | `0` | 0: no limit; else 32..8192, larger textures drop whole mip levels until they fit. |
+| Renormalise normal maps | `normal_renormalize` | `false` | Normal-map mips are scaled back to unit length. |
 
 ```json
 { "format": "ignis-import", "version": 1, "scale": 0.01, "up_axis": "z", "flip_v": false, "normals": "smooth",
@@ -94,6 +104,62 @@ defaults. **Apply** writes the sidecar and reimports the model when it is in the
 settings live next to the file, everything that loads the model gets the same result: the editor, reimports, thumbnails, the animation
 preview and scripts loading models at run time (the script host's `load_gltf`, prefab spawning). In C++, `load_model(path)` (`asset/import_settings.h`)
 is `gltf::load_file` with the sidecar applied; `apply_import_settings` applies settings to an asset already loaded.
+
+## Levels of detail
+
+With `lods` above 0 every primitive gets that many simplified versions, made after the other settings (so over the final normals and
+seams). The simplifier (`asset/mesh_lod.h`) collapses edges by quadric error over positions welded across seams: UV and normal seams stay
+where they are, border edges only slide along the border, non-manifold corners stay put and a collapse that would flip a triangle is
+refused. Each level keeps about `lod_reduction` of the previous one's triangles; a level that saves less than 15% ends the chain. The
+levels are index ranges after the mesh's own indices (`MeshData::lods`, `SubMesh::lod_first / lod_count`), so they share the vertices.
+
+The renderers (Vulkan and D3D12) pick a level per draw from the bounding sphere's size on screen; shadows use the camera's choice.
+`SceneRenderOptions::lod_scale` (above 1 keeps detail longer) and `force_lod` override it, and `ignis_run --lod-scale=X --force-lod=N`
+expose them. A mesh written by streaming or clustering drops its levels. Flat-shaded meshes (every triangle its own corners) have no
+shared edges to collapse and get no levels. Sample: `samples/assets/import/lod_sphere.obj` (its sidecar asks for three levels).
+
+## Collision
+
+`collision` gives every unskinned mesh node a `MeshCollider` component (`physics/physics.h`), and the physics shape is built from the mesh
+when the simulation starts (`MeshColliderSystem`, `physics/mesh_collider.h`):
+
+| Kind | Shape |
+|---|---|
+| Box | the mesh bounds |
+| Convex hull | the hull of the vertices |
+| Convex decomposition | up to `collision_hulls` convex parts (voxel based, so a little coarse); one hull if it fails |
+| Triangle mesh | the triangles themselves; static bodies only (a dynamic body gets the decomposition) |
+
+Shapes are shared by every entity that uses the same mesh and kind. An entity with a `RigidBody` (or a top-level one) gets the collider
+itself; a static child node gets a hidden top-level proxy that follows its world transform, because physics bodies live in world space.
+The component is saved in scenes and prefabs and can be added by hand in the inspector (`mesh` names another mesh than the renderer's).
+
+## Lightmap UVs
+
+`lightmap_uvs` replaces the second UV set with one where no two triangles overlap (`asset/lightmap_uv.h`): triangles are grouped into
+charts by facing (six directions) and connectivity, each chart is laid flat along its axis, turned to its smallest box and packed on
+shelves with 2 texels between charts at `lightmap_resolution`, at the same texel density everywhere. Corners on chart borders are split
+(with all their attributes, morph targets included). The result is `MeshData::uv1` and is written as `TEXCOORD_1` by the glTF export.
+There is no lightmap baker yet: the UVs are for baking in other tools and for a future baker.
+
+## Textures
+
+Imported textures always get a full mip chain (box filtered, in linear light for colour). `max_texture_size` drops whole top levels so the
+largest side fits, and `normal_renormalize` makes the smaller levels of normal maps unit length again. `texture_compression` encodes the
+levels into GPU block formats at import (`asset/texture_process.h`, [bc7enc / rgbcx](https://github.com/richgel999/bc7enc), MIT / public
+domain), choosing by how materials use each image:
+
+| Use | Fast | High |
+|---|---|---|
+| Base colour, emissive (sRGB) | BC1, BC3 with alpha | BC7 |
+| Metal-roughness (linear) | BC1, BC3 with alpha | BC7 |
+| Normal map | BC5 (x and y; z is rebuilt in the shader) | BC5 |
+| Occlusion | BC4 (red) | BC4 |
+
+An image used two ways becomes two textures. A texture whose (limited) size is not a multiple of 4 stays RGBA8, as D3D12 needs whole
+blocks at the top level. BC7 takes about a second per megapixel; Fast is several times quicker. Both renderers upload the blocks as they are
+(Vulkan decodes them on devices without `textureCompressionBC`), texture streaming moves them level by level, and the glTF export and
+thumbnails decode them back. The editor's import window shows the textures' memory. Sample: `samples/assets/import/crate_bc.obj` (BC7 and BC5).
 
 ## Reimport
 

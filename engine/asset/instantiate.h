@@ -10,6 +10,9 @@ namespace ignis {
 
 struct InstantiateOptions {
   uint32_t mesh_base = 0;  // added to glTF mesh indices, so several assets can share one mesh table
+  // >= 0: every unskinned mesh node gets a MeshCollider of this kind (MeshColliderKind, physics/physics.h), with `collider_hulls` parts when decomposed
+  int mesh_collider = -1;
+  uint32_t collider_hulls = 8;
   SceneAssets* assets = nullptr;  // when set, glTF skins become SkinInstances here and skinned mesh nodes get a SkinRef (else they draw unskinned)
 };
 

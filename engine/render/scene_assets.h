@@ -33,6 +33,16 @@ struct SubMesh {
   // Cluster hierarchy (cluster/cluster.h, clusterize()): MeshData::clusters[cluster_first, +cluster_count) are this submesh's clusters (0 = a plain submesh).
   // first_index / index_count then cover only the finest level (the whole mesh at full detail), which is what a renderer without GPU culling draws.
   uint32_t cluster_first = 0, cluster_count = 0;
+  // Levels of detail (asset/mesh_lod.h): MeshData::lods[lod_first + l - 1] is LOD l (l = 1..lod_count). They index the same vertices as the full submesh
+  // (base_vertex applies), so a LOD is only an index range; draw lists pick one per frame by screen size (pick_lod) and renderers draw lod_range().
+  uint32_t lod_first = 0, lod_count = 0;
+};
+
+// One level of detail of a submesh: a range of MeshData::indices, used while the object covers less than `screen_size` of the viewport height.
+struct LodRange {
+  uint32_t first_index = 0, index_count = 0;
+  float screen_size = 0.f;   // decreasing with the level: LOD l is drawn below lods[l - 1].screen_size (and above the next one's)
+  float error = 0.f;         // object-space geometric error the simplification reached (informational)
 };
 
 // One cluster of a clustered submesh as the culling shader reads it (48 bytes; same layout in GLSL / HLSL): bounding sphere + error of the cluster and of its
@@ -65,11 +75,37 @@ struct MeshData {
   std::vector<float> morph_applied;  // the weights `vertices` currently reflect (empty: none applied yet); with morph_gpu: the weights to apply on the GPU
   bool morph_gpu = false;            // update_morphs(gpu=true) ran for this mesh: `vertices` is NOT rewritten, the renderer blends `base` + `morphs` itself
   std::vector<float> morph_base_bounds;  // 6 floats per submesh: bounds of the unmorphed mesh (GPU path)
+  // Lightmap UVs (glTF TEXCOORD_1; asset/lightmap_uv.h): 2 floats per vertex, or empty. CPU-side only (no shader reads them yet); dropped by
+  // anything that rebuilds the vertices (streaming, clustering keeps them).
+  std::vector<float> uv1;
+  std::vector<LodRange> lods;         // see SubMesh::lod_first; empty without LODs
   uint32_t revision = 0;
   // Bump together with `revision` when the triangles / clusters / submesh ranges were replaced (not just the vertex positions): renderers then re-create the buffers even if
   // the counts happen to match. Procedural and streamed meshes that reuse an asset slot do this.
   uint32_t layout_revision = 0;
 };
+
+// The LOD (0 = full detail) submesh `sm` uses when the object covers `screen` of the viewport height (diameter of its bounding sphere / viewport height).
+inline uint32_t pick_lod(const MeshData& m, const SubMesh& sm, float screen) {
+  uint32_t l = 0;
+  while (l < sm.lod_count && sm.lod_first + l < m.lods.size() && screen < m.lods[sm.lod_first + l].screen_size) ++l;
+  return l;
+}
+// The index range to draw for submesh `sm` at LOD `lod` (out-of-range levels fall back to full detail).
+inline void lod_range(const MeshData& m, const SubMesh& sm, uint32_t lod, uint32_t* first_index, uint32_t* index_count) {
+  if (lod > 0 && lod <= sm.lod_count && sm.lod_first + lod - 1 < m.lods.size()) {
+    *first_index = m.lods[sm.lod_first + lod - 1].first_index;
+    *index_count = m.lods[sm.lod_first + lod - 1].index_count;
+  } else {
+    *first_index = sm.first_index;
+    *index_count = sm.index_count;
+  }
+}
+// Drops every LOD of a mesh (call before rewriting its indices).
+inline void clear_lods(MeshData& m) {
+  m.lods.clear();
+  for (SubMesh& sm : m.submeshes) sm.lod_first = sm.lod_count = 0;
+}
 
 // Applies every entity's MorphWeights to its mesh (MeshRenderer::mesh must be a mesh with morph targets; instantiate() makes one per
 // such node). Meshes whose weights did not change are left alone. Returns how many meshes were rewritten. Call once per frame before
@@ -79,14 +115,27 @@ struct SceneAssets;
 // conservatively (by the sum of |weight| * largest delta), and the renderer blends on the GPU.
 uint32_t update_morphs(World& world, SceneAssets& assets, uint32_t gpu_max_targets = 0);
 
+// Block-compressed formats (4x4 texel blocks, asset/texture_process.h): BC1 (RGB + 1-bit alpha, 8 bytes per block), BC3 (RGBA, 16), BC4 (R, 8),
+// BC5 (RG, 16; normal maps, z rebuilt in the shader), BC7 (RGBA, 16). `srgb` applies to BC1 / BC3 / BC7.
+enum class TextureFormat : uint8_t { RGBA8 = 0, BC1 = 1, BC3 = 2, BC4 = 3, BC5 = 4, BC7 = 5 };
+inline uint32_t texture_block_bytes(TextureFormat f) { return f == TextureFormat::BC1 || f == TextureFormat::BC4 ? 8u : 16u; }
+inline bool is_block_compressed(TextureFormat f) { return f != TextureFormat::RGBA8; }
+const char* texture_format_name(TextureFormat f);
+
 struct TextureData {
   uint32_t width = 0, height = 0;
   bool srgb = true;
+  TextureFormat format = TextureFormat::RGBA8;   // half_float textures are always uncompressed
   bool half_float = false;  // mips hold RGBA16F (8 bytes per texel, HDR data such as environment maps); `srgb` is ignored
   uint32_t revision = 0;  // bump after rewriting `mips` in place (same size / format): renderers upload the texture again
-  std::vector<std::vector<uint8_t>> mips;  // RGBA8 (RGBA16F if half_float); mips[0] is width x height, each next level is halved (min 1)
+  std::vector<std::vector<uint8_t>> mips;  // RGBA8 (RGBA16F if half_float, 4x4 blocks row by row if block compressed); mips[0] is width x height, each next level is halved (min 1)
   uint32_t mip_width(size_t level) const { return width >> level ? width >> level : 1; }
   uint32_t mip_height(size_t level) const { return height >> level ? height >> level : 1; }
+  // Bytes of one level as stored in `mips`.
+  size_t level_bytes(size_t level) const {
+    if (is_block_compressed(format)) return size_t((mip_width(level) + 3) / 4) * ((mip_height(level) + 3) / 4) * texture_block_bytes(format);
+    return size_t(mip_width(level)) * mip_height(level) * (half_float ? 8u : 4u);
+  }
 };
 
 // Builds the full mip chain with a box filter (averaging in linear space when `srgb`).

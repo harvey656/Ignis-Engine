@@ -421,6 +421,7 @@ bool clusterize(MeshData* mesh, const BuildOptions& opt) {
   }
   mesh->indices = std::move(indices);
   mesh->submeshes = std::move(subs);
+  clear_lods(*mesh);   // the cluster hierarchy is its own level of detail
   mesh->clusters = std::move(infos);
   mesh->cluster_level = std::move(levels);
   return true;

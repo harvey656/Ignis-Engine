@@ -2,6 +2,7 @@
 
 #include "render/cluster_jobs.h"
 #include "render/occlusion.h"
+#include "render/texture_bc.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -647,13 +648,27 @@ void VkSceneRenderer::sync() {
   }
 }
 
-VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& t) {
+VkSceneRenderer::GpuTexture VkSceneRenderer::upload_texture(const TextureData& tex) {
   VulkanBackend& be = *be_;
-  if (t.mips.empty() || t.width == 0 || t.height == 0) throw std::runtime_error("empty texture");
+  if (tex.mips.empty() || tex.width == 0 || tex.height == 0) throw std::runtime_error("empty texture");
   vk::Context& ctx = be.context();
+  TextureData decoded;  // block-compressed texture on a device without BC support: upload it decoded
+  if (is_block_compressed(tex.format) && !ctx.bc_supported) decoded = decode_bc_texture(tex);
+  const TextureData& t = decoded.mips.empty() ? tex : decoded;
+  auto vk_format = [&]() -> VkFormat {
+    switch (t.format) {
+      case TextureFormat::BC1: return t.srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+      case TextureFormat::BC3: return t.srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+      case TextureFormat::BC4: return VK_FORMAT_BC4_UNORM_BLOCK;
+      case TextureFormat::BC5: return VK_FORMAT_BC5_UNORM_BLOCK;
+      case TextureFormat::BC7: return t.srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+      case TextureFormat::RGBA8: break;
+    }
+    return t.half_float ? VK_FORMAT_R16G16B16A16_SFLOAT : (t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM);
+  };
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ii.imageType = VK_IMAGE_TYPE_2D;
-  ii.format = t.half_float ? VK_FORMAT_R16G16B16A16_SFLOAT : (t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM);
+  ii.format = vk_format();
   ii.extent = {t.width, t.height, 1};
   ii.mipLevels = uint32_t(t.mips.size());
   ii.arrayLayers = 1;
@@ -1102,7 +1117,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     }
   }
   Mat4 unjit_vp{};
-  uint32_t occluded = 0;
+  uint32_t occluded = 0, lod_draws = 0;
   uint32_t hiz_pw = 0, hiz_ph = 0, hiz_pl = 0;
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
@@ -1139,7 +1154,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
-    st->dl = build_draw_list(world, *assets_, view, &st->palette);
+    ViewSpec lod_view = view;
+    lod_view.lod_scale = opt.lod_scale;
+    lod_view.force_lod = opt.force_lod;
+    st->dl = build_draw_list(world, *assets_, lod_view, &st->palette);
+    for (const DrawItem& it : st->dl.opaque) lod_draws += it.lod > 0;
+    for (const DrawItem& it : st->dl.blend) lod_draws += it.lod > 0;
     if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
     if (opt.occlusion) {
       const size_t before = st->dl.opaque.size();
@@ -1157,7 +1177,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
     append_particle_lights(&st->lights, st->particles);
-    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette, &lod_view) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
@@ -1251,8 +1271,11 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       // their records follow the last job: bounding sphere, error 0 (always accepted), no parent, the submesh's index range and base vertex
       const uint32_t rec0 = uint32_t(st->cl_data.size());
       for (size_t k = 0; k < items.size(); ++k) {
-        const SubMesh& sm = assets_->meshes[items[k].it->mesh].submeshes[items[k].it->submesh];
-        cluster_jobs::append_item_record(&st->cl_data, sm);
+        const MeshData& imd = assets_->meshes[items[k].it->mesh];
+        const SubMesh& sm = imd.submeshes[items[k].it->submesh];
+        uint32_t first = 0, count = 0;
+        lod_range(imd, sm, items[k].it->lod, &first, &count);
+        cluster_jobs::append_item_record(&st->cl_data, sm, first, count);
         const uint32_t off = rec0 + uint32_t(k) * 12;
         std::memcpy(st->cl_data.data() + (first_item_job + k) * 72 + 69, &off, 4);
       }
@@ -1356,6 +1379,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   stats.sync_ms = float(sync_ms_);
   up_meshes_ = 0; up_bytes_ = 0; sync_ms_ = 0.0;
   stats.occluded = occluded;
+  stats.lod_draws = lod_draws;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -1638,7 +1662,9 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
           continue;
         }
       }
-      vkCmdDrawIndexed(cb, sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
+      uint32_t first = 0, count = 0;
+      lod_range(assets_->meshes[it.mesh], sm, it.lod, &first, &count);
+      vkCmdDrawIndexed(cb, count, 1, first, sm.base_vertex, 0);
     }
   };
 

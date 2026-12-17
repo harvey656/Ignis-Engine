@@ -1,0 +1,8 @@
+{
+  "format": "ignis-import",
+  "version": 1,
+  "collision": "hull",
+  "lods": 3,
+  "lod_reduction": 0.5,
+  "lod_screen_size": 0.4
+}

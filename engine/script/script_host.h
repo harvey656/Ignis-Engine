@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include "physics/mesh_collider.h"
 #include "abi/abi_internal.h"
 #include <map>
 
@@ -76,6 +77,7 @@ struct HostState {
 #endif
   IgnisWorld* cworld = nullptr;
   PhysicsWorld physics;
+  MeshColliderSystem mesh_colliders;   // MeshCollider components -> physics shapes (run before every physics update)
   IkSystem ik;   // constraints added through the script ABI, solved after animation
   bool quit = false;
   uint32_t primitive[5] = {kNoAsset, kNoAsset, kNoAsset, kNoAsset, kNoAsset};

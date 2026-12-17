@@ -176,7 +176,7 @@ void Manager::run_job(const Job& j) {
   auto it = res_.find(j.id);
   if (it != res_.end() && j.level < it->second.have.size()) {
     Res& r = it->second;
-    if (ok) {
+    if (ok && (!r.desc.exact_sizes || bytes.size() == r.desc.level_bytes[j.level])) {
       r.arrived[j.level] = std::move(bytes);
       r.have[j.level] = 1;
       ++stats_.loads_done;

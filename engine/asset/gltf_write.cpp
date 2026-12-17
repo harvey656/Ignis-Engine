@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "asset/image.h"
+#include "render/texture_bc.h"
 #include "scene/json.h"
 
 namespace ignis::gltf {
@@ -44,7 +45,8 @@ bool write_mesh_gltf(const std::string& path, const MeshData& mesh, const SceneA
 
   // the buffer: positions, normals, uvs (one block each), then the indices of every submesh
   const size_t nv = mesh.vertices.size();
-  std::vector<uint8_t> buf(nv * 32 + mesh.indices.size() * 4);
+  const bool has_uv1 = mesh.uv1.size() == nv * 2;   // lightmap UVs (TEXCOORD_1) after the indices
+  std::vector<uint8_t> buf(nv * 32 + mesh.indices.size() * 4 + (has_uv1 ? nv * 8 : 0));
   float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
   for (size_t i = 0; i < nv; ++i) {
     const Vertex& v = mesh.vertices[i];
@@ -54,6 +56,7 @@ bool write_mesh_gltf(const std::string& path, const MeshData& mesh, const SceneA
     for (int a = 0; a < 3; ++a) { mn[a] = std::min(mn[a], v.pos[a]); mx[a] = std::max(mx[a], v.pos[a]); }
   }
   std::memcpy(buf.data() + nv * 32, mesh.indices.data(), mesh.indices.size() * 4);
+  if (has_uv1) std::memcpy(buf.data() + nv * 32 + mesh.indices.size() * 4, mesh.uv1.data(), nv * 8);
 
   json::Value doc = json::Value::object();
   json::Value asset = json::Value::object();
@@ -101,6 +104,7 @@ bool write_mesh_gltf(const std::string& path, const MeshData& mesh, const SceneA
   accessors.as_array().back().set("max", numbers({mx[0], mx[1], mx[2]}));
   const int nrm_acc = accessor(view(nv * 12, nv * 12, 34962), 0, nv, 5126, "VEC3");
   const int uv_acc = accessor(view(nv * 24, nv * 8, 34962), 0, nv, 5126, "VEC2");
+  const int uv1_acc = has_uv1 ? accessor(view(nv * 32 + mesh.indices.size() * 4, nv * 8, 34962), 0, nv, 5126, "VEC2") : -1;
   const int idx_view = view(nv * 32, mesh.indices.size() * 4, 34963);
 
   // materials (and their base colour textures) in the order the submeshes first use them
@@ -109,10 +113,12 @@ bool write_mesh_gltf(const std::string& path, const MeshData& mesh, const SceneA
   auto texture_of = [&](int t, WrapMode wrap) -> int {
     if (t < 0 || size_t(t) >= assets.textures.size()) return -1;
     const TextureData& td = assets.textures[size_t(t)];
-    if (td.half_float || td.mips.empty() || td.mips[0].size() < size_t(td.width) * td.height * 4) return -1;
+    if (td.half_float || td.mips.empty()) return -1;
     const uint32_t key = uint32_t(t) * 4u + uint32_t(wrap);
     if (auto it = tex_index.find(key); it != tex_index.end()) return it->second;
-    const std::vector<uint8_t> png = encode_png(td.mips[0].data(), td.width, td.height);
+    const std::vector<uint8_t> top = is_block_compressed(td.format) ? decode_bc_level(td, 0) : td.mips[0];  // PNG holds the decoded pixels
+    if (top.size() < size_t(td.width) * td.height * 4) return -1;
+    const std::vector<uint8_t> png = encode_png(top.data(), td.width, td.height);
     if (png.empty()) return -1;
     json::Value img = json::Value::object();
     img.set("uri", "data:image/png;base64," + base64(png.data(), png.size()));
@@ -173,6 +179,7 @@ bool write_mesh_gltf(const std::string& path, const MeshData& mesh, const SceneA
     attrs.set("POSITION", pos_acc);
     attrs.set("NORMAL", nrm_acc);
     attrs.set("TEXCOORD_0", uv_acc);
+    if (uv1_acc >= 0) attrs.set("TEXCOORD_1", uv1_acc);
     p.set("attributes", std::move(attrs));
     p.set("indices", accessor(idx_view, size_t(sm.first_index) * 4, sm.index_count, 5125, "SCALAR"));
     if (const int m = material_of(sm.material); m >= 0) p.set("material", m);

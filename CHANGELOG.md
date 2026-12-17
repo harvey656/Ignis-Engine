@@ -76,6 +76,21 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   `samples/assets/import/formats` (`tools/make_image_samples.py`). See [docs/IMPORTING.md](docs/IMPORTING.md#images).
 * Editor: dropping a `.wav`, `.ogg`, `.flac` or `.mp3` on the window adds an entity with an `AudioSource` playing it, where it landed;
   dropping an `.exr` (or a float DDS / KTX2) sets the environment. The Assets panel lists and thumbnails the new image types.
+* Importing: levels of detail. New import settings `lods`, `lod_reduction` and `lod_screen_size` generate simplified versions of every
+  primitive (quadric edge collapses that keep UV seams and borders, `asset/mesh_lod.h`); both renderers pick one per draw by screen size,
+  shadows included. `SceneRenderOptions::lod_scale / force_lod` and `ignis_run --lod-scale / --force-lod`. Sample `lod_sphere.obj`.
+* Importing: collision. New `MeshCollider` component (box, convex hull, convex decomposition or triangle mesh built from the mesh, shapes
+  shared between entities) and the `collision` import setting that adds it to imported mesh nodes. Static child nodes get a world-space
+  proxy body. Built by the editor's simulation, `ignis_run` and the script host.
+* Importing: lightmap UVs. The `lightmap_uvs` setting generates a non-overlapping, padded `TEXCOORD_1` (`MeshData::uv1`), written by the glTF
+  export.
+* Importing: texture processing. New settings `texture_compression` (Fast: BC1 / BC3, High: BC7; normal maps BC5, occlusion BC4, through
+  bc7enc / rgbcx fetched at configure time), `max_texture_size` and `normal_renormalize`. Block-compressed textures upload as they are on
+  Vulkan and D3D12, stream by level, and decode for export. Sample `crate_bc.obj`.
+* Editor: the import settings window has Collision, Lightmap UVs, Levels of detail and Textures sections, and shows LOD levels and texture
+  memory for the model in the scene.
+* Streaming fix: a texture level that loads with the wrong size counts as a failed load instead of being skipped while the stream manager
+  thought it resident.
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 

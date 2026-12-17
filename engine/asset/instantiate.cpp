@@ -1,6 +1,8 @@
 #include <algorithm>
 #include "asset/instantiate.h"
 
+#include "physics/physics.h"
+
 #include <cstring>
 
 namespace ignis {
@@ -47,6 +49,12 @@ std::vector<Entity> instantiate(World& world, const gltf::Asset& asset, int scen
         world.add(e, mw);
       }
       world.add(e, MeshRenderer{mesh_index, kNoAsset});
+      if (opt.mesh_collider >= 0 && node.skin < 0) {
+        MeshCollider mc;
+        mc.kind = uint32_t(std::min(opt.mesh_collider, 3));
+        mc.max_hulls = opt.collider_hulls;
+        world.add(e, mc);
+      }
     }
     if (node.camera >= 0) {
       const gltf::Camera& gc = asset.cameras[size_t(node.camera)];

@@ -1479,6 +1479,8 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
 
   InstantiateOptions io;
   io.mesh_base = base;
+  io.mesh_collider = mesh_collider_kind(used);
+  io.collider_hulls = used.collision_hulls;
   std::vector<Entity> ents;
   try {
     ents = instantiate(world, ga, -1, io);

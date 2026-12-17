@@ -59,6 +59,23 @@ ignis_fetch_file(${IGNIS_BCDEC_DIR} iOrange/bcdec ${IGNIS_BCDEC_COMMIT} LICENSE 
 add_library(ignis_bcdec INTERFACE)
 target_include_directories(ignis_bcdec SYSTEM INTERFACE ${IGNIS_BCDEC_DIR})
 
+# bc7enc / rgbcx (MIT or public domain) compress imported textures to BC1 / BC3 / BC4 / BC5 (rgbcx) and BC7 (bc7enc).
+set(IGNIS_BC7ENC_COMMIT f66c2e489b07138f2673a2fb3d27c1aa1d565c48)
+set(IGNIS_BC7ENC_DIR ${CMAKE_BINARY_DIR}/_deps/bc7enc-${IGNIS_BC7ENC_COMMIT})
+ignis_fetch_file(${IGNIS_BC7ENC_DIR} richgel999/bc7enc ${IGNIS_BC7ENC_COMMIT} bc7enc.c 817bfa5d30a2c4702e8c387ebb5a69398034c95905f580a6b8cd4261da901058)
+ignis_fetch_file(${IGNIS_BC7ENC_DIR} richgel999/bc7enc ${IGNIS_BC7ENC_COMMIT} bc7enc.h 6a129cd608eebf9f2796dd1ad4659f8c4fbe2a2ace371b728fc4ece92f449c90)
+ignis_fetch_file(${IGNIS_BC7ENC_DIR} richgel999/bc7enc ${IGNIS_BC7ENC_COMMIT} rgbcx.h 0f71984084336191cbe5406450a072b312bea6021ed9e00c720ed00ddb75fb93)
+ignis_fetch_file(${IGNIS_BC7ENC_DIR} richgel999/bc7enc ${IGNIS_BC7ENC_COMMIT} rgbcx_table4.h 5051cf4ce17cb1f9d011ef788b7c8d174f2270532da0514c9f394830bab72f36)
+ignis_fetch_file(${IGNIS_BC7ENC_DIR} richgel999/bc7enc ${IGNIS_BC7ENC_COMMIT} LICENSE "")
+file(WRITE ${IGNIS_BC7ENC_DIR}/rgbcx_impl.cpp.in "// rgbcx's implementation, compiled once with warnings off (third-party code).\n#include <cmath>\n#include <cstring>\n#define RGBCX_IMPLEMENTATION\n#include \"rgbcx.h\"\n")
+configure_file(${IGNIS_BC7ENC_DIR}/rgbcx_impl.cpp.in ${IGNIS_BC7ENC_DIR}/rgbcx_impl.cpp COPYONLY)
+add_library(ignis_bc7enc STATIC ${IGNIS_BC7ENC_DIR}/bc7enc.c ${IGNIS_BC7ENC_DIR}/rgbcx_impl.cpp)
+target_include_directories(ignis_bc7enc SYSTEM PUBLIC ${IGNIS_BC7ENC_DIR})
+ignis_quiet_third_party(ignis_bc7enc)
+if(IGNIS_SANITIZE AND NOT MSVC)   # the encoders shift signed values by design; memory checks stay on
+  target_compile_options(ignis_bc7enc PRIVATE -fno-sanitize=signed-integer-overflow,shift)
+endif()
+
 # tinyexr v1.0.13 (BSD-3-Clause) with its bundled miniz (MIT) reads OpenEXR images.
 set(IGNIS_TINYEXR_COMMIT 4946b5d92e13bcc8102ac2c8efd129596a90bf75)
 set(IGNIS_TINYEXR_DIR ${CMAKE_BINARY_DIR}/_deps/tinyexr-${IGNIS_TINYEXR_COMMIT})

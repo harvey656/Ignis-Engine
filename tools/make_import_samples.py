@@ -8,6 +8,10 @@
   crate.obj/.mtl     a 1 m cube (Y-up metres, as OBJ has no units) with two materials: "wood" (crate_wood.png) on the sides
                      and "metal" (plain colour) on the top and bottom
   crate_wood.png     64x64 plank texture
+  crate_bc.obj/.mtl  the crate again with a plank normal map (crate_normal.png); its sidecar compresses the textures (BC7 colour,
+                     BC5 normals)
+  lod_sphere.obj     a 1 m radius UV sphere, 48x24 segments with a UV seam, smooth normals; its sidecar (lod_sphere.obj.import.json)
+                     turns on three generated levels of detail and a convex-hull collider (docs/IMPORTING.md)
 
 Run: python3 tools/make_import_samples.py"""
 import math, os, struct, zlib
@@ -45,6 +49,12 @@ png(os.path.join(OUT, "tentacle_skin.png"), 64, 64,
 png(os.path.join(OUT, "crate_wood.png"), 64, 64,
     lambda x, y: (0x5a, 0x3a, 0x1e) if (y % 16) in (0, 15) or x in (0, 63) else
     (0x9c + (x * 7 + y * 3) % 12, 0x6a + (x * 5) % 9, 0x38))
+def plank_normal(x, y):   # grooves between the planks (every 16 rows) and down the sides: tangent-space normals
+    ny = -0.7 if y % 16 == 0 else 0.7 if y % 16 == 15 else 0.0
+    nx = -0.7 if x == 0 else 0.7 if x == 63 else 0.0
+    l = math.sqrt(nx * nx + ny * ny + 1.0)
+    return tuple(int(round((c / l * 0.5 + 0.5) * 255)) for c in (nx, ny, 1.0))
+png(os.path.join(OUT, "crate_normal.png"), 64, 64, plank_normal)
 
 # ---------------- tentacle.fbx ----------------
 H, R, SIDES, RINGS, BONES = 200.0, 15.0, 8, 9, 3   # centimetres; Z is up
@@ -230,4 +240,41 @@ lines.append("f " + " ".join("%d/%d/5" % (v, t + 1) for t, v in enumerate((8, 7,
 lines.append("f " + " ".join("%d/%d/6" % (v, t + 1) for t, v in enumerate((1, 2, 3, 4))) + "\n")
 with open(os.path.join(OUT, "crate.obj"), "w", newline="\n") as f:
     f.write("".join(lines))
+# crate_bc: the same cube with a normal map, imported with block compression
+with open(os.path.join(OUT, "crate_bc.mtl"), "w", newline="\n") as f:
+    f.write("# Ignis Engine import sample (tools/make_import_samples.py)\n"
+            "newmtl wood\nKd 1 1 1\nKs 0.1 0.1 0.1\nNs 10\nmap_Kd crate_wood.png\nnorm crate_normal.png\n\n"
+            "newmtl metal\nKd 0.35 0.37 0.4\nKs 0.8 0.8 0.8\nNs 200\nPm 1\nPr 0.3\n")
+with open(os.path.join(OUT, "crate_bc.obj"), "w", newline="\n") as f:
+    f.write("".join(lines).replace("mtllib crate.mtl", "mtllib crate_bc.mtl").replace("a 1 m crate", "a 1 m crate with compressed textures"))
+with open(os.path.join(OUT, "crate_bc.obj.import.json"), "w", newline="\n") as f:
+    f.write('{\n  "format": "ignis-import",\n  "version": 1,\n  "texture_compression": "high"\n}\n')
 print("wrote", os.path.normpath(OUT))
+
+
+# ---------------- lod_sphere.obj (+ import sidecar with LODs) ----------------
+SEG, RINGS = 48, 24
+lines = ["# Ignis LOD sample: UV sphere %dx%d (tools/make_import_samples.py)\n" % (SEG, RINGS)]
+for r in range(RINGS + 1):
+    for sg in range(SEG + 1):
+        th, ph = math.pi * r / RINGS, 2 * math.pi * (sg % SEG) / SEG
+        x, y, z = math.sin(th) * math.cos(ph), math.cos(th), math.sin(th) * math.sin(ph)
+        if r == 0 or r == RINGS: x, z = 0.0, 0.0
+        lines.append("v %s %s %s\n" % (fmt(x), fmt(y), fmt(z)))
+for r in range(RINGS + 1):
+    for sg in range(SEG + 1):
+        lines.append("vt %s %s\n" % (fmt(sg / SEG), fmt(1 - r / RINGS)))
+for r in range(RINGS + 1):
+    for sg in range(SEG + 1):
+        th, ph = math.pi * r / RINGS, 2 * math.pi * (sg % SEG) / SEG
+        lines.append("vn %s %s %s\n" % (fmt(math.sin(th) * math.cos(ph)), fmt(math.cos(th)), fmt(math.sin(th) * math.sin(ph))))
+for r in range(RINGS):
+    for sg in range(SEG):
+        a = r * (SEG + 1) + sg + 1
+        b, c_, d = a + 1, a + SEG + 1, a + SEG + 2
+        if r > 0: lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d\n" % (a, a, a, b, b, b, c_, c_, c_))
+        if r < RINGS - 1: lines.append("f %d/%d/%d %d/%d/%d %d/%d/%d\n" % (b, b, b, d, d, d, c_, c_, c_))
+with open(os.path.join(OUT, "lod_sphere.obj"), "w", newline="\n") as f:
+    f.write("".join(lines))
+with open(os.path.join(OUT, "lod_sphere.obj.import.json"), "w", newline="\n") as f:
+    f.write('{\n  "format": "ignis-import",\n  "version": 1,\n  "collision": "hull",\n  "lods": 3,\n  "lod_reduction": 0.5,\n  "lod_screen_size": 0.4\n}\n')

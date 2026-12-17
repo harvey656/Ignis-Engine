@@ -64,6 +64,17 @@ struct Collider {
   uint32_t mesh = 0;            // shape Mesh: id returned by PhysicsWorld::add_mesh; shape Hull: id returned by PhysicsWorld::add_hull; shape Compound: id from add_compound / add_convex_decomposition
 };
 
+// Collision built from a render mesh at simulation start (physics/mesh_collider.h, MeshColliderSystem): saved with the scene, unlike Collider::mesh
+// ids, which only live as long as their PhysicsWorld. Kinds: Box (the mesh's bounds), Hull (one convex hull of its vertices), Decomposed (a compound of
+// up to `max_hulls` convex parts; concave and dynamic), Mesh (the exact triangles; static only: with a dynamic RigidBody it becomes Decomposed).
+enum class MeshColliderKind : uint32_t { Box = 0, Hull = 1, Decomposed = 2, Mesh = 3 };
+struct MeshCollider {
+  uint32_t kind = uint32_t(MeshColliderKind::Hull);
+  uint32_t mesh = ~0u;          // SceneAssets mesh index; ~0u: the entity's MeshRenderer mesh
+  uint32_t max_hulls = 8;       // Decomposed: at most this many parts (1..32)
+  uint32_t layer = 1, mask = 0xFFFFFFFFu, trigger = 0;   // copied to the generated Collider
+};
+
 enum class JointType : uint32_t { Ball = 0, Hinge = 1, Distance = 2, Fixed = 3, Slider = 4, Cone = 5, Pulley = 6, Gear = 7, SixDof = 8 };
 
 struct Joint {

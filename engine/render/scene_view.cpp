@@ -66,6 +66,36 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, Entity camera,
   return build_draw_list(world, assets, v);
 }
 
+float screen_size(const MeshData& mesh, const Mat4& model, const ViewSpec& view) {
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  for (const SubMesh& sm : mesh.submeshes)
+    for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], sm.bmin[a]); hi[a] = std::max(hi[a], sm.bmax[a]); }
+  if (lo[0] > hi[0]) return 0.f;
+  float c[3], r2 = 0.f;
+  for (int a = 0; a < 3; ++a) { c[a] = (lo[a] + hi[a]) * 0.5f; r2 += (hi[a] - lo[a]) * (hi[a] - lo[a]) * 0.25f; }
+  float scale = 0.f;   // largest axis scale of the model matrix
+  for (int col = 0; col < 3; ++col) {
+    const float l2 = model.at(0, col) * model.at(0, col) + model.at(1, col) * model.at(1, col) + model.at(2, col) * model.at(2, col);
+    scale = std::max(scale, std::sqrt(l2));
+  }
+  const float r = std::sqrt(r2) * scale;
+  float wc[3];
+  for (int a = 0; a < 3; ++a) wc[a] = model.at(a, 0) * c[0] + model.at(a, 1) * c[1] + model.at(a, 2) * c[2] + model.at(a, 3);
+  const float p11 = std::fabs(view.proj.at(1, 1));
+  if (std::fabs(view.proj.at(3, 3)) > 0.5f) return 2.f * r * p11 * 0.5f;   // orthographic: NDC height 2 = the whole viewport
+  float d2 = 0.f;
+  for (int a = 0; a < 3; ++a) d2 += (wc[a] - view.position[a]) * (wc[a] - view.position[a]);
+  const float d = std::sqrt(d2);
+  if (d <= r) return 1e30f;   // the camera is inside the bounds
+  return r * p11 / d;         // diameter 2r projects to 2r * p11 / d of NDC height 2
+}
+
+uint32_t view_lod(const MeshData& mesh, const SubMesh& sm, float screen, const ViewSpec& view) {
+  if (sm.lod_count == 0) return 0;
+  if (view.force_lod >= 0) return std::min(uint32_t(view.force_lod), sm.lod_count);
+  return pick_lod(mesh, sm, screen * view.lod_scale);
+}
+
 DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec& view, const SkinPalette* palette) {
   DrawList out;
   out.has_camera = true;
@@ -79,6 +109,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
   world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
     if (mr.mesh >= assets.meshes.size() || world.has<EditorHidden>(ent)) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
+    const float screen = mesh.lods.empty() ? 0.f : screen_size(mesh, wm.m, view);
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
       const SubMesh& sm = mesh.submeshes[si];
       uint32_t mat = mr.material != kNoAsset ? mr.material : sm.material;
@@ -95,6 +126,7 @@ DrawList build_draw_list(World& world, const SceneAssets& assets, const ViewSpec
       if (it.skin_offset == ~0u && aabb_outside(planes, corners)) { ++out.culled; continue; }
       it.mesh = mr.mesh;
       it.submesh = si;
+      it.lod = view_lod(mesh, sm, screen, view);
       it.material = mat;
       it.model = wm.m;
       it.prev_model = wm.m;
@@ -320,17 +352,19 @@ std::vector<SceneLight> gather_lights(World& world, const Environment& env, bool
   return out;
 }
 
-std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette) {
+std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette, const ViewSpec* lod_view) {
   std::vector<DrawItem> out;
   world.each<MeshRenderer, WorldMatrix>([&](Entity ent, MeshRenderer& mr, WorldMatrix& wm) {
     if (mr.mesh >= assets.meshes.size() || world.has<EditorHidden>(ent)) return;
     const MeshData& mesh = assets.meshes[mr.mesh];
+    const float screen = lod_view && !mesh.lods.empty() ? screen_size(mesh, wm.m, *lod_view) : 0.f;
     for (uint32_t si = 0; si < mesh.submeshes.size(); ++si) {
       const uint32_t mat = mr.material != kNoAsset ? mr.material : mesh.submeshes[si].material;
       if (mat >= assets.materials.size() || assets.materials[mat].alpha == MaterialAlpha::Blend || assets.materials[mat].unlit) continue;
       DrawItem it;
       it.mesh = mr.mesh;
       it.submesh = si;
+      if (lod_view) it.lod = view_lod(mesh, mesh.submeshes[si], screen, *lod_view);
       it.material = mat;
       it.model = wm.m;
       if (mesh.submeshes[si].skinned && palette)

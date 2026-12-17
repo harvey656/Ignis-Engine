@@ -330,6 +330,13 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                         {"layer", FieldType::U32, offsetof(Collider, layer)},
                         {"mask", FieldType::U32, offsetof(Collider, mask)},
                         {"trigger", FieldType::U32, offsetof(Collider, trigger)}});
+  schema.add<MeshCollider>(world, "MeshCollider",
+                           {{"kind", FieldType::U32, offsetof(MeshCollider, kind)},
+                            {"mesh", FieldType::U32, offsetof(MeshCollider, mesh)},
+                            {"max_hulls", FieldType::U32, offsetof(MeshCollider, max_hulls)},
+                            {"layer", FieldType::U32, offsetof(MeshCollider, layer)},
+                            {"mask", FieldType::U32, offsetof(MeshCollider, mask)},
+                            {"trigger", FieldType::U32, offsetof(MeshCollider, trigger)}});
   return c;
 }
 

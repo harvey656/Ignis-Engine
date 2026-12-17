@@ -88,12 +88,15 @@ IgnisResult host_gltf(void* user, const char* path) {
 #ifdef IGNIS_WITH_ASSETS
   auto* h = static_cast<HostState*>(user);
   try {
-    gltf::Asset asset = load_model(path);
+    ImportSettings used;
+    gltf::Asset asset = load_model(path, &used);
     std::vector<std::string> warnings;
     GltfAppend base = append_gltf(*h->assets, asset, &warnings);
     for (const auto& w : warnings) std::fprintf(stderr, "assets: %s\n", w.c_str());
     InstantiateOptions io;
     io.mesh_base = base.mesh_base;
+    io.mesh_collider = mesh_collider_kind(used);
+    io.collider_hulls = used.collision_hulls;
     io.assets = h->assets;
     const std::vector<Entity> nodes = instantiate(cpp_world(h->cworld), asset, -1, io);
     if (h->collide_gltf) {

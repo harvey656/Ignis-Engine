@@ -72,6 +72,9 @@ struct Primitive {
   std::vector<MorphTarget> targets;  // morph targets (every primitive of a mesh has the same number)
   int material = -1;             // -1 = default material
   bool normals_generated = false;
+  // Levels of detail made at import (asset/mesh_lod.h): index lists over the same vertices, coarser with each entry. Not read from or written to glTF files.
+  struct Lod { std::vector<uint32_t> indices; float screen_size = 0.f; float error = 0.f; };
+  std::vector<Lod> lods;
   size_t vertex_count() const { return positions.size() / 3; }
 };
 
@@ -176,6 +179,10 @@ struct Asset {
   std::vector<Animation> animations;
   std::vector<Scene> scenes;
   int default_scene = 0;  // index into scenes (0 if the file does not say; scenes may be empty)
+  // Texture processing for append_gltf (set from the import settings; not part of the file): TextureCompression, max side (0 = none), renormalise normal mips.
+  uint8_t texture_compression = 0;
+  uint32_t max_texture_size = 0;
+  bool normal_renormalize = false;
   std::vector<std::string> warnings;
 
   // World matrices (column-major) for every node reachable from `scene`; unreachable nodes get identity.

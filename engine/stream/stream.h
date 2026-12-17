@@ -67,6 +67,7 @@ struct ResourceDesc {
   ResourceId id = 0;
   std::vector<uint64_t> level_bytes;  // level 0 first
   uint32_t baseline = 0;              // the owner holds levels >= baseline already (never evicted); the manager streams levels [0, baseline)
+  bool exact_sizes = false;           // level_bytes are exact: a load of any other size counts as failed (else they are estimates for the budget)
   uint32_t levels() const { return uint32_t(level_bytes.size()); }
 };
 

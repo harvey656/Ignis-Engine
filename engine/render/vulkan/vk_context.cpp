@@ -225,12 +225,18 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
         ctx->indirect_count_supported = true;
       }
     }
+    {  // block-compressed textures (BC1-BC7); without them BC textures are decompressed at upload
+      VkPhysicalDeviceFeatures sf{};
+      vkGetPhysicalDeviceFeatures(ctx->phys, &sf);
+      ctx->bc_supported = sf.textureCompressionBC == VK_TRUE;
+    }
     f12.timelineSemaphore = VK_TRUE;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
     f2.features.multiDrawIndirect = ctx->indirect_count_supported ? VK_TRUE : VK_FALSE;
+    f2.features.textureCompressionBC = ctx->bc_supported ? VK_TRUE : VK_FALSE;
 
     std::vector<const char*> dev_exts;
     if (ctx->surface) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);

@@ -324,6 +324,7 @@ void main() {
       T = normalize(T - N * dot(N, T));
       vec3 B = cross(N, T);
       vec3 tn = texture(textures[nonuniformEXT(tex.z)], vUV).xyz * 2.0 - 1.0;
+      if (tn.z < -0.99) tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));  // BC5 (two channels, blue reads 0): rebuild z
       tn.xy *= emisN.w;
       N = normalize(mat3(T, B, N) * tn);
     }

@@ -49,7 +49,8 @@ inline void set_tile_pyramid(float* job, uint32_t w, uint32_t h, uint32_t levels
 }
 
 // One synthetic cluster for an item job: the submesh's bounding sphere, error 0, no parent; the base vertex rides in parent_center.x.
-inline void append_item_record(std::vector<float>* data, const SubMesh& sm) {
+// `first_index` / `index_count`: the range to draw (the submesh's own, or one of its LODs; see lod_range).
+inline void append_item_record(std::vector<float>* data, const SubMesh& sm, uint32_t first_index, uint32_t index_count) {
   float rec[12] = {};
   float r2 = 0.f;
   for (int a = 0; a < 3; ++a) { rec[a] = 0.5f * (sm.bmin[a] + sm.bmax[a]); const float h = 0.5f * (sm.bmax[a] - sm.bmin[a]); r2 += h * h; }
@@ -57,8 +58,8 @@ inline void append_item_record(std::vector<float>* data, const SubMesh& sm) {
   const int32_t bv = sm.base_vertex;
   std::memcpy(rec + 4, &bv, 4);
   rec[9] = 3.4e38f;
-  std::memcpy(rec + 10, &sm.first_index, 4);
-  std::memcpy(rec + 11, &sm.index_count, 4);
+  std::memcpy(rec + 10, &first_index, 4);
+  std::memcpy(rec + 11, &index_count, 4);
   data->insert(data->end(), rec, rec + 12);
 }
 

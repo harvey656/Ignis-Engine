@@ -4,6 +4,7 @@
 #include <map>
 
 #include "asset/image.h"
+#include "asset/texture_process.h"
 
 namespace ignis {
 
@@ -13,36 +14,44 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
   base.material_base = uint32_t(out.materials.size());
   base.texture_base = uint32_t(out.textures.size());
 
-  // Images become textures once per (image, colour space): base colour / emissive are sRGB, the rest linear.
-  std::map<std::pair<int, bool>, int> image_to_tex;
-  auto texture_for = [&](const gltf::TextureRef& ref, bool srgb) -> int {
+  // Images become textures once per (image, use): base colour / emissive are sRGB colour, metal-roughness linear, normal maps and occlusion masks
+  // get their own formats when compressed (asset/texture_process.h).
+  std::map<std::pair<int, TextureUse>, int> image_to_tex;
+  auto texture_for = [&](const gltf::TextureRef& ref, TextureUse use) -> int {
     if (!ref.valid() || ref.texture >= int(asset.textures.size())) return -1;
     const int img = asset.textures[size_t(ref.texture)].image;
     if (img < 0 || img >= int(asset.images.size())) return -1;
-    if (auto it = image_to_tex.find({img, srgb}); it != image_to_tex.end()) return it->second;
+    if (asset.texture_compression == 0 && use != TextureUse::Color && !(use == TextureUse::Normal && asset.normal_renormalize))
+      use = TextureUse::Linear;  // uncompressed: the linear uses share one RGBA8 texture (e.g. a packed occlusion-roughness-metal image)
+    if (auto it = image_to_tex.find({img, use}); it != image_to_tex.end()) return it->second;
     int idx = -1;
     try {
       DecodedImage d = decode_image(asset.images[size_t(img)]);
-      out.textures.push_back(make_texture(d.rgba.data(), d.width, d.height, srgb));
+      TextureProcessOptions o;
+      o.use = use;
+      o.compression = TextureCompression(std::min<uint8_t>(asset.texture_compression, 2));
+      o.max_size = asset.max_texture_size;
+      o.renormalize = asset.normal_renormalize;
+      out.textures.push_back(process_texture(d.rgba.data(), d.width, d.height, o));
       idx = int(out.textures.size()) - 1;
     } catch (const std::exception& e) {
       if (warnings) warnings->push_back("image " + std::to_string(img) + " skipped: " + e.what());
     }
-    image_to_tex[{img, srgb}] = idx;
+    image_to_tex[{img, use}] = idx;
     return idx;
   };
 
   for (const gltf::Material& gm : asset.materials) {
     MaterialData m;
     std::copy(gm.base_color, gm.base_color + 4, m.base_color);
-    m.texture = texture_for(gm.base_color_tex, true);
+    m.texture = texture_for(gm.base_color_tex, TextureUse::Color);
     m.metallic = gm.metallic;
     m.roughness = gm.roughness;
     std::copy(gm.emissive, gm.emissive + 3, m.emissive);
-    m.mr_texture = texture_for(gm.metal_rough_tex, false);
-    m.normal_texture = texture_for(gm.normal_tex, false);
-    m.occlusion_texture = texture_for(gm.occlusion_tex, false);
-    m.emissive_texture = texture_for(gm.emissive_tex, true);
+    m.mr_texture = texture_for(gm.metal_rough_tex, TextureUse::Linear);
+    m.normal_texture = texture_for(gm.normal_tex, TextureUse::Normal);
+    m.occlusion_texture = texture_for(gm.occlusion_tex, TextureUse::Mask);
+    m.emissive_texture = texture_for(gm.emissive_tex, TextureUse::Color);
     m.normal_scale = gm.normal_tex.scale;
     m.occlusion_strength = gm.occlusion_tex.scale;
     const gltf::TextureRef* first = nullptr;  // the sampler of the first texture the material uses sets its wrap mode
@@ -86,6 +95,14 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
           sm.bmax[a] = std::max(sm.bmax[a], v.pos[a]);
         }
         if (p.uv0.size() >= (i + 1) * 2) { v.uv[0] = p.uv0[i * 2]; v.uv[1] = p.uv0[i * 2 + 1]; }
+        if (p.uv1.size() == vn * 2) {   // lightmap UVs: kept for the whole mesh once any primitive has them
+          mesh.uv1.resize(mesh.vertices.size() * 2, 0.f);
+          mesh.uv1.push_back(p.uv1[i * 2]);
+          mesh.uv1.push_back(p.uv1[i * 2 + 1]);
+        } else if (!mesh.uv1.empty()) {
+          mesh.uv1.push_back(0.f);
+          mesh.uv1.push_back(0.f);
+        }
         mesh.vertices.push_back(v);
         if (sm.skinned) {
           SkinVertex sv{};
@@ -108,6 +125,22 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
         }
       }
       mesh.indices.insert(mesh.indices.end(), p.indices.begin(), p.indices.end());
+      if (!p.lods.empty()) {  // LOD index lists follow the mesh's own ranges (same vertices, same base_vertex)
+        sm.lod_first = uint32_t(mesh.lods.size());
+        for (const gltf::Primitive::Lod& l : p.lods) {
+          bool ok = !l.indices.empty() && l.indices.size() % 3 == 0;
+          for (uint32_t i : l.indices) ok = ok && i < vn;
+          if (!ok) continue;
+          LodRange r;
+          r.first_index = uint32_t(mesh.indices.size());
+          r.index_count = uint32_t(l.indices.size());
+          r.screen_size = l.screen_size;
+          r.error = l.error;
+          mesh.indices.insert(mesh.indices.end(), l.indices.begin(), l.indices.end());
+          mesh.lods.push_back(r);
+          ++sm.lod_count;
+        }
+      }
       mesh.submeshes.push_back(sm);
     }
     if (!mesh.morphs.empty()) {  // (primitives without targets in a morphing mesh do not exist: counts must match)

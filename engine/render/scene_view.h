@@ -18,6 +18,7 @@ struct DrawItem {
   Mat4 model;
   float view_depth = 0;  // distance along the camera's forward axis (for sorting)
   uint32_t skin_offset = ~0u;  // skinned: first float4 of this entity's joint matrices in SkinPalette::data (~0 = drawn rigid)
+  uint32_t lod = 0;            // level of detail to draw (lod_range in render/scene_assets.h); 0 = full detail
   uint64_t key = 0;      // identifies the entity across frames (0 = none); see MotionHistory
   Mat4 prev_model;       // the entity's world matrix on the previous frame (== model when it is new); filled by MotionHistory
 };
@@ -51,7 +52,12 @@ struct DrawList {
 struct ViewSpec {
   Mat4 view, proj;
   float position[3] = {0, 0, 0};
+  float lod_scale = 1.f;   // multiplies every object's screen size before the LOD pick (> 1 keeps detail longer)
+  int force_lod = -1;      // >= 0: every submesh draws this LOD (clamped to what it has); for previews and tests
 };
+// Screen size (bounding-sphere diameter / viewport height) of a mesh drawn with `model` (union of its submeshes' bounds), and the LOD it gets in `view`.
+float screen_size(const MeshData& mesh, const Mat4& model, const ViewSpec& view);
+uint32_t view_lod(const MeshData& mesh, const SubMesh& sm, float screen, const ViewSpec& view);
 // Builds a ViewSpec from a Camera entity (needs Camera + WorldMatrix); returns false if it is not a usable camera.
 bool view_from_camera(World& world, Entity camera, float aspect, ViewSpec* out);
 
@@ -180,6 +186,9 @@ struct SceneRenderOptions {
   // Clustered submeshes (SubMesh::cluster_count > 0, see cluster/cluster.h): the renderer picks the cut of each hierarchy on the GPU so that no cluster is off by
   // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
   bool clusters = true;
+  // Mesh levels of detail (SubMesh::lod_count > 0): copied into the view's ViewSpec::lod_scale / force_lod by add_passes().
+  float lod_scale = 1.f;
+  int force_lod = -1;
   float cluster_pixels = 1.f;
   // Occlusion culling (render/occlusion.h): called on the opaque draw list after frustum culling, may remove hidden items. Not owned; null = none.
   class OcclusionCuller* occlusion = nullptr;
@@ -218,6 +227,7 @@ struct SceneRenderStats {
   uint32_t cluster_jobs = 0;   // clustered draws culled on the GPU (per view)
   uint32_t mesh_uploads = 0;   // meshes (re)uploaded to the GPU since the previous frame (streaming, edits)
   uint64_t mesh_upload_bytes = 0;  // their vertex + index + cluster + skin bytes
+  uint32_t lod_draws = 0;          // opaque + blended items drawn at a coarser level of detail (DrawItem::lod > 0)
   float sync_ms = 0.f;             // CPU time spent in sync() (buffer / texture creation and upload submission) since the previous frame
 };
 
@@ -323,7 +333,8 @@ void compute_point_tiles(const SceneLight& light, ShadowTile out[6]);
 ShadowSetup build_shadow_setup(World& world, const SceneAssets& assets, const std::vector<SceneLight>& lights, const ViewSpec& view,
                                const std::vector<DrawItem>& casters, bool want);
 // Every mesh instance that casts a shadow (opaque and alpha-masked materials), unculled.
-std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette = nullptr);
+// With `lod_view`, casters use the LOD the camera of that view would draw (so shadows match what is seen); without it, full detail.
+std::vector<DrawItem> build_shadow_casters(World& world, const SceneAssets& assets, const SkinPalette* palette = nullptr, const ViewSpec* lod_view = nullptr);
 // The casters whose bounds intersect the tile's volume.
 std::vector<DrawItem> cull_casters(const std::vector<DrawItem>& casters, const SceneAssets& assets, const Mat4& view_proj);
 

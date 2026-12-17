@@ -9,13 +9,18 @@
 #include <unordered_map>
 
 #include "asset/fbx_obj.h"
+#include "asset/lightmap_uv.h"
+#include "asset/mesh_lod.h"
 #include "scene/json.h"
 
 namespace ignis {
 
 bool ImportSettings::operator==(const ImportSettings& o) const {
   return scale == o.scale && up_axis == o.up_axis && flip_v == o.flip_v && normals == o.normals && materials == o.materials &&
-         animations == o.animations && cameras_lights == o.cameras_lights;
+         animations == o.animations && cameras_lights == o.cameras_lights && lods == o.lods && lod_reduction == o.lod_reduction &&
+         lod_screen_size == o.lod_screen_size && lightmap_uvs == o.lightmap_uvs && lightmap_resolution == o.lightmap_resolution && collision == o.collision &&
+         collision_hulls == o.collision_hulls && texture_compression == o.texture_compression && max_texture_size == o.max_texture_size &&
+         normal_renormalize == o.normal_renormalize;
 }
 
 std::string import_settings_path(const std::string& source) { return source + ".import.json"; }
@@ -31,6 +36,24 @@ std::string import_settings_to_json(const ImportSettings& s) {
   v.set("materials", s.materials);
   v.set("animations", s.animations);
   v.set("cameras_lights", s.cameras_lights);
+  static const char* const kCollision[] = {"none", "box", "hull", "decomposed", "mesh"};
+  if (s.collision != ImportSettings::Collision::None) {
+    v.set("collision", kCollision[uint32_t(s.collision)]);
+    if (s.collision == ImportSettings::Collision::Decomposed) v.set("collision_hulls", int(s.collision_hulls));
+  }
+  if (s.lightmap_uvs) {
+    v.set("lightmap_uvs", true);
+    v.set("lightmap_resolution", int(s.lightmap_resolution));
+  }
+  if (s.lods > 0) {
+    v.set("lods", int(s.lods));
+    v.set("lod_reduction", double(s.lod_reduction));
+    v.set("lod_screen_size", double(s.lod_screen_size));
+  }
+  static const char* const kCompression[] = {"none", "fast", "high"};
+  if (s.texture_compression != ImportSettings::Compression::None) v.set("texture_compression", kCompression[uint32_t(s.texture_compression)]);
+  if (s.max_texture_size > 0) v.set("max_texture_size", int(s.max_texture_size));
+  if (s.normal_renormalize) v.set("normal_renormalize", true);
   return v.dump(2) + "\n";
 }
 
@@ -78,6 +101,49 @@ bool import_settings_from_json(const std::string& text, ImportSettings* out, std
   if (!flag("materials", &s.materials)) return fail("materials must be true or false");
   if (!flag("animations", &s.animations)) return fail("animations must be true or false");
   if (!flag("cameras_lights", &s.cameras_lights)) return fail("cameras_lights must be true or false");
+  if (const json::Value* f = v.find("collision")) {
+    static const char* const kCollision[] = {"none", "box", "hull", "decomposed", "mesh"};
+    bool ok = false;
+    if (f->is_string())
+      for (uint32_t i = 0; i < 5; ++i)
+        if (f->as_string() == kCollision[i]) { s.collision = ImportSettings::Collision(i); ok = true; }
+    if (!ok) return fail("collision must be \"none\", \"box\", \"hull\", \"decomposed\" or \"mesh\"");
+  }
+  if (const json::Value* f = v.find("collision_hulls")) {
+    if (!f->is_number() || f->as_number() < 1 || f->as_number() > 32 || f->as_number() != std::floor(f->as_number())) return fail("collision_hulls must be a whole number 1..32");
+    s.collision_hulls = uint32_t(f->as_number());
+  }
+  if (!flag("lightmap_uvs", &s.lightmap_uvs)) return fail("lightmap_uvs must be true or false");
+  if (const json::Value* f = v.find("lightmap_resolution")) {
+    if (!f->is_number() || f->as_number() < 32 || f->as_number() > 4096 || f->as_number() != std::floor(f->as_number())) return fail("lightmap_resolution must be a whole number 32..4096");
+    s.lightmap_resolution = uint32_t(f->as_number());
+  }
+  if (const json::Value* f = v.find("lods")) {
+    if (!f->is_number() || f->as_number() < 0 || f->as_number() > 8 || f->as_number() != std::floor(f->as_number())) return fail("lods must be a whole number 0..8");
+    s.lods = uint32_t(f->as_number());
+  }
+  if (const json::Value* f = v.find("lod_reduction")) {
+    if (!f->is_number() || !(f->as_number() >= 0.05 && f->as_number() <= 0.95)) return fail("lod_reduction must be 0.05..0.95");
+    s.lod_reduction = float(f->as_number());
+  }
+  if (const json::Value* f = v.find("lod_screen_size")) {
+    if (!f->is_number() || !(f->as_number() > 0 && f->as_number() <= 4)) return fail("lod_screen_size must be in (0, 4]");
+    s.lod_screen_size = float(f->as_number());
+  }
+  if (const json::Value* f = v.find("texture_compression")) {
+    static const char* const kCompression[] = {"none", "fast", "high"};
+    bool ok = false;
+    if (f->is_string())
+      for (uint32_t i = 0; i < 3; ++i)
+        if (f->as_string() == kCompression[i]) { s.texture_compression = ImportSettings::Compression(i); ok = true; }
+    if (!ok) return fail("texture_compression must be \"none\", \"fast\" or \"high\"");
+  }
+  if (const json::Value* f = v.find("max_texture_size")) {
+    if (!f->is_number() || f->as_number() != std::floor(f->as_number()) || !(f->as_number() == 0 || (f->as_number() >= 32 && f->as_number() <= 8192)))
+      return fail("max_texture_size must be 0 or a whole number 32..8192");
+    s.max_texture_size = uint32_t(f->as_number());
+  }
+  if (!flag("normal_renormalize", &s.normal_renormalize)) return fail("normal_renormalize must be true or false");
   *out = s;
   return true;
 }
@@ -287,6 +353,21 @@ void apply_import_settings(gltf::Asset& a, const ImportSettings& s) {
     for (gltf::Node& n : a.nodes) { n.camera = -1; n.light = -1; }
     a.cameras.clear();
     a.lights.clear();
+  }
+  if (s.lightmap_uvs) {  // before the LODs: it splits vertices along chart borders
+    LightmapUvOptions o;
+    o.resolution = s.lightmap_resolution;
+    generate_lightmap_uvs(a, o);
+  }
+  a.texture_compression = uint8_t(s.texture_compression);  // used by append_gltf when the images become textures
+  a.max_texture_size = s.max_texture_size;
+  a.normal_renormalize = s.normal_renormalize;
+  if (s.lods > 0) {  // last: over the final vertices (after normals were recomputed and seams split)
+    LodOptions o;
+    o.levels = s.lods;
+    o.reduction = s.lod_reduction;
+    o.screen_size = s.lod_screen_size;
+    generate_lods(a, o);
   }
 }
 

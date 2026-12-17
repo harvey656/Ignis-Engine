@@ -142,6 +142,39 @@ void test_texture() {
   run(400.f, 10);
   CHECK(ts.resident_level(0) == 0);
 }
+// Block-compressed textures stream whole levels as stored (level sizes in blocks), and keep a top level of whole 4x4 blocks resident.
+void test_texture_bc() {
+  TexScene s;
+  TextureData& t0 = s.assets.textures[0];
+  t0.format = TextureFormat::BC1;
+  for (uint32_t l = 0; l < t0.mips.size(); ++l) t0.mips[l].assign(t0.level_bytes(l), uint8_t(l + 1));
+  const TextureData full = t0;
+  CHECK(full.mips[0].size() == 128 * 128 * 8 && full.mips.back().size() == 8);
+  MemorySource src;
+  for (uint32_t l = 0; l < full.mips.size(); ++l) src.set(100, l, full.mips[l]);
+  src.set(100, 1, std::vector<uint8_t>(full.mips[1].size() * 4, 0));  // RGBA8-sized bytes for a BC level: ignored
+  ManagerOptions o; o.workers = 0; o.max_requests_per_update = 16;
+  Manager m(&src, o);
+  TextureStreamer ts(&m);
+  CHECK(ts.add(s.assets, 0, 100, 64));
+  CHECK(s.assets.textures[0].width == 64 && s.assets.textures[0].mips.size() == 7);
+  const float proj_scale = 720.f / (2.f * std::tan(0.5f * 1.0f));
+  uint64_t f = 1;
+  for (int i = 0; i < 10; ++i) { DrawList dl = s.list(2.f); ts.update(s.assets, dl, proj_scale, f++); }
+  const TextureData& t = s.assets.textures[0];
+  CHECK(ts.resident_level(0) == 2);   // level 1 came back the wrong size: a failed load, streaming stops below it
+  CHECK(m.stats().loads_failed >= 1);
+  CHECK(t.mips[0] == full.mips[2] && t.width == 128 && t.format == TextureFormat::BC1);
+  // A small block-compressed texture whose next level is not whole blocks keeps its top level.
+  SceneAssets a;
+  TextureData sm;
+  sm.width = 20; sm.height = 12; sm.format = TextureFormat::BC7;
+  for (uint32_t l = 0; l < 5; ++l) sm.mips.push_back(std::vector<uint8_t>(sm.level_bytes(l), 1));
+  a.textures.push_back(sm);
+  TextureStreamer ts2(&m);
+  CHECK(ts2.add(a, 0, 200, 1));
+  CHECK(a.textures[0].width == 20 && a.textures[0].mips.size() == 5);
+}
 }  // namespace
 
 int main() {
@@ -152,6 +185,7 @@ int main() {
   test_failures();
   test_pack();
   test_texture();
+  test_texture_bc();
   std::printf("stream ok\n");
   return 0;
 }

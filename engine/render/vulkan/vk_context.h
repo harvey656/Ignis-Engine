@@ -46,6 +46,7 @@ public:
   bool validation_active = false;
   // Descriptor indexing (update-after-bind, partially bound, runtime arrays) enabled => bindless tables available.
   bool bindless_supported = false;
+  bool bc_supported = false;              // textureCompressionBC enabled: BC1-BC7 textures upload as they are
   bool indirect_count_supported = false;  // multiDrawIndirect + drawIndirectCount enabled: GPU-driven cluster draws (VkSceneRenderer)
   uint32_t bindless_max_images = 0, bindless_max_buffers = 0;  // device update-after-bind limits
 

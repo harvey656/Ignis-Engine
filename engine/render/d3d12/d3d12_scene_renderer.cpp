@@ -1211,6 +1211,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
       T = normalize(T - N * dot(N, T));
       float3 B = cross(N, T);
       float3 tn = Tex(tex.z, i.uv, dx, dy, wrap).xyz * 2.0 - 1.0;
+      if (tn.z < -0.99) tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));  // BC5 (two channels, blue reads 0): rebuild z
       tn.xy *= emisN.w;
       N = normalize(T * tn.x + B * tn.y + N * tn.z);
     }
@@ -2255,7 +2256,16 @@ ComPtr<ID3D12Resource> D3D12SceneRenderer::upload_texture(D3D12Backend& be, cons
   td.Height = t.height;
   td.DepthOrArraySize = 1;
   td.MipLevels = UINT16(t.mips.size());
-  td.Format = t.half_float ? DXGI_FORMAT_R16G16B16A16_FLOAT : (t.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
+  switch (t.format) {  // block-compressed formats need a top level that is a multiple of 4 (asset/texture_process.h only compresses those)
+    case TextureFormat::BC1: td.Format = t.srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM; break;
+    case TextureFormat::BC3: td.Format = t.srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM; break;
+    case TextureFormat::BC4: td.Format = DXGI_FORMAT_BC4_UNORM; break;
+    case TextureFormat::BC5: td.Format = DXGI_FORMAT_BC5_UNORM; break;
+    case TextureFormat::BC7: td.Format = t.srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM; break;
+    case TextureFormat::RGBA8:
+      td.Format = t.half_float ? DXGI_FORMAT_R16G16B16A16_FLOAT : (t.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
+      break;
+  }
   td.SampleDesc = {1, 0};
   td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
   D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -2486,7 +2496,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     }
   }
   Mat4 unjit_vp{};
-  uint32_t occluded = 0;
+  uint32_t occluded = 0, lod_draws = 0;
   // HDR environment: (re)upload when the map changed
   if (opt.env.map && opt.env.map->id != env_id_) {
     release_env();
@@ -2522,7 +2532,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
     st->palette = build_skin_palette(world, *assets_);
-    st->dl = build_draw_list(world, *assets_, view, &st->palette);
+    ViewSpec lod_view = view;
+    lod_view.lod_scale = opt.lod_scale;
+    lod_view.force_lod = opt.force_lod;
+    st->dl = build_draw_list(world, *assets_, lod_view, &st->palette);
+    for (const DrawItem& it : st->dl.opaque) lod_draws += it.lod > 0;
+    for (const DrawItem& it : st->dl.blend) lod_draws += it.lod > 0;
     if (!st->particles.meshes.empty()) append_particle_meshes(&st->dl, *assets_, st->particles, &st->extra_materials);
     if (opt.occlusion) {
       const size_t before = st->dl.opaque.size();
@@ -2540,7 +2555,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     else motion_.reset();
     st->lights = gather_lights(world, opt.env, opt.shadows);
     append_particle_lights(&st->lights, st->particles);
-    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette) : std::vector<DrawItem>{};
+    const std::vector<DrawItem> casters = opt.shadows ? build_shadow_casters(world, *assets_, &st->palette, &lod_view) : std::vector<DrawItem>{};
     st->shadow = build_shadow_setup(world, *assets_, st->lights, view, casters, opt.shadows);
     for (const ShadowTile& t : st->shadow.tiles) st->tile_casters.push_back(cull_casters(casters, *assets_, t.view_proj));
   }
@@ -2633,8 +2648,11 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       // their records follow the last job: bounding sphere, error 0 (always accepted), no parent, the submesh's index range and base vertex
       const uint32_t rec0 = uint32_t(st->cl_data.size());
       for (size_t k = 0; k < items.size(); ++k) {
-        const SubMesh& sm = assets_->meshes[items[k].it->mesh].submeshes[items[k].it->submesh];
-        cluster_jobs::append_item_record(&st->cl_data, sm);
+        const MeshData& imd = assets_->meshes[items[k].it->mesh];
+        const SubMesh& sm = imd.submeshes[items[k].it->submesh];
+        uint32_t first = 0, count = 0;
+        lod_range(imd, sm, items[k].it->lod, &first, &count);
+        cluster_jobs::append_item_record(&st->cl_data, sm, first, count);
         const uint32_t off = rec0 + uint32_t(k) * 12;
         std::memcpy(st->cl_data.data() + (st->first_item_job + k) * 72 + 69, &off, 4);
       }
@@ -2736,6 +2754,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   stats.sync_ms = float(sync_ms_);
   up_meshes_ = 0; up_bytes_ = 0; sync_ms_ = 0.0;
   stats.occluded = occluded;
+  stats.lod_draws = lod_draws;
   stats.culled = uint32_t(st->dl.culled);
   stats.opaque = uint32_t(st->dl.opaque.size());
   stats.blend = uint32_t(st->dl.blend.size());
@@ -3007,7 +3026,9 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
           continue;
         }
       }
-      cl->DrawIndexedInstanced(sm.index_count, 1, sm.first_index, sm.base_vertex, 0);
+      uint32_t first = 0, count = 0;
+      lod_range(assets_->meshes[it.mesh], sm, it.lod, &first, &count);
+      cl->DrawIndexedInstanced(count, 1, first, sm.base_vertex, 0);
     }
   };
 

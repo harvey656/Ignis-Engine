@@ -31,14 +31,16 @@ bool TextureStreamer::add(SceneAssets& assets, uint32_t index, ResourceId id, ui
   const uint32_t levels = chain_length(t.width, t.height);
   if (t.mips.size() != levels) return false;
   Tex info;
-  info.id = id; info.width = t.width; info.height = t.height; info.levels = levels; info.half_float = t.half_float;
+  info.id = id; info.width = t.width; info.height = t.height; info.levels = levels; info.half_float = t.half_float; info.format = t.format;
   uint32_t baseline = 0;  // finest level kept resident
-  while (baseline + 1 < levels && std::max(t.mip_width(baseline), t.mip_height(baseline)) > std::max(baseline_size, 1u)) ++baseline;
+  // block-compressed textures keep a top level that is a whole number of blocks (D3D12 needs a multiple of 4 for the texture's own size)
+  auto whole_blocks = [&](uint32_t l) { return !is_block_compressed(t.format) || (t.mip_width(l) % 4 == 0 && t.mip_height(l) % 4 == 0); };
+  while (baseline + 1 < levels && std::max(t.mip_width(baseline), t.mip_height(baseline)) > std::max(baseline_size, 1u) && whole_blocks(baseline + 1)) ++baseline;
   ResourceDesc d;
   d.id = id;
   d.baseline = baseline;
-  const uint64_t bpp = t.half_float ? 8 : 4;
-  for (uint32_t l = 0; l < levels; ++l) d.level_bytes.push_back(uint64_t(t.mip_width(l)) * t.mip_height(l) * bpp);
+  d.exact_sizes = true;   // a level of the wrong size (a stale pack) fails its load instead of breaking the chain
+  for (uint32_t l = 0; l < levels; ++l) d.level_bytes.push_back(uint64_t(t.level_bytes(l)));
   // drop the mips above the baseline from the texture
   t.mips.erase(t.mips.begin(), t.mips.begin() + baseline);
   t.width = info.width >> baseline ? info.width >> baseline : 1;
@@ -173,8 +175,9 @@ bool TextureStreamer::update(SceneAssets& assets, const DrawList& list, float pr
     const Tex& info = tex_[index];
     TextureData& t = assets.textures[index];
     if (ev.kind == StreamEvent::Loaded) {
-      const uint64_t bpp = info.half_float ? 8 : 4;
-      if (ev.data.size() != uint64_t(std::max(info.width >> ev.level, 1u)) * std::max(info.height >> ev.level, 1u) * bpp) continue;  // wrong size: ignore
+      TextureData shape;
+      shape.width = info.width; shape.height = info.height; shape.half_float = info.half_float; shape.format = info.format;
+      if (ev.data.size() != uint64_t(shape.level_bytes(ev.level))) continue;  // wrong size: ignore
       t.mips.insert(t.mips.begin(), std::move(ev.data));
     } else {
       const uint32_t drop = ev.level - (info.levels - uint32_t(t.mips.size()));
