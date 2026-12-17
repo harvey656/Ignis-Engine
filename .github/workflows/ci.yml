@@ -159,13 +159,18 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          set +e +o pipefail
           log=build/Testing/Temporary/LastTest.log
+          ls build/Testing/Temporary
           [ -f build/Testing/Temporary/LastTestsFailed.log ] || exit 0
+          tr -d '\r' < build/Testing/Temporary/LastTestsFailed.log > failed.txt
           while IFS=: read -r _ name; do
-            out=$(awk -v n="$name" '$0 ~ "Testing: "n"$" {on=1; next} on && /^"?Test (Passed|Failed)/ {on=0} on' "$log" | grep -v '^$' | tail -n 25)
+            out=$(tr -d '\r' < "$log" | awk -v n="$name" 'index($0, "Testing: " n) && length($0) == index($0, "Testing: " n) + length("Testing: " n) - 1 {on=1; next} on && /^"?Test (Passed|Failed)/ {on=0} on && NF' | tail -n 25)
+            [ -n "$out" ] || out="(no output found in LastTest.log)"
             out=${out//'%'/'%25'}; out=${out//$'\r'/}; out=${out//$'\n'/'%0A'}
             echo "::error title=ctest $name::$out"
-          done < build/Testing/Temporary/LastTestsFailed.log
+          done < failed.txt
+          exit 0
       - name: "Headless demo with a persisted pipeline cache, run cold then warm"
         shell: bash
         run: |
