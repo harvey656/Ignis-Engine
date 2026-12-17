@@ -285,6 +285,9 @@ int run(const Options& opt) {
   terrain::register_terrain_components(world, cpp_schema(cworld));  // Terrain components for scenes; the system below builds them
   terrain::register_voxel_components(world, cpp_schema(cworld));
   terrain::TerrainSystem terrain_sys;
+#ifdef IGNIS_WITH_ASSETS
+  terrain_sys.set_image_loader(load_image_rgba);   // TerrainLayers images
+#endif
   terrain::register_water_components(world, cpp_schema(cworld));
   terrain::VoxelSystem voxel_sys;
   terrain::WaterSystem water_sys;

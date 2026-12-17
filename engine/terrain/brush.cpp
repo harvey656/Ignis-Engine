@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace ignis::terrain {
 
@@ -49,27 +50,31 @@ BrushResult apply_brush(TerrainData* data, const Brush& b, float x, float z, flo
 
   if (b.mode == BrushMode::Paint) {
     if (data->splat.size() != size_t(hf.width()) * hf.height() * 4) return out;
-    const uint32_t layer = std::min(b.layer, kTerrainLayers - 1);
+    const uint32_t layer = std::min(b.layer, kMaxTerrainLayers - 1);
     for (uint32_t j = r.j0; j <= r.j1; ++j)
       for (uint32_t i = r.i0; i <= r.i1; ++i) {
         const float w = weight_at(i, j);
         if (w <= 0.f) continue;
-        uint8_t* s = &data->splat[(size_t(j) * hf.width() + i) * 4];
-        float p[4];
-        for (int c = 0; c < 4; ++c) p[c] = float(s[c]) / 255.f;
+        const size_t key = size_t(j) * hf.width() + i;
+        uint8_t s[kMaxTerrainLayers];
+        data->weights8(key, s);
+        float p[kMaxTerrainLayers];
+        for (uint32_t c = 0; c < kMaxTerrainLayers; ++c) p[c] = float(s[c]) / 255.f;
         const float grown = std::min(1.f, p[layer] + w * b.strength * dt * 2.f);
         const float others_old = 1.f - p[layer], others_new = 1.f - grown;
-        for (uint32_t c = 0; c < 4; ++c) {
+        for (uint32_t c = 0; c < kMaxTerrainLayers; ++c) {
           if (c == layer) p[c] = grown;
           else p[c] = others_old > 1e-6f ? p[c] * others_new / others_old : 0.f;
         }
         const float d = dither(i, j);
-        int q[4], sum = 0, best = 0;
-        for (int c = 0; c < 4; ++c) { q[c] = int(std::floor(p[c] * 255.f + d)); sum += q[c]; if (p[c] > p[best]) best = c; }
+        int q[kMaxTerrainLayers], sum = 0;
+        uint32_t best = 0;
+        for (uint32_t c = 0; c < kMaxTerrainLayers; ++c) { q[c] = int(std::floor(p[c] * 255.f + d)); sum += q[c]; if (p[c] > p[best]) best = c; }
         q[best] = std::clamp(q[best] + (255 - sum), 0, 255);
+        uint8_t qn[kMaxTerrainLayers];
         bool changed = false;
-        for (int c = 0; c < 4; ++c) { if (s[c] != uint8_t(q[c])) changed = true; s[c] = uint8_t(q[c]); }
-        if (changed) out.splat.add(i, j);
+        for (uint32_t c = 0; c < kMaxTerrainLayers; ++c) { qn[c] = uint8_t(q[c]); if (s[c] != qn[c]) changed = true; }
+        if (changed) { data->set_weights8(key, qn); out.splat.add(i, j); }
       }
     if (!out.splat.empty()) ++data->splat_revision;
     return out;
@@ -127,7 +132,7 @@ void TerrainHistory::capture(const TerrainData& data, const DirtyRect& r) {
       if (saved_.count(key)) continue;
       Saved s{};
       s.h = data.hf.heights[key];
-      if (has_splat) for (int c = 0; c < 4; ++c) s.s[c] = data.splat[key * 4 + size_t(c)];
+      if (has_splat) data.weights8(key, s.s);
       saved_.emplace(key, s);
     }
 }
@@ -141,7 +146,7 @@ bool TerrainHistory::end_stroke(const TerrainData& data) {
   for (const auto& [key, sv] : saved_) {
     const bool h_diff = data.hf.heights[key] != sv.h;
     bool s_diff = false;
-    if (has_splat) for (int c = 0; c < 4; ++c) if (data.splat[key * 4 + size_t(c)] != sv.s[c]) s_diff = true;
+    if (has_splat) { uint8_t cur[kMaxTerrainLayers]; data.weights8(key, cur); s_diff = std::memcmp(cur, sv.s, sizeof cur) != 0; }
     if (!h_diff && !s_diff) continue;
     p.heights_changed |= h_diff;
     p.splat_changed |= s_diff;
@@ -153,7 +158,7 @@ bool TerrainHistory::end_stroke(const TerrainData& data) {
   const uint32_t ph = box.j1 - box.j0 + 1;
   p.h_before.resize(size_t(p.w) * ph);
   p.h_after.resize(p.h_before.size());
-  if (has_splat) { p.s_before.resize(p.h_before.size() * 4); p.s_after.resize(p.s_before.size()); }
+  if (has_splat) { p.s_before.resize(p.h_before.size() * kMaxTerrainLayers); p.s_after.resize(p.s_before.size()); }
   for (uint32_t j = 0; j < ph; ++j)
     for (uint32_t i = 0; i < p.w; ++i) {
       const uint64_t key = uint64_t(box.j0 + j) * w + (box.i0 + i);
@@ -161,11 +166,11 @@ bool TerrainHistory::end_stroke(const TerrainData& data) {
       const auto it = saved_.find(key);  // cells the stroke never captured did not change: before == after
       p.h_after[k] = data.hf.heights[key];
       p.h_before[k] = it != saved_.end() ? it->second.h : p.h_after[k];
-      if (has_splat)
-        for (int c = 0; c < 4; ++c) {
-          p.s_after[k * 4 + size_t(c)] = data.splat[key * 4 + size_t(c)];
-          p.s_before[k * 4 + size_t(c)] = it != saved_.end() ? it->second.s[c] : p.s_after[k * 4 + size_t(c)];
-        }
+      if (has_splat) {
+        data.weights8(key, &p.s_after[k * kMaxTerrainLayers]);
+        for (uint32_t c = 0; c < kMaxTerrainLayers; ++c)
+          p.s_before[k * kMaxTerrainLayers + c] = it != saved_.end() ? it->second.s[c] : p.s_after[k * kMaxTerrainLayers + c];
+      }
     }
   saved_.clear();
   undo_.push_back(std::move(p));
@@ -187,9 +192,9 @@ BrushResult TerrainHistory::apply_patch(const Patch& p, bool before, TerrainData
       const size_t k = size_t(j) * p.w + i;
       if (p.heights_changed && data->hf.heights[key] != hs[k]) { data->hf.heights[key] = hs[k]; out.heights.add(p.rect.i0 + i, p.rect.j0 + j); }
       if (has_splat && p.splat_changed) {
-        bool diff = false;
-        for (int c = 0; c < 4; ++c) if (data->splat[key * 4 + size_t(c)] != ss[k * 4 + size_t(c)]) diff = true;
-        if (diff) { for (int c = 0; c < 4; ++c) data->splat[key * 4 + size_t(c)] = ss[k * 4 + size_t(c)]; out.splat.add(p.rect.i0 + i, p.rect.j0 + j); }
+        uint8_t cur[kMaxTerrainLayers];
+        data->weights8(key, cur);
+        if (std::memcmp(cur, &ss[k * kMaxTerrainLayers], sizeof cur) != 0) { data->set_weights8(key, &ss[k * kMaxTerrainLayers]); out.splat.add(p.rect.i0 + i, p.rect.j0 + j); }
       }
     }
   if (!out.heights.empty()) data->hf.touch();

@@ -33,6 +33,17 @@ TerrainComponents register_terrain_components(World& world, SceneSchema& schema)
 #undef F
 #undef FN
   c.chunk = world.component<TerrainChunk>();
+  {
+    std::vector<FieldDesc> f = {{"count", FieldType::U32, uint32_t(offsetof(TerrainLayers, count)), 1}};
+    for (uint32_t l = 0; l < kMaxTerrainLayers; ++l) {
+      f.push_back({"albedo" + std::to_string(l), FieldType::String, uint32_t(offsetof(TerrainLayers, albedo) + l * sizeof(TerrainLayers::albedo[0])), uint32_t(sizeof(TerrainLayers::albedo[0]))});
+      f.push_back({"normal" + std::to_string(l), FieldType::String, uint32_t(offsetof(TerrainLayers, normal) + l * sizeof(TerrainLayers::normal[0])), uint32_t(sizeof(TerrainLayers::normal[0]))});
+    }
+    f.push_back({"tile", FieldType::F32, uint32_t(offsetof(TerrainLayers, tile)), kMaxTerrainLayers});
+    f.push_back({"normal_strength", FieldType::F32, uint32_t(offsetof(TerrainLayers, normal_strength)), kMaxTerrainLayers});
+    f.push_back({"color", FieldType::F32, uint32_t(offsetof(TerrainLayers, color)), kMaxTerrainLayers * 3});
+    c.layers = schema.add<TerrainLayers>(world, "TerrainLayers", f);
+  }
   return c;
 }
 
@@ -48,6 +59,10 @@ Terrain comparable(const Terrain& t) {  // the parameters that matter: state / o
   return c;
 }
 bool same(const Terrain& a, const Terrain& b) { return std::memcmp(&a, &b, sizeof(Terrain)) == 0; }
+bool layers_changed(const TerrainLayers& built, const TerrainLayers* live) {   // built.count 0 = none
+  if (!live || live->count == 0) return built.count != 0;
+  return std::memcmp(&built, live, sizeof(TerrainLayers)) != 0;
+}
 // Only what changes the grid or its chunking; colours, thresholds and the level-of-detail tolerance leave the heights (and any sculpting) alone.
 Terrain geometry_of(const Terrain& t) {
   Terrain c = comparable(t);
@@ -147,6 +162,7 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   assets.materials[in.material].splat_texture = int(in.splat_tex);
   assets.materials[in.material].detail_scale = params.detail_scale;
   assets.materials[in.material].detail_strength = params.detail_strength;
+  apply_layers(assets, in, world.get<TerrainLayers>(in.entity));
 
   const float cell = in.data.hf.cell();
   for (uint32_t cz = 0; cz < in.grid.chunks_z; ++cz)
@@ -169,6 +185,51 @@ void TerrainSystem::build(World& world, SceneAssets& assets, Instance& in, const
   in.built_splat_revision = in.data.splat_revision;
   in.physics_dirty = true;
   if (Terrain* live = world.get<Terrain>(in.entity)) { live->chunks = in.grid.count(); live->ready = 1; live->rebuild = 0; }
+}
+
+// Texture layers: loads / generates each layer's albedo and normal texture, adds the second splat plane and points the material at them.
+void TerrainSystem::apply_layers(SceneAssets& assets, Instance& in, const TerrainLayers* layers) {
+  in.layers = TerrainLayers{};
+  in.layers.count = 0;
+  in.splat2_tex = kNoAsset;
+  if (in.material == kNoAsset || in.material >= assets.materials.size()) return;
+  MaterialData& mat = assets.materials[in.material];
+  mat.layer_count = 0;
+  if (!layers || layers->count == 0 || in.data.paged()) return;
+  in.layers = *layers;
+  const uint32_t n = std::min(layers->count, kMaxTerrainLayers);
+  auto load = [&](const char* path, bool srgb, TextureData* out) {
+    if (!path[0] || !image_loader_) return false;
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    if (!image_loader_(resolve(path), &px, &w, &h) || w == 0 || h == 0 || px.size() != size_t(w) * h * 4) {
+      std::fprintf(stderr, "terrain: cannot load layer image %s (a generated texture is used)\n", path);
+      return false;
+    }
+    *out = make_texture(px.data(), w, h, srgb);
+    return true;
+  };
+  for (uint32_t l = 0; l < n; ++l) {
+    TextureData a, nm;
+    if (!load(layers->albedo[l], true, &a)) {
+      float c[3];
+      for (int k = 0; k < 3; ++k) c[k] = std::isfinite(layers->color[l * 3 + k]) ? std::clamp(layers->color[l * 3 + k], 0.f, 1.f) : 0.5f;
+      a = make_layer_albedo(c, l % 4, 256);
+    }
+    if (!load(layers->normal[l], false, &nm)) nm = make_layer_normal(l % 4, 256);
+    assets.textures.push_back(std::move(a));
+    mat.layers[l].albedo = int(assets.textures.size() - 1);
+    assets.textures.push_back(std::move(nm));
+    mat.layers[l].normal = int(assets.textures.size() - 1);
+    mat.layers[l].tile = std::isfinite(layers->tile[l]) ? std::clamp(layers->tile[l], 0.05f, 1000.f) : 4.f;
+    mat.layers[l].normal_strength = std::isfinite(layers->normal_strength[l]) ? std::clamp(layers->normal_strength[l], 0.f, 4.f) : 1.f;
+  }
+  if (n > 4 && in.data.splat2.size() != in.data.splat.size()) in.data.splat2.assign(in.data.splat.size(), 0);   // full size up front: painting layers 4..7 never resizes it
+  assets.textures.push_back(make_splat_texture2(in.data));
+  in.splat2_tex = uint32_t(assets.textures.size() - 1);
+  mat.splat_texture2 = int(in.splat2_tex);
+  mat.layer_count = n;
+  for (int k = 0; k < 4; ++k) mat.base_color[k] = 1.f;
 }
 
 void TerrainSystem::rebake(SceneAssets& assets, Instance& in, bool* appended) {
@@ -381,6 +442,14 @@ void TerrainSystem::refresh_dirty(World& world, SceneAssets& assets, Instance& i
     assets.textures[in.splat_tex].revision = rev;
     *appended = true;
   }
+  if (!in.dirty_s.empty() && !in.data.paged() && in.splat2_tex != kNoAsset && in.splat2_tex < assets.textures.size()) {  // layers 4..7
+    TextureData t = make_splat_texture2(in.data);
+    const bool resized = t.width != assets.textures[in.splat2_tex].width;   // first paint of a layer 4..7: the 1x1 placeholder grows
+    t.revision = assets.textures[in.splat2_tex].revision + 1;
+    assets.textures[in.splat2_tex] = std::move(t);
+    if (resized) in.relayer = true;
+    *appended = true;
+  }
   in.dirty_h = in.dirty_s = DirtyRect{};
   in.built_hf_revision = hf.revision;
   in.built_splat_revision = in.data.splat_revision;
@@ -513,7 +582,8 @@ bool TerrainSystem::update(World& world, SceneAssets& assets, const TerrainView&
     if (first || tp->rebuild || !same(geometry_of(want), geometry_of(in.params))) {
       build(world, assets, in, *tp);
       appended = true;
-    } else if (in.detached) {
+    } else if (in.detached || in.relayer || layers_changed(in.layers, world.get<TerrainLayers>(e))) {
+      in.relayer = false;
       build(world, assets, in, *tp, true);  // keeps the (possibly edited) heights and splat map
       appended = true;
     } else {

@@ -363,6 +363,94 @@ int main() {
     fs::remove_all(dir);
   }
 
+
+  // ---- eight layers: painting 4..7 fills splat2, undo, save / load, the TerrainLayers component ----
+  {
+    namespace fs = std::filesystem;
+    TerrainData d = make_data(65, 1.f, 10.f);
+    CHECK(d.splat2.empty());
+    auto sum8 = [&](size_t key) { uint8_t w[kMaxTerrainLayers]; d.weights8(key, w); int s = 0; for (uint8_t v : w) s += v; return s; };
+    TerrainHistory hist;
+    hist.begin_stroke();
+    Brush paint; paint.mode = BrushMode::Paint; paint.layer = 5; paint.radius = 6.f; paint.strength = 4.f; paint.hardness = 1.f;
+    const BrushResult r = apply_brush(&d, paint, 32.f, 32.f, 0.5f, &hist);
+    CHECK(hist.end_stroke(d) && !r.splat.empty() && d.splat2.size() == d.splat.size());
+    uint8_t w[kMaxTerrainLayers];
+    d.weights8(32 * 65 + 32, w);
+    CHECK(w[5] > 200 && w[0] < 55);
+    d.weights8(5 * 65 + 5, w);
+    CHECK(w[5] == 0);
+    for (size_t k = 0; k < 65 * 65; ++k) CHECK(sum8(k) == 255);
+    // painting layer 0 back takes from layer 5
+    Brush back = paint; back.layer = 0;
+    apply_brush(&d, back, 32.f, 32.f, 0.5f);
+    d.weights8(32 * 65 + 32, w);
+    CHECK(w[0] > 200 && w[5] < 55 && sum8(32 * 65 + 32) == 255);
+    // undo puts the painted layer 5 back, a second undo clears it
+    hist.undo(&d);
+    d.weights8(32 * 65 + 32, w);
+    CHECK(w[5] == 0 && sum8(32 * 65 + 32) == 255);
+    hist.redo(&d);
+    d.weights8(32 * 65 + 32, w);
+    CHECK(w[5] > 200);
+    // set_weights8 renormalised by callers; it allocates splat2 only when needed
+    TerrainData e = make_data(9, 1.f, 1.f);
+    const uint8_t only0[kMaxTerrainLayers] = {255, 0, 0, 0, 0, 0, 0, 0};
+    e.set_weights8(0, only0);
+    CHECK(e.splat2.empty());
+    const uint8_t mix[kMaxTerrainLayers] = {100, 0, 0, 0, 0, 0, 0, 155};
+    e.set_weights8(4, mix);
+    CHECK(e.splat2.size() == e.splat.size() && e.splat2[4 * 4 + 3] == 155 && e.splat[4 * 4] == 100);
+    CHECK(make_splat_texture2(e).width == 9 && make_splat_texture2(make_data(9, 1.f, 1.f)).width == 1);
+    // the second plane is saved next to the splat map and comes back exactly
+    const fs::path dir = fs::temp_directory_path() / "ignis_terrain_layers_test";
+    fs::create_directories(dir);
+    const std::string hp = (dir / "h.r16").string(), sp = (dir / "s.rgba").string();
+    std::string err;
+    CHECK(save_terrain_files(d, hp, sp, nullptr, nullptr, &err) && fs::exists(sp + ".layers2"));
+    TerrainData loaded;
+    loaded.hf = d.hf;
+    CHECK(load_splat_file(sp, &loaded, &err) && loaded.splat == d.splat && loaded.splat2 == d.splat2);
+    fs::remove_all(dir);
+    // generated layer textures
+    const float c[3] = {0.5f, 0.4f, 0.3f};
+    const TextureData alb = make_layer_albedo(c, 1, 64), nrm = make_layer_normal(1, 64);
+    CHECK(alb.width == 64 && alb.mips[0].size() == 64 * 64 * 4 && nrm.width == 64 && nrm.mips[0].size() == 64 * 64 * 4);
+    CHECK(nrm.mips[0][2] > 128);   // normals point mostly out of the surface
+
+    // the component gives the material its layers; changing it rebuilds without losing edits
+    World world;
+    SceneSchema schema;
+    register_core_components(world, schema);
+    register_terrain_components(world, schema);
+    SceneAssets assets;
+    assets.materials.push_back(MaterialData{});
+    Terrain t;
+    t.samples_x = t.samples_z = 33; t.cell = 1.f; t.chunk_cells = 16; t.max_lod = 1; t.texture_size = 64;
+    TerrainLayers layers;
+    layers.count = 6;
+    const Entity te = world.create(Transform{}, t, layers);
+    TerrainSystem sys;
+    sys.update(world, assets, TerrainView{});
+    const MaterialData& m = assets.materials[1];
+    CHECK(m.layer_count == 6 && m.splat_texture2 >= 0 && m.splat_texture >= 0);
+    for (uint32_t l = 0; l < 6; ++l) CHECK(m.layers[l].albedo >= 0 && m.layers[l].normal >= 0 && near(m.layers[l].tile, layers.tile[l]));
+    TerrainData* td = sys.data(te);
+    Brush p5 = paint; p5.radius = 4.f;
+    sys.mark_dirty(te, apply_brush(td, p5, 16.f, 16.f, 0.5f));
+    sys.update(world, assets, TerrainView{});
+    CHECK(sys.edited(te) && !td->splat2.empty());
+    world.get<TerrainLayers>(te)->tile[0] = 9.f;
+    sys.update(world, assets, TerrainView{});
+    CHECK(sys.edited(te)); CHECK(near(assets.materials.back().layers[0].tile, 9.f)); CHECK(!sys.data(te)->splat2.empty());
+    sys.data(te)->weights8(16 * 33 + 16, w);
+    CHECK(w[5] > 100);
+    // removing the component turns layers off
+    world.remove<TerrainLayers>(te);
+    sys.update(world, assets, TerrainView{});
+    CHECK(assets.materials.back().layer_count == 0);
+  }
+
   std::printf("terrain brush: ok\n");
   return 0;
 }

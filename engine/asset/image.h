@@ -22,6 +22,8 @@ DecodedImage decode_image(const uint8_t* data, size_t size);
 inline DecodedImage decode_image(const gltf::Image& img) { return decode_image(img.data.data(), img.data.size()); }
 
 // 8-bit RGBA (row 0 = top) -> PNG file bytes (deflate-compressed); empty for no pixels or sides over 16384.
+// Reads and decodes an image file into 8-bit RGBA (row 0 at the top); false (nothing written) if it cannot be read or decoded.
+bool load_image_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* width, uint32_t* height);
 std::vector<uint8_t> encode_png(const uint8_t* rgba, uint32_t width, uint32_t height);
 
 struct DecodedHdr {

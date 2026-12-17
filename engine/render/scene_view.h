@@ -282,7 +282,9 @@ constexpr uint32_t kMaterials = 175;
 constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4,  // bits 4..5: WrapMode
-                         kFlagWind = 1u << 6;
+                         kFlagWind = 1u << 6, kFlagLayers = 1u << 7;
+// Texture layers of a material with kFlagLayers: material vec4 [5].w (uint) is the index of its table: [0] uint layer count, splat slot (layers 0..3),
+// splat slot (layers 4..7, ~0u: none), 0 | then per layer: uint albedo slot (~0u: none), uint normal slot (~0u: none), 1 / tile (1/m), normal strength.
 constexpr uint32_t kMaxBlockMaterials = 12000;
 // Shadow atlas (4096 x 1536): row 0 holds 1024^2 tiles (sun cascades 0..2, spot at slot 3); row 1 holds the six 512^2 faces of
 // the shadowing point light's cube (+X, -X, +Y, -Y, +Z, -Z).

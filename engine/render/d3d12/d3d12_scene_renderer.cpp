@@ -1176,6 +1176,34 @@ float visSmith(float nv, float nl, float a) {
 }
 float3 fresnel(float3 f0, float vh) { return f0 + (1.0 - f0) * pow(saturate(1.0 - vh), 5.0); }
 
+// Texture layers (terrain, kFlagLayers): one layer's albedo and world-space normal, triplanar by world position (whiteout normal blend).
+void layerSample(uint aslot, uint nslot, float sc, float nst, float3 an, float3 n, float3 wp, float3 dp1, float3 dp2, out float3 alb, out float3 nrm) {
+  float2 uy = wp.xz * sc, ux = wp.zy * sc, uz = wp.xy * sc;
+  alb = float3(1.0, 1.0, 1.0);
+  if (aslot != 0xFFFFFFFFu) {
+    uint ai = NonUniformResourceIndex(aslot);
+    alb = float3(0.0, 0.0, 0.0);
+    float tw = 0.0;
+    if (an.y > 0.01) { alb += gTextures[ai].SampleGrad(sRepeat, uy, dp1.xz * sc, dp2.xz * sc).rgb * an.y; tw += an.y; }
+    if (an.x > 0.01) { alb += gTextures[ai].SampleGrad(sRepeat, ux, dp1.zy * sc, dp2.zy * sc).rgb * an.x; tw += an.x; }
+    if (an.z > 0.01) { alb += gTextures[ai].SampleGrad(sRepeat, uz, dp1.xy * sc, dp2.xy * sc).rgb * an.z; tw += an.z; }
+    alb /= max(tw, 1e-4);
+  }
+  nrm = n;
+  if (nslot != 0xFFFFFFFFu) {
+    uint ni = NonUniformResourceIndex(nslot);
+    float3 tx = float3(0.0, 0.0, 1.0), ty = tx, tz = tx;
+    if (an.y > 0.01) ty = gTextures[ni].SampleGrad(sRepeat, uy, dp1.xz * sc, dp2.xz * sc).xyz * 2.0 - 1.0;
+    if (an.x > 0.01) tx = gTextures[ni].SampleGrad(sRepeat, ux, dp1.zy * sc, dp2.zy * sc).xyz * 2.0 - 1.0;
+    if (an.z > 0.01) tz = gTextures[ni].SampleGrad(sRepeat, uz, dp1.xy * sc, dp2.xy * sc).xyz * 2.0 - 1.0;
+    tx.xy *= nst; ty.xy *= nst; tz.xy *= nst;
+    tx = float3(tx.xy + n.zy, abs(tx.z) * n.x);
+    ty = float3(ty.xy + n.xz, abs(ty.z) * n.y);
+    tz = float3(tz.xy + n.xy, abs(tz.z) * n.z);
+    nrm = normalize(tx.zyx * an.x + ty.xzy * an.y + tz.xyz * an.z);
+  }
+}
+
 float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   gFrag = i.pos.xy;
   uint mb = kMaterials + c[5].y * kMaterialStride;
@@ -1199,6 +1227,31 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
     float4 w = gTextures[NonUniformResourceIndex(tex2.w)].SampleGrad(sClamp, i.uv, dx, dy);
     base.rgb *= max(1.0 + dp.y * (dot(pat, w) * 2.0 - 1.0), 0.0);
   }
+  float3 layerN = float3(0.0, 0.0, 0.0);
+  if ((flags & 128u) != 0u) {  // texture layers blended by the splat weights
+    uint lt = asuint(S(mb + 5).w);
+    uint4 hd = SU(lt);
+    float4 wa = gTextures[NonUniformResourceIndex(hd.y)].SampleGrad(sClamp, i.uv, dx, dy);
+    float4 wb = hd.z != 0xFFFFFFFFu ? gTextures[NonUniformResourceIndex(hd.z)].SampleGrad(sClamp, i.uv, dx, dy) : float4(0.0, 0.0, 0.0, 0.0);
+    float ws[8] = {wa.x, wa.y, wa.z, wa.w, wb.x, wb.y, wb.z, wb.w};
+    float3 n0 = normalize(i.nrm);
+    float3 an = pow(abs(n0), float3(4.0, 4.0, 4.0));
+    an /= max(an.x + an.y + an.z, 1e-4);
+    float3 alb = float3(0.0, 0.0, 0.0), nsum = float3(0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    uint cnt = min(hd.x, 8u);
+    for (uint l = 0u; l < cnt; ++l) {
+      float w = ws[l];
+      if (w < 0.02) continue;
+      float4 lp = S(lt + 1u + l);
+      float3 a, nn;
+      layerSample(asuint(lp.x), asuint(lp.y), lp.z, lp.w, an, n0, i.world, dp1, dp2, a, nn);
+      alb += a * w; nsum += nn * w; wsum += w;
+    }
+    if (wsum > 0.0) { base.rgb = baseF.rgb * alb / wsum; layerN = nsum; }
+    else base.rgb = baseF.rgb;
+    base.a = baseF.a;
+  }
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) return base;
 
@@ -1216,6 +1269,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
       N = normalize(T * tn.x + B * tn.y + N * tn.z);
     }
   }
+  if ((flags & 128u) != 0u && dot(layerN, layerN) > 1e-8) N = normalize(front ? layerN : -layerN);
   float3 mr = Tex(tex.y, i.uv, dx, dy, wrap).rgb;
   float metallic = saturate(mrc.x * mr.b);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);
@@ -2216,7 +2270,9 @@ void D3D12SceneRenderer::sync() {
       slots_.push_back(tex_slot_[size_t(t)]);
     }
   for (const MaterialData& m : assets_->materials)  // detail pattern and its weights (the shader picks their samplers itself)
-    for (int t : {m.detail_texture, m.splat_texture}) {
+    for (int t : {m.detail_texture, m.splat_texture, m.splat_texture2, m.layers[0].albedo, m.layers[0].normal, m.layers[1].albedo, m.layers[1].normal,
+                  m.layers[2].albedo, m.layers[2].normal, m.layers[3].albedo, m.layers[3].normal, m.layers[4].albedo, m.layers[4].normal,
+                  m.layers[5].albedo, m.layers[5].normal, m.layers[6].albedo, m.layers[6].normal, m.layers[7].albedo, m.layers[7].normal}) {
       if (t < 0 || size_t(t) >= textures_.size() || tex_slot_[size_t(t)] != kNone) continue;
       tex_slot_[size_t(t)] = be.bindless_add_image(textures_[size_t(t)].Get());
       slots_.push_back(tex_slot_[size_t(t)]);

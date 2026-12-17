@@ -20,7 +20,7 @@ struct Brush {
   float radius = 10.f;         // metres
   float strength = 0.5f;       // see the file comment
   float hardness = 0.25f;      // 0 = weight falls off from the centre, 1 = full weight up to the rim
-  uint32_t layer = 1;          // Paint: the layer that grows (0..3)
+  uint32_t layer = 1;          // Paint: the layer that grows (0..7; layers 4..7 show with TerrainLayers)
   float flatten_height = 0.f;  // Flatten: the height (terrain-local metres) the ground is pulled to
 };
 
@@ -55,12 +55,12 @@ class TerrainHistory {
   size_t max_depth = 64;  // older strokes are dropped beyond this
 
  private:
-  struct Saved { float h; uint8_t s[4]; };
+  struct Saved { float h; uint8_t s[kMaxTerrainLayers]; };
   struct Patch {
     DirtyRect rect;
     uint32_t w = 0;  // rect width in samples
     std::vector<float> h_before, h_after;
-    std::vector<uint8_t> s_before, s_after;  // 4 per sample
+    std::vector<uint8_t> s_before, s_after;  // kMaxTerrainLayers per sample
     bool heights_changed = false, splat_changed = false;
   };
   BrushResult apply_patch(const Patch& p, bool before, TerrainData* data);

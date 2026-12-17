@@ -287,6 +287,31 @@ float visSmith(float nv, float nl, float a) {  // height-correlated, already div
 }
 vec3 fresnel(vec3 f0, float vh) { return f0 + (1.0 - f0) * pow(clamp(1.0 - vh, 0.0, 1.0), 5.0); }
 
+// Texture layers (terrain, kFlagLayers): one layer's albedo and world-space normal, triplanar by world position (whiteout normal blend).
+void layerSample(uint aslot, uint nslot, float sc, float nst, vec3 an, vec3 n, vec3 dp1, vec3 dp2, out vec3 alb, out vec3 nrm) {
+  vec2 uy = vWorld.xz * sc, ux = vWorld.zy * sc, uz = vWorld.xy * sc;
+  alb = vec3(1.0);
+  if (aslot != 0xFFFFFFFFu) {
+    alb = vec3(0.0);
+    if (an.y > 0.01) alb += textureGrad(textures[nonuniformEXT(aslot)], uy, dp1.xz * sc, dp2.xz * sc).rgb * an.y;
+    if (an.x > 0.01) alb += textureGrad(textures[nonuniformEXT(aslot)], ux, dp1.zy * sc, dp2.zy * sc).rgb * an.x;
+    if (an.z > 0.01) alb += textureGrad(textures[nonuniformEXT(aslot)], uz, dp1.xy * sc, dp2.xy * sc).rgb * an.z;
+    alb /= max(an.x * float(an.x > 0.01) + an.y * float(an.y > 0.01) + an.z * float(an.z > 0.01), 1e-4);
+  }
+  nrm = n;
+  if (nslot != 0xFFFFFFFFu) {
+    vec3 tx = vec3(0.0, 0.0, 1.0), ty = tx, tz = tx;
+    if (an.y > 0.01) ty = textureGrad(textures[nonuniformEXT(nslot)], uy, dp1.xz * sc, dp2.xz * sc).xyz * 2.0 - 1.0;
+    if (an.x > 0.01) tx = textureGrad(textures[nonuniformEXT(nslot)], ux, dp1.zy * sc, dp2.zy * sc).xyz * 2.0 - 1.0;
+    if (an.z > 0.01) tz = textureGrad(textures[nonuniformEXT(nslot)], uz, dp1.xy * sc, dp2.xy * sc).xyz * 2.0 - 1.0;
+    tx.xy *= nst; ty.xy *= nst; tz.xy *= nst;
+    tx = vec3(tx.xy + n.zy, abs(tx.z) * n.x);
+    ty = vec3(ty.xy + n.xz, abs(ty.z) * n.y);
+    tz = vec3(tz.xy + n.xy, abs(tz.z) * n.z);
+    nrm = normalize(tx.zyx * an.x + ty.xzy * an.y + tz.xyz * an.z);
+  }
+}
+
 void main() {
   uint mb = kMaterials + pc.material * kMaterialStride;
   vec4 baseF = S[mb];
@@ -312,6 +337,32 @@ void main() {
     vec4 w = texture(textures[nonuniformEXT(floatBitsToUint(S[mb + 4u]).w)], vUV);
     base.rgb *= max(1.0 + dp.y * (dot(pat, w) * 2.0 - 1.0), 0.0);
   }
+  vec3 layerN = vec3(0.0);
+  if ((flags & 128u) != 0u) {  // texture layers blended by the splat weights
+    uint lt = floatBitsToUint(S[mb + 5u].w);
+    uvec4 hd = floatBitsToUint(S[lt]);
+    vec4 wa = texture(textures[nonuniformEXT(hd.y)], vUV);
+    vec4 wb = hd.z != 0xFFFFFFFFu ? texture(textures[nonuniformEXT(hd.z)], vUV) : vec4(0.0);
+    float ws[8] = float[8](wa.x, wa.y, wa.z, wa.w, wb.x, wb.y, wb.z, wb.w);
+    vec3 n0 = normalize(vNormal);
+    vec3 an = pow(abs(n0), vec3(4.0));
+    an /= max(an.x + an.y + an.z, 1e-4);
+    vec3 alb = vec3(0.0), nsum = vec3(0.0);
+    float wsum = 0.0;
+    uint cnt = min(hd.x, 8u);
+    for (uint l = 0u; l < cnt; ++l) {
+      float w = ws[l];
+      if (w < 0.02) continue;
+      vec4 lp = S[lt + 1u + l];
+      uvec2 ls = floatBitsToUint(lp.xy);
+      vec3 a, nn;
+      layerSample(ls.x, ls.y, lp.z, lp.w, an, n0, dp1, dp2, a, nn);
+      alb += a * w; nsum += nn * w; wsum += w;
+    }
+    if (wsum > 0.0) { base.rgb = baseF.rgb * alb / wsum; layerN = nsum; }
+    else base.rgb = baseF.rgb;
+    base.a = baseF.a;
+  }
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) { outColor = base; return; }
 
@@ -329,6 +380,8 @@ void main() {
       N = normalize(mat3(T, B, N) * tn);
     }
   }
+  if ((flags & 128u) != 0u && dot(layerN, layerN) > 1e-8) N = normalize(gl_FrontFacing ? layerN : -layerN);
+
   vec3 mr = texture(textures[nonuniformEXT(tex.y)], vUV).rgb;
   float metallic = clamp(mrc.x * mr.b, 0.0, 1.0);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);

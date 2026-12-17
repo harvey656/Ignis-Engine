@@ -12,6 +12,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   third-person one does not go through walls). A `player` character is driven by WASD / Shift / Space and the mouse in `ignis_run` and the
   editor's Play. Scripts: `character_add`, `character_move`, `character_info` (C and Rust). New `PhysicsWorld::probe_contacts` reports contact
   normals and depths for a probe shape.
+* **Terrain texture layers** ([docs/TERRAIN.md](docs/TERRAIN.md#texture-layers-terrainlayers)): a `TerrainLayers` component blends up to 8
+  tiling albedo + normal layers per pixel (triplanar, Vulkan and D3D12) by the splat weights, instead of the one baked image. Layers 4..7 live in
+  a second splat map, saved as `<splatmap>.layers2`. The paint brush and the editor's layer picker cover all 8 layers; missing images fall back to
+  generated textures.
 
 ### 0.1.3 (2026-12-17)
 

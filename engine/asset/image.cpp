@@ -94,3 +94,20 @@ std::shared_ptr<EnvironmentMap> load_environment_file(const std::string& path) {
 }
 
 }  // namespace ignis
+
+namespace ignis {
+bool load_image_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* width, uint32_t* height) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f || !rgba || !width || !height) return false;
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  try {
+    DecodedImage img = decode_image(bytes.data(), bytes.size());
+    *rgba = std::move(img.rgba);
+    *width = img.width;
+    *height = img.height;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+}  // namespace ignis

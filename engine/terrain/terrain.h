@@ -65,7 +65,24 @@ struct Terrain {
   uint32_t ready = 0;
 };
 
-constexpr uint32_t kTerrainLayers = 4;
+constexpr uint32_t kTerrainLayers = 4;      // layers of the slope / height rules and of the baked albedo
+constexpr uint32_t kMaxTerrainLayers = 8;   // texture layers (TerrainLayers): the splat map then has a second RGBA8 plane for layers 4..7
+
+// Texture layers for a Terrain (optional, on the same entity): with `count` > 0 the terrain is shaded per pixel from up to 8 tiling albedo + normal
+// texture pairs blended by the splat weights, instead of the baked colours. Layers 0..3 start from the slope / height rules (ground, rock, sand, snow);
+// layers 4..7 show only where painted. A layer without an albedo image gets a generated texture of `color` (and a generated normal map) with the
+// pattern of layer (index % 4) of the rules. Paths are relative to the project (TerrainSystem::set_base_dir); images load through
+// TerrainSystem::set_image_loader (ignis_run and the editor install one), otherwise the generated textures are used.
+struct TerrainLayers {
+  uint32_t count = 4;                                      // layers used (0..8; 0 = off)
+  char albedo[kMaxTerrainLayers][128] = {};                 // sRGB colour image per layer (empty: generated)
+  char normal[kMaxTerrainLayers][128] = {};                 // tangent-space normal map per layer (empty: generated from the pattern)
+  float tile[kMaxTerrainLayers] = {4, 6, 3, 8, 4, 5, 3, 4}; // metres per repeat
+  float normal_strength[kMaxTerrainLayers] = {1, 1, 1, 1, 1, 1, 1, 1};
+  float color[kMaxTerrainLayers * 3] = {0.27f, 0.40f, 0.17f,  0.43f, 0.40f, 0.37f,  0.70f, 0.64f, 0.46f,  0.92f, 0.94f, 0.97f,
+                                        0.36f, 0.27f, 0.18f,  0.20f, 0.28f, 0.12f,  0.52f, 0.50f, 0.47f,  0.30f, 0.24f, 0.20f};  // sRGB, generated textures
+                                        // (ground, rock, sand, snow, dirt, forest floor, gravel, mud)
+};
 
 // Inclusive rectangle of samples; empty when i0 > i1.
 struct DirtyRect {
@@ -82,7 +99,12 @@ struct TerrainData {
   bool paged() const { return hf.paged(); }
   // RGBA8 layer weights (r = layer 0 .. a = layer 3, summing to 255), one texel per height sample.
   std::vector<uint8_t> splat;
+  // RGBA8 weights of layers 4..7 (TerrainLayers), the same size as `splat`; empty while no sample has weight there. Both planes together sum to 255.
+  std::vector<uint8_t> splat2;
   uint32_t splat_revision = 0;
+  // The 8 layer weights of sample `key` (j * width + i); set_weights8 allocates `splat2` when a weight of layers 4..7 becomes non-zero.
+  void weights8(size_t key, uint8_t out[kMaxTerrainLayers]) const;
+  void set_weights8(size_t key, const uint8_t in[kMaxTerrainLayers]);
   uint32_t splat_width() const { return hf.width(); }
   uint32_t splat_height() const { return hf.height(); }
   // Bilinear weights at local (x, z), normalised to sum to 1.
@@ -102,6 +124,12 @@ bool save_terrain_files(const TerrainData& data, const std::string& heightmap_pa
 TextureData make_detail_texture(uint32_t size);
 // The splat weights as a linear RGBA8 texture (one texel per height sample, mipmapped).
 TextureData make_splat_texture(const TerrainData& data);
+// Layers 4..7 (TerrainData::splat2) the same way; all zero while splat2 is empty.
+TextureData make_splat_texture2(const TerrainData& data);
+// Generated layer textures (TerrainLayers without images): a tiling albedo of `srgb_color` with the pattern `pattern` (0..3, as make_detail_texture's
+// channels) and the matching tangent-space normal map (linear), `size` texels square with mips.
+TextureData make_layer_albedo(const float srgb_color[3], uint32_t pattern, uint32_t size);
+TextureData make_layer_normal(uint32_t pattern, uint32_t size);
 // Loads a raw RGBA8 splat file for `data` (size must be hf.width * hf.height * 4); weights are renormalised to sum 255.
 bool load_splat_file(const std::string& path, TerrainData* data, std::string* err);
 

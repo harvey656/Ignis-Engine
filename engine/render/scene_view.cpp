@@ -657,7 +657,13 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   const size_t pal_base = kMaterials + nmat * kMaterialStride;
   const size_t map_f4 = in.wind && in.wind->map_nx * in.wind->map_nz > 0 && in.wind->map.size() >= size_t(in.wind->map_nx) * in.wind->map_nz * 2 ? (size_t(in.wind->map_nx) * in.wind->map_nz * 2 + 3) / 4 : 0;
   const size_t map_base = pal_base + 2 * pal_f4;
-  out->assign((map_base + map_f4) * 4, 0.f);
+  size_t layer_f4 = 0;   // texture-layer tables (kFlagLayers) follow the wind map
+  for (size_t i = 0; i < nmat; ++i) {
+    const MaterialData& m = i < nbase ? in.assets->materials[i] : (*in.extra_materials)[i - nbase];
+    if (m.layer_count > 0 && m.splat_texture >= 0) layer_f4 += 1 + std::min<size_t>(m.layer_count, MaterialData::kMaxLayers);
+  }
+  size_t layer_base = map_base + map_f4;
+  out->assign((layer_base + layer_f4) * 4, 0.f);
   float* b = out->data();
   auto v4 = [&](uint32_t idx) { return b + size_t(idx) * 4; };
   auto put_u32 = [](float* dst, uint32_t v) { std::memcpy(dst, &v, 4); };
@@ -783,6 +789,25 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     put_u32(p + 18, ds);
     put_u32(p + 19, ss);
     p[20] = m.detail_scale; p[21] = m.detail_strength; p[22] = m.wind_strength; p[23] = 0.f;
+    if (m.layer_count > 0 && m.splat_texture >= 0) {
+      const uint32_t n = std::min<uint32_t>(m.layer_count, MaterialData::kMaxLayers);
+      const uint32_t ss = slot(clamped, m.splat_texture), ss2 = m.splat_texture2 >= 0 ? slot(clamped, m.splat_texture2) : ~0u;
+      float* t = v4(uint32_t(layer_base));
+      put_u32(t, n); put_u32(t + 1, ss); put_u32(t + 2, ss2); put_u32(t + 3, 0u);
+      for (uint32_t l = 0; l < n; ++l) {
+        const MaterialData::Layer& L = m.layers[l];
+        float* q = v4(uint32_t(layer_base + 1 + l));
+        put_u32(q, L.albedo >= 0 ? slot(rep, L.albedo) : ~0u);
+        put_u32(q + 1, L.normal >= 0 ? slot(rep, L.normal) : ~0u);
+        q[2] = 1.f / std::max(L.tile, 0.01f);
+        q[3] = L.normal_strength;
+      }
+      if (ss != ~0u) {
+        put_u32(p + 17, (flags & ~kFlagNormalMap) | kFlagLayers | (m.wind_strength > 0.f ? kFlagWind : 0u));
+        put_u32(p + 23, uint32_t(layer_base));
+      }
+      layer_base += 1 + n;
+    }
   }
 }
 

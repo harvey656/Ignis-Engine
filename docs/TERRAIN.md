@@ -62,6 +62,33 @@ interpolates on exactly those triangles, so it equals the rendered surface. Gene
 sRGB). One bake texture keeps the renderers unchanged; the cost is that ground detail is limited by `texture_size / terrain size` (2048 over 384 m is
 about 5 texels per metre).
 
+## Texture layers (`TerrainLayers`)
+
+Add a `TerrainLayers` component next to `Terrain` and the ground is no longer the one baked image: up to **8 layers**, each a tiling albedo and
+normal map, are blended per pixel by the splat weights on both backends. `splat_texture` holds layers 0..3 (RGBA), a second map (`splat2`, made on
+demand) holds layers 4..7; the eight weights always sum to 255. Each layer is sampled triplanar by world position, so steep faces do not stretch.
+
+| Field | Meaning |
+|---|---|
+| `count` | layers used, 0..8 (default 4; 0 turns layers off) |
+| `albedo0`..`albedo7` | sRGB colour image per layer; empty: a generated texture in the layer's `color` |
+| `normal0`..`normal7` | tangent-space normal map per layer; empty: generated from the same pattern |
+| `tile` | metres per repeat, per layer (default 4, 6, 3, 8, 4, 5, 3, 4) |
+| `normal_strength` | per layer, 0 = flat |
+| `color` | 8 sRGB colours for the generated textures (ground, rock, sand, snow, dirt, forest floor, gravel, mud) |
+
+```json
+"TerrainLayers": { "count": 6, "albedo0": "textures/grass.png", "normal0": "textures/grass_n.png", "tile": [4, 6, 3, 8, 4, 5, 3, 4] }
+```
+
+The rule-based splat (`generate_splat`) still decides layers 0..3 (ground, rock, sand, snow); layers 4..7 start empty and are painted. The
+**Paint** brush takes any layer 0..7. A splat map saved from a terrain with layers 4..7 painted gets a second file next to it,
+`<splatmap>.layers2` (RGBA8 raw, same size), which is read back with it. Images load through `TerrainSystem::set_image_loader` (the editor and
+`ignis_run` set it to `load_image_rgba`); without a loader, or when a file fails to load, the generated texture is used. Changing the component
+rebuilds the terrain but keeps unsaved sculpting and paint. Paged (`height_tiles`) terrains ignore the component.
+
+In the editor's terrain panel, **Use texture layers** adds the component; the paint picker then shows one swatch per layer.
+
 ## Collision and queries
 
 * `PhysicsWorld::add_heightfield(hf)` registers a copy of a heightfield and returns an id for `Collider::mesh` with `shape = Mesh`; `update_heightfield(id, hf)`

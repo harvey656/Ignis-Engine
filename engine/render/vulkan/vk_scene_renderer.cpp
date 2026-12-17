@@ -634,11 +634,13 @@ void VkSceneRenderer::sync() {
       }
     }
   for (const MaterialData& m : assets_->materials) {  // the detail pattern tiles, its weights do not: their samplers do not depend on the material's wrap mode
-    const int ts[2] = {m.detail_texture, m.splat_texture};
-    for (int k = 0; k < 2; ++k) {
+    const int ts[19] = {m.detail_texture, m.splat_texture, m.splat_texture2, m.layers[0].albedo, m.layers[0].normal, m.layers[1].albedo, m.layers[1].normal,
+                        m.layers[2].albedo, m.layers[2].normal, m.layers[3].albedo, m.layers[3].normal, m.layers[4].albedo, m.layers[4].normal,
+                        m.layers[5].albedo, m.layers[5].normal, m.layers[6].albedo, m.layers[6].normal, m.layers[7].albedo, m.layers[7].normal};
+    for (int k = 0; k < 19; ++k) {
       const int t = ts[k];
       if (t < 0 || size_t(t) >= textures_.size()) continue;
-      const int w = k == 0 ? int(WrapMode::Repeat) : int(WrapMode::Clamp);
+      const int w = k == 1 || k == 2 ? int(WrapMode::Clamp) : int(WrapMode::Repeat);   // the weights do not tile; patterns and layers do
       uint32_t& slot = slots_[w][size_t(t)];
       if (slot == kNone) {
         slot = be.bindless_add_image(textures_[size_t(t)].view, samplers_[w]);

@@ -167,6 +167,18 @@ struct MaterialData {
   // Vertex sway in the global wind (see WindFrame): metres of displacement per m/s of wind at full stiffness. The vertex uv encodes the per-vertex stiffness (v) and the
   // per-instance phase (u, within the 8 texel palette block); see terrain/scatter.h. 0 = off.
   float wind_strength = 0.f;
+  // Texture layers (terrain): with layer_count > 0 the albedo and normal come from up to 8 tiling texture pairs blended per pixel by the splat weights
+  // (`splat_texture` holds layers 0..3 in r..a, `splat_texture2` layers 4..7), each sampled by world position (triplanar) with `tile` metres per
+  // repeat. `texture` and `normal_texture` are then not used; the detail layer is off. A layer with albedo < 0 shows `base_color`.
+  struct Layer {
+    int albedo = -1, normal = -1;
+    float tile = 4.f;             // metres per repeat
+    float normal_strength = 1.f;
+  };
+  static constexpr uint32_t kMaxLayers = 8;
+  uint32_t layer_count = 0;
+  Layer layers[kMaxLayers];
+  int splat_texture2 = -1;
 };
 
 // One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.

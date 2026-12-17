@@ -80,6 +80,10 @@ void clamp_import_refs(SceneAssets& a, const Document::ImportedAsset& r) {
     MaterialData& m = a.materials[r.material_base + i];
     for (int* t : {&m.texture, &m.mr_texture, &m.normal_texture, &m.occlusion_texture, &m.emissive_texture, &m.detail_texture, &m.splat_texture})
       if (*t >= 0 && uint32_t(*t) >= r.texture_base + r.textures) *t = -1;
+    for (int* t : {&m.splat_texture2, &m.layers[0].albedo, &m.layers[0].normal, &m.layers[1].albedo, &m.layers[1].normal, &m.layers[2].albedo, &m.layers[2].normal,
+                   &m.layers[3].albedo, &m.layers[3].normal, &m.layers[4].albedo, &m.layers[4].normal, &m.layers[5].albedo, &m.layers[5].normal,
+                   &m.layers[6].albedo, &m.layers[6].normal, &m.layers[7].albedo, &m.layers[7].normal})
+      if (*t >= 0 && uint32_t(*t) >= r.texture_base + r.textures) *t = -1;
   }
 }
 

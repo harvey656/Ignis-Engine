@@ -325,10 +325,30 @@ void EditorUi::terrain_panel() {
   ImGui::SetNextItemWidth(220);
   ImGui::SliderFloat("Hardness", &brush_.hardness, 0.f, 1.f, "%.2f");
   if (brush_.mode == terrain::BrushMode::Paint) {
-    static const char* kLayers[] = {"Ground", "Rock", "Sand", "Snow"};
-    int layer = int(std::min(brush_.layer, 3u));
-    ImGui::SetNextItemWidth(220);
-    if (ImGui::Combo("Layer", &layer, kLayers, 4)) brush_.layer = uint32_t(layer);
+    static const char* kNames[] = {"Ground", "Rock", "Sand", "Snow", "Dirt", "Forest floor", "Gravel", "Mud"};
+    const terrain::TerrainLayers* tl = doc_.world.get<terrain::TerrainLayers>(e);
+    const uint32_t count = tl && tl->count > 0 ? std::min(tl->count, terrain::kMaxTerrainLayers) : terrain::kTerrainLayers;
+    if (brush_.layer >= count) brush_.layer = 0;
+    ImGui::TextUnformatted(tl && tl->count > 0 ? "Layer (texture layers: TerrainLayers)" : "Layer (baked colours)");
+    for (uint32_t l = 0; l < count; ++l) {   // one swatch per layer: its colour, its image's file name or its rule name
+      if (l % 4) ImGui::SameLine();
+      const float* c = tl && tl->count > 0 ? &tl->color[l * 3] : &doc_.world.get<Terrain>(e)->layer_color[l * 3];
+      std::string label = tl && tl->count > 0 && tl->albedo[l][0] ? fs::path(tl->albedo[l]).stem().string() : std::string(kNames[l]);
+      ImGui::PushID(int(l));
+      ImGui::ColorButton("##sw", ImVec4(c[0], c[1], c[2], 1.f), ImGuiColorEditFlags_NoTooltip, ImVec2(14, 14));
+      ImGui::SameLine(0, 4);
+      if (ImGui::RadioButton(label.c_str(), brush_.layer == l)) brush_.layer = l;
+      ImGui::PopID();
+    }
+    if (!tl) {
+      if (ImGui::Button("Use texture layers")) {   // adds TerrainLayers: 4 generated layers matching the rules, up to 8 with images (inspector)
+        const uint64_t uid = doc_.uid_of(e);
+        if (uid && doc_.add_component(uid, doc_.terrain.layers))
+          if (auto* nl = doc_.world.get<terrain::TerrainLayers>(e)) *nl = terrain::TerrainLayers{};
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("per-pixel tiling textures (up to 8 layers) instead of the baked colours");
+    }
   } else if (brush_.mode == terrain::BrushMode::Flatten) {
     ImGui::TextDisabled("Flattens to the height under the cursor when the stroke starts (%.1f m).", brush_.flatten_height);
   }

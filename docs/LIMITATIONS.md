@@ -33,7 +33,7 @@ Kept honest on purpose; update it when something changes. Each area's own docume
 ## Terrain, VFX and UI
 
 * Terrain ([docs/TERRAIN.md](TERRAIN.md)): no geomorphing (a level change pops by at most `lod_error_px` pixels); chunk meshes are append-only on the GPU, so rebuilding a terrain after a parameter change
-  keeps the old uploads until the renderer is recreated. Ground detail is limited by the one baked splat texture.
+  keeps the old uploads until the renderer is recreated. Without `TerrainLayers`, ground detail is limited by the one baked splat texture. With it: no height-based blending between layers, layer images are not block-compressed or streamed, and paged (`height_tiles`) terrains ignore `TerrainLayers`.
 * VFX ([docs/VFX.md](VFX.md)): particles are not in the TAA motion vectors and receive no shadows; the GPU simulation has no sub-emitters, events, sounds, physics collisions, ribbons, mesh particles or
   sorting. The D3D12 particle code is validated on WARP only.
 * Brushes ([docs/BRUSHES.md](BRUSHES.md)): the CSG does not fix T-junctions, so hairline cracks can show along cut edges. Brush colliders follow the entity's local `Transform`, so a parented

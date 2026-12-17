@@ -71,7 +71,9 @@ void generate_splat(const Terrain& t, TerrainData* data, const DirtyRect* region
       int sum = 0, best = 0;
       for (int c = 0; c < 4; ++c) { out[c] = uint8_t(std::lround(w[c] * 255.f)); sum += out[c]; if (w[c] > w[best]) best = c; }
       out[best] = uint8_t(std::clamp(int(out[best]) + (255 - sum), 0, 255));  // sum exactly 255
+      if (data->splat2.size() == want) std::memset(&data->splat2[(size_t(j) * hf.width() + i) * 4], 0, 4);   // the rules use layers 0..3 only
     }
+  if (!region && data->splat2.size() != want) data->splat2.clear();
   ++data->splat_revision;
 }
 
@@ -116,15 +118,25 @@ bool load_splat_file(const std::string& path, TerrainData* data, std::string* er
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   const size_t want = size_t(data->hf.width()) * data->hf.height() * 4;
   if (bytes.size() != want) { if (err) *err = "splat map " + path + " has " + std::to_string(bytes.size()) + " bytes, expected " + std::to_string(want); return false; }
+  // layers 4..7 (TerrainLayers) live in a second file next to it, `<path>.layers2`, when any was painted
+  std::vector<uint8_t> more;
+  if (std::ifstream f2{path + ".layers2", std::ios::binary}) {
+    more.assign((std::istreambuf_iterator<char>(f2)), std::istreambuf_iterator<char>());
+    if (more.size() != want) more.clear();
+  }
   for (size_t p = 0; p < bytes.size(); p += 4) {
-    int sum = int(bytes[p]) + bytes[p + 1] + bytes[p + 2] + bytes[p + 3];
+    int w[8], sum = 0;
+    for (int c = 0; c < 8; ++c) { w[c] = c < 4 ? bytes[p + size_t(c)] : (more.empty() ? 0 : more[p + size_t(c - 4)]); sum += w[c]; }
     if (sum == 255) continue;
     if (sum == 0) { bytes[p] = 255; continue; }
     int best = 0, total = 0;
-    for (int c = 0; c < 4; ++c) { bytes[p + size_t(c)] = uint8_t(std::lround(float(bytes[p + size_t(c)]) * 255.f / float(sum))); total += bytes[p + size_t(c)]; if (bytes[p + size_t(c)] > bytes[p + size_t(best)]) best = c; }
-    bytes[p + size_t(best)] = uint8_t(std::clamp(int(bytes[p + size_t(best)]) + (255 - total), 0, 255));
+    for (int c = 0; c < 8; ++c) { w[c] = int(std::lround(float(w[c]) * 255.f / float(sum))); total += w[c]; if (w[c] > w[best]) best = c; }
+    w[best] = std::clamp(w[best] + (255 - total), 0, 255);
+    for (int c = 0; c < 4; ++c) bytes[p + size_t(c)] = uint8_t(w[c]);
+    if (!more.empty()) for (int c = 0; c < 4; ++c) more[p + size_t(c)] = uint8_t(w[4 + c]);
   }
   data->splat = std::move(bytes);
+  data->splat2 = std::move(more);
   ++data->splat_revision;
   return true;
 }
@@ -154,6 +166,7 @@ bool save_terrain_files(const TerrainData& data, const std::string& heightmap_pa
     if (hi) *hi = b;
   }
   if (!splatmap_path.empty() && !write_file_atomic(splatmap_path, data.splat.data(), data.splat.size(), err)) return false;
+  if (!splatmap_path.empty() && data.splat2.size() == data.splat.size() && !write_file_atomic(splatmap_path + ".layers2", data.splat2.data(), data.splat2.size(), err)) return false;
   return true;
 }
 
@@ -397,5 +410,75 @@ TextureData make_splat_texture(const TerrainData& data) {
     return make_texture(px.data(), n, n, false);
   }
   return make_texture(data.splat.data(), data.hf.width(), data.hf.height(), false);
+}
+
+TextureData make_splat_texture2(const TerrainData& data) {
+  const size_t want = size_t(data.hf.width()) * data.hf.height() * 4;
+  if (data.paged() || data.splat2.size() != want || want == 0) {
+    const uint8_t zero[4] = {0, 0, 0, 0};
+    return make_texture(zero, 1, 1, false);
+  }
+  return make_texture(data.splat2.data(), data.hf.width(), data.hf.height(), false);
+}
+
+void TerrainData::weights8(size_t key, uint8_t out[kMaxTerrainLayers]) const {
+  for (uint32_t c = 0; c < 4; ++c) out[c] = key * 4 + 3 < splat.size() ? splat[key * 4 + c] : 0;
+  for (uint32_t c = 0; c < 4; ++c) out[4 + c] = key * 4 + 3 < splat2.size() ? splat2[key * 4 + c] : 0;
+}
+
+void TerrainData::set_weights8(size_t key, const uint8_t in[kMaxTerrainLayers]) {
+  if (key * 4 + 3 >= splat.size()) return;
+  for (uint32_t c = 0; c < 4; ++c) splat[key * 4 + c] = in[c];
+  if (splat2.size() != splat.size()) {
+    if (!(in[4] | in[5] | in[6] | in[7])) return;
+    splat2.assign(splat.size(), 0);
+  }
+  for (uint32_t c = 0; c < 4; ++c) splat2[key * 4 + c] = in[4 + c];
+}
+
+namespace {
+float layer_pattern(uint32_t pattern, float u, float v) {   // the patterns of make_detail_texture, 0..1 (mean about 0.5)
+  switch (pattern & 3u) {
+    case 0: return 0.5f + (tile_fbm(u, v, 4, 4, 1) - 0.5f) * 1.5f;
+    case 1: return 0.65f - std::fabs(tile_fbm(u, v, 6, 3, 2) * 2.f - 1.f) * 0.9f + (tile_fbm(u, v, 32, 1, 3) - 0.5f) * 0.25f;
+    case 2: return 0.5f + 0.22f * std::sin((u * 24.f + tile_fbm(u, v, 4, 2, 4) * 2.f) * 6.2831853f) + (tile_fbm(u, v, 64, 1, 5) - 0.5f) * 0.35f;
+    default: return 0.5f + (tile_fbm(u, v, 3, 3, 6) - 0.5f) * 0.6f;
+  }
+}
+}  // namespace
+
+TextureData make_layer_albedo(const float srgb_color[3], uint32_t pattern, uint32_t size) {
+  size = std::clamp(size, 16u, 1024u);
+  std::vector<uint8_t> px(size_t(size) * size * 4);
+  const float amount = (pattern & 3u) == 3u ? 0.15f : 0.45f;   // snow stays bright
+  for (uint32_t j = 0; j < size; ++j)
+    for (uint32_t i = 0; i < size; ++i) {
+      const float p = std::clamp(layer_pattern(pattern, float(i) / float(size), float(j) / float(size)), 0.f, 1.f);
+      const float k = 1.f + amount * (p - 0.5f) * 2.f;
+      uint8_t* o = &px[(size_t(j) * size + i) * 4];
+      for (int c = 0; c < 3; ++c) o[c] = uint8_t(std::lround(std::clamp(srgb_color[c] * k, 0.f, 1.f) * 255.f));
+      o[3] = 255;
+    }
+  return make_texture(px.data(), size, size, true);
+}
+
+TextureData make_layer_normal(uint32_t pattern, uint32_t size) {
+  size = std::clamp(size, 16u, 1024u);
+  std::vector<float> h(size_t(size) * size);
+  for (uint32_t j = 0; j < size; ++j)
+    for (uint32_t i = 0; i < size; ++i) h[size_t(j) * size + i] = layer_pattern(pattern, float(i) / float(size), float(j) / float(size));
+  std::vector<uint8_t> px(h.size() * 4);
+  const float bump = (pattern & 3u) == 1u ? 6.f : 3.f;   // rock: deeper relief
+  for (uint32_t j = 0; j < size; ++j)
+    for (uint32_t i = 0; i < size; ++i) {
+      auto at = [&](uint32_t x, uint32_t y) { return h[size_t(y % size) * size + (x % size)]; };
+      const float dx = (at(i + 1, j) - at(i + size - 1, j)) * bump, dy = (at(i, j + 1) - at(i, j + size - 1)) * bump;
+      float n[3] = {-dx, -dy, 1.f};
+      const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + 1.f);
+      uint8_t* o = &px[(size_t(j) * size + i) * 4];
+      for (int c = 0; c < 3; ++c) o[c] = uint8_t(std::lround((n[c] / l * 0.5f + 0.5f) * 255.f));
+      o[3] = 255;
+    }
+  return make_texture(px.data(), size, size, false);
 }
 }  // namespace ignis::terrain

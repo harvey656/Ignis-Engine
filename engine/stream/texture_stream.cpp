@@ -152,6 +152,9 @@ bool TextureStreamer::update(SceneAssets& assets, const DrawList& list, float pr
       const float uvd = mesh_uv_density(assets, it.mesh, it.submesh);
       for (int tex : {m.texture, m.mr_texture, m.normal_texture, m.occlusion_texture, m.emissive_texture, m.splat_texture}) note(tex, it, uvd, sm);
       if (m.detail_texture >= 0) note(m.detail_texture, it, m.detail_scale, sm);  // sampled by world position: detail_scale repeats per metre
+      note(m.splat_texture2, it, uvd, sm);
+      for (uint32_t l = 0; l < std::min(m.layer_count, MaterialData::kMaxLayers); ++l)  // texture layers: 1 / tile repeats per metre
+        for (int lt : {m.layers[l].albedo, m.layers[l].normal}) if (lt >= 0) note(lt, it, 1.f / std::max(m.layers[l].tile, 0.01f), sm);
     }
   for (auto& kv : tex_) {
     Tex& t = kv.second;

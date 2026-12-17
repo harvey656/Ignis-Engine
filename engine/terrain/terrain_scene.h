@@ -28,8 +28,8 @@ struct TerrainChunk {
   uint32_t lod = 0;   // the level currently shown
 };
 
-struct TerrainComponents { ComponentId terrain, chunk; };
-// Registers Terrain (with a scene schema) and TerrainChunk (derived data: no schema).
+struct TerrainComponents { ComponentId terrain, chunk, layers; };
+// Registers Terrain and TerrainLayers (with scene schemas) and TerrainChunk (derived data: no schema).
 TerrainComponents register_terrain_components(World& world, SceneSchema& schema);
 
 struct TerrainView {
@@ -86,6 +86,10 @@ class TerrainSystem {
   void adopt_params(World& world, Entity terrain);
   // Relative `heightmap` / `splatmap` paths are resolved against this directory (default: the working directory).
   void set_base_dir(const std::string& dir) { base_dir_ = dir; }
+  // Reads an image file (TerrainLayers albedo / normal paths, already resolved) as 8-bit RGBA, row 0 at the top; false when it cannot. Without a
+  // loader (or when it fails) a layer gets its generated texture.
+  using ImageLoader = std::function<bool(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* width, uint32_t* height)>;
+  void set_image_loader(ImageLoader loader) { image_loader_ = std::move(loader); }
 
   // Residency of chunk meshes (they are built lazily per level of detail and, by default, kept for good). With a limit, meshes no chunk shows right now are given back
   // (CPU data emptied, so the renderers free their buffers on sync(); the asset slot is reused by the next build) oldest-first while the resident chunk mesh data
@@ -117,7 +121,9 @@ class TerrainSystem {
     std::vector<uint64_t> used;    // [chunk * 16 + lod] -> the update() tick that last showed it
     std::vector<uint32_t> free_ids;  // emptied asset slots waiting for the next chunk mesh
     std::vector<double> cl_dirty;  // clustered chunks: when the heights under the chunk last changed (0 = clean); the cluster hierarchy is rebuilt after a quiet moment
-    uint32_t material = kNoAsset, texture = kNoAsset, detail_tex = kNoAsset, splat_tex = kNoAsset;
+    uint32_t material = kNoAsset, texture = kNoAsset, detail_tex = kNoAsset, splat_tex = kNoAsset, splat2_tex = kNoAsset;
+    TerrainLayers layers{};        // the TerrainLayers the material was built from (count 0: none)
+    bool relayer = false;          // the second splat plane changed size: rebuild the material's textures
     DirtyRect dirty_h, dirty_s;    // samples changed since the meshes / albedo were last refreshed
     bool edited = false;           // unsaved sculpting / painting
     bool splat_painted = false;    // the splat map is no longer just the rules' output (painted or loaded from a file)
@@ -137,7 +143,9 @@ class TerrainSystem {
   void release(SceneAssets&, Instance&);
   void refresh_dirty(World&, SceneAssets&, Instance&, bool* appended);
   std::string resolve(const char* path) const;
+  void apply_layers(SceneAssets&, Instance&, const TerrainLayers* layers);
   std::string base_dir_;
+  ImageLoader image_loader_;
   uint64_t mesh_budget_ = 0, tick_ = 0;
   uint32_t mesh_idle_ = 0;
   float tile_radius_ = 512.f;

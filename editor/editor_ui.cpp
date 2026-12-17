@@ -2,6 +2,7 @@
 #include "editor_icons.h"
 #include "brush_view.h"
 #include "theme.h"
+#include "asset/image.h"
 #include "physics/character.h"
 #include "physics/physics.h"
 
@@ -82,6 +83,7 @@ struct EditorUi::Projector {
 };
 
 EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
+  terrain_.set_image_loader(load_image_rgba);   // TerrainLayers images
   anim_ = std::make_unique<AnimationPreview>(doc_);
   audio_ = std::make_unique<AudioPreview>();
   vfxp_ = std::make_unique<VfxPreview>(doc_, &audio_->engine(), &audio_->bank());
