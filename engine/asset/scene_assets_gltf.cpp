@@ -8,6 +8,76 @@
 
 namespace ignis {
 
+namespace {
+
+// The use an image is processed for: uncompressed, the linear uses share one RGBA8 texture (e.g. a packed occlusion-roughness-metal image).
+TextureUse effective_use(const gltf::Asset& asset, TextureUse use) {
+  if (asset.texture_compression == 0 && use != TextureUse::Color && !(use == TextureUse::Normal && asset.normal_renormalize)) return TextureUse::Linear;
+  return use;
+}
+
+int image_of(const gltf::Asset& asset, const gltf::TextureRef& ref) {
+  if (!ref.valid() || ref.texture >= int(asset.textures.size())) return -1;
+  const int img = asset.textures[size_t(ref.texture)].image;
+  return img >= 0 && img < int(asset.images.size()) ? img : -1;
+}
+
+TextureData process_image(const gltf::Asset& asset, int img, TextureUse use) {
+  DecodedImage d = decode_image(asset.images[size_t(img)]);
+  TextureProcessOptions o;
+  o.use = use;
+  o.compression = TextureCompression(std::min<uint8_t>(asset.texture_compression, 2));
+  o.max_size = asset.max_texture_size;
+  o.renormalize = asset.normal_renormalize;
+  return process_texture(d.rgba.data(), d.width, d.height, o);
+}
+
+// Every (image, use) the materials ask for, in the order append_gltf meets them.
+std::vector<std::pair<int, TextureUse>> image_uses(const gltf::Asset& asset) {
+  std::vector<std::pair<int, TextureUse>> out;
+  for (const gltf::Material& gm : asset.materials) {
+    const std::pair<const gltf::TextureRef*, TextureUse> slots[] = {{&gm.base_color_tex, TextureUse::Color}, {&gm.metal_rough_tex, TextureUse::Linear},
+                                                                   {&gm.normal_tex, TextureUse::Normal}, {&gm.occlusion_tex, TextureUse::Mask},
+                                                                   {&gm.emissive_tex, TextureUse::Color}};
+    for (const auto& [ref, use] : slots) {
+      const int img = image_of(asset, *ref);
+      if (img < 0) continue;
+      const std::pair<int, TextureUse> k{img, effective_use(asset, use)};
+      if (std::find(out.begin(), out.end(), k) == out.end()) out.push_back(k);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+size_t prepare_textures(gltf::Asset& asset, bool drop_images) {
+  asset.prepared_textures.clear();
+  std::vector<char> failed(asset.images.size(), 0), used(asset.images.size(), 0);
+  for (const auto& [img, use] : image_uses(asset)) {
+    used[size_t(img)] = 1;
+    try {
+      TextureData t = process_image(asset, img, use);
+      gltf::Asset::PreparedTexture p;
+      p.image = img;
+      p.use = uint8_t(use);
+      p.width = t.width;
+      p.height = t.height;
+      p.format = uint8_t(t.format);
+      p.srgb = t.srgb;
+      p.half_float = t.half_float;
+      p.mips = std::move(t.mips);
+      asset.prepared_textures.push_back(std::move(p));
+    } catch (const std::exception&) {
+      failed[size_t(img)] = 1;   // left encoded: append_gltf tries again and reports it
+    }
+  }
+  if (drop_images)
+    for (size_t i = 0; i < asset.images.size(); ++i)
+      if (!failed[i]) { asset.images[i].data.clear(); asset.images[i].data.shrink_to_fit(); }   // unused images too: nothing reads them
+  return asset.prepared_textures.size();
+}
+
 GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<std::string>* warnings) {
   GltfAppend base;
   base.mesh_base = uint32_t(out.meshes.size());
@@ -15,27 +85,34 @@ GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<s
   base.texture_base = uint32_t(out.textures.size());
 
   // Images become textures once per (image, use): base colour / emissive are sRGB colour, metal-roughness linear, normal maps and occlusion masks
-  // get their own formats when compressed (asset/texture_process.h).
+  // get their own formats when compressed (asset/texture_process.h). A cooked asset carries them processed already (prepared_textures).
   std::map<std::pair<int, TextureUse>, int> image_to_tex;
   auto texture_for = [&](const gltf::TextureRef& ref, TextureUse use) -> int {
-    if (!ref.valid() || ref.texture >= int(asset.textures.size())) return -1;
-    const int img = asset.textures[size_t(ref.texture)].image;
-    if (img < 0 || img >= int(asset.images.size())) return -1;
-    if (asset.texture_compression == 0 && use != TextureUse::Color && !(use == TextureUse::Normal && asset.normal_renormalize))
-      use = TextureUse::Linear;  // uncompressed: the linear uses share one RGBA8 texture (e.g. a packed occlusion-roughness-metal image)
+    const int img = image_of(asset, ref);
+    if (img < 0) return -1;
+    use = effective_use(asset, use);
     if (auto it = image_to_tex.find({img, use}); it != image_to_tex.end()) return it->second;
     int idx = -1;
-    try {
-      DecodedImage d = decode_image(asset.images[size_t(img)]);
-      TextureProcessOptions o;
-      o.use = use;
-      o.compression = TextureCompression(std::min<uint8_t>(asset.texture_compression, 2));
-      o.max_size = asset.max_texture_size;
-      o.renormalize = asset.normal_renormalize;
-      out.textures.push_back(process_texture(d.rgba.data(), d.width, d.height, o));
+    const gltf::Asset::PreparedTexture* prep = nullptr;
+    for (const auto& p : asset.prepared_textures)
+      if (p.image == img && p.use == uint8_t(use)) { prep = &p; break; }
+    if (prep) {
+      TextureData t;
+      t.width = prep->width;
+      t.height = prep->height;
+      t.format = TextureFormat(prep->format);
+      t.srgb = prep->srgb;
+      t.half_float = prep->half_float;
+      t.mips = prep->mips;
+      out.textures.push_back(std::move(t));
       idx = int(out.textures.size()) - 1;
-    } catch (const std::exception& e) {
-      if (warnings) warnings->push_back("image " + std::to_string(img) + " skipped: " + e.what());
+    } else {
+      try {
+        out.textures.push_back(process_image(asset, img, use));
+        idx = int(out.textures.size()) - 1;
+      } catch (const std::exception& e) {
+        if (warnings) warnings->push_back("image " + std::to_string(img) + " skipped: " + e.what());
+      }
     }
     image_to_tex[{img, use}] = idx;
     return idx;

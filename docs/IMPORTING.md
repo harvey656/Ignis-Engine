@@ -3,7 +3,7 @@
 Models (glTF `.gltf` / `.glb`, FBX `.fbx` and Wavefront `.obj` with its `.mtl`) come into a project through the editor: **File > Import
 Model**, a double-click or a drag from the Assets panel, or a file dragged onto the editor window from the desktop. This page covers the
 **FBX and OBJ** support, the **image** and **audio** formats, how a model is turned into engine assets (its **import settings**), what
-happens when the file changes (**reimport**), and **drag and drop**.
+happens when the file changes (**reimport**), the **asset cache** that keeps cooked models between runs, and **drag and drop**.
 
 ## FBX and OBJ
 
@@ -160,6 +160,30 @@ An image used two ways becomes two textures. A texture whose (limited) size is n
 blocks at the top level. BC7 takes about a second per megapixel; Fast is several times quicker. Both renderers upload the blocks as they are
 (Vulkan decodes them on devices without `textureCompressionBC`), texture streaming moves them level by level, and the glTF export and
 thumbnails decode them back. The editor's import window shows the textures' memory. Sample: `samples/assets/import/crate_bc.obj` (BC7 and BC5).
+
+## Asset cache
+
+Importing a model with processing (LODs, collision, lightmap UVs, texture compression) can take seconds, so the result is **cooked** once
+and kept: `load_model` (the editor, scripts' `load_gltf`, prefabs and mesh particles all go through it) writes the processed model to a
+binary file in the project's `.cache/cooked/` folder and reads that file the next time instead of the source. The file holds the meshes,
+materials, nodes, skins, animations and the finished textures (resized, mipmapped, compressed), deflated, with a checksum.
+
+* **Keyed by** the model's absolute path, its import settings, the engine version and the cooked format version: changing a setting cooks a
+  second file, and a new engine version cooks afresh.
+* **Checked against** every file the import read (the model, `.bin` buffers, `.mtl` libraries, textures): their sizes and modification
+  times, then a content hash when only the time moved. A change cooks the model again (counted as *stale*). So does a damaged or truncated
+  cache file: every count and index is checked before use.
+* **Kept under a limit**: 4 GiB by default (Preferences > Appearance > Asset cache, where *Clear* empties it); the least recently used files
+  go first. The folder is safe to delete at any time; keep `.cache/` out of version control.
+* **Where**: the editor uses the open project's folder; `ignis_run --project` too (`--asset-cache DIR` elsewhere, `--no-asset-cache` off).
+  Without a project folder nothing is cached and models import every time, as before.
+
+A **packaged game** carries its models cooked in `game/cooked/` with a `manifest.json` naming each one by its project path, and no sources;
+`load_model` reads them through the manifest without any checks ([docs/PACKAGING.md](PACKAGING.md)). The API is
+`engine/asset/asset_cache.h`; `ignis_run --headless` prints `asset cache: H hits, C cooked (S stale), M from the cooked manifest, F
+failures` when it used the cache. `test_asset_cache` covers the format (round trips of the OBJ, FBX and glTF samples equal to a fresh
+import, truncated and randomly damaged files refused), the cache (hits, touched but unchanged files, changed dependencies and settings, a
+corrupted cache file, pruning and clearing) and the manifest.
 
 ## Reimport
 

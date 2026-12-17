@@ -19,4 +19,9 @@ struct GltfAppend {
 // no texture. Throws nothing for content problems.
 GltfAppend append_gltf(SceneAssets& out, const gltf::Asset& asset, std::vector<std::string>* warnings = nullptr);
 
+// Processes every texture the materials use now (decode, mips, size limit, compression: what append_gltf would do) into
+// asset.prepared_textures, so append_gltf only copies them. With `drop_images` the encoded image bytes are freed afterwards (images that failed
+// to decode keep theirs, so append_gltf still reports them). Returns the number of textures prepared. Used when cooking (asset/asset_cache.h).
+size_t prepare_textures(gltf::Asset& asset, bool drop_images = true);
+
 }  // namespace ignis

@@ -238,10 +238,10 @@ class Converter {
       for (const std::string& nm : names) {
         if (nm.empty()) continue;
         fs::path p(nm);
-        if (ok = read_file(p, &img.data); ok) break;
+        if (ok = read_file(p, &img.data); ok) { a_.files_read.push_back(p.string()); break; }
         if (!base_dir_.empty()) {
-          if (ok = read_file(fs::path(base_dir_) / p, &img.data); ok) break;
-          if (ok = read_file(fs::path(base_dir_) / p.filename(), &img.data); ok) break;
+          if (ok = read_file(fs::path(base_dir_) / p, &img.data); ok) { a_.files_read.push_back((fs::path(base_dir_) / p).string()); break; }
+          if (ok = read_file(fs::path(base_dir_) / p.filename(), &img.data); ok) { a_.files_read.push_back((fs::path(base_dir_) / p.filename()).string()); break; }
         }
       }
     }
@@ -579,7 +579,26 @@ gltf::Asset load_fbx_obj_file(const std::string& path) {
   ufbx_load_opts o = load_options("");
   ufbx_error err{};
   ufbx_scene* s = ufbx_load_file_len(path.c_str(), path.size(), &o, &err);
-  return convert(s, err, path, dir);
+  gltf::Asset a = convert(s, err, path, dir);
+  a.files_read.insert(a.files_read.begin(), path);
+  if (lower_ext(path) == ".obj") {  // the material libraries ufbx read (mtllib lines, else <name>.mtl next to the file)
+    std::vector<std::string> libs;
+    std::ifstream f(path);
+    for (std::string line; std::getline(f, line);) {
+      size_t i = line.find_first_not_of(" \t");
+      if (i == std::string::npos || line.compare(i, 7, "mtllib ") != 0) continue;
+      std::string name = line.substr(i + 7);
+      while (!name.empty() && (name.back() == '\r' || name.back() == ' ' || name.back() == '\t')) name.pop_back();
+      name.erase(0, std::min(name.size(), name.find_first_not_of(" \t")));
+      if (!name.empty()) libs.push_back((fs::path(dir) / name).string());
+    }
+    libs.push_back((fs::path(path).parent_path() / fs::path(path).stem()).string() + ".mtl");
+    for (const std::string& l : libs) {
+      std::error_code ec;
+      if (fs::is_regular_file(l, ec) && std::find(a.files_read.begin(), a.files_read.end(), l) == a.files_read.end()) a.files_read.push_back(l);
+    }
+  }
+  return a;
 }
 
 gltf::Asset load_fbx_obj_memory(const void* data, size_t size, const std::string& name, const std::string& base_dir) {

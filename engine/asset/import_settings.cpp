@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "asset/fbx_obj.h"
+#include "asset/asset_cache.h"
 #include "asset/lightmap_uv.h"
 #include "asset/mesh_lod.h"
 #include "scene/json.h"
@@ -375,9 +376,12 @@ gltf::Asset load_model(const std::string& path, ImportSettings* used, std::strin
   ImportSettings s;
   std::string err;
   if (!load_import_settings(path, &s, &err) && !err.empty() && warning) *warning = err + " (defaults used)";
-  gltf::Asset a = is_ufbx_model(path) ? load_fbx_obj_file(path) : gltf::load_file(path);
-  apply_import_settings(a, s);
-  if (used) *used = s;
+  std::string used_json;
+  gltf::Asset a = load_model_cached(path, s, &used_json);   // a packaged game's manifest, the cache, or the source (asset/asset_cache.h)
+  if (used) {
+    ImportSettings u;
+    *used = import_settings_from_json(used_json, &u) ? u : s;   // a cooked file carries the settings it was made with
+  }
   return a;
 }
 

@@ -54,6 +54,9 @@
 //                                           added while running are adopted too (terrain, voxel and scatter meshes are kept to the camera's surroundings instead, see --stream-radius); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
 //                                           resident. With --clusters the cluster hierarchy of big meshes streams too (far detail stays out of memory).
 //   --no-hot-reload                         do not watch the plugin file
+//   --asset-cache DIR                       cache cooked models in DIR (asset/asset_cache.h); with --project they go to <project>/.cache/cooked unless
+//                                           --no-asset-cache is given, and a project with cooked/manifest.json (a packaged game) loads them from there
+//   (no arguments)                          next to game/.ignisproject (a packaged game, editor/package.h): runs that project
 //   --validation                            enable the API's validation / debug layer
 #include <algorithm>
 #include <set>
@@ -107,6 +110,7 @@
 #include "script/script_host.h"
 #include "script/script_runtime.h"
 #ifdef IGNIS_WITH_ASSETS
+#include "asset/asset_cache.h"
 #include "asset/gltf.h"
 #include "asset/image.h"
 #include "asset/animation.h"
@@ -133,6 +137,8 @@ struct Options {
   uint32_t p2p_min = 0;
   std::vector<std::pair<std::string, float>> params;
   bool validation = false, fly = false, hot_reload = true, play = false, collide = false;
+  std::string asset_cache;             // --asset-cache DIR: cache cooked models there (asset/asset_cache.h)
+  bool no_asset_cache = false;         // --no-asset-cache: a project loads its models from source every time
   bool has_cam = false, has_look = false;
   bool frame_stats = false;
   PresentMode present = PresentMode::VSync;
@@ -816,6 +822,8 @@ int run(const Options& opt) {
     std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u, occluded %u (%u occluders, %u tris, %u tested), lod draws %u, mesh colliders %u, bc textures %u\n", opt.headless_png.c_str(), w, h, frame,
                 stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages(), stats.occluded, occlusion.stats().occluders, occlusion.stats().occluder_tris, occlusion.stats().tested, stats.lod_draws, hs.mesh_colliders.stats().colliders,
                 uint32_t(std::count_if(assets.textures.begin(), assets.textures.end(), [](const TextureData& t) { return is_block_compressed(t.format); })));
+    if (const AssetCacheStats cs = asset_cache_stats(); cs.hits + cs.cooked + cs.manifest_hits + cs.failures > 0)
+      std::printf("asset cache: %u hits, %u cooked (%u stale), %u from the cooked manifest, %u failures\n", cs.hits, cs.cooked, cs.stale, cs.manifest_hits, cs.failures);
     if (pvs.tree() && !pvs.tree()->empty()) {
       const brush::BspStats& bs = pvs.tree()->stats();
       const int32_t cl = pvs.camera_leaf();
@@ -913,11 +921,18 @@ int main(int argc, char** argv) {
     }
     else if (!std::strncmp(argv[i], "--stream-radius=", 16)) opt.stream_radius = std::max(float(std::atof(argv[i] + 16)), 1.f);
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
+    else if (!std::strcmp(argv[i], "--asset-cache") && i + 1 < argc) opt.asset_cache = argv[++i];
+    else if (!std::strcmp(argv[i], "--no-asset-cache")) opt.no_asset_cache = true;
     else if (!std::strcmp(argv[i], "--plugin-dir") && i + 1 < argc) opt.plugin_dir = argv[++i];
     else if (!std::strcmp(argv[i], "--enable-plugin") && i + 1 < argc) opt.plugin_switch.emplace_back(argv[++i], true);
     else if (!std::strcmp(argv[i], "--disable-plugin") && i + 1 < argc) opt.plugin_switch.emplace_back(argv[++i], false);
     else { std::fprintf(stderr, "unknown argument: %s\n(see the header of samples/run/main.cpp)\n", argv[i]); return 1; }
   }
+  // a packaged game: the executable sits next to game/.ignisproject and runs it when given nothing to run (editor/package.h)
+  if (opt.project.empty() && opt.scene.empty() && opt.gltf.empty() && opt.script.empty() && !opt.exe_dir.empty() &&
+      std::filesystem::exists(opt.exe_dir + "/game/.ignisproject"))
+    opt.project = opt.exe_dir + "/game/.ignisproject";
+  if (!opt.asset_cache.empty() && !opt.no_asset_cache) set_asset_cache_dir(std::filesystem::absolute(opt.asset_cache).string());
   if (!opt.project.empty()) {   // a project: its folder becomes the working directory (every path in it is relative), its manifest supplies the scene and the script
     ProjectManifest pm;
     std::string perr;
@@ -930,6 +945,13 @@ int main(int argc, char** argv) {
     std::filesystem::current_path(manifest.parent_path(), ec);
     if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
     if (opt.scene.empty()) opt.scene = pm.main_scene;
+    // models: a packaged game loads them cooked through its manifest; a project in development caches what it cooks (asset/asset_cache.h)
+    if (std::filesystem::exists("cooked/manifest.json", ec)) {
+      std::string merr;
+      if (!set_cooked_manifest("cooked/manifest.json", "", &merr)) std::fprintf(stderr, "cooked models: %s\n", merr.c_str());
+    } else if (opt.asset_cache.empty() && !opt.no_asset_cache) {
+      set_asset_cache_dir((std::filesystem::current_path() / ".cache" / "cooked").string());
+    }
     if (opt.script.empty() && !pm.script.empty()) {
       const std::string plugin = expand_script_path(pm.script);
       if (std::filesystem::exists(plugin)) opt.script = plugin;

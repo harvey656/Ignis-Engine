@@ -28,7 +28,7 @@ set(IGNIS_EDITOR_ICONS
   globe sun moon cloud cloud-fog cloud-sun cloud-lightning haze box mountain-snow user sparkles lightbulb camera wind droplets waves bone type video zap
   # panels and lists
   eye eye-off settings lock lock-open search chevron-right chevron-down chevron-up layers plus trash-2 filter link unlink
-  move-3d image palette shapes atom shield file-box music film code-xml file-json layout-grid list puzzle volume-2
+  move-3d image palette shapes atom shield file-box music film code-xml file-json layout-grid list puzzle volume-2 package
   # status
   circle-check circle-alert triangle-alert info clock hard-drive gauge
   # workspaces

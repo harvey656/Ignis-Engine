@@ -93,6 +93,15 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   thought it resident.
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
+* Asset cache: `load_model` cooks a processed model once into a binary file in the project's `.cache/cooked/` (meshes, materials, nodes,
+  skins, animations and finished textures, deflated with a checksum) and reads it on later loads. Keyed by path, settings and engine
+  version; checked against every file the import read; damaged files are cooked again; kept under a size limit (Preferences; 4 GiB).
+  `ignis_run` caches for projects (`--asset-cache DIR`, `--no-asset-cache`). See [docs/IMPORTING.md](docs/IMPORTING.md#asset-cache).
+* Packaging: File > Package Project in the editor (in the background, with progress) and the new `ignis_package` tool turn a project into a
+  folder that runs on its own: `ignis_run` named after the game, fonts, the engine plugins the project has on, the project's files and every
+  model cooked into `game/cooked/` with a manifest; model sources, Rust sources, caches and the editor project are left out; optional zip
+  keeping Unix modes. `ignis_run` with no arguments runs `game/.ignisproject` next to it. See [docs/PACKAGING.md](docs/PACKAGING.md).
+* Editor fix: the "(off: the system's)" note in Preferences sits next to the title bar option it explains again.
 
 ### 0.1.2 (2026-12-16)
 

@@ -18,6 +18,7 @@
 #include "asset/import_settings.h"
 #include "editor/document.h"
 #include "editor/editor_settings.h"
+#include "editor/package.h"
 #include "workspaces.h"
 #include "editor/nav_gizmos.h"
 #include "editor/ai_gizmos.h"
@@ -65,6 +66,14 @@ public:
   EditorSettings& settings() { return settings_; }
   void settings_changed() { settings_dirty_ = true; }   // after editing settings() from outside (scripted runs)
   void open_preferences() { prefs_open_ = true; }
+
+  // ---- packaging (engine/editor/package.h, docs/PACKAGING.md): File > Package Project, and the project's model cache --------------------------
+  // The editor caches the models it cooks in <project folder>/.cache/cooked (asset/asset_cache.h), up to the limit in Preferences.
+  bool start_package(const PackageOptions& o);   // packages in the background; false (and logged) while another one runs
+  bool package_running() const;
+  void wait_package();                           // until the running one ends (scripted runs, quitting)
+  const std::string& package_result() const { return pkg_result_; }   // the last one's summary or error
+  void open_package_window();
 
   // ---- project settings (engine/scene/project_settings.h): <project folder>/config/settings.json, edited in Edit > Project Settings -------------
   // The folder is the .ignisproject's when main.cpp names it (set_project_root), else the folder of the opened / saved .ignis file; a new, unsaved
@@ -490,6 +499,15 @@ private:
   float ps_save_timer_ = 0.f;
   char ps_search_[128] = "";
   size_t ps_rows_ = 0;
+  // packaging and the asset cache (editor/package_panel.cpp)
+  void package_update();
+  void package_window();
+  void asset_cache_preferences();
+  std::shared_ptr<struct PackageJob> pkg_job_;
+  std::string pkg_result_, cache_root_;
+  char pkg_out_[1024] = "";
+  bool pkg_open_ = false, pkg_strip_ = true, pkg_zip_ = true, pkg_runtime_ = true;
+  uint32_t cache_limit_applied_ = ~0u;
   // plugins (editor/plugins_panel.cpp)
   void plugins_update(float dt);
   void plugins_window();

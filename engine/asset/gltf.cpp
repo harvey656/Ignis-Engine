@@ -148,7 +148,7 @@ std::vector<uint8_t> read_file(const std::string& path, size_t max_bytes) {
   return d;
 }
 
-std::vector<uint8_t> load_uri(const std::string& uri, const LoadOptions& opt, std::string* mime_out = nullptr) {
+std::vector<uint8_t> load_uri(const std::string& uri, const LoadOptions& opt, std::string* mime_out = nullptr, std::vector<std::string>* files = nullptr) {
   if (uri.compare(0, 5, "data:") == 0) {
     size_t comma = uri.find(',');
     if (comma == std::string::npos) fail("malformed data URI");
@@ -159,7 +159,10 @@ std::vector<uint8_t> load_uri(const std::string& uri, const LoadOptions& opt, st
     return base64_decode(uri.substr(comma + 1), opt.max_bytes);
   }
   if (!opt.allow_external_files) fail("external file '" + uri + "' is not allowed by the load options");
-  return read_file(safe_join(opt.base_dir, uri), opt.max_bytes);
+  const std::string path = safe_join(opt.base_dir, uri);
+  std::vector<uint8_t> bytes = read_file(path, opt.max_bytes);
+  if (files) files->push_back(path);
+  return bytes;
 }
 
 // ---- matrices ------------------------------------------------------------------------------------------------------------------
@@ -350,7 +353,7 @@ struct Loader {
       std::vector<uint8_t> data;
       if (const Value* u = get(b, "uri")) {
         if (!u->is_string()) fail("buffer.uri must be a string");
-        data = load_uri(u->as_string(), opt);
+        data = load_uri(u->as_string(), opt, nullptr, &out.files_read);
       } else if (i == 0 && have_glb_bin) {
         data = glb_bin;
       } else {
@@ -389,7 +392,7 @@ struct Loader {
         if (const Value* u = get(i, "uri")) {
           if (!u->is_string()) fail("image.uri must be a string");
           std::string m;
-          img.data = load_uri(u->as_string(), opt, &m);
+          img.data = load_uri(u->as_string(), opt, &m, &out.files_read);
           if (img.mime.empty()) img.mime = m;
         } else if (const Value* bv = get(i, "bufferView")) {
           const BufferView& v = views[index_in(integer(*bv, "image.bufferView"), views.size(), "image.bufferView")];
@@ -935,7 +938,9 @@ Asset load_file(const std::string& path, LoadOptions opt) {
     size_t s = path.find_last_of("/\\");
     opt.base_dir = s == std::string::npos ? std::string() : path.substr(0, s);
   }
-  return load_memory(bytes.data(), bytes.size(), opt);
+  Asset a = load_memory(bytes.data(), bytes.size(), opt);
+  a.files_read.insert(a.files_read.begin(), path);
+  return a;
 }
 
 }  // namespace ignis::gltf

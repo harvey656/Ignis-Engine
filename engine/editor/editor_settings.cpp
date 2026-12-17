@@ -166,6 +166,7 @@ void EditorSettings::remove_recent(const std::string& path) {
 void EditorSettings::clamp() {
   const EditorSettings d;
   if (present_mode > 2) present_mode = d.present_mode;
+  if (asset_cache_gib > 1024) asset_cache_gib = 1024;
   for (int i = 0; i < 3; ++i) accent[i] = clampf(accent[i], 0.f, 1.f, d.accent[i]);
   ui_scale = clampf(ui_scale, kMinScale, kMaxScale, d.ui_scale);
   snap_move = clampf(snap_move, 0.001f, 100.f, d.snap_move);
@@ -195,6 +196,7 @@ std::string settings_to_json(const EditorSettings& s) {
   root.set("camera_speed", double(s.camera_speed));
   root.set("custom_title_bar", s.custom_title_bar);
   root.set("auto_reimport", s.auto_reimport);
+  root.set("asset_cache_gib", double(s.asset_cache_gib));
   root.set("present", std::string(s.present_mode == 1 ? "fast" : s.present_mode == 2 ? "off" : "vsync"));
   Value recent = Value::array();
   for (const std::string& p : s.recent_projects) recent.push(p);
@@ -242,6 +244,10 @@ EditorSettings settings_from_json(const std::string& text, std::vector<std::stri
   }
   num(&root, "camera_speed", &s.camera_speed);
   if (const json::Value* t = root.find("custom_title_bar")) { if (t->is_bool()) s.custom_title_bar = t->as_bool(); else warn("settings: \"custom_title_bar\" is not true / false"); }
+  if (const json::Value* t = root.find("asset_cache_gib")) {
+    if (t->is_number() && t->as_number() >= 0) s.asset_cache_gib = uint32_t(std::min(t->as_number(), 4096.0));
+    else warn("settings: \"asset_cache_gib\" is not a number of GiB");
+  }
   if (const json::Value* t = root.find("auto_reimport")) { if (t->is_bool()) s.auto_reimport = t->as_bool(); else warn("settings: \"auto_reimport\" is not true / false"); }
   if (const json::Value* t = root.find("present")) {
     const std::string v = t->is_string() ? t->as_string() : std::string();

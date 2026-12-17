@@ -27,6 +27,9 @@ ignis_editor --project samples/projects/terrain-sandbox/.ignisproject
 ignis_run --version
 ```
 
+To hand the project to players, package it: **File > Package Project...** in the editor or `ignis_package`, see
+[docs/PACKAGING.md](PACKAGING.md).
+
 ## Project settings
 
 A project's core values live in `config/settings.json` (optional: without it everything has its default). `ignis_run --project` reads it,

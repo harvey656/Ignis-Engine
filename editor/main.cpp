@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--package-demo OUT_DIR] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <array>
 #include <chrono>
@@ -51,6 +51,7 @@ struct Options {
   bool brush_scene = false;  // --brush-scene: only the brush demo's scene (the block, the room and the door; the Brush tool on), for scripted --drag / --click runs
   std::string brush_mode;    // --brush-mode faces|vertices|edges|clip: the Brush tool's mode at start
   std::vector<std::pair<std::string, std::array<float, 3>>> drops;   // --drop FILE[@X,Y]: handed to the UI at frame 3 as if dropped on the window ([2] = 1 when a point was given)
+  std::string package_demo;   // --package-demo OUT_DIR: File > Package Project into OUT_DIR at frame 3 (in the background); the result is printed at the end
   float reimport_demo = 0.f;   // --reimport-demo SCALE: the first import's settings get this scale through the Import settings window (Apply) at frame 5
   float watch_demo = 0.f;      // --watch-demo SCALE: the sidecar is written behind the editor's back at frame 5; the watcher must notice (needs --frames 90 or so)
   bool pvs = false, show_portals = false;   // View > BSP visibility: cull the viewport with the PVS / draw the portals; the summary prints a pvs: line
@@ -131,6 +132,7 @@ bool parse_args(int argc, char** argv, Options* o) {
       }
       o->drops.push_back({s, at});
     }
+    else if (!std::strcmp(argv[i], "--package-demo")) { const char* v = next(); if (!v) return false; o->package_demo = v; }
     else if (!std::strcmp(argv[i], "--reimport-demo")) { const char* v = next(); if (!v) return false; o->reimport_demo = float(std::atof(v)); }
     else if (!std::strcmp(argv[i], "--watch-demo")) { const char* v = next(); if (!v) return false; o->watch_demo = float(std::atof(v)); }
     else if (!std::strcmp(argv[i], "--show-portals")) o->show_portals = true;
@@ -1338,6 +1340,15 @@ int run(const Options& opt) {
     os_drops.clear();
     if (frame == 3)
       for (const auto& d : opt.drops) ui.drop_file(d.first, d.second[0], d.second[1], d.second[2] != 0.f);
+    if (!opt.package_demo.empty() && frame == 2) ui.open_package_window();
+    if (!opt.package_demo.empty() && frame == 3) {
+      PackageOptions po;
+      po.project = (std::filesystem::path(ui.project_root()) / ".ignisproject").string();
+      po.out_dir = opt.package_demo;
+      po.zip = true;
+      if (!opt.exe_dir.empty()) po.runtime_dir = opt.exe_dir;
+      ui.start_package(po);
+    }
     if (frame == 5 && (opt.reimport_demo > 0.f || opt.watch_demo > 0.f) && !doc.imported().empty()) {
       const std::string model = doc.imported().front().path;
       if (opt.reimport_demo > 0.f) {
@@ -1587,6 +1598,11 @@ int run(const Options& opt) {
                     doc.can_undo() ? 1 : 0);
         const sky::Sky* sk = se.valid() ? doc.world.get<sky::Sky>(se) : nullptr;
         if (!sk || sk->time != 16.5f || std::strcmp(ss.weather, "storm") != 0 || ss.weather_progress < 1.f) rc = 4;   // the preview never touches the scene's clock
+      }
+      if (!opt.package_demo.empty()) {
+        ui.wait_package();
+        std::printf("package-demo: %s\n", ui.package_result().c_str());
+        if (ui.package_result().rfind("packaged ", 0) != 0) rc = 4;
       }
       if (!opt.drops.empty() || opt.reimport_demo > 0.f || opt.watch_demo > 0.f) {
         // the first import: its slots and how tall its first mesh is now (a scale shows up here), and where its root entity sits

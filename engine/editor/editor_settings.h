@@ -46,6 +46,7 @@ struct EditorSettings {
   float camera_speed = 4.f;                     // metres per second
   bool custom_title_bar = true;                 // the editor draws its own title bar (off: the system's)
   bool auto_reimport = true;                    // imported models are reimported when they (or their import settings) change on disk
+  uint32_t asset_cache_gib = 4;                 // the project's model cache (<project>/.cache/cooked) is kept under this many GiB; 0 = no limit
   uint32_t present_mode = 0;                    // how the editor's frames reach the screen: 0 vsync, 1 fast, 2 off (render/backend.h PresentMode); "present" in the file
   std::vector<std::string> recent_projects;     // most recent first
   std::map<std::string, Shortcut> shortcuts;    // action id -> chord, only the ones changed from the default

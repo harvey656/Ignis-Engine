@@ -121,6 +121,11 @@ whether the project is saved and its file.
 Edit > Preferences... (or `--preferences` on the command line) sets the accent colour, the UI scale (on top of the display's own scale), the
 snap steps and fly speed, and every keyboard shortcut. In the Shortcuts tab click a chord and press the new one: Esc cancels, Backspace unbinds,
 the arrow button puts the default back, and two actions on one chord are flagged. Menus show the chords in force.
+The Appearance tab also shows the project's **asset cache** (cooked models in `.cache/cooked`, see
+[docs/IMPORTING.md](IMPORTING.md#asset-cache)) with a *Clear* button and its size limit.
+
+**File > Package Project...** packages the open project (it needs a `.ignisproject`) into a folder that runs on its own, optionally zipped,
+on a background thread with a progress bar; the Console lists what was cooked and any warnings. See [docs/PACKAGING.md](PACKAGING.md).
 
 The preferences, the recent projects (File > Open Recent; right-click one to forget it) and the window layout are kept in one JSON file,
 written 1.5 s after a change and on exit:

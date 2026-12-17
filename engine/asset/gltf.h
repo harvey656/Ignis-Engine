@@ -184,6 +184,19 @@ struct Asset {
   uint32_t max_texture_size = 0;
   bool normal_renormalize = false;
   std::vector<std::string> warnings;
+  // Files the asset was loaded from, as opened: the model first (load_file), then external buffers, images and (OBJ) material libraries. Not part
+  // of the file; the asset cache (asset/asset_cache.h) checks them to know when a cooked copy is stale.
+  std::vector<std::string> files_read;
+  // Textures already processed for append_gltf (a cooked asset, asset/asset_cache.h): used instead of decoding `image` again for that use.
+  struct PreparedTexture {
+    int image = -1;
+    uint8_t use = 0;          // TextureUse (asset/texture_process.h)
+    uint32_t width = 0, height = 0;
+    uint8_t format = 0;       // TextureFormat (render/scene_assets.h)
+    bool srgb = true, half_float = false;
+    std::vector<std::vector<uint8_t>> mips;
+  };
+  std::vector<PreparedTexture> prepared_textures;
 
   // World matrices (column-major) for every node reachable from `scene`; unreachable nodes get identity.
   std::vector<float> world_matrices(int scene) const;  // nodes.size() * 16 floats

@@ -91,8 +91,15 @@ Details in [docs/AUDIO.md](AUDIO.md#limits). In short:
 * Import processing: flat-shaded meshes get no levels of detail; the simplifier keeps borders and seams exact, so meshes with many seams
   simplify less. Convex decomposition is voxel based (a few percent coarse). `MeshCollider.mesh` is a raw index into the scene's meshes.
   Lightmap UVs are laid flat per facing direction, so curved charts stretch a little and folds within one direction can overlap at
-  coarse sizes; there is no lightmap baker. Texture compression is done at import every time (no cache yet), BC7 is slow on large
+  coarse sizes; there is no lightmap baker. BC7 is slow on large
   textures, and textures whose size is not a multiple of 4 stay uncompressed.
+* Asset cache and packaging ([docs/PACKAGING.md](PACKAGING.md)): only models are cooked; images loaded on their own (environment maps,
+  UI images, terrain maps) and audio are read and decoded from their source files as before, and go into a package as they are. There is no
+  pack file or virtual file system: a packaged game is a folder of loose files. Packaging does not build the Rust script (build it first),
+  does not sign or notarise the executable, and makes a package for the platform it runs on only. Textures of a cooked model are left out
+  when no other file names them by file name; a texture a script builds a path to at run time must be kept by hand (`--keep-sources`).
+  The zip writer has no Zip64 (packages under 4 GiB). The cache checks a model's dependencies by size and time first, so a file rewritten
+  with the same size within the file system's time resolution is not noticed.
 * Prefabs: an entity remembers at most four removed and four added components relative to its prefab; reparenting inside a prefab file by hand is not picked up by existing instances;
   references from a prefab to entities outside it are cleared; undo after *Apply* restores the instances but not the prefab file; prefab paths are relative to the project, so move them together.
 * Launcher ([docs/LAUNCHER.md](LAUNCHER.md)): downloads are checked against the release's SHA-256 manifest, but releases are not signed, so the trust is in the GitHub repository. The installers are not
