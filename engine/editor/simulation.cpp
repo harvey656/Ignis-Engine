@@ -99,6 +99,7 @@ void Simulation::run(float dt, const IgnisInput& input, const IgnisPointer* poin
   if (host_.nav) host_.nav->update(doc_.world, dt, nav::NavInputs{host_.terrain, &host_.physics});   // agents walk before the physics step sees them
   host_.mesh_colliders.update(doc_.world, doc_.assets, host_.physics);
   host_.physics.update(doc_.world, dt);
+  characters_.update(doc_.world, host_.physics, dt);   // characters move against the bodies where the step left them
   ++ticks_;
   finish_tick();
 }

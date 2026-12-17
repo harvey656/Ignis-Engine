@@ -6,6 +6,7 @@
 
 #include "editor/document.h"
 #include "ignis/script.h"
+#include "physics/character.h"
 #include "script/script_host.h"
 #include "script/script_runtime.h"
 
@@ -71,6 +72,7 @@ private:
   void sync_assets();
   Document& doc_;
   HostState host_;
+  CharacterSystem characters_;
   IgnisWorld* cworld_ = nullptr;
   std::unique_ptr<ScriptRuntime> rt_;
   size_t meshes_at_start_ = 0, materials_at_start_ = 0;

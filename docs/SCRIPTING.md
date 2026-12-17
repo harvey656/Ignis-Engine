@@ -120,6 +120,10 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `brush_spawn`, `brush_info`, `brush_set_material`, `bsp_info`, `bsp_locate`, `bsp_can_see` and `bsp_box_visible` make brushes (box, wedge, cylinder, cone, stairs) and ask the BSP tree of the world's brushes what can be seen from where: the potentially visible sets the renderer culls with (members exist only if `size` covers `offsetof(IgnisHost, bsp_box_visible)`). See [BRUSHES.md](BRUSHES.md#scripts); the Brush Keep sample is a Rust script using all of them.
 
+### Characters
+
+`character_add`, `character_move` and `character_info` give an entity a [character controller](CHARACTER.md) (a capsule that walks over terrain, meshes and brushes, steps up ledges and jumps; with a matching capsule collider), tell it where to walk, whether to run and to jump, and read back its position, velocity and whether it stands on the ground (members exist only if `size` covers `offsetof(IgnisHost, character_info)`). `player` 1 hands it to the keyboard, mouse and camera of `ignis_run` and the editor's Play.
+
 ### Game AI
 
 `ai_bb_get`, `ai_bb_set`, `ai_bb_erase`, `ai_emit_sound`, `ai_agent_info` and `ai_set_tree` work on entities with an `AIAgent` (members exist only if `size` covers `offsetof(IgnisHost, ai_set_tree)`), and the plugin may export `ignis_script_ai_action` to implement `action` nodes of behaviour trees (Rust: override `Script::ai_action`). See [AI.md](AI.md).

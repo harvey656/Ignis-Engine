@@ -126,6 +126,12 @@ struct TriggerEvent {  // a body started / stopped overlapping a trigger collide
   bool enter;  // false: exit (also reported when `other` or the trigger is destroyed, so the entities may be dead by then)
 };
 
+struct ProbeContact {  // PhysicsWorld::probe_contacts
+  Entity entity;
+  float normal[3] = {0, 1, 0};  // from the obstacle toward the probe
+  float depth = 0;              // penetration (> 0 overlapping)
+};
+
 struct RayHit {
   Entity entity;
   float distance = 0;
@@ -196,6 +202,12 @@ public:
   // The entities whose colliders touch (or overlap) a probe shape: `probe` (a sphere / box / capsule Collider; its layer is ignored) posed by `pose`. Only colliders whose layer is
   // in `mask` count; triggers are skipped unless `triggers`. Meshes, hulls and compounds are tested exactly. Each entity once, in no particular order.
   std::vector<Entity> overlap(World& world, const Collider& probe, const Transform& pose, uint32_t mask = 0xFFFFFFFFu, bool triggers = false) const;
+  // Like overlap(), but reports how the probe touches each collider: one ProbeContact per touching part (per triangle for meshes and heightfields),
+  // with the normal pointing from the obstacle toward the probe and depth > 0 when they interpenetrate (contacts start a hair before touching, with
+  // depth slightly below 0). Triggers are skipped; `ignore` (e.g. the probing entity itself) is never reported. Appends to `out`. `only`, when given,
+  // limits the test to those entities (e.g. the result of a wider overlap() made once for several probes).
+  void probe_contacts(World& world, const Collider& probe, const Transform& pose, uint32_t mask, Entity ignore, std::vector<ProbeContact>* out,
+                      const std::vector<Entity>* only = nullptr) const;
 
   // Closest collider hit by a ray (direction need not be normalised). Works on the current Transforms.
   // Only colliders whose layer is in `mask` count; triggers are never hit.

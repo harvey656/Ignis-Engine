@@ -2,6 +2,7 @@
 #include "editor_icons.h"
 #include "brush_view.h"
 #include "theme.h"
+#include "physics/character.h"
 #include "physics/physics.h"
 
 #include <algorithm>
@@ -619,8 +620,29 @@ void EditorUi::frame(const FrameInput& in) {
     doc_.update();
   }
 
-  // viewport camera
-  if (looking_) {
+  // viewport camera. In Play, a CharacterController with `player` set takes the keys (WASD, Shift runs, Space jumps) and the right-mouse look,
+  // and the viewport views through its first- or third-person camera.
+  Entity player{};
+  if (doc_.simulating() && sim_ && !sim_paused_)
+    doc_.world.each<CharacterController>([&](Entity e, CharacterController& c) { if (c.player && c.camera != 0 && !player.valid()) player = e; });
+  if (player.valid()) {
+    CharacterController& pc = *doc_.world.get<CharacterController>(player);
+    CharacterInput ci;
+    if (vp_focused_ || looking_) {
+      ci.forward = float(in.key_w) - float(in.key_s);
+      ci.right = float(in.key_d) - float(in.key_a);
+      ci.run = in.key_shift;
+      ci.jump = ImGui::IsKeyPressed(ImGuiKey_Space, false);
+    }
+    if (looking_) { ci.look_dx = in.look_dx; ci.look_dy = in.look_dy; }
+    apply_character_input(pc, ci);
+    Transform view;
+    if (character_camera(doc_.world, sim_->physics(), player, CharacterCamera(pc.camera), &view)) {
+      for (int i = 0; i < 3; ++i) fly_.position[i] = view.position[i];
+      fly_.yaw = pc.yaw;
+      fly_.pitch = pc.pitch;
+    }
+  } else if (looking_) {
     FlyCameraInput fi;
     fi.forward = float(in.key_w) - float(in.key_s);
     fi.right = float(in.key_d) - float(in.key_a);

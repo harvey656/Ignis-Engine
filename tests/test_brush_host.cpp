@@ -6,6 +6,7 @@
 
 #include "brush/brush_scene.h"
 #include "check.h"
+#include "physics/character.h"
 #include "script/script_host.h"
 using namespace ignis;
 
@@ -122,6 +123,39 @@ int main() {
   CHECK(host.bsp_info(host.user, &info) == 1);
   std::printf("with stairs and props: %u leaves, %u portals, %u areas\n", info.leaves, info.portals, info.areas);
 
+  // ---- character controllers through the ABI: add, move, info ----
+  {
+    CHECK(host.size >= offsetof(IgnisHost, character_info) + sizeof(void*));
+    World& w = cpp_world(cworld);
+    Entity floor = w.create();
+    Transform ft;
+    ft.position[0] = 1000; ft.position[1] = -0.5f;
+    w.add<Transform>(floor, ft);
+    Collider fc;
+    fc.shape = uint32_t(ColliderShape::Box);
+    fc.size[0] = 50; fc.size[1] = 0.5f; fc.size[2] = 50;
+    w.add<Collider>(floor, fc);
+    Entity ch = w.create();
+    Transform ct;
+    ct.position[0] = 1000; ct.position[1] = 0.2f;
+    w.add<Transform>(ch, ct);
+    const IgnisEntity ich{ch.index, ch.generation};
+    IgnisCharacterInfo ci{};
+    CHECK(host.character_info(host.user, ich, &ci) == 0);
+    const float dir[3] = {1, 0, 0}, bad[3] = {NAN, 0, 0};
+    CHECK(host.character_move(host.user, ich, dir, 0, 0) == IGNIS_ERR_INVALID_ARG);   // no controller yet
+    CHECK(host.character_add(host.user, ich, 0.4f, 0, 1) == IGNIS_OK);
+    CHECK(w.get<Collider>(ch) && w.get<Collider>(ch)->shape == uint32_t(ColliderShape::Capsule));
+    CHECK(w.get<CharacterController>(ch)->player == 1 && std::fabs(w.get<CharacterController>(ch)->radius - 0.4f) < 1e-6f);
+    CHECK(host.character_move(host.user, ich, bad, 0, 0) == IGNIS_ERR_INVALID_ARG);
+    CHECK(host.character_move(host.user, ich, dir, 1, 0) == IGNIS_OK);
+    CharacterSystem cs;
+    for (int i = 0; i < 60; ++i) { hs.physics.update(w, 1.f / 60.f); cs.update(w, hs.physics, 1.f / 60.f); }
+    CHECK(host.character_info(host.user, ich, &ci) == 1);
+    CHECK(ci.grounded == 1 && std::fabs(ci.position[1]) < 0.02f);
+    CHECK(ci.position[0] > 1004.f && ci.velocity[0] > 7.f);
+    std::printf("character: x %.2f, speed %.2f\n", ci.position[0] - 1000.f, ci.velocity[0]);
+  }
   ignis_world_destroy(cworld);
   std::printf("brush_host: all passed\n");
   return 0;

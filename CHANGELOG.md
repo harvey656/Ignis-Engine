@@ -5,6 +5,14 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
+### Unreleased
+
+* **Character controller** ([docs/CHARACTER.md](docs/CHARACTER.md)): a `CharacterController` component walks a capsule over terrain, meshes,
+  brushes and other colliders, with a slope limit, step-up, ground snapping, gravity and jumping, plus first- and third-person cameras (the
+  third-person one does not go through walls). A `player` character is driven by WASD / Shift / Space and the mouse in `ignis_run` and the
+  editor's Play. Scripts: `character_add`, `character_move`, `character_info` (C and Rust). New `PhysicsWorld::probe_contacts` reports contact
+  normals and depths for a probe shape.
+
 ### 0.1.3 (2026-12-17)
 
 Levels can be **built from brushes**: add and subtract boxes, wedges, cylinders, cones and stairs in the editor, edit their corners, edges and faces, and

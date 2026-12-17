@@ -100,6 +100,7 @@
 #include "ai/ai_scene.h"
 #include "net/p2p.h"
 #include "net/session.h"
+#include "physics/character.h"
 #include "physics/hull.h"
 #include "stream/asset_stream.h"
 #include "stream/audio_stream.h"
@@ -427,6 +428,7 @@ int run(const Options& opt) {
 #endif
 
   FlyCamera fly;
+  CharacterSystem char_sys;
   const bool use_fly = opt.fly || opt.script.empty();
   {
     const auto* t = world.get<Transform>(Entity{rt.context().camera.index, rt.context().camera.generation});
@@ -568,6 +570,9 @@ int run(const Options& opt) {
     else input_map.update(nullptr);   // headless, or typing into a text field: every key up
     plugins.frame(real_dt, true);
     IgnisInput in{};
+    Entity player{};   // the character the keyboard and mouse drive, if the scene has one
+    world.each<CharacterController>([&](Entity e, CharacterController& c) { if (c.player && !player.valid()) player = e; });
+    if (player.valid() && window && frame == 0) window->set_auto_look(false);
     if (window) {
       float dx = 0, dy = 0;
       window->consume_mouse_delta(dx, dy);
@@ -577,7 +582,17 @@ int run(const Options& opt) {
       if (hs.ui && hs.ui->system.wants_text_input()) in = IgnisInput{};   // typing into a text field is not game input
       prev = in;
       if (hs.ui) ui_sync_text_input(hs.ui->system, *window);
-      if (use_fly) {
+      if (player.valid()) {   // a CharacterController with `player` set: WASD walks, Shift runs, Space jumps, the mouse looks (captured; Esc quits)
+        if (!window->looking() && (window->input_down(InputKey::MouseLeft) || frame == 0)) window->set_looking(true);
+        CharacterInput ci;
+        ci.forward = float(in.key_down[IGNIS_KEY_W]) - float(in.key_down[IGNIS_KEY_S]);
+        ci.right = float(in.key_down[IGNIS_KEY_D]) - float(in.key_down[IGNIS_KEY_A]);
+        ci.run = in.key_down[IGNIS_KEY_SHIFT] != 0;
+        ci.jump = in.key_pressed[IGNIS_KEY_SPACE] != 0;
+        ci.look_dx = dx;
+        ci.look_dy = dy;
+        if (auto* pc = world.get<CharacterController>(player)) apply_character_input(*pc, ci);
+      } else if (use_fly) {
         FlyCameraInput fi;
         fi.forward = float(in.key_down[IGNIS_KEY_W]) - float(in.key_down[IGNIS_KEY_S]);
         fi.right = float(in.key_down[IGNIS_KEY_D]) - float(in.key_down[IGNIS_KEY_A]);
@@ -628,6 +643,12 @@ int run(const Options& opt) {
       terrain::set_wind_strength(world, sky_sys.state().weather_values.wind, sky_sys.state().weather_values.gust);
     hs.mesh_colliders.update(world, assets, hs.physics);
     hs.physics.update(world, dt);
+    char_sys.update(world, hs.physics, dt);   // characters move against the bodies where the step left them
+    if (player.valid() && !opt.fly) {
+      const auto* pc = world.get<CharacterController>(player);
+      Transform view;
+      if (pc && pc->camera != 0 && character_camera(world, hs.physics, player, CharacterCamera(pc->camera), &view)) *world.get<Transform>(cam) = view;
+    }
     if (rt.context().render.draw_background == 0 && envmap) rt.context().render.draw_background = 0;
     bool water_moved = false;
     {

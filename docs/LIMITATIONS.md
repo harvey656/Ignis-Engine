@@ -41,6 +41,9 @@ Kept honest on purpose; update it when something changes. Each area's own docume
   visibility only culls in sealed areas (a leaking area sees all of itself) and is rebuilt at load and after every brush change (a script's
   included) on the main thread, not saved: a change stalls a frame for the build (about 70 ms for the Brush Keep sample). There are no detail
   brushes or area portals (doors that close without a rebuild).
+* Characters ([docs/CHARACTER.md](CHARACTER.md)): characters do not push dynamic bodies, are not pushed by them and are not carried by moving
+  platforms; scattered foliage has no colliders. No crouching, swimming or slope speed change. Worlds use 32-bit floats with no floating origin, so
+  keep play areas within about 8 km of the origin; entities are not streamed in and out by world cell.
 * UI ([docs/UI.md](UI.md)): left-to-right text only (no shaping, bidi, colour glyphs or ligatures); single-line text fields without IME or undo; vertical scrolling only; world-space panels are drawn after
   tone mapping without a depth test.
 

@@ -2480,6 +2480,31 @@ std::vector<Entity> PhysicsWorld::overlap(World& world, const Collider& probe, c
   return found;
 }
 
+void PhysicsWorld::probe_contacts(World& world, const Collider& probe, const Transform& pose, uint32_t mask, Entity ignore, std::vector<ProbeContact>* out,
+                                  const std::vector<Entity>* only) const {
+  Body pb;
+  if (!out || !make_body(pb, Entity{}, pose, probe, meshes_, hulls_, compounds_)) return;
+  std::vector<Entity> all;
+  if (!only) world.each<Transform, Collider>([&](Entity e, Transform&, Collider&) { all.push_back(e); });
+  for (Entity e : only ? *only : all) {
+    if (e == ignore || !world.alive(e) || !world.get<Transform>(e) || !world.get<Collider>(e)) continue;
+    Body b;
+    if (!make_body(b, e, *world.get<Transform>(e), *world.get<Collider>(e), meshes_, hulls_, compounds_)) continue;
+    if (b.trigger || !(b.layer & mask)) continue;
+    if (b.shape != ColliderShape::Mesh && (b.lo.x > pb.hi.x || pb.lo.x > b.hi.x || b.lo.y > pb.hi.y || pb.lo.y > b.hi.y || b.lo.z > pb.hi.z || pb.lo.z > b.hi.z)) continue;
+    collide_pair(pb, b, [&](const Manifold& m, uint64_t) {
+      if (m.count <= 0) return;
+      float depth = m.c[0].depth;
+      for (int k = 1; k < m.count; ++k) depth = std::max(depth, m.c[k].depth);
+      ProbeContact pc;
+      pc.entity = e;
+      pc.normal[0] = -m.n.x; pc.normal[1] = -m.n.y; pc.normal[2] = -m.n.z;
+      pc.depth = depth;
+      out->push_back(pc);
+    });
+  }
+}
+
 bool PhysicsWorld::raycast(World& world, const float origin[3], const float dir[3], float max_distance, RayHit* hit, uint32_t mask) const {
   const V3 o = v3(origin), d = norm(v3(dir));
   float best = max_distance;

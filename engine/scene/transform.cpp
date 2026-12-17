@@ -1,5 +1,6 @@
 #include "scene/transform.h"
 
+#include "physics/character.h"
 #include "physics/physics.h"
 
 #include <algorithm>
@@ -337,6 +338,7 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                             {"layer", FieldType::U32, offsetof(MeshCollider, layer)},
                             {"mask", FieldType::U32, offsetof(MeshCollider, mask)},
                             {"trigger", FieldType::U32, offsetof(MeshCollider, trigger)}});
+  register_character_components(world, schema);
   return c;
 }
 

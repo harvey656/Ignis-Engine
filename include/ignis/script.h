@@ -223,6 +223,14 @@ typedef struct IgnisBspPoint {
   uint32_t leaked;         /* 1: its area is open to the outside */
 } IgnisBspPoint;
 
+/* A character controller's state (docs/CHARACTER.md). */
+typedef struct IgnisCharacterInfo {
+  float position[3];       /* the feet */
+  float velocity[3];       /* m/s */
+  float ground_normal[3];  /* (0,1,0) while airborne */
+  uint32_t grounded;       /* 1: standing on walkable ground */
+  float yaw, pitch;        /* view angles (radians) */
+} IgnisCharacterInfo;
 /* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
 typedef struct IgnisAiValue {
   uint32_t type;
@@ -545,6 +553,15 @@ typedef struct IgnisHost {
   uint32_t (*bsp_locate)(void* user, const float p[3], IgnisBspPoint* out);
   uint32_t (*bsp_can_see)(void* user, const float from[3], const float to[3]);
   uint32_t (*bsp_box_visible)(void* user, const float from[3], const float min[3], const float max[3]);
+  /* Character controllers (docs/CHARACTER.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, character_info) +
+   * sizeof(void*)). character_add gives an entity with a Transform (its feet) a CharacterController (radius / height <= 0: the defaults 0.35 / 1.8)
+   * and, if it has no Collider, a matching capsule; `player` 1 hands it the keyboard, mouse and camera in ignis_run and the editor's Play.
+   * character_move sets what it does from now on: walk along `move` (world space, y ignored, length <= 1 is the share of full speed), run, and
+   * jump once if grounded (jump 1). The host moves characters after each physics step, over terrain, meshes, brushes and other colliders.
+   * character_info fills `out` (1) or returns 0 if `e` has no controller. */
+  IgnisResult (*character_add)(void* user, IgnisEntity e, float radius, float height, uint32_t player);
+  IgnisResult (*character_move)(void* user, IgnisEntity e, const float move[3], uint32_t run, uint32_t jump);
+  uint32_t (*character_info)(void* user, IgnisEntity e, IgnisCharacterInfo* out);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

@@ -197,6 +197,9 @@ struct RawHost {
     bsp_locate: Option<unsafe extern "C" fn(*mut c_void, *const f32, *mut BspPointRaw) -> u32>,
     bsp_can_see: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32) -> u32>,
     bsp_box_visible: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32) -> u32>,
+    character_add: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32, f32, u32) -> i32>,
+    character_move: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, u32, u32) -> i32>,
+    character_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut CharacterInfo) -> u32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
@@ -283,6 +286,23 @@ pub struct BspInfo {
     pub build_ms: f32,
 }
 const _: () = assert!(std::mem::size_of::<BspInfo>() == 56);
+/// A character controller's state ([`Context::character_info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CharacterInfo {
+    /// The feet.
+    pub position: [f32; 3],
+    /// Metres per second.
+    pub velocity: [f32; 3],
+    /// (0, 1, 0) while airborne.
+    pub ground_normal: [f32; 3],
+    /// 1 while standing on walkable ground.
+    pub grounded: u32,
+    /// View angles in radians.
+    pub yaw: f32,
+    pub pitch: f32,
+}
+const _: () = assert!(std::mem::size_of::<CharacterInfo>() == 48);
 #[repr(C)]
 #[derive(Default)]
 struct BspPointRaw { leaf: i32, solid: u32, area: u32, visible_leaves: u32, leaked: u32 }
@@ -696,7 +716,8 @@ impl Context<'_> {
     fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, input_action) } }
     fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, clouds_get) } }
     fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, brush_spawn) } }
-    fn has_brush_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_brush_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, character_add) } }
+    fn has_character_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1327,6 +1348,32 @@ impl Context<'_> {
     pub fn bsp_box_visible(&self, from: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
         let h = self.host();
         match h.bsp_box_visible { Some(f) if self.has_brush_api() => (unsafe { f(h.user, from.as_ptr(), min.as_ptr(), max.as_ptr()) }) != 0, _ => true }
+    }
+    // ---- character controllers (docs/CHARACTER.md) ----
+    /// Gives an entity with a Transform (at its feet) a character controller (`radius` / `height` `None`: 0.35 / 1.8 m) and, if it has no
+    /// collider, a matching capsule. `player`: the keyboard, mouse and camera of ignis_run and the editor's Play drive it.
+    pub fn character_add(&mut self, e: Entity, radius: Option<f32>, height: Option<f32>, player: bool) -> Result<(), Error> {
+        let h = self.host();
+        match h.character_add {
+            Some(f) if self.has_character_api() => check(unsafe { f(h.user, e.into(), radius.unwrap_or(0.0), height.unwrap_or(0.0), player as u32) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// What a character does from now on: walk along `dir` (world space, y ignored; a length below 1 walks slower), run, and jump once if
+    /// it stands on the ground.
+    pub fn character_move(&mut self, e: Entity, dir: [f32; 3], run: bool, jump: bool) -> Result<(), Error> {
+        let h = self.host();
+        match h.character_move {
+            Some(f) if self.has_character_api() => check(unsafe { f(h.user, e.into(), dir.as_ptr(), run as u32, jump as u32) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// A character's position, velocity and ground contact; `None` if `e` has no controller (or the host is older).
+    pub fn character_info(&self, e: Entity) -> Option<CharacterInfo> {
+        let h = self.host();
+        let f = h.character_info.filter(|_| self.has_character_api())?;
+        let mut i = CharacterInfo::default();
+        if unsafe { f(h.user, e.into(), &mut i) } == 0 { None } else { Some(i) }
     }
     // ---- input actions and named keys (docs/PROJECTS.md, "Input actions") ----
     /// The state of an input action of the project's settings (`config/settings.json`, `"input": {"actions": ...}`); `None` when the project has no

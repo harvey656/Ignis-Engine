@@ -1,4 +1,5 @@
 #include "script/script_host.h"
+#include "physics/character.h"
 #include "ai/ai_scene.h"
 #include "net/determinism.h"
 #include "net/p2p.h"
@@ -687,6 +688,53 @@ uint32_t host_bsp_box_visible(void* user, const float from[3], const float mn[3]
   float lo[3], hi[3];
   for (int k = 0; k < 3; ++k) { lo[k] = std::min(mn[k], mx[k]); hi[k] = std::max(mn[k], mx[k]); }
   return t->box_visible(uint32_t(a), lo, hi) ? 1u : 0u;
+}
+
+// ---- character controllers ----
+IgnisResult host_character_add(void* user, IgnisEntity ie, float radius, float height, uint32_t player) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld) return IGNIS_ERR_INVALID_ARG;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{ie.index, ie.generation};
+  if (!w.alive(e) || !w.get<Transform>(e) || !std::isfinite(radius) || !std::isfinite(height)) return IGNIS_ERR_INVALID_ARG;
+  CharacterController c;
+  if (const CharacterController* old = w.get<CharacterController>(e)) c = *old;
+  if (radius > 0) c.radius = radius;
+  if (height > 0) c.height = std::max(height, 2.f * c.radius);
+  c.player = player ? 1u : 0u;
+  if (w.get<CharacterController>(e)) *w.get<CharacterController>(e) = c;
+  else w.add<CharacterController>(e, c);
+  if (!w.get<Collider>(e)) w.add<Collider>(e, character_collider(c));
+  return IGNIS_OK;
+}
+
+IgnisResult host_character_move(void* user, IgnisEntity ie, const float move[3], uint32_t run, uint32_t jump) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld) return IGNIS_ERR_INVALID_ARG;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{ie.index, ie.generation};
+  CharacterController* c = w.alive(e) ? w.get<CharacterController>(e) : nullptr;
+  if (!c || (move && !finite3(move))) return IGNIS_ERR_INVALID_ARG;
+  for (int k = 0; k < 3; ++k) c->move[k] = move ? move[k] : 0.f;
+  c->run = run ? 1u : 0u;
+  if (jump) c->jump = 1;
+  return IGNIS_OK;
+}
+
+uint32_t host_character_info(void* user, IgnisEntity ie, IgnisCharacterInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !out) return 0;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{ie.index, ie.generation};
+  const CharacterController* c = w.alive(e) ? w.get<CharacterController>(e) : nullptr;
+  const Transform* t = c ? w.get<Transform>(e) : nullptr;
+  if (!c || !t) return 0;
+  *out = IgnisCharacterInfo{};
+  for (int k = 0; k < 3; ++k) { out->position[k] = t->position[k]; out->velocity[k] = c->velocity[k]; out->ground_normal[k] = c->ground_normal[k]; }
+  out->grounded = c->grounded;
+  out->yaw = c->yaw;
+  out->pitch = c->pitch;
+  return 1;
 }
 
 // ---- the clouds' settings: the first sky's Clouds component and Sky.light_shafts ----
@@ -1652,6 +1700,9 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.bsp_locate = host_bsp_locate;
   host.bsp_can_see = host_bsp_can_see;
   host.bsp_box_visible = host_bsp_box_visible;
+  host.character_add = host_character_add;
+  host.character_move = host_character_move;
+  host.character_info = host_character_info;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;
