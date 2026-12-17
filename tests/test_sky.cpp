@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "render/env_map.h"
+#include "render/scene_view.h"
 #include "scene/transform.h"
 #include "sky/sky.h"
 #include "terrain/wind.h"
@@ -358,6 +359,22 @@ int main() {
     CHECK(cloud_transmittance(cp, above, up) == 1.f);
     const float at0[3] = {0.f, 0.f, 0.f};
     CHECK(cloud_transmittance(cp, at0, low_sun) == 1.f);   // a sun at the horizon is not shadowed (the shaders agree)
+    // how much of the sky the deck hides (the ambient light from the cloud bases), rising with the coverage; nothing from above the deck
+    {
+      float cov = -1.f, thr = -1.f, cov_lo = 0.f, thr_lo = 0.f, cov_hi = 0.f, thr_hi = 0.f;
+      cloud_sky_cover(cloud_params_from(Clouds{0}, zero), at0, &cov, &thr);
+      CHECK(cov == 0.f && thr == 0.f);
+      Clouds lo = cc, hi = cc;
+      lo.coverage = 0.15f;
+      hi.coverage = 0.9f;
+      cloud_sky_cover(cloud_params_from(lo, zero), at0, &cov_lo, &thr_lo);
+      cloud_sky_cover(cloud_params_from(hi, zero), at0, &cov_hi, &thr_hi);
+      std::printf("sky hidden by clouds at coverage 0.15 / 0.9: %.2f %.2f (through %.3f %.3f)\n", cov_lo, cov_hi, thr_lo, thr_hi);
+      CHECK(cov_lo >= 0.f && cov_lo < cov_hi && cov_hi <= 1.f && cov_hi > 0.5f);
+      CHECK(thr_hi > 0.f && thr_hi < 0.2f && thr_lo >= thr_hi * 0.5f);
+      cloud_sky_cover(cloud_params_from(hi, zero), above, &cov, &thr);
+      CHECK(cov == 0.f && thr == 0.f);
+    }
     // cloud types: the rows at whole numbers, blends between, clamped outside 0..3; cumulus keeps the old column (= shape)
     {
       const CloudTypeParams st = cloud_type_params(0.f), cu = cloud_type_params(2.f), cb = cloud_type_params(9.f), mid = cloud_type_params(1.5f);
@@ -449,7 +466,9 @@ int main() {
     CHECK(near(ss.state().clouds.offset[0], -45.0, 1e-3) && near(ss.state().clouds.offset[1], 6.0 + 12.0 - 2.0, 1e-3));
     SceneRenderOptions ro;
     ss.apply(&ro);
-    CHECK(near(ro.env.intensity, 1.0 + 1.2 * 0.45, 1e-5));
+    CHECK(ro.env.intensity == 1.f);   // the clouds go into the ambient light in the shaders now, not by a brighter environment
+    CHECK(ss.state().cloud_cover > 0.f && ss.frame()->v[27] == ss.state().cloud_cover && ss.frame()->v[31] == ss.state().cloud_through);
+    CHECK(near(ss.frame()->light_shafts, 0.5, 1e-6));
     // a layer, then off
     world.get<Clouds>(se)->mode = 1;
     ss.update(world, 0.f, false);
@@ -458,6 +477,34 @@ int main() {
     ss.update(world, 0.f, false);
     ss.apply(&ro);
     CHECK(ss.frame()->cloud_noise == nullptr && ss.frame()->v[32] == 0.f && ro.env.intensity == 1.f && ss.state().cloud_transmittance == 1.f);
+    CHECK(ss.frame()->v[27] == 0.f && ss.frame()->v[31] == 0.f);
+    // light shafts: where the light is on screen, fading out off it, none behind the camera or below the horizon
+    {
+      SkyFrame f = *ss.frame();
+      f.light_shafts = 0.8f;
+      const Mat4 vp = perspective(1.0f, 16.f / 9.f, 0.1f, 1000.f);   // looking down -Z
+      auto aim = [&](float x, float y, float z) {
+        const float n = std::sqrt(x * x + y * y + z * z);
+        f.v[52] = x / n; f.v[53] = y / n; f.v[54] = z / n;
+      };
+      float p[8];
+      aim(0.f, 0.2f, -1.f);
+      CHECK(light_shafts_params(f, vp, 1600, 900, p));
+      CHECK(near(p[0], 0.5, 1e-4) && p[1] < 0.5f && p[1] > 0.f && near(p[2], 0.8, 1e-5) && p[3] == 0.f && near(p[4], 16.0 / 9.0, 1e-5));
+      aim(0.f, 0.2f, 1.f);
+      CHECK(!light_shafts_params(f, vp, 1600, 900, p));   // behind
+      aim(1.f, 0.05f, -0.2f);
+      CHECK(!light_shafts_params(f, vp, 1600, 900, p));   // far off to the side
+      aim(1.2f, 0.05f, -1.f);
+      CHECK(light_shafts_params(f, vp, 1600, 900, p) && p[0] > 1.f && p[3] > 0.f && p[3] < 1.f);   // just off screen: fading
+      aim(0.f, -0.1f, -1.f);
+      CHECK(!light_shafts_params(f, vp, 1600, 900, p));   // set
+      aim(0.f, 0.2f, -1.f);
+      f.light_shafts = 0.f;
+      CHECK(!light_shafts_params(f, vp, 1600, 900, p));
+      f.light_shafts = NAN;
+      CHECK(!light_shafts_params(f, vp, 1600, 900, p));
+    }
     // garbage stays harmless
     Clouds* bad = world.get<Clouds>(se);
     bad->mode = 2; bad->coverage = NAN; bad->density = INFINITY; bad->altitude = -INFINITY; bad->thickness = 0.f; bad->scale = 0.f;

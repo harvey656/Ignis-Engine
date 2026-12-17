@@ -124,6 +124,7 @@ private:
   // the clouds' own pass (SkyFrame::cloud_resolution / cloud_temporal): its history (RGBA16F at the pass's size), last frame's
   // view-projection and a frame count for the moving ray offsets
   ComPtr<ID3D12PipelineState> cloud_pso_;
+  ComPtr<ID3D12PipelineState> shafts_pso_;  // light shafts (ShaftsPS): the rays, and their composite
   ComPtr<ID3D12Resource> cloud_hist_;
   uint32_t cloud_hist_w_ = 0, cloud_hist_h_ = 0;
   bool cloud_hist_valid_ = false;

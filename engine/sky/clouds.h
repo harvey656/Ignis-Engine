@@ -85,5 +85,10 @@ float cloud_shape(const CloudParams& p, float x, float z, int lod = 0);
 float cloud_column(const CloudParams& p, float shape);
 // Transmittance of the deck for light arriving along -to_light at point p (to_light unit, towards the light), as the shaders' shadows.
 float cloud_transmittance(const CloudParams& p, const float pos[3], const float to_light[3]);
+// What the deck does to the sky's light at pos (the ambient light on the ground): `cover` 0..1, the share of the sky's light (cosine-weighted
+// over the upper half of the sky) the clouds hide; `through` how much of the light on the clouds reaches their bases (their brightness seen from
+// below, per unit of that light; ~0.15 thin .. ~0.01 under a thick storm deck). Both 0 without clouds. The shaders blend the ambient light from
+// above towards the cloud bases by `cover`, and use `through` for the bases' brightness (also in reflections).
+void cloud_sky_cover(const CloudParams& p, const float pos[3], float* cover, float* through);
 
 }  // namespace ignis::sky

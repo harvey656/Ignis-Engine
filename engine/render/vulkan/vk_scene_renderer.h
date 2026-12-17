@@ -218,6 +218,7 @@ private:
   // the clouds' own pass (SkyFrame::cloud_resolution / cloud_temporal): its pipeline, its history (RGBA16F at the pass's size, owned here
   // and imported into the graph), last frame's view-projection and a frame count for the moving ray offsets
   VkPipeline cloud_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline shafts_pipeline_ = VK_NULL_HANDLE;   // light shafts (shaders/shafts.frag): the rays, and their composite
   GpuTexture cloud_hist_{};
   uint32_t cloud_hist_w_ = 0, cloud_hist_h_ = 0;
   bool cloud_hist_valid_ = false;

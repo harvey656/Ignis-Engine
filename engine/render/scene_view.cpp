@@ -573,6 +573,28 @@ float halton(uint32_t index, uint32_t base) {
   return r;
 }
 
+bool light_shafts_params(const SkyFrame& sky, const Mat4& view_proj, uint32_t width, uint32_t height, float out[8]) {
+  if (!(sky.light_shafts > 0.f) || width == 0 || height == 0) return false;
+  const float* L = sky.v + 52;   // [13].xyz: towards the driven light (the sun, or the moon at night)
+  if (!(L[1] > -0.02f)) return false;
+  float c[4];
+  for (int r = 0; r < 4; ++r) c[r] = view_proj.at(r, 0) * L[0] + view_proj.at(r, 1) * L[1] + view_proj.at(r, 2) * L[2];   // a point at infinity
+  if (!(c[3] > 1e-6f)) return false;
+  const float u = 0.5f + 0.5f * c[0] / c[3], v = 0.5f - 0.5f * c[1] / c[3];
+  const float off = std::max(std::max(-u, u - 1.f), std::max(-v, v - 1.f));
+  const float x = std::min(std::max(off / 0.35f, 0.f), 1.f), fade = x * x * (3.f - 2.f * x);
+  const float horizon = std::min(std::max(L[1] / 0.05f + 0.4f, 0.f), 1.f);   // sinking into the horizon
+  const float strength = std::min(sky.light_shafts, 1.f) * horizon;
+  if (fade >= 1.f || !(strength > 0.f) || !std::isfinite(u) || !std::isfinite(v)) return false;
+  out[0] = u;
+  out[1] = v;
+  out[2] = strength;
+  out[3] = fade;
+  out[4] = float(width) / float(height);
+  for (int i = 0; i < 3; ++i) out[5 + i] = 0.6f * std::max(sky.v[48 + i], 0.f);   // [12]: the light on the clouds
+  return true;
+}
+
 Mat4 jitter_projection(const Mat4& proj, float jx, float jy) {
   Mat4 r = proj;
   if (proj.at(3, 3) > 0.5f) {  // orthographic: w = 1

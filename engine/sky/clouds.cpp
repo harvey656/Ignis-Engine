@@ -288,4 +288,34 @@ float cloud_transmittance(const CloudParams& p, const float pos[3], const float 
   return std::exp(-cloud_column(p, s) * p.sigma * p.thickness * 0.15f);
 }
 
+void cloud_sky_cover(const CloudParams& p, const float pos[3], float* cover, float* through) {
+  *cover = 0.f;
+  *through = 0.f;
+  if (p.mode == CloudMode::Off) return;
+  const float mid = p.base + 0.5f * p.thickness;
+  if (mid <= pos[1]) return;   // above the deck: the sky above is clear
+  double wsum = 0.0, wc = 0.0, wt = 0.0;
+  constexpr int kAz = 24, kEl = 10;
+  for (int e = 0; e < kEl; ++e) {
+    const float el = (float(e) + 0.5f) / float(kEl) * 0.5f * 3.14159265f;   // elevation
+    const float cy = std::sin(el), cr = std::cos(el);
+    const double w = double(cy) * double(cr);   // cosine weight x solid angle (cos elevation)
+    for (int a = 0; a < kAz; ++a) {
+      const float az = (float(a) + 0.5f) / float(kAz) * 2.f * 3.14159265f;
+      const float d[3] = {cr * std::cos(az), cy, cr * std::sin(az)};
+      const float t = (mid - pos[1]) / std::max(d[1], 0.02f);
+      const float s = cloud_shape(p, pos[0] + d[0] * t, pos[2] + d[2] * t, int(kCloudShadowLod));
+      const float col = cloud_column(p, s);
+      const float od = col * p.sigma * p.thickness;
+      // the deck towards d: hidden sky (as the layer mode), faded into the haze far away (as the drawn clouds)
+      const float hide = (1.f - std::exp(-0.5f * od / std::max(d[1], 0.08f))) * std::exp(-t / 40000.f);
+      wsum += w;
+      wc += w * hide;
+      wt += w * hide * (0.05 + 0.25 * std::exp(-0.3f * od));   // light through the cloud to its base (multiple scattering: a slow fall)
+    }
+  }
+  *cover = wsum > 0.0 ? float(wc / wsum) : 0.f;
+  *through = wc > 1e-9 ? float(wt / wc) : 0.f;
+}
+
 }  // namespace ignis::sky

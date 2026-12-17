@@ -39,8 +39,8 @@ vec3 gradient(vec3 d, float rough) {
   return mix(g, avg, rough * rough);
 }
 bool hasMap() { return (floatBitsToUint(S[kEnvParams]).w & 1u) != 0u; }
-vec3 envDiffuse(vec3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), vec3(0.0)) : gradient(n, 1.0); }
-vec3 envSpecular(vec3 r, float rough) {
+vec3 envDiffuseMap(vec3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), vec3(0.0)) : gradient(n, 1.0); }
+vec3 envSpecularMap(vec3 r, float rough) {
   if (!hasMap()) return gradient(r, rough);
   uint slot = floatBitsToUint(S[kEnvParams]).x;
   return textureLod(textures[nonuniformEXT(slot)], equirect(envRotate(r)), rough * S[kEnvParams].y).rgb * S[kCameraFwd].w;
@@ -168,6 +168,39 @@ float cloudShadow(vec3 P, vec3 L) {
   vec3 p = P + L * t;
   float sh = cloudShapeN(cloudNoise(p.xz, 2.0));
   return mix(1.0, exp(-cloudColumn(sh) * S[kSky + 8u].z * S[kSky + 9u].y * 0.15), S[kSky + 9u].w);
+}
+// ---- the clouds in the ambient light and in reflections (SkyFrame [6].w, [7].w from sky/clouds.h cloud_sky_cover) ----
+bool cloudsLit() { return skyOn() && S[kSky + 8u].x >= 0.5; }
+// The cloud bases seen from below: the sky's light on the clouds (a little dimmer under them, a little brighter again by the light going back
+// and forth between the ground and the deck) and the sun's or moon's light through them.
+vec3 cloudBase() { return S[kSky + 11u].rgb + S[kSky + 12u].rgb * S[kSky + 7u].w; }
+// The deck in a reflection towards r from P: rgb the clouds' light, a the transmittance of the sky behind them (as the layer mode, one read
+// where r crosses the deck's middle; a rough surface reads a coarser mip, so it sees the clouds averaged). Far clouds fade into the haze.
+vec4 cloudReflect(vec3 P, vec3 r, float rough) {
+  float thick = S[kSky + 9u].y, mid = S[kSky + 9u].x + 0.5 * thick;
+  if (r.y <= 0.01 || P.y >= mid) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t = (mid - P.y) / r.y;
+  float lod = min(clamp(log2(max(t * 0.004 * S[kSky + 9u].z * 128.0, 1.0)), 2.5, 4.0) + rough * 4.0, 4.5);   // coarse, as the sky's far clouds
+  vec3 p = P + r * t;
+  float col = cloudColumn(cloudShapeN(cloudNoise(p.xz, lod)));
+  float od = col * S[kSky + 8u].z * thick;
+  float T = mix(1.0, exp(-0.5 * od / max(r.y, 0.08)), exp(-t / 20000.0));
+  float cv = max(dot(r, S[kSky + 13u].xyz), 0.0);   // brighter towards the light: the silver lining
+  vec3 c = cloudBase() + S[kSky + 12u].rgb * (0.3 * pow(cv, 12.0) * exp(-0.3 * od));
+  return vec4(c * (1.0 - T), T);
+}
+// The ambient light (irradiance / pi) for normal n: the sky's, and from above, the cloud bases' instead of the sky they hide.
+vec3 envDiffuse(vec3 n) {
+  vec3 e = envDiffuseMap(n);
+  if (!cloudsLit()) return e;
+  return mix(e, cloudBase(), S[kSky + 6u].w * clamp(0.5 + 0.5 * n.y, 0.0, 1.0));
+}
+// The reflected light towards r from P: the environment (the sky without clouds) behind the clouds.
+vec3 envSpecular(vec3 P, vec3 r, float rough) {
+  vec3 e = envSpecularMap(r, rough);
+  if (!cloudsLit()) return e;
+  vec4 c = cloudReflect(P, r, rough);
+  return e * c.a + c.rgb;
 }
 float shadowTile(uint tile, vec3 P, vec3 N, float ndl, uint slot) {
   vec4 tp = S[kTileParams + tile];
@@ -351,7 +384,7 @@ void main() {
   vec4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
-  vec3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
+  vec3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(vWorld, R, rough) * (f0 * AB.x + AB.y) * ao;
 
   outColor = vec4(aerial(Lo + ambient + emissive, vWorld), base.a);
 }

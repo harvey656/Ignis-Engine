@@ -248,6 +248,9 @@ void EditorUi::sky_panel() {
     grouped("Exposure bias");
     ch |= ImGui::SliderFloat("Adaptation speed", &s.adapt_speed, 0.1f, 10.f, "%.1f / s", ImGuiSliderFlags_Logarithmic);
     grouped("Exposure speed");
+    ch |= ImGui::SliderFloat("Light shafts", &s.light_shafts, 0.f, 1.f, "%.2f");
+    grouped("Light shafts");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rays from the sun or moon through gaps in the clouds and past what stands in front of it");
     if (ch) doc_.set_component(uid, doc_.sky.sky, &s);
   }
   ImGui::EndDisabled();

@@ -50,6 +50,8 @@ struct Sky {
   float exposure_bias = 0.f;    // stops added to the metered exposure
   float exposure_min = -4.f, exposure_max = 6.f;   // limits of the metered exposure, stops
   float adapt_speed = 1.5f;     // 1/s to a darker image (brightening takes twice as long)
+  // light shafts: rays of the sun (or moon) through gaps in the clouds and past what stands in front of it, 0 off .. 1 strong
+  float light_shafts = 0.5f;
 };
 
 struct SkyComponents { ComponentId sky, clouds, weather; };   // registers Clouds (sky/clouds.h) and Weather (sky/weather.h) too
@@ -77,6 +79,8 @@ struct SkyState {
   bool moon_drives_light = false;          // the driven light follows the moon
   CloudParams clouds;                      // the first Clouds component (mode Off: none), with its drift
   float cloud_transmittance = 1.f;         // of the driven light's path through the deck above the world origin
+  float cloud_cover = 0.f, cloud_through = 0.f;   // cloud_sky_cover() above the world origin: the ambient light's cloud share and base brightness
+  float light_shafts = 0.5f;               // 0..1
   Entity light;                            // the driven directional light (invalid: none / drive_light off)
   // weather (a Weather component; weather_active false: none, the Clouds / Sky fields apply as they are)
   bool weather_active = false;

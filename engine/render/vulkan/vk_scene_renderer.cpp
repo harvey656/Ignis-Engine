@@ -30,6 +30,7 @@
 #include "prepass.frag.spv.h"
 #include "prepass.vert.spv.h"
 #include "ssao.frag.spv.h"
+#include "shafts.frag.spv.h"
 #include "taa.frag.spv.h"
 #include "dof.frag.spv.h"
 #include "ssao_blur.frag.spv.h"
@@ -942,6 +943,8 @@ void VkSceneRenderer::make_pipelines() {
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   dof_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_dof_frag, sizeof(spv_dof_frag)), layout_, hdr_format_,
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
+  shafts_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_shafts_frag, sizeof(spv_shafts_frag)), layout_, hdr_format_,
+                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   ae_lum_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_exposure_lum_frag, sizeof(spv_exposure_lum_frag)), layout_,
@@ -1928,6 +1931,10 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     cloud_hist_valid_ = false;
   }
 
+  float shafts_p[8] = {};
+  const bool want_shafts = background && st->has_sky && shafts_pipeline_ != VK_NULL_HANDLE &&
+                           light_shafts_params(st->sky, st->dl.view_proj, width, height, shafts_p);
+  if (want_shafts) stats.post_passes += 2;
   g.add_pass("forward", QueueType::Graphics,
              [=, this](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
@@ -1952,7 +1959,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                da.imageView = dep.view;
                da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
                da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-               da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+               da.storeOp = want_shafts ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;   // the light shafts read it
                da.clearValue.depthStencil = {1.f, 0};
                VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
                ri.renderArea = {{0, 0}, {color.width, color.height}};
@@ -2081,7 +2088,35 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
                  run_post(vkb, dof_pipeline_, vkb.image(dof_out), pcs);
                });
   }
-  const ResourceHandle lit = want_dof ? dof_out : taa_lit;
+  const ResourceHandle lit_dof = want_dof ? dof_out : taa_lit;
+  // ---- light shafts: the bright sky round the light blurred towards it (half size), then added on ----
+  ResourceHandle lit = lit_dof;
+  if (want_shafts) {
+    const ResourceHandle rays = g.create_image("shafts", {std::max(1u, width / 2), std::max(1u, height / 2), Format::RGBA16_FLOAT});
+    const ResourceHandle out = g.create_image("shafted", {width, height, Format::RGBA16_FLOAT});
+    const uint32_t frame = cloud_frame;
+    g.add_pass("shafts", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit_dof, Usage::ShaderRead); b.read(depth, Usage::ShaderRead); b.write(rays, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, lit_dof, vkb.linear_sampler());
+                 pcs.tex[1] = sampled(vkb, depth, nearest_);
+                 pcs.tex[3] = 0u;
+                 pcs.tex[4] = frame;
+                 std::memcpy(pcs.p, shafts_p, sizeof shafts_p);
+                 run_post(vkb, shafts_pipeline_, vkb.image(rays), pcs);
+               });
+    g.add_pass("shafts_add", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit_dof, Usage::ShaderRead); b.read(rays, Usage::ShaderRead); b.write(out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& vkb = static_cast<VulkanBackend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(vkb, lit_dof, nearest_);
+                 pcs.tex[1] = sampled(vkb, rays, vkb.linear_sampler());
+                 pcs.tex[3] = 1u;
+                 run_post(vkb, shafts_pipeline_, vkb.image(out), pcs);
+               });
+    lit = out;
+  }
 
   // ---- auto exposure: meter the image, adapt last frame's exposure towards the target (stored after tone mapping) ----
   ResourceHandle ae_out{}, ae_hist{};

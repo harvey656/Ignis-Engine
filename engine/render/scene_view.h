@@ -75,7 +75,7 @@ struct WindFrame {
 // and lit surfaces fade into the air with distance (aerial perspective). [0] unit direction to the sun, cos of its angular radius | [1] sun disc radiance, flags (uint
 // bits; written by pack_scene_block: 1 = sky on) | [2] direction to the moon, cos of its angular radius | [3] moon disc radiance, twinkle clock (s) | [4] sky-view slot, aerial slot (uint
 // bits; written by pack_scene_block), km of atmosphere per world metre, aerial table range (km) | [5..7] xyz: star rotation columns (equatorial -> world), [5].w star
-// brightness. The two tables are RGBA16F images: the sky view (kSkyViewW x kSkyViewH; u = azimuth as in an equirect map, v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) with l
+// brightness, [6].w the share of the sky's light the clouds hide (ambient), [7].w how bright the cloud bases are per unit of the light on the clouds. The two tables are RGBA16F images: the sky view (kSkyViewW x kSkyViewH; u = azimuth as in an equirect map, v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) with l
 // the elevation) and the aerial perspective (kAerialSlices slices of kAerialDirs x kAerialDirs side by side; directions as the sky view, slice s at
 // range * ((s + 1) / kAerialSlices)^2; rgb in-scattered light, a transmittance).
 // Clouds (sky/clouds.h): [8] mode (0 off, 1 layer, 2 volume), coverage, extinction per metre, noise slot (uint bits; written by pack_scene_block) |
@@ -92,6 +92,7 @@ struct SkyFrame {
   uint64_t cloud_noise_id = 0;
   uint32_t cloud_resolution = 0;   // the clouds' own pass (Clouds.resolution, .temporal): 0 full, 1 half, 2 quarter size;
   bool cloud_temporal = false;     // with temporal, it blends with its last frame. Full size without temporal: the sky pass marches them.
+  float light_shafts = 0.f;        // strength of the light shafts post pass (Sky.light_shafts), 0 off
   float v[56] = {};
 };
 
@@ -362,6 +363,10 @@ bool projection_near_far(const Mat4& proj, float* near_plane, float* far_plane);
 constexpr int kBloomLevels = 4;
 // Halton low-discrepancy sequence value in [0,1) (index >= 0, base 2 or 3 for TAA jitter).
 float halton(uint32_t index, uint32_t base);
+// The light shafts pass's constants (shaders/shafts.frag p0..p7) for a sky seen through view_proj on a width x height image: the driven light's
+// position (uv, y down), strength, how far off screen it is (0..1), aspect, and the brightest a sky sample counts (rgb). False when there are
+// no shafts to draw: none asked for, no sky, the light behind the camera, too far off screen or below the horizon.
+bool light_shafts_params(const SkyFrame& sky, const Mat4& view_proj, uint32_t width, uint32_t height, float out[8]);
 // Offsets a projection matrix by (jx, jy) in NDC units (sub-pixel jitter), perspective or orthographic.
 Mat4 jitter_projection(const Mat4& proj, float jx, float jy);
 // Size of bloom level `i` (0 = half resolution) for a w x h target; never smaller than 1x1.

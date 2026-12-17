@@ -31,7 +31,7 @@ SkyComponents register_sky_components(World& world, SceneSchema& schema) {
                           {F(year, I32), F(month, U32), F(day, U32), F(time, F32), F(utc_offset, F32), F(latitude, F32), F(longitude, F32), F(north, F32),
                            F(time_speed, F32), F(sun_intensity, F32), F(sun_size, F32), F(moon_intensity, F32), F(star_intensity, F32), F(rayleigh, F32),
                            F(mie, F32), F(mie_g, F32), F(ozone, F32), F(ground_albedo, F32), F(altitude, F32), F(aerial_scale, F32), F(drive_light, U32),
-                           F(auto_exposure, U32), F(exposure_bias, F32), F(exposure_min, F32), F(exposure_max, F32), F(adapt_speed, F32)});
+                           F(auto_exposure, U32), F(exposure_bias, F32), F(exposure_min, F32), F(exposure_max, F32), F(adapt_speed, F32), F(light_shafts, F32)});
 #undef F
   c.clouds = register_cloud_components(world, schema).clouds;
   c.weather = register_weather_components(world, schema).weather;
@@ -161,6 +161,7 @@ void SkySystem::update(World& world, float dt, bool advance) {
   state_.exposure_min = std::min(std::max(finite_or(s.exposure_min, -4.f), -20.f), 20.f);
   state_.exposure_max = std::min(std::max(finite_or(s.exposure_max, 6.f), state_.exposure_min), 20.f);
   state_.adapt_speed = std::min(std::max(finite_or(s.adapt_speed, 1.5f), 0.01f), 100.f);
+  state_.light_shafts = std::min(std::max(finite_or(s.light_shafts, 0.5f), 0.f), 1.f);
   if (state_.weather_active) state_.exposure_bias = std::clamp(state_.exposure_bias + state_.weather_values.exposure, -20.f, 20.f);
 
   SkyLight lights[2];
@@ -230,6 +231,7 @@ void SkySystem::update(World& world, float dt, bool advance) {
     }
     const float origin[3] = {0.f, 0.f, 0.f};
     state_.cloud_transmittance = cloud_transmittance(state_.clouds, origin, state_.moon_drives_light ? c.moon_dir : c.sun_dir);
+    cloud_sky_cover(state_.clouds, origin, &state_.cloud_cover, &state_.cloud_through);
   }
   fill_frame();
 
@@ -402,6 +404,7 @@ void SkySystem::fill_frame() {
   f.cloud_noise_id = 0;
   f.cloud_resolution = 0;
   f.cloud_temporal = false;
+  f.light_shafts = state_.light_shafts;
   if (cp.mode != CloudMode::Off) {
     f.cloud_resolution = cp.resolution;
     f.cloud_temporal = cp.temporal;
@@ -419,6 +422,8 @@ void SkySystem::fill_frame() {
     f.v[41] = cp.offset[1];
     f.v[42] = cp.detail;
     f.v[43] = float(cp.quality);
+    f.v[27] = state_.cloud_cover;     // [6].w
+    f.v[31] = state_.cloud_through;   // [7].w
     float y[9];
     const float up[3] = {0.f, 1.f, 0.f};
     sh_basis(up, y);
@@ -540,8 +545,7 @@ void SkySystem::apply(SceneRenderOptions* ro) const {
   ro->sky = f;
   ro->env.map = products_->env.get();
   ro->env.rotation = 0.f;
-  // clouds lit by the sun brighten the sky's light on the ground (the ambient and reflections; the drawn sky has its own clouds)
-  ro->env.intensity = state_.clouds.mode != CloudMode::Off ? 1.f + 1.2f * state_.clouds.coverage : 1.f;
+  ro->env.intensity = 1.f;   // the clouds' part of the ambient light and the reflections is in the shaders ([6].w, [7].w)
   ro->env.draw_background = true;
   const bool moon = state_.moon_drives_light;
   const float* g = moon ? state_.moon_ground : state_.sun_ground;

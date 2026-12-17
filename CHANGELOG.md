@@ -26,6 +26,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 * Clouds: new `resolution` (full, half, quarter) and `temporal` fields, in the Sky panel and scene files. Below full size, or with
   temporal on, the clouds get their own pass and the sky scales them up; temporal blends each frame with the last one. Under TAA the
   ray offsets move every frame, so TAA smooths the remaining dither pattern.
+* Clouds in the lighting: the ambient light from above comes from the cloud bases where the clouds hide the sky (overcast scenes are
+  grey and soft instead of blue), and reflections (water, shiny surfaces) show the clouds. This replaces the old flat brightening of
+  the ambient light with the coverage, so cloudy scenes can look a little darker than before.
+* Light shafts: rays from the sun or moon through gaps in the clouds and past what stands in front of it. New `Sky.light_shafts`
+  (default 0.5, 0 off), in the Sky panel's Exposure section and scene files.
 
 ### 0.1.2 (2026-12-16)
 

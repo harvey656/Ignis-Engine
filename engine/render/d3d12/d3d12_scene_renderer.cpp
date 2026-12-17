@@ -1055,11 +1055,38 @@ float3 skyWithClouds(float3 d, float2 px, float2 uv) {
   return skyBackground(d, discs) * T + cc.rgb;
 }
 bool hasMap() { return (SU(kEnvParams).w & 1u) != 0u; }
-float3 envDiffuse(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
-float3 envSpecular(float3 r, float rough) {
+float3 envDiffuseMap(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)), float3(0, 0, 0)) : gradient(n, 1.0); }
+float3 envSpecularMap(float3 r, float rough) {
   if (!hasMap()) return gradient(r, rough);
   uint slot = SU(kEnvParams).x;
   return gTextures[NonUniformResourceIndex(slot)].SampleLevel(sRepeat, equirect(envRotate(r)), rough * S(kEnvParams).y).rgb * S(kCameraFwd).w;
+}
+// ---- the clouds in the ambient light and in reflections (twin of mesh.frag) ----
+bool cloudsLit() { return skyOn() && S(kSky + 8).x >= 0.5; }
+float3 cloudBase() { return S(kSky + 11).rgb + S(kSky + 12).rgb * S(kSky + 7).w; }
+float4 cloudReflect(float3 P, float3 r, float rough) {
+  float thick = S(kSky + 9).y, mid = S(kSky + 9).x + 0.5 * thick;
+  if (r.y <= 0.01 || P.y >= mid) return float4(0.0, 0.0, 0.0, 1.0);
+  float t = (mid - P.y) / r.y;
+  float lod = min(clamp(log2(max(t * 0.004 * S(kSky + 9).z * 128.0, 1.0)), 2.5, 4.0) + rough * 4.0, 4.5);
+  float3 p = P + r * t;
+  float col = cloudColumn(cloudShapeN(cloudNoise(p.xz, lod)));
+  float od = col * S(kSky + 8).z * thick;
+  float T = lerp(1.0, exp(-0.5 * od / max(r.y, 0.08)), exp(-t / 20000.0));
+  float cv = max(dot(r, S(kSky + 13).xyz), 0.0);
+  float3 cl = cloudBase() + S(kSky + 12).rgb * (0.3 * pow(cv, 12.0) * exp(-0.3 * od));
+  return float4(cl * (1.0 - T), T);
+}
+float3 envDiffuse(float3 n) {
+  float3 e = envDiffuseMap(n);
+  if (!cloudsLit()) return e;
+  return lerp(e, cloudBase(), S(kSky + 6).w * saturate(0.5 + 0.5 * n.y));
+}
+float3 envSpecular(float3 P, float3 r, float rough) {
+  float3 e = envSpecularMap(r, rough);
+  if (!cloudsLit()) return e;
+  float4 cl = cloudReflect(P, r, rough);
+  return e * cl.a + cl.rgb;
 }
 
 // ---- shadows: atlas of tiles (sun cascades, spot, six point-light faces); rects come from the block ---------------------------------
@@ -1243,7 +1270,7 @@ float4 PSMain(VOut i, bool front : SV_IsFrontFace) : SV_Target {
   float4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
-  float3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(R, rough) * (f0 * AB.x + AB.y) * ao;
+  float3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(i.world, R, rough) * (f0 * AB.x + AB.y) * ao;
   return float4(aerial(Lo + ambient + emissive, i.world), base.a);
 }
 
@@ -1557,6 +1584,32 @@ float4 DofPS(FOut i) : SV_Target {
   }
   return float4(sum / wsum, 1.0);
 }
+// Light shafts (twin of shaders/shafts.frag): c[0].w = 0 the rays (half size; x lit, y depth), 1 the composite (x lit, y rays).
+float4 ShaftsPS(FOut i) : SV_Target {
+  if (c[0].w == 1u)
+    return float4(gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, i.uv, 0.0).rgb +
+                  gTextures[NonUniformResourceIndex(c[0].y)].SampleLevel(sClamp, i.uv, 0.0).rgb, 1.0);
+  const int N = 48;
+  uint dw, dh;
+  gTextures[NonUniformResourceIndex(c[0].y)].GetDimensions(dw, dh);
+  float2 sun = float2(prm(0), prm(1));
+  float2 dlt = (sun - i.uv) * (0.85 / float(N));
+  float j = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))) + 0.618034 * float(c[1].x & 1023u));
+  float2 uv = i.uv + dlt * j;
+  float3 cap = float3(prm(5), prm(6), prm(7));
+  float3 acc = 0.0;
+  float w = 1.0;
+  for (int k = 0; k < N; ++k) {
+    int2 q = clamp(int2(uv * float2(dw, dh)), int2(0, 0), int2(dw, dh) - 1);
+    if (gTextures[NonUniformResourceIndex(c[0].y)].Load(int3(q, 0)).r >= 1.0) {
+      float2 o = (uv - sun) * float2(prm(4), 1.0);
+      acc += min(gTextures[NonUniformResourceIndex(c[0].x)].SampleLevel(sClamp, uv, 0.0).rgb, cap) * (w * exp(-dot(o, o) * 8.0));
+    }
+    w *= 0.96;
+    uv += dlt;
+  }
+  return float4(acc * (prm(2) * (1.0 - prm(3)) / float(N)), 1.0);
+}
 )";
 
 
@@ -1823,6 +1876,8 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     taa_pso_ = make_post_pso(be, L"post_taa", tone_vs_.Get(), tps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     auto dps = D3D12Backend::compile_hlsl(kMeshHlsl, "DofPS", "ps_5_1");
     dof_pso_ = make_post_pso(be, L"post_dof", tone_vs_.Get(), dps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    auto shps = D3D12Backend::compile_hlsl(kMeshHlsl, "ShaftsPS", "ps_5_1");
+    shafts_pso_ = make_post_pso(be, L"post_shafts", tone_vs_.Get(), shps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     auto als = D3D12Backend::compile_hlsl(kMeshHlsl, "AeLumPS", "ps_5_1");
     auto aas = D3D12Backend::compile_hlsl(kMeshHlsl, "AeAdaptPS", "ps_5_1");
@@ -3192,6 +3247,10 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     cloud_hist_valid_ = false;
   }
 
+  float shafts_p[8] = {};
+  const bool want_shafts = background && st->has_sky && shafts_pso_ &&
+                           light_shafts_params(st->sky, st->dl.view_proj, width, height, shafts_p);
+  if (want_shafts) stats.post_passes += 2;
   g.add_pass("forward", QueueType::Graphics,
              [=](PassBuilder& b) {
                b.write(hdr, Usage::ColorTarget);
@@ -3337,7 +3396,36 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                  run_post(d, dof_pso_.Get(), d.image(dof_out), pcs);
                });
   }
-  const ResourceHandle lit = want_dof ? dof_out : taa_lit;
+  const ResourceHandle lit_dof = want_dof ? dof_out : taa_lit;
+  // ---- light shafts: the bright sky round the light blurred towards it (half size), then added on ----
+  ResourceHandle lit = lit_dof;
+  if (want_shafts) {
+    const ResourceHandle rays = g.create_image("shafts", {std::max(1u, width / 2), std::max(1u, height / 2), Format::RGBA16_FLOAT});
+    const ResourceHandle out = g.create_image("shafted", {width, height, Format::RGBA16_FLOAT});
+    const uint32_t frame = cloud_frame;
+    g.add_pass("shafts", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit_dof, Usage::ShaderRead); b.read(depth, Usage::ShaderRead); b.write(rays, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, lit_dof);
+                 pcs.tex[1] = d.bindless_add_image(d.image(depth).resource, DXGI_FORMAT_R32_FLOAT);
+                 st->transient_slots.push_back(pcs.tex[1]);
+                 pcs.tex[3] = 0u;
+                 pcs.tex[4] = frame;
+                 std::memcpy(pcs.p, shafts_p, sizeof shafts_p);
+                 run_post(d, shafts_pso_.Get(), d.image(rays), pcs);
+               });
+    g.add_pass("shafts_add", QueueType::Graphics, [=](PassBuilder& b) { b.read(lit_dof, Usage::ShaderRead); b.read(rays, Usage::ShaderRead); b.write(out, Usage::ColorTarget); },
+               [=, this](PassContext& c) {
+                 auto& d = static_cast<D3D12Backend&>(c.backend);
+                 PostConstants pcs = blank();
+                 pcs.tex[0] = sampled(d, lit_dof);
+                 pcs.tex[1] = sampled(d, rays);
+                 pcs.tex[3] = 1u;
+                 run_post(d, shafts_pso_.Get(), d.image(out), pcs);
+               });
+    lit = out;
+  }
 
   // ---- auto exposure: meter the image, adapt last frame's exposure towards the target (stored after tone mapping) ----
   ResourceHandle ae_out{}, ae_hist{};

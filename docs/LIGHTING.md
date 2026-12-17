@@ -39,6 +39,7 @@ unchanged.
 | `exposure_bias` | 0 | stops added to the metered exposure (+1 = twice as bright) |
 | `exposure_min`, `exposure_max` | -4, 6 | limits of the metered exposure, in stops |
 | `adapt_speed` | 1.5 | how fast the eye adapts, per second, to a brighter scene (to a darker one it takes twice as long) |
+| `light_shafts` | 0.5 | strength of the rays from the sun or moon (0 off .. 1); see [Light shafts](#light-shafts) |
 
 The clock runs in `ignis_run` and in the editor's Play mode. In edit mode the sky shows the component's own time, so moving `time`
 in the Inspector moves the sun.
@@ -163,10 +164,28 @@ How it works:
   shadows move over the ground with the clouds.
 - Clouds dim the sun: `SkySystem` works out how much light gets through above the scene origin (`SkyState::cloud_transmittance`).
   With `shadow` at 1 the moving shadows do the dimming; turned down, the driven light is lowered evenly by that amount instead (at 0
-  the whole scene darkens as a cloud passes the origin). It also raises the sky's ambient light a little with the coverage, because an overcast sky scatters light down.
+  the whole scene darkens as a cloud passes the origin).
+- Clouds in the ambient light: `SkySystem` looks up from the scene origin over the whole sky and works out how much of it the deck
+  hides (`SkyState::cloud_cover`) and how much of the light on the clouds gets through to their bases (`cloud_through`). Surfaces
+  facing up get the light of the cloud bases instead of the blue sky they hide, so an overcast scene turns grey and soft rather than
+  blue. A surface facing down keeps the light bounced from the ground.
+- Clouds in reflections: a reflected ray that goes up reads the deck where it crosses the deck's middle (a coarser read on rougher
+  surfaces), so water and shiny surfaces show the clouds, with a silver lining towards the light; far ones fade into the haze. Above
+  the deck nothing changes.
 
-The environment map used for reflections and ambient light does not show the clouds yet; `run_clouds_vulkan` / `run_clouds_d3d12`
-render `samples/assets/clouds_scene.json` and report how much light gets through.
+`run_clouds_vulkan` / `run_clouds_d3d12` render `samples/assets/clouds_scene.json` and report how much light gets through.
+
+## Light shafts
+
+Rays from the sun or moon (crepuscular rays) through gaps in the clouds and past trees, hills and buildings in front of it. After
+depth of field, a half-size pass starts at each pixel and steps 48 times towards the light's position on screen, adding up the sky
+it passes (only the sky: pixels at the far plane, so whatever stands in front of the light blocks it), each step a little weaker
+and less the farther it is from the light. The bright disc itself is capped so it does not swamp the rays. A second pass scales
+the rays up and adds them to the image.
+
+They need the sky to be drawn. `Sky.light_shafts` sets their strength (0 turns the passes off). They fade out as the light leaves the
+screen (gone 35% of the screen past the edge), when it is behind the camera, and as it sinks below the horizon. Cost: two
+fullscreen passes, the first at half size with 48 samples.
 
 ## Weather
 
