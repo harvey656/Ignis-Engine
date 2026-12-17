@@ -86,6 +86,15 @@
       ],
       "clock.pause": [
         "F"
+      ],
+      "clouds.look": [
+        "C"
+      ],
+      "clouds.mode": [
+        "M"
+      ],
+      "sky.shafts": [
+        "L"
       ]
     }
   }

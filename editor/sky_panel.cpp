@@ -226,6 +226,11 @@ void EditorUi::sky_panel() {
         grouped("Cloud height");
         ch |= ImGui::DragFloat("Thickness", &c.thickness, 10.f, 10.f, 8000.f, "%.0f m");
         grouped("Cloud thickness");
+        if (c.mode == 2) {
+          ch |= ImGui::SliderFloat("Detail", &c.detail, 0.f, 1.f, "%.2f");
+          grouped("Cloud detail");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the edges are frayed and the shapes carved by the 3D noise.");
+        }
       }
       ch |= ImGui::SliderFloat("Size", &c.scale, 0.1f, 5.f, "%.2f", ImGuiSliderFlags_Logarithmic);
       grouped("Cloud size");
@@ -233,8 +238,18 @@ void EditorUi::sky_panel() {
       grouped("Cloud shadows");
       ch |= ImGui::SliderFloat("Drift with the wind", &c.wind_scale, 0.f, 10.f, "%.1f x");
       grouped("Cloud drift");
+      ch |= ImGui::SliderFloat("Own wind", &c.wind_speed, 0.f, 40.f, "%.1f m/s");
+      grouped("Cloud wind");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("The clouds' own drift, added to the scene's wind (winds aloft often blow another way).");
+      if (c.wind_speed > 0.f) {
+        ch |= ImGui::SliderFloat("Own wind direction", &c.wind_direction, 0.f, 360.f, "%.0f deg");
+        grouped("Cloud wind direction");
+      }
       if (ch) doc_.set_component(uid, doc_.sky.clouds, &c);
-      if (st.clouds.mode != sky::CloudMode::Off) ImGui::TextDisabled("%.0f%% of the light gets through above the origin", double(st.cloud_transmittance) * 100.0);
+      if (st.clouds.mode != sky::CloudMode::Off) {
+        ImGui::TextDisabled("%.0f%% of the light gets through above the origin", double(st.cloud_transmittance) * 100.0);
+        ImGui::TextDisabled("%.0f%% of the sky hidden (lit by the cloud bases)", double(st.cloud_cover) * 100.0);
+      }
     }
   }
 

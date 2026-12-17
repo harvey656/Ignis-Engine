@@ -179,6 +179,20 @@ typedef struct IgnisSkyInfo {
   char weather[32];           /* the preset the weather is (blending towards); "" without a Weather component */
 } IgnisSkyInfo;
 
+/* The clouds' settings (IgnisHost::clouds_get / clouds_set; docs/LIGHTING.md, "Clouds"): the sky's Clouds component and Sky.light_shafts.
+ * While a Weather component is on the sky, the weather sets coverage, density and type (and blends them); the values here are the
+ * component's own, used without a Weather. The rest always apply. */
+typedef struct IgnisCloudSettings {
+  uint32_t mode;        /* 0 off, 1 flat layer (cheap), 2 volumetric */
+  uint32_t quality;     /* volumetric samples: 0 low (32), 1 medium (48), 2 high (64), 3 epic (128) */
+  uint32_t resolution;  /* the clouds' own pass: 0 full, 1 half, 2 quarter size */
+  uint32_t temporal;    /* 1: blend each frame's clouds with the last ones */
+  float coverage;       /* 0 clear .. 1 overcast */
+  float density;        /* multiple of a typical cumulus' extinction */
+  float type;           /* 0 stratus, 1 stratocumulus, 2 cumulus, 3 cumulonimbus (fractions blend) */
+  float light_shafts;   /* strength of the rays from the sun or moon, 0 off .. 1 */
+} IgnisCloudSettings;
+
 /* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
 typedef struct IgnisAiValue {
   uint32_t type;
@@ -477,6 +491,11 @@ typedef struct IgnisHost {
    * ...; 0 for an unknown name). Keys are up while the game window (the editor's viewport) does not have focus and in headless runs. */
   uint32_t (*input_action)(void* user, const char* name, uint32_t* flags);
   uint32_t (*input_key)(void* user, const char* key, uint32_t* flags);
+  /* The clouds' settings (docs/LIGHTING.md); members below exist only if `size` covers them (check against offsetof(IgnisHost, clouds_set) + sizeof(void*)).
+   * clouds_get fills `out` from the sky's Clouds component and returns 1 (0 without a sky system, a Sky, or a Clouds component on it). clouds_set writes
+   * them back (out-of-range values are clamped when the sky next updates; NaN or infinite ones are refused: IGNIS_ERR_INVALID_ARG, nothing changed). */
+  uint32_t (*clouds_get)(void* user, IgnisCloudSettings* out);
+  IgnisResult (*clouds_set)(void* user, const IgnisCloudSettings* in);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

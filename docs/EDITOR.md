@@ -213,13 +213,14 @@ directional light for the sun if the scene has none. The panel edits them (every
   *Stop*, the sky goes back to the time in the component.
 - **Weather**: one button per preset (clear, fair, cloudy, overcast, hazy, storm), the transition time and whether the weather sets the wind. Outside play a new
   preset shows at once; with the time-lapse on (or in play) it blends, with a bar showing from where to where and how far.
-- **Clouds**: off / layer / volumetric, size, shadows and drift; coverage, density, height and thickness when no Weather sets them. Below, how much light gets
-  through above the origin.
-- **Exposure**: auto exposure, its bias and adaptation speed.
+- **Clouds**: off / layer / volumetric; quality (volumetric), resolution and temporal; size, shadows, drift with the wind and the clouds' own wind; type,
+  coverage, density, height, thickness and detail when no Weather sets them. Below, how much light gets through above the origin and how much of the sky the
+  clouds hide (the ambient light then comes from their bases).
+- **Exposure**: auto exposure, its bias and adaptation speed, and the strength of the light shafts.
 
 See [LIGHTING.md](LIGHTING.md). `--sky-demo` (headless) adds a sky in late afternoon, turns the weather to a storm with the time-lapse on and reports it (the
 `editor_sky_*` CTest). For screenshots, `--cam X,Y,Z` and `--look X,Y,Z` place the viewport camera (applied after any `--focus`), e.g.
-`ignis_editor --project samples/projects/day-night --headless-ui out.png --workspace Lighting --cam 0,40,-120 --look 0,10,0`.
+`ignis_editor --project samples/projects/day-night/.ignisproject --headless-ui out.png --workspace lighting --cam 192,90,25 --look 192,30,260`.
 
 ## Terrain
 

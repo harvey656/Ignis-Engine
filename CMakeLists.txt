@@ -838,7 +838,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_input_actions_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_input_actions_${api}.png
                  --project ${CMAKE_SOURCE_DIR}/samples/projects/day-night/.ignisproject --project-settings input --hold 2@4-6 --hold Q@5-9 --frames 12 --validation)
         set_tests_properties(editor_input_actions_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
-                             PASS_REGULAR_EXPRESSION "weather.fair pressed at frame 4.*clock.back pressed at frame 5.*weather.fair released at frame 7.*clock.back released at frame 10.*project-settings: rows=9 ")
+                             PASS_REGULAR_EXPRESSION "weather.fair pressed at frame 4.*clock.back pressed at frame 5.*weather.fair released at frame 7.*clock.back released at frame 10.*project-settings: rows=12 ")
         # the search finds the Day and Night sample's weather actions across the pages (the sample's file is only read)
         add_test(NAME editor_project_settings_search_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_project_settings_search_${api}.png
                  --project ${CMAKE_SOURCE_DIR}/samples/projects/day-night/.ignisproject --project-settings input --settings-search weather --frames 6 --validation)

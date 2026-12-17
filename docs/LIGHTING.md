@@ -214,7 +214,7 @@ A `Weather` component on the sky's entity (`engine/sky/weather.h`) picks a prese
 - The haze changes the atmosphere tables (about 100 ms to build): it moves in steps of 0.05, so a blend rebuilds them a few dozen times, and interactive hosts
   build them on a worker thread while the old ones stay in use.
 - Under a closed deck the clouds' own ambient light turns grey (light scattered inside them rather than the blue sky).
-- Scripts read the sky and change the weather and the clock through the script ABI ([SCRIPTING.md](SCRIPTING.md)); the editor's **Sky & Weather** panel edits
+- Scripts read the sky and change the weather, the clock and the clouds through the script ABI ([SCRIPTING.md](SCRIPTING.md)); the editor's **Sky & Weather** panel edits
   it all ([EDITOR.md](EDITOR.md#sky-and-weather)).
 
 ## The driven light
@@ -238,7 +238,7 @@ Turn `drive_light` off to keep a hand-placed light while the sky still moves.
   brightens, the exposure eases over time and settles, and switching it off gives back the exact image without it.
 - `test_sky` (weather): the presets, the blend over its transition (and how often it rebuilds the atmosphere), changes outside play, unknown names, the setter
   with its own transition and on a sky without weather, the clock setter, garbage values, the wind it sets.
-- `sky_host`: the script ABI's sky and weather functions (`sky_info`, `sky_set_time`, `sky_set_time_speed`, `weather_set`).
+- `sky_host`: the script ABI's sky and weather functions (`sky_info`, `sky_set_time`, `sky_set_time_speed`, `weather_set`, `clouds_get`, `clouds_set`).
 - `editor_sky_vulkan` / `editor_sky_d3d12`: the editor's Sky & Weather panel with a storm blended in by the time-lapse.
 - `run_clouds_vulkan` / `run_clouds_d3d12`: `samples/assets/clouds_scene.json` with a volumetric deck at coverage 0.5 drifting in the
   wind; the run reports the light through the clouds above the origin.

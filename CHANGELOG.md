@@ -31,6 +31,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   the ambient light with the coverage, so cloudy scenes can look a little darker than before.
 * Light shafts: rays from the sun or moon through gaps in the clouds and past what stands in front of it. New `Sky.light_shafts`
   (default 0.5, 0 off), in the Sky panel's Exposure section and scene files.
+* Scripts: new `clouds_get` / `clouds_set` in the script ABI (Rust `ctx.clouds()` / `ctx.set_clouds()`) read and change the clouds' mode,
+  quality, resolution, temporal, coverage, density, type and the light shafts.
+* Day and Night sample: half-size temporal clouds and light shafts by default; new keys C (the clouds' cost), M (volumetric / layer) and
+  L (light shafts).
 
 ### 0.1.2 (2026-12-16)
 

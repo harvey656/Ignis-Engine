@@ -188,6 +188,8 @@ struct RawHost {
     weather_set: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32) -> i32>,
     input_action: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32>,
     input_key: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32>,
+    clouds_get: Option<unsafe extern "C" fn(*mut c_void, *mut CloudSettings) -> u32>,
+    clouds_set: Option<unsafe extern "C" fn(*mut c_void, *const CloudSettings) -> i32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
@@ -208,6 +210,30 @@ impl ButtonState {
     fn from_flags(f: u32) -> Self { ButtonState { held: f & 1 != 0, pressed: f & 2 != 0, released: f & 4 != 0 } }
 }
 
+/// The clouds' settings ([`Context::clouds`], [`Context::set_clouds`]): the sky's `Clouds` component and `Sky.light_shafts`. While a `Weather`
+/// component is on the sky the weather sets coverage, density and type; these are the component's own values, used without one.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CloudSettings {
+    /// 0 off, 1 flat layer (cheap), 2 volumetric.
+    pub mode: u32,
+    /// Volumetric samples: 0 low (32), 1 medium (48), 2 high (64), 3 epic (128).
+    pub quality: u32,
+    /// The clouds' own pass: 0 full, 1 half, 2 quarter size.
+    pub resolution: u32,
+    /// 1: blend each frame's clouds with the last ones.
+    pub temporal: u32,
+    /// 0 clear .. 1 overcast.
+    pub coverage: f32,
+    /// Multiple of a typical cumulus' extinction.
+    pub density: f32,
+    /// 0 stratus, 1 stratocumulus, 2 cumulus, 3 cumulonimbus (fractions blend).
+    pub cloud_type: f32,
+    /// Strength of the rays from the sun or moon, 0 off .. 1.
+    pub light_shafts: f32,
+}
+// IgnisCloudSettings: four uint32_t, then four float
+const _: () = assert!(std::mem::size_of::<CloudSettings>() == 32 && std::mem::offset_of!(CloudSettings, coverage) == 16);
 /// What the sky shows this frame ([`Context::sky`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyInfo {
@@ -603,7 +629,8 @@ impl Context<'_> {
     fn has_net_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, p2p_stats) } }
     fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, sky_info) } }
     fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, input_action) } }
-    fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, clouds_get) } }
+    fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1164,6 +1191,19 @@ impl Context<'_> {
         let Some(f) = h.weather_set.filter(|_| self.has_sky_api()) else { return Err(Error::InvalidArg) };
         let name = CString::new(preset).map_err(|_| Error::InvalidArg)?;
         check(unsafe { f(h.user, name.as_ptr(), seconds.unwrap_or(-1.0)) })
+    }
+    /// The clouds' settings; `None` without a sky with a `Clouds` component (or a host older than this call).
+    pub fn clouds(&self) -> Option<CloudSettings> {
+        let h = self.host();
+        let f = h.clouds_get.filter(|_| self.has_cloud_api())?;
+        let mut c = CloudSettings::default();
+        if unsafe { f(h.user, &mut c) } == 0 { None } else { Some(c) }
+    }
+    /// Changes the clouds' settings (read them with [`Context::clouds`] first and change what you need). Out-of-range values are clamped
+    /// when the sky next updates; NaN or infinite ones are refused.
+    pub fn set_clouds(&mut self, c: &CloudSettings) -> Result<(), Error> {
+        let h = self.host();
+        match h.clouds_set { Some(f) if self.has_cloud_api() => check(unsafe { f(h.user, c) }), _ => Err(Error::InvalidArg) }
     }
     // ---- input actions and named keys (docs/PROJECTS.md, "Input actions") ----
     /// The state of an input action of the project's settings (`config/settings.json`, `"input": {"actions": ...}`); `None` when the project has no

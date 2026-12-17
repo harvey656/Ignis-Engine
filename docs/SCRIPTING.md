@@ -149,6 +149,12 @@ the clock within the day it shows; `sky_set_time_speed(speed)` sets `Sky.time_sp
 component's transition, 0: at once), adding a `Weather` component if needed. Rust: `ctx.sky() -> Option<SkyInfo>`, `set_time_of_day`, `set_time_speed`,
 `set_weather(preset, Option<f32>)` and `WEATHER_PRESETS` (example: `bindings/rust/examples/weather`). See [docs/LIGHTING.md](LIGHTING.md#weather).
 
+Members `clouds_get` and `clouds_set` (present when `host->size` covers `clouds_set`) read and change the clouds: an `IgnisCloudSettings` holds the sky's `Clouds`
+mode (off / layer / volumetric), quality, resolution (full / half / quarter), temporal, coverage, density and type, and `Sky.light_shafts`. `clouds_get(&s)` returns 1
+when the sky has a `Clouds` component; `clouds_set(&s)` writes all of them back (NaN or infinite values are refused; out-of-range ones are clamped when the sky next
+updates). While a `Weather` component is on the sky the weather sets coverage, density and type, so read the clouds' current coverage from `sky_info`. Rust:
+`ctx.clouds() -> Option<CloudSettings>` and `ctx.set_clouds(&CloudSettings)` (read, change, write; the Day and Night sample's C / M / L keys use them).
+
 ## Input actions
 
 `IgnisHost::input_action(user, "jump", &flags)` gives the state of a named action from the project's settings (`IGNIS_INPUT_HELD`,

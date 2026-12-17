@@ -12,7 +12,7 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ![Project Settings in 0.1.2: the Day and Night sample's input actions](docs/images/editor-project-settings.png)
 
-![Lumina's sky in 0.1.1: a valley at sunrise, morning, late afternoon and by moonlight](docs/images/lumina-day-night.png)
+![Lumina's sky: a valley at sunrise, morning, late afternoon and by moonlight, with volumetric clouds](docs/images/lumina-day-night.png)
 
 ## What works today
 

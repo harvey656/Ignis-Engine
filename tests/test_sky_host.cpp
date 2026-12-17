@@ -1,4 +1,4 @@
-// The sky and weather through the script host ABI (IgnisHost::sky_info / sky_set_time / sky_set_time_speed / weather_set).
+// The sky and weather through the script host ABI (IgnisHost::sky_info / sky_set_time / sky_set_time_speed / weather_set / clouds_get / clouds_set).
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -20,10 +20,12 @@ int main() {
   hs.cworld = cworld;
   IgnisHost host{};
   fill_host(host, hs);
-  CHECK(host.size >= offsetof(IgnisHost, weather_set) + sizeof(void*));
+  CHECK(host.size >= offsetof(IgnisHost, clouds_set) + sizeof(void*));
   IgnisSkyInfo info{};
+  IgnisCloudSettings cs{};
   // no sky system: refused, no crash
   CHECK(host.sky_info(host.user, &info) == 0);
+  CHECK(host.clouds_get(host.user, &cs) == 0 && host.clouds_set(host.user, &cs) == IGNIS_ERR_INVALID_ARG);
   CHECK(host.sky_set_time(host.user, 12.f) == IGNIS_ERR_INVALID_ARG && host.weather_set(host.user, "storm", 1.f) == IGNIS_ERR_INVALID_ARG);
 
   sky::SkySystem sys;
@@ -41,6 +43,26 @@ int main() {
   CHECK(info.sun_elevation > 50.f && !info.night && info.sun_dir[1] > 0.8f && info.light[0] > 1.f && info.cloud_coverage == 0.f);
   CHECK(info.weather[0] == 0 && info.weather_progress == 1.f && info.wind == 0.f);
   CHECK(host.sky_info(host.user, nullptr) == 0);
+  CHECK(host.clouds_get(host.user, &cs) == 0);   // a sky without clouds
+
+  // the clouds' settings: read, change, refused garbage
+  world.add(se, sky::Clouds{});
+  CHECK(host.clouds_get(host.user, &cs) == 1 && cs.mode == 2 && cs.quality == 2 && cs.resolution == 0 && !cs.temporal);
+  CHECK(std::fabs(cs.coverage - 0.45f) < 1e-6f && cs.type == 2.f && std::fabs(cs.light_shafts - 0.5f) < 1e-6f);
+  CHECK(host.clouds_get(host.user, nullptr) == 0 && host.clouds_set(host.user, nullptr) == IGNIS_ERR_INVALID_ARG);
+  cs.mode = 1; cs.resolution = 1; cs.temporal = 1; cs.coverage = 0.8f; cs.type = 0.5f; cs.light_shafts = 0.f;
+  CHECK(host.clouds_set(host.user, &cs) == IGNIS_OK);
+  const sky::Clouds* wc = world.get<sky::Clouds>(se);
+  CHECK(wc->mode == 1 && wc->resolution == 1 && wc->temporal == 1 && wc->coverage == 0.8f && wc->type == 0.5f && world.get<sky::Sky>(se)->light_shafts == 0.f);
+  sys.update(world, 0.f, true);
+  CHECK(host.sky_info(host.user, &info) == 1 && std::fabs(info.cloud_coverage - 0.8f) < 1e-6f);
+  IgnisCloudSettings bad = cs;
+  bad.coverage = NAN;
+  CHECK(host.clouds_set(host.user, &bad) == IGNIS_ERR_INVALID_ARG && world.get<sky::Clouds>(se)->coverage == 0.8f);
+  cs.mode = 2; cs.resolution = 0; cs.temporal = 0; cs.coverage = 0.45f; cs.type = 2.f; cs.light_shafts = 0.5f;
+  CHECK(host.clouds_set(host.user, &cs) == IGNIS_OK);
+  world.remove<sky::Clouds>(se);
+  sys.update(world, 0.f, true);
 
   // the clock: midnight of the same day, then a speed
   CHECK(host.sky_set_time(host.user, 0.5f) == IGNIS_OK);

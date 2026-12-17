@@ -46,11 +46,14 @@
      "latitude": 47.3,
      "longitude": 11.4,
      "time_speed": 240,
-     "aerial_scale": 10
+     "aerial_scale": 10,
+     "light_shafts": 0.6
     },
     "Clouds": {
      "mode": 2,
-     "wind_scale": 3
+     "wind_scale": 3,
+     "resolution": 1,
+     "temporal": 1
     },
     "Weather": {
      "preset": "fair",

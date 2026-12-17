@@ -533,6 +533,49 @@ IgnisResult host_weather_set(void* user, const char* preset, float seconds) {
   if (!hs.sky || !hs.cworld || !preset) return IGNIS_ERR_INVALID_ARG;
   return hs.sky->set_weather(cpp_world(hs.cworld), preset, seconds) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- the clouds' settings: the first sky's Clouds component and Sky.light_shafts ----
+namespace {
+template <typename F>
+bool with_sky_clouds(HostState& hs, F&& f) {
+  if (!hs.sky || !hs.cworld) return false;
+  World& w = cpp_world(hs.cworld);
+  bool found = false, done = false;
+  w.each<sky::Sky>([&](Entity e, sky::Sky& s) {
+    if (found) return;
+    found = true;
+    if (sky::Clouds* c = w.get<sky::Clouds>(e)) done = f(s, *c);
+  });
+  return done;
+}
+}  // namespace
+uint32_t host_clouds_get(void* user, IgnisCloudSettings* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!out) return 0;
+  return with_sky_clouds(hs, [&](const sky::Sky& s, const sky::Clouds& c) {
+           *out = IgnisCloudSettings{c.mode, c.quality, c.resolution, c.temporal, c.coverage, c.density, c.type, s.light_shafts};
+           return true;
+         })
+             ? 1u
+             : 0u;
+}
+IgnisResult host_clouds_set(void* user, const IgnisCloudSettings* in) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!in || !std::isfinite(in->coverage) || !std::isfinite(in->density) || !std::isfinite(in->type) || !std::isfinite(in->light_shafts))
+    return IGNIS_ERR_INVALID_ARG;
+  return with_sky_clouds(hs, [&](sky::Sky& s, sky::Clouds& c) {
+           c.mode = in->mode;
+           c.quality = in->quality;
+           c.resolution = in->resolution;
+           c.temporal = in->temporal;
+           c.coverage = in->coverage;
+           c.density = in->density;
+           c.type = in->type;
+           s.light_shafts = in->light_shafts;
+           return true;
+         })
+             ? IGNIS_OK
+             : IGNIS_ERR_INVALID_ARG;
+}
 // ---- input actions and named keys ----
 uint32_t host_input_action(void* user, const char* name, uint32_t* flags) {
   auto& hs = *static_cast<HostState*>(user);
@@ -1439,6 +1482,8 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.weather_set = host_weather_set;
   host.input_action = host_input_action;
   host.input_key = host_input_key;
+  host.clouds_get = host_clouds_get;
+  host.clouds_set = host_clouds_set;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;
