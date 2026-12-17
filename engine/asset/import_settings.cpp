@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "asset/fbx_obj.h"
 #include "scene/json.h"
 
 namespace ignis {
@@ -293,7 +294,7 @@ gltf::Asset load_model(const std::string& path, ImportSettings* used, std::strin
   ImportSettings s;
   std::string err;
   if (!load_import_settings(path, &s, &err) && !err.empty() && warning) *warning = err + " (defaults used)";
-  gltf::Asset a = gltf::load_file(path);
+  gltf::Asset a = is_ufbx_model(path) ? load_fbx_obj_file(path) : gltf::load_file(path);
   apply_import_settings(a, s);
   if (used) *used = s;
   return a;

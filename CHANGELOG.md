@@ -66,6 +66,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   cannot shift the next file's indices.
 * Editor: drag and drop from the desktop: models are imported on the surface under the pointer, prefabs placed there, an `.hdr` becomes
   the environment, an `.ignis` opens. Models dragged from the Assets panel also land where they are let go.
+* Importing: FBX and OBJ/MTL models through ufbx (v0.25.0, fetched at configure time): meshes, materials (Phong and the PBR models),
+  embedded or nearby textures, skins, blend shapes, animation stacks (baked to linear keys), cameras and lights, converted to metres and
+  Y up. They import, reimport, drop and preview like glTF files, with the same import settings (`load_model`, `asset/fbx_obj.h`). Samples
+  `samples/assets/import/tentacle.fbx` and `crate.obj`. See [docs/IMPORTING.md](docs/IMPORTING.md#fbx-and-obj).
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 

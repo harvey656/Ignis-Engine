@@ -7,6 +7,7 @@
 
 #include <imgui.h>
 
+#include "asset/fbx_obj.h"
 #include "asset/import_settings.h"
 #include "editor_ui.h"
 
@@ -132,7 +133,7 @@ void EditorUi::handle_drops(const ViewSpec& v) {
     const ImVec2 m(d.x, d.y);
     const bool in_view = d.has_point && m.x >= vp_origin_.x && m.y >= vp_origin_.y && m.x < vp_origin_.x + vp_size_.x && m.y < vp_origin_.y + vp_size_.y;
     if (!(in_view && surface_hit(v, m, at, nullptr, false))) spawn_point(at);
-    if (ext == ".gltf" || ext == ".glb") {
+    if (is_model_file(d.path)) {
       import_gltf(d.path, at);
     } else if (ext == ".prefab") {
       std::copy(at, at + 3, place_pos_);

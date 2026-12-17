@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <system_error>
 
+#include "asset/fbx_obj.h"
 #include "editor_icons.h"
 #include "theme.h"
 
@@ -34,7 +35,7 @@ struct Kind {
 const Kind kKinds[] = {
     {"All", ICON_LAYOUT_GRID, {}},
     {"Scenes", ICON_MAP, {".ignis", ".ignisproject"}},
-    {"Models", ICON_BOX, {".gltf", ".glb"}},
+    {"Models", ICON_BOX, {".gltf", ".glb", ".fbx", ".obj"}},
     {"Prefabs", ICON_PUZZLE, {".prefab"}},
     {"Audio", ICON_MUSIC, {".wav", ".ogg", ".flac", ".mp3", ".sound"}},
     {"Effects", ICON_SPARKLES, {".vfx"}},
@@ -117,7 +118,7 @@ void EditorUi::cb_scan(const fs::path& dir) {
 void EditorUi::cb_activate(const std::string& path) {
   const std::string ext = lower_ext(path);
   if (ext == ".ignis") guard_unsaved([this, path] { open_project(path); });
-  else if (ext == ".gltf" || ext == ".glb") import_gltf(path);
+  else if (is_model_file(path)) import_gltf(path);
   else if (AudioPreview::is_audio_file(path)) { std::string e; if (!audio_->audition(path, &e)) error("audio: " + e); }
   else if (ext == ".prefab") instantiate_prefab(path);
   else if (ext == ".vfx") { load_effect_file(path); focus_panel("Particles"); }

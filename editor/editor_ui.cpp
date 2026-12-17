@@ -1002,8 +1002,8 @@ void EditorUi::main_menu() {
       dialog_.open(FileDialog::Mode::Save, "Save Project As", files_.dir(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
     recent_menu();
     ImGui::Separator();
-    if (ImGui::MenuItem("Import glTF..."))
-      dialog_.open(FileDialog::Mode::Open, "Import glTF", files_.dir(), {".gltf", ".glb"}, "", [this](const std::string& p) { import_gltf(p); });
+    if (ImGui::MenuItem("Import Model..."))
+      dialog_.open(FileDialog::Mode::Open, "Import Model", files_.dir(), {".gltf", ".glb", ".fbx", ".obj"}, "", [this](const std::string& p) { import_gltf(p); });
     ImGui::Separator();
     if (ImGui::MenuItem("Quit")) request_quit();
     ImGui::EndMenu();

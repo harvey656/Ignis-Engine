@@ -1,0 +1,13 @@
+# Ignis Engine import sample (tools/make_import_samples.py)
+newmtl wood
+Kd 1 1 1
+Ks 0.1 0.1 0.1
+Ns 10
+map_Kd crate_wood.png
+
+newmtl metal
+Kd 0.35 0.37 0.4
+Ks 0.8 0.8 0.8
+Ns 200
+Pm 1
+Pr 0.3

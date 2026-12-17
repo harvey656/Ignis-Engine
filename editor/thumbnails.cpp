@@ -29,7 +29,7 @@ ThumbKind thumb_kind(const std::string& path) {
   std::string ext = fs::path(path).extension().string();
   for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
   if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp") return ThumbKind::Image;
-  if (ext == ".gltf" || ext == ".glb" || ext == ".prefab" || ext == ".ignis") return ThumbKind::Model;
+  if (ext == ".gltf" || ext == ".glb" || ext == ".fbx" || ext == ".obj" || ext == ".prefab" || ext == ".ignis") return ThumbKind::Model;
   return ThumbKind::None;
 }
 

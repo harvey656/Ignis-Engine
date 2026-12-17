@@ -1,8 +1,38 @@
 # Importing
 
-Models (`.gltf` / `.glb`) come into a project through the editor: **File > Import glTF**, a double-click or a drag from the Assets panel, or a
-file dragged onto the editor window from the desktop. This page covers how a model is turned into engine assets (its **import settings**),
-what happens when the file changes (**reimport**), and **drag and drop**.
+Models (glTF `.gltf` / `.glb`, FBX `.fbx` and Wavefront `.obj` with its `.mtl`) come into a project through the editor: **File > Import
+Model**, a double-click or a drag from the Assets panel, or a file dragged onto the editor window from the desktop. This page covers the
+**FBX and OBJ** support, how a model is turned into engine assets (its **import settings**), what happens when the file changes
+(**reimport**), and **drag and drop**.
+
+## FBX and OBJ
+
+FBX (binary and ASCII, 6.x and 7.x) and OBJ/MTL files are read with [ufbx](https://github.com/ufbx/ufbx) (v0.25.0, MIT; fetched at configure
+time) and converted into the same in-memory model as a glTF file (`load_fbx_obj_file` in `asset/fbx_obj.h`), so everything downstream
+(import settings, reimport, thumbnails, animation preview, scripts, projects) works the same. `load_model` picks the reader by extension.
+
+What comes in:
+
+| | FBX | OBJ |
+|---|---|---|
+| Units and axes | converted to metres, Y up, right-handed: the units are baked into the vertices, node positions and animation; the axis change stays on the top-level nodes as a rotation (so a Z-up file's root entities show a -90° X rotation, as in other engines) | taken as metres, Y up (OBJ has no units); use the import settings' scale and up axis if the file was made otherwise |
+| Meshes | polygons triangulated, one primitive per material, positions, normals (generated smooth when missing), two UV sets, vertex colours; identical corners welded | the same; one mesh per object |
+| Materials | Phong / Lambert and the PBR models (Maya Standard Surface, 3ds Max Physical, Blender's Principled export): base colour and its map, metallic, roughness, emission and its map, normal map, occlusion map, opacity (below 1 blends) | `Kd`, `map_Kd`, `Ke`, `map_Ke`, `d`, `map_Bump` (read as a normal map), and the PBR extension `Pm`, `Pr` |
+| Textures | embedded ones, else the file path as written, else that path next to the model, else just the file name next to the model; a missing texture is a warning | `map_*` paths, found the same way |
+| Skins | the first skin of each mesh; the four strongest bones per vertex, renormalised; bind matrices from the clusters | - |
+| Blend shapes | each channel becomes a morph target with its default weight | - |
+| Animation | every animation stack becomes a clip, sampled by ufbx into linear translation / rotation / scale keys (so FBX's own interpolation, pivots and Euler orders are honoured) | - |
+| Cameras, lights | perspective and orthographic cameras; point, spot and directional lights (FBX intensity 100 = 1) | - |
+
+Not imported (a warning says so where the file has it): blend shape animation, in-between shapes (only the last shape is used), a second skin
+on one mesh, UV sets past the second, separate roughness / metalness / opacity maps (their values are used), texture UV transforms, layered
+and procedural textures (only their first file), NURBS, lines and points, area lights (they come in as point lights). An unreadable file
+fails the import with ufbx's message, which includes the file name.
+
+The samples in `samples/assets/import` (written by `tools/make_import_samples.py`) are a Z-up, centimetre `tentacle.fbx` (a skinned tube with
+three bones, a blend shape, a texture found by its relative name, a light, a camera and a "Bend" animation) and `crate.obj` / `crate.mtl` with
+two materials. FBX and OBJ files are already converted to Y up, so leave the import settings' *Up axis* at Y for them
+(unless an OBJ was exported Z-up).
 
 ## Import settings
 
@@ -57,7 +87,7 @@ Files dragged onto the editor window from the desktop (or Explorer, Finder) are 
 
 | File | What happens |
 |---|---|
-| `.gltf`, `.glb` | Imported, its root placed on the surface under the pointer (or in front of the camera when dropped off the viewport). |
+| `.gltf`, `.glb`, `.fbx`, `.obj` | Imported, its root placed on the surface under the pointer (or in front of the camera when dropped off the viewport). |
 | `.prefab` | An instance placed the same way. |
 | `.hdr` | Becomes the environment map. |
 | `.ignis` | Opens the project (asking to save first). |
@@ -71,4 +101,6 @@ Dragging a model from the Assets panel into the viewport also places it where it
 `--reimport-demo SCALE` (the first import's settings get that scale through the Import settings window's Apply at frame 5) and `--watch-demo
 SCALE` (the sidecar is written behind the editor's back at frame 5, and the watcher must notice; give it `--frames 90`). Each prints an
 `import:` line with the imports, drops, reimports and the first model's slots, scale and height. The `editor_drop_*`, `editor_reimport_*` and
-`editor_watch_*` CTests use them; `test_import_settings` covers the settings, the JSON and the document's reimport.
+`editor_watch_*` CTests use them, and `editor_import_fbx_obj_*` drops the FBX and OBJ samples; `test_import_settings` covers the settings,
+the JSON and the document's reimport, and `test_fbx_obj` the FBX / OBJ conversion (units, axes, skin bind pose, blend shape, animation,
+materials, texture search) plus corrupted copies of both samples.
