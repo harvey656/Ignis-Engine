@@ -1,0 +1,221 @@
+// Importing in the editor (docs/IMPORTING.md): placing an import where it was dropped, files dropped on the window from the desktop, reimporting
+// (by hand, or on its own when the file or its import settings change on disk), and the Import settings window that edits a model's sidecar.
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <system_error>
+
+#include <imgui.h>
+
+#include "asset/import_settings.h"
+#include "editor_ui.h"
+
+namespace ignis::editor {
+
+namespace fs = std::filesystem;
+
+namespace {
+std::string lower_extension(const std::string& p) {
+  std::string e = fs::path(p).extension().string();
+  for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return e;
+}
+// 0 when the file is not there (a sidecar that does not exist yet is a state like any other: its appearing is a change)
+int64_t mtime_of(const std::string& p) {
+  std::error_code ec;
+  const auto t = fs::last_write_time(p, ec);
+  return ec ? 0 : int64_t(t.time_since_epoch().count());
+}
+}  // namespace
+
+void EditorUi::detach_generated() {
+  scatter_.detach(doc_.world, doc_.assets);
+  voxel_.detach(doc_.world, doc_.assets);
+  water_.detach(doc_.world, doc_.assets);
+  brushes_.detach(doc_.world, doc_.assets);
+  terrain_.detach(doc_.world, doc_.assets);  // generated assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
+  doc_.mesh_names.resize(doc_.assets.meshes.size());
+}
+
+void EditorUi::import_gltf(const std::string& path, const float* at) {
+  detach_generated();
+  std::string err;
+  Transform t;
+  if (at) std::copy(at, at + 3, t.position);
+  const uint64_t root = doc_.import_gltf(path, 0, &err, at ? &t : nullptr);
+  if (!root) {
+    error(err);
+    return;
+  }
+  doc_.select(root);
+  doc_.update();
+  if (!at) frame_selection();
+  if (at) {
+    char buf[128];
+    std::snprintf(buf, sizeof buf, " at %.2f %.2f %.2f", at[0], at[1], at[2]);
+    log("imported " + path + buf);
+  } else {
+    log("imported " + path);
+  }
+  for (const auto& w : doc_.warnings()) log("warning: " + w);
+  remember_import_times();
+}
+
+bool EditorUi::reimport(size_t index) {
+  if (index >= doc_.imported().size()) return false;
+  detach_generated();
+  std::string err, report;
+  const size_t warnings_before = doc_.warnings().size();
+  const bool ok = doc_.reimport(index, &err, &report);
+  if (!ok) {
+    error(err);
+  } else {
+    log(report);
+    for (size_t i = warnings_before; i < doc_.warnings().size(); ++i) log("warning: " + doc_.warnings()[i]);
+    ++reimports_;
+    thumb_forget(doc_.imported()[index].path);
+  }
+  doc_.update();
+  remember_import_times();
+  return ok;
+}
+
+void EditorUi::remember_import_times() {
+  import_times_.resize(doc_.imported().size());
+  for (size_t i = 0; i < doc_.imported().size(); ++i) {
+    const std::string& p = doc_.imported()[i].path;
+    import_times_[i] = {mtime_of(p), mtime_of(import_settings_path(p))};
+  }
+}
+
+void EditorUi::watch_imports(float dt) {
+  if (!settings_.auto_reimport || doc_.simulating()) return;
+  watch_clock_ += dt;
+  if (watch_clock_ < 1.f) return;
+  watch_clock_ = 0.f;
+  if (import_times_.size() != doc_.imported().size()) {   // a project was opened, or imports came from elsewhere: start from what is there now
+    remember_import_times();
+    return;
+  }
+  for (size_t i = 0; i < doc_.imported().size(); ++i) {
+    const std::string& p = doc_.imported()[i].path;
+    const std::pair<int64_t, int64_t> now{mtime_of(p), mtime_of(import_settings_path(p))};
+    if (now == import_times_[i]) continue;
+    if (now.first == 0) {   // the file went away (or is being rewritten): keep what is loaded, look again later
+      continue;
+    }
+    log("changed on disk: " + fs::path(p).filename().string());
+    reimport(i);
+  }
+}
+
+// ---- files dropped on the window -----------------------------------------------------------------------------------------------------------
+
+void EditorUi::drop_file(const std::string& path, float x, float y, bool has_point) {
+  drops_.push_back({path, x, y, has_point});
+}
+
+void EditorUi::handle_drops(const ViewSpec& v) {
+  if (drops_.empty()) return;
+  std::vector<Drop> todo;
+  todo.swap(drops_);
+  for (const Drop& d : todo) {
+    const std::string ext = lower_extension(d.path);
+    std::error_code ec;
+    if (!fs::is_regular_file(d.path, ec)) {
+      error("dropped " + d.path + ": not a file");
+      continue;
+    }
+    // where on the scene it was dropped: a surface under the pointer, else in front of the camera
+    float at[3];
+    const ImVec2 m(d.x, d.y);
+    const bool in_view = d.has_point && m.x >= vp_origin_.x && m.y >= vp_origin_.y && m.x < vp_origin_.x + vp_size_.x && m.y < vp_origin_.y + vp_size_.y;
+    if (!(in_view && surface_hit(v, m, at, nullptr, false))) spawn_point(at);
+    if (ext == ".gltf" || ext == ".glb") {
+      import_gltf(d.path, at);
+    } else if (ext == ".prefab") {
+      std::copy(at, at + 3, place_pos_);
+      place_at_ = true;
+      instantiate_prefab(d.path);
+      place_at_ = false;
+    } else if (ext == ".hdr") {
+      std::string err;
+      if (doc_.set_environment_map(d.path, &err)) log("environment " + d.path);
+      else error(err);
+    } else if (ext == ".ignis") {
+      const std::string p = d.path;
+      guard_unsaved([this, p] { open_project(p); });
+    } else {
+      cb_activate(d.path);   // whatever double-clicking it in the content browser does (sounds, effects, UI files)
+    }
+    ++drops_done_;
+  }
+}
+
+// ---- the Import settings window ------------------------------------------------------------------------------------------------------------
+
+void EditorUi::open_import_settings(const std::string& path) {
+  import_settings_path_ = path;
+  std::string err;
+  import_settings_edit_ = ImportSettings{};
+  if (!load_import_settings(path, &import_settings_edit_, &err) && !err.empty()) log("warning: " + err);
+  import_settings_open_ = true;
+}
+
+bool EditorUi::apply_import_settings_edit() {
+  std::string err;
+  if (import_settings_edit_.is_default()) {   // nothing to keep: no sidecar
+    std::error_code ec;
+    fs::remove(import_settings_path(import_settings_path_), ec);
+  } else if (!save_import_settings(import_settings_path_, import_settings_edit_, &err)) {
+    error(err);
+    return false;
+  }
+  log("import settings saved for " + fs::path(import_settings_path_).filename().string());
+  const int idx = doc_.find_import(import_settings_path_);
+  if (idx < 0) return true;   // not in the scene yet: the next import uses them
+  return reimport(size_t(idx));
+}
+
+void EditorUi::import_settings_window() {
+  if (!import_settings_open_) return;
+  ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
+  const std::string title = "Import settings: " + fs::path(import_settings_path_).filename().string() + "###ImportSettings";
+  if (!ImGui::Begin(title.c_str(), &import_settings_open_)) {
+    ImGui::End();
+    return;
+  }
+  ImportSettings& s = import_settings_edit_;
+  ImGui::TextDisabled("Saved next to the file as %s", fs::path(import_settings_path(import_settings_path_)).filename().string().c_str());
+  ImGui::SeparatorText("Geometry");
+  ImGui::DragFloat("Scale", &s.scale, 0.001f, 0.0001f, 10000.f, "%.4g", ImGuiSliderFlags_Logarithmic);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("cm")) s.scale = 0.01f;
+  ImGui::SameLine();
+  if (ImGui::SmallButton("in")) s.scale = 0.0254f;
+  ImGui::SameLine();
+  if (ImGui::SmallButton("1")) s.scale = 1.f;
+  int up = int(s.up_axis);
+  if (ImGui::Combo("Up axis", &up, "Y up (glTF)\0Z up\0")) s.up_axis = ImportSettings::Up(up);
+  int nm = int(s.normals);
+  if (ImGui::Combo("Normals", &nm, "From the file\0Smooth (recompute)\0Flat (recompute)\0")) s.normals = ImportSettings::Normals(nm);
+  ImGui::Checkbox("Flip V", &s.flip_v);
+  ImGui::SeparatorText("Content");
+  ImGui::Checkbox("Materials and textures", &s.materials);
+  ImGui::Checkbox("Animations", &s.animations);
+  ImGui::Checkbox("Cameras and lights", &s.cameras_lights);
+  ImGui::Separator();
+  const int idx = doc_.find_import(import_settings_path_);
+  if (ImGui::Button(idx >= 0 ? "Apply and reimport" : "Apply")) apply_import_settings_edit();
+  ImGui::SameLine();
+  if (ImGui::Button("Defaults")) s = ImportSettings{};
+  ImGui::SameLine();
+  if (ImGui::Button("Revert")) open_import_settings(import_settings_path_);
+  if (idx >= 0) {
+    const auto& r = doc_.imported()[size_t(idx)];
+    ImGui::TextDisabled("In the scene: %u meshes, %u materials, %u textures", r.meshes, r.materials, r.textures);
+  }
+  ImGui::End();
+}
+
+}  // namespace ignis::editor

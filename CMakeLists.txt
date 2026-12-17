@@ -35,7 +35,7 @@ endif()
 
 if(IGNIS_ASSETS)
   include(cmake/IgnisAssetDeps.cmake)
-  add_library(ignis_asset STATIC engine/asset/gltf.cpp engine/asset/image.cpp engine/asset/instantiate.cpp engine/asset/scene_assets_gltf.cpp engine/asset/animation.cpp engine/asset/animation_graph.cpp engine/asset/sprite.cpp engine/asset/gltf_write.cpp)
+  add_library(ignis_asset STATIC engine/asset/gltf.cpp engine/asset/image.cpp engine/asset/instantiate.cpp engine/asset/scene_assets_gltf.cpp engine/asset/animation.cpp engine/asset/animation_graph.cpp engine/asset/sprite.cpp engine/asset/gltf_write.cpp engine/asset/import_settings.cpp)
   target_link_libraries(ignis_asset PUBLIC ignis_core ignis_render)
   target_link_libraries(ignis_asset PRIVATE ignis_stb)
   if(MSVC)
@@ -496,6 +496,10 @@ if(IGNIS_BUILD_TESTS)
     target_link_libraries(test_editor_settings PRIVATE ignis_editor)
     add_test(NAME editor_settings COMMAND test_editor_settings)
     add_test(NAME editor COMMAND test_editor)
+    add_executable(test_import_settings tests/test_import_settings.cpp)
+    target_link_libraries(test_import_settings PRIVATE ignis_editor)
+    target_compile_definitions(test_import_settings PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
+    add_test(NAME import_settings COMMAND test_import_settings)
   endif()
   if(IGNIS_VULKAN)
     add_executable(test_vulkan_scene tests/test_vulkan_scene.cpp)
@@ -806,7 +810,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/bsp_view.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/bsp_view.cpp editor/import_view.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -889,6 +893,25 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
                  --project ${CMAKE_SOURCE_DIR}/samples/assets/bsp_scene.json --pvs --show-portals --cam -23,3,-4 --look -15,2,3 --frames 8 --validation)
         set_tests_properties(editor_pvs_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                              PASS_REGULAR_EXPRESSION "pvs: leaves=[0-9]+ \\([0-9]+ empty\\) portals=[0-9]+ areas=2 leaked=1 builds=1 camera_leaf=[0-9]+ sees=[0-9]+ culled=2 of 8")
+        # importing: a model and an HDR dropped on the window (the model lands on the ground where it was dropped, the HDR becomes the environment);
+        # a copy's import settings changed through the Import settings window (Apply reimports it), and behind the editor's back (the watcher reimports it)
+        add_test(NAME editor_drop_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_drop_${api}.png --size 1280x800
+                 --drop ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf@640,450 --drop ${CMAKE_SOURCE_DIR}/samples/assets/sky.hdr --frames 8 --validation)
+        set_tests_properties(editor_drop_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "import: imports=1 drops=2 reimports=0 first=checker_cubes\\.gltf meshes=2 materials=3 textures=1 scale=1 height=1\\.000 selected=checker_cubes at -?[0-9]+\\.[0-9]+ 0\\.00 -?[0-9]+\\.[0-9]+")
+        foreach(kind reimport watch)
+          file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/import_${kind}_${api})
+          add_test(NAME import_copy_${kind}_${api} COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf ${CMAKE_BINARY_DIR}/import_${kind}_${api}/checker_cubes.gltf)
+          set_tests_properties(import_copy_${kind}_${api} PROPERTIES FIXTURES_SETUP import_${kind}_${api})
+        endforeach()
+        add_test(NAME editor_reimport_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_reimport_${api}.png --size 1280x800
+                 --import ${CMAKE_BINARY_DIR}/import_reimport_${api}/checker_cubes.gltf --reimport-demo 2 --frames 10 --validation)
+        set_tests_properties(editor_reimport_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 FIXTURES_REQUIRED import_reimport_${api}
+                             PASS_REGULAR_EXPRESSION "import: imports=1 drops=0 reimports=1 first=checker_cubes\\.gltf meshes=2 materials=3 textures=1 scale=2 height=2\\.000")
+        add_test(NAME editor_watch_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_watch_${api}.png --size 1280x800
+                 --import ${CMAKE_BINARY_DIR}/import_watch_${api}/checker_cubes.gltf --watch-demo 0.5 --frames 90)
+        set_tests_properties(editor_watch_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 FIXTURES_REQUIRED import_watch_${api}
+                             PASS_REGULAR_EXPRESSION "import: imports=1 drops=0 reimports=1 first=checker_cubes\\.gltf meshes=2 materials=3 textures=1 scale=0\\.5 height=0\\.500")
         add_test(NAME editor_tool_brush_vertex_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_brush_vertex_${api}.png
                  --size 1280x800 --brush-scene --tool brush --brush-mode vertices --drag 757,295,757,245 --frames 16 --validation)
         set_tests_properties(editor_tool_brush_vertex_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300

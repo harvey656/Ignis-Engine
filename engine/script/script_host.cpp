@@ -23,6 +23,7 @@
 #include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
+#include "asset/import_settings.h"
 #endif
 
 namespace ignis {
@@ -87,7 +88,7 @@ IgnisResult host_gltf(void* user, const char* path) {
 #ifdef IGNIS_WITH_ASSETS
   auto* h = static_cast<HostState*>(user);
   try {
-    gltf::Asset asset = gltf::load_file(path);
+    gltf::Asset asset = load_model(path);
     std::vector<std::string> warnings;
     GltfAppend base = append_gltf(*h->assets, asset, &warnings);
     for (const auto& w : warnings) std::fprintf(stderr, "assets: %s\n", w.c_str());
@@ -1228,7 +1229,7 @@ void VfxHost::build(const Mat4& view, SceneAssets* assets, float dt) {
       if (it != meshes.end()) return it->second;
       uint32_t first = kNoAsset;
       try {
-        gltf::Asset asset = gltf::load_file(path);
+        gltf::Asset asset = load_model(path);
         if (!asset.meshes.empty()) first = append_gltf(*assets, asset).mesh_base;
       } catch (const std::exception& e) {
         error = e.what();

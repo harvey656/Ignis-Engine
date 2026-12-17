@@ -356,26 +356,6 @@ bool EditorUi::save_project(const std::string& path) {
   return true;
 }
 
-void EditorUi::import_gltf(const std::string& path) {
-  scatter_.detach(doc_.world, doc_.assets);
-  voxel_.detach(doc_.world, doc_.assets);
-  water_.detach(doc_.world, doc_.assets);
-  brushes_.detach(doc_.world, doc_.assets);
-  terrain_.detach(doc_.world, doc_.assets);  // generated terrain assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
-  doc_.mesh_names.resize(doc_.assets.meshes.size());
-  std::string err;
-  uint64_t root = doc_.import_gltf(path, 0, &err);
-  if (!root) {
-    error(err);
-    return;
-  }
-  doc_.select(root);
-  doc_.update();
-  frame_selection();
-  log("imported " + path);
-  for (const auto& w : doc_.warnings()) log("warning: " + w);
-}
-
 void EditorUi::guard_unsaved(std::function<void()> action) {
   if (!doc_.dirty()) {
     action();
@@ -619,6 +599,7 @@ void EditorUi::duplicate_selection() {
 // ---- frame -----------------------------------------------------------------------------------------------------------------------
 void EditorUi::frame(const FrameInput& in) {
   tick_simulation(in.dt);
+  watch_imports(in.dt);
   ImGuiIO& io = ImGui::GetIO();
   ImGuizmo::BeginFrame();
   if (doc_.in_edit() && !ImGui::IsAnyItemActive() && !gizmo_was_using_ && face_drag_ < 0 && vert_drag_ < 0) doc_.end_edit();  // a widget vanished mid-edit (brush handle drags keep theirs)
@@ -691,6 +672,7 @@ void EditorUi::frame(const FrameInput& in) {
   thumb_update();
   preferences_window();
   project_settings_window();
+  import_settings_window();
   plugins_update(in.dt);
   sync_settings(in.dt);
   modals();
@@ -874,6 +856,7 @@ void EditorUi::preferences_window() {
       }
       ImGui::SeparatorText("Window");
       if (ImGui::Checkbox("Draw the editor's own title bar", &settings_.custom_title_bar)) changed = true;
+      if (ImGui::Checkbox("Reimport models when they change on disk", &settings_.auto_reimport)) changed = true;
       ImGui::SameLine();
       ImGui::TextDisabled("(off: the system's)");
       {
@@ -2143,9 +2126,14 @@ void EditorUi::viewport_panel() {
       }
       viewport_header(origin, avail);
       brush_bar(origin, avail);
+      handle_drops(view());
       // accept dropped glTF files from the assets panel
       if (ImGui::BeginDragDropTarget()) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_GLTF")) import_gltf(std::string(static_cast<const char*>(p->Data)));
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_GLTF")) {   // where it was let go: a surface under the pointer, else in front of the camera
+          float at[3];
+          if (!surface_hit(view(), io.MousePos, at, nullptr, false)) spawn_point(at);
+          import_gltf(std::string(static_cast<const char*>(p->Data)), at);
+        }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_PREFAB")) instantiate_prefab(std::string(static_cast<const char*>(p->Data)));
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MESH")) {
           const uint32_t mesh = *static_cast<const uint32_t*>(p->Data);

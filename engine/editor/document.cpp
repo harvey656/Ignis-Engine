@@ -14,6 +14,7 @@
 #include "asset/image.h"
 #include "asset/instantiate.h"
 #include "asset/scene_assets_gltf.h"
+#include "asset/import_settings.h"
 
 namespace ignis::editor {
 namespace fs = std::filesystem;
@@ -56,6 +57,70 @@ void make_builtin(SceneAssets& a, std::vector<std::string>& names) {
 
 std::string mesh_label(const gltf::Mesh& m, const std::string& stem, size_t i) {
   return m.name.empty() ? stem + " mesh " + std::to_string(i) : m.name;
+}
+
+// What fills an import's slot when the file no longer has that item: a mesh with no submeshes (draws nothing), the default material, a white texel.
+MeshData placeholder_mesh() {
+  MeshData m;
+  m.vertices.resize(3);
+  m.indices = {0, 0, 0};
+  return m;
+}
+TextureData placeholder_texture() {
+  const uint8_t px[4] = {255, 255, 255, 255};
+  return make_texture(px, 1, 1, true);
+}
+
+// After an import's runs were cut short: references past them fall back (submesh materials to the default material, material textures to none).
+void clamp_import_refs(SceneAssets& a, const Document::ImportedAsset& r) {
+  for (uint32_t i = 0; i < r.meshes && r.mesh_base + i < a.meshes.size(); ++i)
+    for (SubMesh& sm : a.meshes[r.mesh_base + i].submeshes)
+      if (sm.material != kNoAsset && sm.material >= r.material_base + r.materials) sm.material = 0;
+  for (uint32_t i = 0; i < r.materials && r.material_base + i < a.materials.size(); ++i) {
+    MaterialData& m = a.materials[r.material_base + i];
+    for (int* t : {&m.texture, &m.mr_texture, &m.normal_texture, &m.occlusion_texture, &m.emissive_texture, &m.detail_texture, &m.splat_texture})
+      if (*t >= 0 && uint32_t(*t) >= r.texture_base + r.textures) *t = -1;
+  }
+}
+
+// The import just appended at the end of `a` (its bases set in `r`) takes `reserve` slots of each kind (0: what the file has): fewer items are padded,
+// more are cut unless `may_grow`. Sets r's counts; returns true when something was cut.
+bool fit_appended_import(SceneAssets& a, Document::ImportedAsset& r, const uint32_t reserve[3], bool may_grow) {
+  const uint32_t have[3] = {uint32_t(a.meshes.size()) - r.mesh_base, uint32_t(a.materials.size()) - r.material_base, uint32_t(a.textures.size()) - r.texture_base};
+  uint32_t fin[3];
+  bool cut = false;
+  for (int k = 0; k < 3; ++k) {
+    const uint32_t want = reserve[k] ? reserve[k] : have[k];
+    fin[k] = have[k] > want && may_grow ? have[k] : want;
+    cut |= have[k] > fin[k];
+  }
+  a.meshes.resize(r.mesh_base + std::min(have[0], fin[0]));
+  a.materials.resize(r.material_base + std::min(have[1], fin[1]));
+  a.textures.resize(r.texture_base + std::min(have[2], fin[2]));
+  while (a.meshes.size() < r.mesh_base + fin[0]) a.meshes.push_back(placeholder_mesh());
+  while (a.materials.size() < r.material_base + fin[1]) a.materials.push_back(MaterialData{});
+  while (a.textures.size() < r.texture_base + fin[2]) a.textures.push_back(placeholder_texture());
+  r.meshes = fin[0];
+  r.materials = fin[1];
+  r.textures = fin[2];
+  if (cut) clamp_import_refs(a, r);
+  return cut;
+}
+
+// A material edit kept across a reimport: every property the user changed (cur differs from what the file said, old) wins over the file's new value.
+MaterialLook merge_look(const MaterialLook& old_base, const MaterialLook& cur, const MaterialLook& new_base) {
+  MaterialLook out = new_base;
+  for (int i = 0; i < 4; ++i) if (cur.base_color[i] != old_base.base_color[i]) out.base_color[i] = cur.base_color[i];
+  for (int i = 0; i < 3; ++i) if (cur.emissive[i] != old_base.emissive[i]) out.emissive[i] = cur.emissive[i];
+  if (cur.metallic != old_base.metallic) out.metallic = cur.metallic;
+  if (cur.roughness != old_base.roughness) out.roughness = cur.roughness;
+  if (cur.normal_scale != old_base.normal_scale) out.normal_scale = cur.normal_scale;
+  if (cur.occlusion_strength != old_base.occlusion_strength) out.occlusion_strength = cur.occlusion_strength;
+  if (cur.alpha_cutoff != old_base.alpha_cutoff) out.alpha_cutoff = cur.alpha_cutoff;
+  if (cur.alpha != old_base.alpha) out.alpha = cur.alpha;
+  if (cur.unlit != old_base.unlit) out.unlit = cur.unlit;
+  if (cur.double_sided != old_base.double_sided) out.double_sided = cur.double_sided;
+  return out;
 }
 }  // namespace
 
@@ -1119,15 +1184,29 @@ bool Document::load_project(const std::string& path, std::string* error) {
         if (ap.is_relative()) ap = dir / ap;
         ap = ap.lexically_normal();
         gltf::Asset ga;
+        ImportedAsset rec;
+        std::string sidecar_warning;
         try {
-          ga = gltf::load_file(ap.string());
+          ga = load_model(ap.string(), &rec.settings, &sidecar_warning);
         } catch (const std::exception& e) {
           return fail("asset " + p->as_string() + ": " + e.what());
         }
-        const uint32_t base = uint32_t(staged_assets.meshes.size());
+        if (!sidecar_warning.empty()) staged_warnings.push_back(sidecar_warning);
+        rec.path = ap.string();
+        rec.mesh_base = uint32_t(staged_assets.meshes.size());
+        rec.material_base = uint32_t(staged_assets.materials.size());
+        rec.texture_base = uint32_t(staged_assets.textures.size());
         append_gltf(staged_assets, ga, &staged_warnings);
-        for (size_t i = 0; i < ga.meshes.size(); ++i) staged_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
-        staged_imported.push_back({ap.string(), base});
+        uint32_t reserve[3] = {0, 0, 0};   // the slots the project was saved with (older projects: what the file has)
+        const char* keys[3] = {"mesh_slots", "material_slots", "texture_slots"};
+        for (int k = 0; k < 3; ++k)
+          if (const json::Value* v = a.find(keys[k]); v && v->is_number() && v->as_number() >= 0) reserve[k] = uint32_t(v->as_number());
+        const bool last = &a == &arr->as_array().back();
+        if (fit_appended_import(staged_assets, rec, reserve, last))
+          staged_warnings.push_back(ap.filename().string() + " now has more meshes, materials or textures than the project keeps for it; the extra ones were left out");
+        for (uint32_t i = 0; i < rec.meshes; ++i)
+          staged_names.push_back(i < ga.meshes.size() ? mesh_label(ga.meshes[i], ap.stem().string(), i) : ap.stem().string() + " (empty slot)");
+        staged_imported.push_back(std::move(rec));
       }
     }
     if (const json::Value* mv = doc.find("materials"); mv && mv->is_array()) {
@@ -1267,6 +1346,9 @@ bool Document::save_project(const std::string& path, std::string* error) {
       } catch (...) {
       }
       o.set("path", p);
+      o.set("mesh_slots", double(a.meshes));   // how many of each the file had when saved: a later load keeps the runs that long
+      o.set("material_slots", double(a.materials));
+      o.set("texture_slots", double(a.textures));
       arr.push(std::move(o));
     }
     doc.set("assets", std::move(arr));
@@ -1373,18 +1455,21 @@ bool Document::save_project(const std::string& path, std::string* error) {
   return true;
 }
 
-uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::string* error) {
+uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::string* error, const Transform* transform) {
   auto fail = [&](const std::string& m) -> uint64_t {
     if (error) *error = m;
     return 0;
   };
   const fs::path ap = fs::absolute(fs::path(path)).lexically_normal();
   gltf::Asset ga;
+  ImportSettings used;
+  std::string sidecar_warning;
   try {
-    ga = gltf::load_file(ap.string());
+    ga = load_model(ap.string(), &used, &sidecar_warning);
   } catch (const std::exception& e) {
     return fail(std::string("import failed: ") + e.what());
   }
+  if (!sidecar_warning.empty()) warnings_.push_back(sidecar_warning);
   uint32_t base = 0;
   bool known = false;
   size_t known_index = 0;
@@ -1407,9 +1492,17 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
   }
   if (!known) {
     std::vector<std::string> w;
+    ImportedAsset rec;
+    rec.path = ap.string();
+    rec.settings = used;
+    rec.mesh_base = base;
+    rec.material_base = uint32_t(assets.materials.size());
+    rec.texture_base = uint32_t(assets.textures.size());
     append_gltf(assets, ga, &w);
+    const uint32_t none[3] = {0, 0, 0};
+    fit_appended_import(assets, rec, none, true);
     for (size_t i = 0; i < ga.meshes.size(); ++i) mesh_names.push_back(mesh_label(ga.meshes[i], ap.stem().string(), i));
-    imported_.push_back({ap.string(), base});
+    imported_.push_back(std::move(rec));
     known_index = imported_.size() - 1;
     for (auto& s : w) warnings_.push_back(s);
     ++assets_revision_;
@@ -1443,7 +1536,7 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
   Name rn;
   fit_name(ap.stem().string(), rn);
   world.add_raw(root, core.name, &rn);
-  world.add(root, Transform{});
+  world.add(root, transform ? *transform : Transform{});
   if (parent != 0 && exists(parent)) world.add(root, Parent{find(parent)});
   for (Entity e : made) {
     Uid u{next_uid_++};
@@ -1460,4 +1553,100 @@ uint64_t Document::import_gltf(const std::string& path, uint64_t parent, std::st
   return uid_of(root);
 }
 
+int Document::find_import(const std::string& path) const {
+  const std::string ap = fs::absolute(fs::path(path)).lexically_normal().string();
+  for (size_t i = 0; i < imported_.size(); ++i)
+    if (imported_[i].path == ap) return int(i);
+  return -1;
+}
+
+bool Document::reimport(size_t index, std::string* error, std::string* report) {
+  auto fail = [&](const std::string& m) {
+    if (error) *error = m;
+    return false;
+  };
+  if (index >= imported_.size()) return fail("no such import");
+  if (sim_active_) return fail("stop the simulation before reimporting");
+  ImportedAsset& rec = imported_[index];
+  const fs::path ap(rec.path);
+  gltf::Asset ga;
+  ImportSettings used;
+  std::string sidecar_warning;
+  try {
+    ga = load_model(rec.path, &used, &sidecar_warning);
+  } catch (const std::exception& e) {
+    return fail("reimport of " + ap.filename().string() + " failed: " + e.what());
+  }
+  if (!sidecar_warning.empty()) warnings_.push_back(sidecar_warning);
+  // the new content, built where it will go (the lists before it hold placeholders so the indices inside come out right)
+  SceneAssets tmp;
+  tmp.meshes.resize(rec.mesh_base);
+  tmp.materials.resize(rec.material_base);
+  tmp.textures.resize(rec.texture_base);
+  std::vector<std::string> w;
+  append_gltf(tmp, ga, &w);
+  const uint32_t have[3] = {uint32_t(tmp.meshes.size()) - rec.mesh_base, uint32_t(tmp.materials.size()) - rec.material_base, uint32_t(tmp.textures.size()) - rec.texture_base};
+  const uint32_t old[3] = {rec.meshes, rec.materials, rec.textures};
+  const bool last = index + 1 == imported_.size() && assets.meshes.size() == size_t(rec.mesh_base) + rec.meshes &&
+                    assets.materials.size() == size_t(rec.material_base) + rec.materials && assets.textures.size() == size_t(rec.texture_base) + rec.textures;
+  uint32_t fin[3];
+  bool cut = false;
+  for (int k = 0; k < 3; ++k) {
+    fin[k] = last ? std::max(have[k], old[k]) : old[k];
+    cut |= have[k] > fin[k];
+  }
+  // material edits made in the editor: remember them against what the file said
+  std::map<uint32_t, std::pair<MaterialLook, MaterialLook>> edits;   // index -> (file's look before, current look)
+  for (const auto& [idx, base_look] : material_baseline_)
+    if (idx >= rec.material_base && idx < rec.material_base + rec.materials) edits[idx] = {base_look, look_of(assets.materials[idx])};
+  if (last) {
+    assets.meshes.resize(size_t(rec.mesh_base) + fin[0]);
+    assets.materials.resize(size_t(rec.material_base) + fin[1]);
+    assets.textures.resize(size_t(rec.texture_base) + fin[2]);
+  }
+  for (uint32_t i = 0; i < fin[0]; ++i) {
+    MeshData& dst = assets.meshes[rec.mesh_base + i];
+    const uint32_t rev = dst.revision, layout = dst.layout_revision;
+    dst = i < have[0] ? std::move(tmp.meshes[rec.mesh_base + i]) : placeholder_mesh();
+    dst.revision = rev + 1;
+    dst.layout_revision = layout + 1;
+  }
+  for (uint32_t i = 0; i < fin[1]; ++i) assets.materials[rec.material_base + i] = i < have[1] ? tmp.materials[rec.material_base + i] : MaterialData{};
+  for (uint32_t i = 0; i < fin[2]; ++i) {
+    TextureData& dst = assets.textures[rec.texture_base + i];
+    const uint32_t rev = dst.revision;
+    dst = i < have[2] ? std::move(tmp.textures[rec.texture_base + i]) : placeholder_texture();
+    dst.revision = rev + 1;
+  }
+  rec.meshes = fin[0];
+  rec.materials = fin[1];
+  rec.textures = fin[2];
+  rec.settings = used;
+  if (cut) clamp_import_refs(assets, rec);
+  for (const auto& [idx, e] : edits) {
+    if (idx >= rec.material_base + have[1]) { material_baseline_.erase(idx); continue; }   // the material is gone from the file
+    const MaterialLook fresh = look_of(assets.materials[idx]);
+    apply_look(merge_look(e.first, e.second, fresh), &assets.materials[idx]);
+    material_baseline_[idx] = fresh;
+  }
+  if (mesh_names.size() < assets.meshes.size()) mesh_names.resize(assets.meshes.size());
+  for (uint32_t i = 0; i < fin[0]; ++i)
+    mesh_names[rec.mesh_base + i] = i < ga.meshes.size() ? mesh_label(ga.meshes[i], ap.stem().string(), i) : ap.stem().string() + " (empty slot)";
+  for (auto& s : w) warnings_.push_back(s);
+  for (const auto& s : ga.warnings) warnings_.push_back(ap.filename().string() + ": " + s);
+  if (cut)
+    warnings_.push_back(ap.filename().string() + " now has more meshes, materials or textures than the project keeps for it; the extra ones were left out "
+                        "(import it as a new file to use them)");
+  if (fin[0] != old[0] || fin[1] != old[1] || fin[2] != old[2]) env_dirty_ = true;   // the saved slot counts change
+  ++assets_revision_;
+  if (report) {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "reimported %s: %u meshes, %u materials, %u textures%s", ap.filename().string().c_str(), have[0], have[1], have[2],
+                  cut ? " (some left out)" : "");
+    *report = buf;
+  }
+  return true;
+}
+
 }  // namespace ignis::editor
+

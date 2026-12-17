@@ -256,6 +256,12 @@ void EditorUi::assets_panel() {
       if (ImGui::BeginPopupContextItem("tile_ctx")) {
         if (ImGui::MenuItem(e.dir ? "Open folder" : "Open")) { if (e.dir) files_.set_dir(e.path); else cb_activate(e.path); }
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(e.path.c_str());
+        if (!e.dir && e.kind == 2) {   // models: how they are imported
+          ImGui::Separator();
+          const int idx = doc_.find_import(e.path);
+          if (ImGui::MenuItem("Reimport", nullptr, false, idx >= 0)) reimport(size_t(idx));
+          if (ImGui::MenuItem("Import settings...")) open_import_settings(e.path);
+        }
         ImGui::EndPopup();
       }
       // tile

@@ -1,8 +1,9 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <imgui_impl_sdl3.h>
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include <imgui_impl_vulkan.h>
+#include "asset/import_settings.h"
 #include "render/vulkan/vk_scene_renderer.h"
 #include "render/vulkan/vk_ui_renderer.h"
 #endif
@@ -48,6 +50,9 @@ struct Options {
   bool brush_demo = false;   // --brush-demo [--brush-save PATH.ignis]: a room cut from a block; a face move with undo / redo, a face material and fit, a body
   bool brush_scene = false;  // --brush-scene: only the brush demo's scene (the block, the room and the door; the Brush tool on), for scripted --drag / --click runs
   std::string brush_mode;    // --brush-mode faces|vertices|edges|clip: the Brush tool's mode at start
+  std::vector<std::pair<std::string, std::array<float, 3>>> drops;   // --drop FILE[@X,Y]: handed to the UI at frame 3 as if dropped on the window ([2] = 1 when a point was given)
+  float reimport_demo = 0.f;   // --reimport-demo SCALE: the first import's settings get this scale through the Import settings window (Apply) at frame 5
+  float watch_demo = 0.f;      // --watch-demo SCALE: the sidecar is written behind the editor's back at frame 5; the watcher must notice (needs --frames 90 or so)
   bool pvs = false, show_portals = false;   // View > BSP visibility: cull the viewport with the PVS / draw the portals; the summary prints a pvs: line
   std::string brush_save;    // landing on the room's floor while simulating, and (with --brush-save) the brushes surviving a save and reopen
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
@@ -115,6 +120,19 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--brush-scene")) o->brush_scene = true;
     else if (!std::strcmp(argv[i], "--brush-mode") && i + 1 < argc) o->brush_mode = argv[++i];
     else if (!std::strcmp(argv[i], "--pvs")) o->pvs = true;
+    else if (!std::strcmp(argv[i], "--drop")) {
+      const char* v = next();
+      if (!v) return false;
+      std::string s = v;
+      std::array<float, 3> at{0.f, 0.f, 0.f};
+      if (const size_t k = s.rfind('@'); k != std::string::npos && std::sscanf(s.c_str() + k + 1, "%f,%f", &at[0], &at[1]) == 2) {
+        at[2] = 1.f;
+        s.resize(k);
+      }
+      o->drops.push_back({s, at});
+    }
+    else if (!std::strcmp(argv[i], "--reimport-demo")) { const char* v = next(); if (!v) return false; o->reimport_demo = float(std::atof(v)); }
+    else if (!std::strcmp(argv[i], "--watch-demo")) { const char* v = next(); if (!v) return false; o->watch_demo = float(std::atof(v)); }
     else if (!std::strcmp(argv[i], "--show-portals")) o->show_portals = true;
     else if (!std::strcmp(argv[i], "--brush-save") && i + 1 < argc) o->brush_save = argv[++i];
     else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
@@ -691,14 +709,19 @@ int run(const Options& opt) {
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   float dpi = 1.f;
+  std::vector<std::pair<std::string, std::array<float, 2>>> os_drops;   // files dropped on the window, for the UI
   if (window) {
     dpi = SDL_GetWindowDisplayScale(static_cast<SDL_Window*>(window->sdl_window()));
     if (!(dpi > 0.f)) dpi = 1.f;
     // While the camera is flown (right button held) the mouse belongs to the viewport: SDL keeps moving its pointer position in
     // relative mode, so ImGui would see it slide over other panels and highlight or click them. It gets no motion or other
     // buttons until looking ends (the pointer is put back where it started).
-    window->set_event_hook([w = window.get()](const void* p) {
+    window->set_event_hook([w = window.get(), &os_drops](const void* p) {
       const auto* e = static_cast<const SDL_Event*>(p);
+      if (e->type == SDL_EVENT_DROP_FILE && e->drop.data) {   // a file from the desktop: handled by the UI next frame, where it landed (window coordinates, as ImGui's)
+        os_drops.push_back({e->drop.data, {e->drop.x, e->drop.y}});
+        return;
+      }
       if (w->looking()) {
         if (e->type == SDL_EVENT_MOUSE_MOTION) return;
         if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) && e->button.button != SDL_BUTTON_RIGHT) return;
@@ -1311,6 +1334,23 @@ int run(const Options& opt) {
     ui.set_viewport_texture(host.viewport_texture());
     ui.set_render_stats(stats, fps);
     frame_for_keys = frame;
+    for (const auto& d : os_drops) ui.drop_file(d.first, d.second[0], d.second[1]);
+    os_drops.clear();
+    if (frame == 3)
+      for (const auto& d : opt.drops) ui.drop_file(d.first, d.second[0], d.second[1], d.second[2] != 0.f);
+    if (frame == 5 && (opt.reimport_demo > 0.f || opt.watch_demo > 0.f) && !doc.imported().empty()) {
+      const std::string model = doc.imported().front().path;
+      if (opt.reimport_demo > 0.f) {
+        ui.open_import_settings(model);
+        ui.import_settings_edit().scale = opt.reimport_demo;
+        ui.apply_import_settings_edit();
+      } else {
+        ImportSettings s;
+        s.scale = opt.watch_demo;
+        std::string err;
+        if (!save_import_settings(model, s, &err)) std::fprintf(stderr, "watch-demo: %s\n", err.c_str());
+      }
+    }
     ui.frame(in);
     if (!opt.holds.empty())   // what the input actions saw this frame (the script's input_action)
       for (const InputAction& a : ui.input_actions().actions()) {
@@ -1547,6 +1587,25 @@ int run(const Options& opt) {
                     doc.can_undo() ? 1 : 0);
         const sky::Sky* sk = se.valid() ? doc.world.get<sky::Sky>(se) : nullptr;
         if (!sk || sk->time != 16.5f || std::strcmp(ss.weather, "storm") != 0 || ss.weather_progress < 1.f) rc = 4;   // the preview never touches the scene's clock
+      }
+      if (!opt.drops.empty() || opt.reimport_demo > 0.f || opt.watch_demo > 0.f) {
+        // the first import: its slots and how tall its first mesh is now (a scale shows up here), and where its root entity sits
+        std::string first = "none";
+        if (!doc.imported().empty()) {
+          const auto& r = doc.imported().front();
+          float lo = 1e30f, hi = -1e30f;
+          if (r.mesh_base < doc.assets.meshes.size())
+            for (const Vertex& v : doc.assets.meshes[r.mesh_base].vertices) { lo = std::min(lo, v.pos[1]); hi = std::max(hi, v.pos[1]); }
+          char b[256];
+          std::snprintf(b, sizeof b, "%s meshes=%u materials=%u textures=%u scale=%g height=%.3f", std::filesystem::path(r.path).filename().string().c_str(), r.meshes,
+                        r.materials, r.textures, double(r.settings.scale), hi >= lo ? double(hi - lo) : 0.0);
+          first = b;
+        }
+        float root_pos[3] = {0, 0, 0};
+        const uint64_t prim = doc.primary();
+        if (prim) if (const Transform* t = doc.world.get<Transform>(doc.find(prim))) std::copy(t->position, t->position + 3, root_pos);
+        std::printf("import: imports=%zu drops=%u reimports=%u first=%s selected=%s at %.2f %.2f %.2f\n", doc.imported().size(), ui.drops_done(), ui.reimports(),
+                    first.c_str(), prim ? doc.name_of(prim).c_str() : "none", double(root_pos[0]), double(root_pos[1]), double(root_pos[2]));
       }
       if (opt.pvs || opt.show_portals) {
         const auto& t = ui.pvs().tree();

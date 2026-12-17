@@ -25,6 +25,7 @@
 #include "terrain/terrain_scene.h"
 #include "terrain/voxel.h"
 #include "terrain/water.h"
+#include "asset/import_settings.h"
 #include "brush/brush_scene.h"
 #include "terrain/scatter.h"
 #include "sky/sky.h"
@@ -165,7 +166,15 @@ public:
   void clear_environment_map();
   const std::string& environment_map_path() const { return env_map_path_; }
   std::vector<std::string> mesh_names;  // parallel to assets.meshes
-  struct ImportedAsset { std::string path; uint32_t mesh_base = 0; };
+  // One imported model file. It holds a fixed run of slots in each asset list (meshes, materials, textures); scenes refer to assets by their index, so
+  // the runs never move. A reimport that brings fewer items pads the run (empty mesh, default material, white texture); one that brings more fills
+  // the run and leaves the rest out, unless the file is the last import (then its run grows). The counts are saved with the project.
+  struct ImportedAsset {
+    std::string path;
+    uint32_t mesh_base = 0, material_base = 0, texture_base = 0;
+    uint32_t meshes = 0, materials = 0, textures = 0;
+    ImportSettings settings;       // what it was imported with (asset/import_settings.h: the file's .import.json sidecar)
+  };
   const std::vector<ImportedAsset>& imported() const { return imported_; }
   uint64_t assets_revision() const { return assets_revision_; }  // bumps when assets changed (renderers must sync/reset)
   static constexpr uint32_t kBuiltinCube = 0, kBuiltinSphere = 1, kBuiltinPlane = 2, kBuiltinMeshCount = 3;
@@ -287,8 +296,14 @@ public:
   void set_script_path(const std::string& p);
   const std::vector<std::string>& warnings() const { return warnings_; }
   // Loads a .gltf/.glb into the asset table (once per path) and instantiates it under a new root entity named after the
-  // file. One undo step (the assets stay loaded). Returns the root's uid, 0 on failure.
-  uint64_t import_gltf(const std::string& path, uint64_t parent = 0, std::string* error = nullptr);
+  // file (placed by `transform` when given). One undo step (the assets stay loaded). Returns the root's uid, 0 on failure.
+  uint64_t import_gltf(const std::string& path, uint64_t parent = 0, std::string* error = nullptr, const Transform* transform = nullptr);
+  // Reads imported file `index` again with its current import settings and replaces its meshes, materials and textures in place (see ImportedAsset);
+  // entities keep pointing at the same slots, and material edits made in the editor are kept on the properties they changed. Not undoable (like a load);
+  // the generated assets at the end of the lists must be taken away first (as for an import). `report` gets a one-line summary.
+  bool reimport(size_t index, std::string* error = nullptr, std::string* report = nullptr);
+  // The import of a file (absolute or relative path), or -1.
+  int find_import(const std::string& path) const;
 
 private:
   void reset_world();

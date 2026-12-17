@@ -83,8 +83,11 @@ rotate / scale steps (click for presets), the fly speed and Local / World gizmo 
 The Assets panel browses the project folder (the folder of the `.ignis` file, else the working directory, or `--assets-dir DIR`): a folder
 tree on the left, tiles on the right, a breadcrumb, search, tile size and type filters (Scenes, Models, Prefabs, Audio, Effects, UI,
 Images, AI, Scripts). Double-click opens what a tile holds: a scene, a glTF import, a prefab instance, an audio preview, a particle effect
-or a UI file in the designer. Drag a glTF or prefab into the viewport to add it; right-click for Open / Copy path. The folder is re-read
-every few seconds.
+or a UI file in the designer. Drag a glTF or prefab into the viewport to add it where you let go; right-click for Open / Copy path, and on a
+model for Reimport and **Import settings...** (scale, up axis, normals, what to bring in; [docs/IMPORTING.md](IMPORTING.md)). The folder is
+re-read every few seconds. Imported models are reimported in place when they, or their import settings, change on disk. Files dragged onto
+the window from the desktop are handled by type: models are imported where they land, prefabs placed, an `.hdr` becomes the environment and
+an `.ignis` opens ([docs/IMPORTING.md](IMPORTING.md#drag-and-drop)).
 
 Tiles show a picture of what the file holds: images are scaled down, and models (`.gltf` / `.glb`), prefabs and scenes (`.ignis`, through
 their first camera when they have one) are rendered by the GPU, one per frame, with the same renderer as the viewport. Pictures are kept in

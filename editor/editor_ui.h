@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 
+#include "asset/import_settings.h"
 #include "editor/document.h"
 #include "editor/editor_settings.h"
 #include "workspaces.h"
@@ -190,7 +191,16 @@ public:
   void new_project();
   bool open_project(const std::string& path);
   bool save_project(const std::string& path = "");
-  void import_gltf(const std::string& path);
+  void import_gltf(const std::string& path, const float* at = nullptr);   // at: where the root goes (else in front of the camera, framed)
+  bool reimport(size_t index);                                            // Document::reimport, with the generated assets out of the way
+  uint32_t reimports() const { return reimports_; }
+  // A file dropped on the window (window pixels, as ImGui sees them): handled at the next frame, by type: models are imported where they land,
+  // prefabs placed there, .hdr becomes the environment, .ignis opens; anything else does what double-clicking it in the content browser does.
+  void drop_file(const std::string& path, float x, float y, bool has_point = true);
+  uint32_t drops_done() const { return drops_done_; }
+  void open_import_settings(const std::string& model_path);
+  ImportSettings& import_settings_edit() { return import_settings_edit_; }
+  bool apply_import_settings_edit();   // writes the sidecar (removes it for the defaults) and reimports the model when it is in the scene
   void frame_selection();
   void frame_all();
   void set_filter(const std::string& f) { std::snprintf(filter_, sizeof filter_, "%s", f.c_str()); }
@@ -531,6 +541,25 @@ private:
   ::ignis::brush::PvsCulling pvs_;          // BSP visibility (bsp_view.cpp)
   bool pvs_cull_ = false, pvs_show_ = false, pvs_built_ = false, pvs_dirty_ = false;
   uint64_t pvs_sig_ = 0;
+  // importing (import_view.cpp)
+  struct Drop {
+    std::string path;
+    float x = 0.f, y = 0.f;
+    bool has_point = false;
+  };
+  std::vector<Drop> drops_;
+  uint32_t drops_done_ = 0, reimports_ = 0;
+  std::vector<std::pair<int64_t, int64_t>> import_times_;   // per import: the file's and its sidecar's modification times
+  float watch_clock_ = 0.f;
+  bool import_settings_open_ = false;
+  std::string import_settings_path_;
+  ImportSettings import_settings_edit_;
+  void detach_generated();
+  void remember_import_times();
+  void watch_imports(float dt);
+  void handle_drops(const ViewSpec& v);
+  void import_settings_window();
+  void thumb_forget(const std::string& path) { thumbs_.erase(path); }
   uint32_t pvs_builds_ = 0;
   void update_pvs(bool brushes_changed);
   void pvs_menu();

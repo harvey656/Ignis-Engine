@@ -56,6 +56,16 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   `PvsCulling` drops draw items no portal lets the camera see. On by default in `ignis_run` for scenes with brushes (`--no-pvs`, project
   setting `rendering.pvs`), rebuilt when brushes change; the editor's View > BSP visibility culls the viewport and draws the portals. Sample
   `samples/assets/bsp_scene.json`. See [docs/BRUSHES.md](docs/BRUSHES.md#visibility-bsp-portals-pvs).
+* Importing: import settings per model in a `<file>.import.json` sidecar: scale (baked into vertices, nodes, animation and skins), Z-up
+  conversion, flip V, recomputed smooth or flat normals, and leaving out materials, animations or cameras and lights. The editor edits them
+  (Assets panel > right-click > Import settings...), and everything loading the model uses them: the editor, thumbnails, the animation
+  preview and scripts (`load_model` in `asset/import_settings.h`). See [docs/IMPORTING.md](docs/IMPORTING.md).
+* Editor: reimport. Imported models are reimported in place when the file or its settings change on disk (Preferences > Appearance), or by
+  hand from the Assets panel. Entities keep their slots and components; material edits survive field by field; projects remember each
+  model's slot counts (`mesh_slots`, `material_slots`, `texture_slots`), so a file with fewer meshes gets placeholders and one with more
+  cannot shift the next file's indices.
+* Editor: drag and drop from the desktop: models are imported on the surface under the pointer, prefabs placed there, an `.hdr` becomes
+  the environment, an `.ignis` opens. Models dragged from the Assets panel also land where they are let go.
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 

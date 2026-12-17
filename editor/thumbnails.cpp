@@ -11,6 +11,7 @@
 
 #include <imgui_internal.h>
 
+#include "asset/import_settings.h"
 #include "asset/image.h"
 #include "editor_ui.h"
 #include "png_write.h"
@@ -109,9 +110,12 @@ std::string EditorUi::thumb_cache_path(const std::string& path) const {
   if (ec) return {};
   const auto mtime = fs::last_write_time(path, ec).time_since_epoch().count();
   if (ec) return {};
+  std::error_code ec2;   // a model's import settings change its picture too
+  const auto side = fs::last_write_time(import_settings_path(path), ec2).time_since_epoch().count();
   char name[40];
   std::snprintf(name, sizeof name, "%016llx.png",
-                (unsigned long long)fnv1a(abs.generic_string() + "|" + std::to_string(size) + "|" + std::to_string(mtime) + "|" + kThumbVersion));
+                (unsigned long long)fnv1a(abs.generic_string() + "|" + std::to_string(size) + "|" + std::to_string(mtime) + "|" + (ec2 ? std::string() : std::to_string(side)) + "|" +
+                                          kThumbVersion));
   return (fs::path(dir) / name).string();
 }
 

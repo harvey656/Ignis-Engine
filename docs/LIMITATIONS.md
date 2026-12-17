@@ -81,6 +81,9 @@ Details in [docs/AUDIO.md](AUDIO.md#limits). In short:
 * The C ABI (`include/ignis/ignis.h`, `script.h`) and the Rust bindings cover jobs, the ECS, scenes, physics and the scripting host API; the renderer, editor and launcher have no C API. There is no C# host.
 * Scripts are trusted native code with no sandbox ([docs/SCRIPTING.md](SCRIPTING.md)).
 * Joint structs are passed to scripts by pointer without a size, so the layout of `IgnisJointDesc` can never change; new joint features reuse existing fields.
+* Importing ([docs/IMPORTING.md](IMPORTING.md)): glTF only so far. A reimport replaces meshes, materials and textures in place but does not
+  rebuild an instance's node hierarchy (nodes added to the file appear on the next import), and a model that grew keeps its old slot counts
+  unless it is the last import. The editor notices changes by polling modification times about once a second.
 * Prefabs: an entity remembers at most four removed and four added components relative to its prefab; reparenting inside a prefab file by hand is not picked up by existing instances;
   references from a prefab to entities outside it are cleared; undo after *Apply* restores the instances but not the prefab file; prefab paths are relative to the project, so move them together.
 * Launcher ([docs/LAUNCHER.md](LAUNCHER.md)): downloads are checked against the release's SHA-256 manifest, but releases are not signed, so the trust is in the GitHub repository. The installers are not

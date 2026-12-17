@@ -5,6 +5,7 @@
 #include <map>
 
 #include "asset/gltf.h"
+#include "asset/import_settings.h"
 
 namespace ignis::editor {
 
@@ -29,7 +30,7 @@ const std::vector<AnimationPreview::Clip>& AnimationPreview::clips() {
   for (size_t a = 0; a < doc_.imported().size(); ++a) {
     gltf::Asset ga;
     try {
-      ga = gltf::load_file(doc_.imported()[a].path);
+      ga = load_model(doc_.imported()[a].path);
     } catch (...) {
       continue;
     }
