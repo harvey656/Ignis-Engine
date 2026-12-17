@@ -36,7 +36,7 @@ Project Settings window (Edit > Project Settings...) edits the same file, with s
 
 | Section | Settings |
 |---|---|
-| `rendering` | `present` (`"vsync"`, `"fast"`, `"off"`), `max_fps` (0: no cap); effect switches `shadows`, `ssao`, `bloom`, `taa`, `dof`, `auto_exposure` (off turns the effect off in every scene, on lets scenes use it); `clusters`, `cluster_pixels`, `occlusion`, `gpu_hiz`, `hiz_two_phase`; `scene_defaults`: the keys of a scene's `"render"` block, for scenes that do not set them |
+| `rendering` | `present` (`"vsync"`, `"fast"`, `"off"`), `max_fps` (0: no cap); effect switches `shadows`, `ssao`, `bloom`, `taa`, `dof`, `auto_exposure` (off turns the effect off in every scene, on lets scenes use it); `clusters`, `cluster_pixels`, `occlusion`, `gpu_hiz`, `hiz_two_phase`, `pvs` (BSP visibility for brush levels, default on); `scene_defaults`: the keys of a scene's `"render"` block, for scenes that do not set them |
 | `engine` | `physics_hz` (fixed steps per second), `max_physics_steps` (per frame), `time_scale` (game seconds per real second), `max_frame_time` (a longer frame counts as this long), `job_threads` (0: one per core), `streaming`, `stream_budget_mb`, `stream_radius` |
 | `window` | `width`, `height`, `mode` (`"windowed"`, `"borderless"`, `"fullscreen"`), `resizable`, `maximized`, `title` (empty: the project's name) |
 | `audio` | `enabled`, `channels` (1, 2, 4, 6, 8), `binaural`, `master_db`, `sfx_db`, `music_db`, `voice_db`, `ambient_db` |

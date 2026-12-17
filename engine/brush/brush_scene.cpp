@@ -88,6 +88,37 @@ TextureData dev_grid() {
 
 }  // namespace
 
+bool build_world_bsp(World& world, BspTree* tree, const BspOptions& opt) {
+  struct Live { Entity e; const Brush* b; Mat4 m; };
+  std::vector<Live> live;
+  world.each<Brush>([&](Entity e, Brush& b) { live.push_back({e, &b, world_of(world, e)}); });
+  std::sort(live.begin(), live.end(), [](const Live& a, const Live& b) { return a.b->order != b.b->order ? a.b->order < b.b->order : a.e.index < b.e.index; });
+  std::vector<CsgBrush> in;
+  for (const Live& l : live) in.push_back({l.b, l.m, true});
+  return tree->build(in, opt);
+}
+
+uint64_t brushes_signature(World& world) {
+  // FNV-1a over each brush's entity, data and world matrix, combined without regard to order
+  uint64_t sum = 0, x = 0;
+  uint32_t count = 0;
+  world.each<Brush>([&](Entity e, Brush& b) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) {
+      const unsigned char* c = static_cast<const unsigned char*>(p);
+      for (size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; }
+    };
+    const Mat4 m = world_of(world, e);
+    mix(&e, sizeof(e));
+    mix(&b, sizeof(b));
+    mix(m.m, sizeof(m.m));
+    sum += h;
+    x ^= h * 0x9E3779B97F4A7C15ull;
+    ++count;
+  });
+  return sum ^ (x << 1) ^ count;
+}
+
 MeshData bake_brushes(World& world, const std::vector<Entity>& which, const Mat4& world_to_mesh, uint32_t material_count, uint32_t default_material) {
   struct Live { Entity e; const Brush* b; Mat4 m; bool want; };
   std::vector<Live> live;

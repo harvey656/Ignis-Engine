@@ -57,7 +57,7 @@ The strip on the left of the window holds the viewport tools (hover one for its 
 | Paint terrain | Shift+P | Paint one of the terrain's four material layers |
 | Foliage | Shift+G | Paint where the selected scatter grows; Shift erases |
 | Place | P | Click a surface to put an empty, a primitive, a camera, a light or the prefab selected in Assets there |
-| Brush | Shift+B | Draw add / subtract brushes on a surface, pick a brush face and drag its handle to resize, edit corners and edges, extrude, clip ([docs/BRUSHES.md](BRUSHES.md#in-the-editor)) |
+| Brush | Shift+B | Draw add / subtract brushes on a surface, pick a brush face and drag its handle to resize, edit corners and edges, extrude, clip; View > BSP visibility culls and shows portals ([docs/BRUSHES.md](BRUSHES.md#in-the-editor)) |
 | Eyedropper | I | Click an object: its material goes to every selected object (one undo step); with nothing selected it opens in Materials |
 
 ![the terrain paint brush and its bar](images/editor-terrain.png)

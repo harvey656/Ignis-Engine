@@ -39,6 +39,8 @@
 
 namespace ignis::editor {
 
+namespace brushview { struct Proj; }
+
 struct FrameInput {
   float dt = 1.f / 60.f;
   float look_dx = 0, look_dy = 0;  // mouse motion since the last frame (consumed from the window; only used while looking)
@@ -140,6 +142,11 @@ public:
   // New brush entities filling the world box mn..mx (stairs: one per step); selected; returns the first uid (0 if the box is too small).
   uint64_t create_brush(int shape, bool subtract, const float mn[3], const float mx[3]);
   const ::ignis::brush::BrushSystem& brush_system() const { return brushes_; }
+  // BSP visibility (editor/bsp_view.cpp): cull the viewport with the brushes' PVS and / or draw the portals. The tree is rebuilt when brushes change.
+  void set_pvs(bool cull, bool show);
+  OcclusionCuller* occlusion_culler();          // SceneRenderOptions::occlusion of the viewport (null: none)
+  const ::ignis::brush::PvsCulling& pvs() const { return pvs_; }
+  uint32_t pvs_builds() const { return pvs_builds_; }
   // Brush editing modes of the Brush tool: 0 faces (draw, pick, face handles; Shift+drag a handle extrudes), 1 vertices, 2 edges, 3 clip.
   enum class BrushMode : int { Faces = 0, Vertices = 1, Edges = 2, Clip = 3, Count = 4 };
   void set_brush_mode(BrushMode m);
@@ -521,6 +528,13 @@ private:
   terrain::VoxelSystem voxel_;
   terrain::WaterSystem water_;
   ::ignis::brush::BrushSystem brushes_;   // CSG of the scene's Brush entities: generated surfaces (never saved)
+  ::ignis::brush::PvsCulling pvs_;          // BSP visibility (bsp_view.cpp)
+  bool pvs_cull_ = false, pvs_show_ = false, pvs_built_ = false, pvs_dirty_ = false;
+  uint64_t pvs_sig_ = 0;
+  uint32_t pvs_builds_ = 0;
+  void update_pvs(bool brushes_changed);
+  void pvs_menu();
+  void pvs_overlays(const brushview::Proj& pj, ImDrawList* dl);
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
   sky::SkySystem sky_;      // time of day + atmosphere; the clock runs only while playing

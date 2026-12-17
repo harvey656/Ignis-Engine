@@ -3,7 +3,7 @@
 //
 //   { "format": "ignis-project-settings", "version": 1,
 //     "rendering": { "present": "vsync", "max_fps": 0, "shadows": true, "ssao": true, "bloom": true, "taa": true, "dof": true, "auto_exposure": true,
-//                    "clusters": false, "cluster_pixels": 1, "occlusion": false, "gpu_hiz": false, "hiz_two_phase": false,
+//                    "clusters": false, "cluster_pixels": 1, "occlusion": false, "gpu_hiz": false, "hiz_two_phase": false, "pvs": true,
 //                    "scene_defaults": { ...the keys of a scene's "render" block (scene/render_settings.h)... } },
 //     "engine":    { "physics_hz": 120, "max_physics_steps": 8, "time_scale": 1, "max_frame_time": 0.1, "job_threads": 0,
 //                    "streaming": false, "stream_budget_mb": 256, "stream_radius": 400 },
@@ -44,6 +44,7 @@ struct ProjectSettings {
     bool clusters = false;         // GPU-driven cluster rendering for meshes of 2048+ triangles (docs/CLUSTERS.md)
     float cluster_pixels = 1.f;
     bool occlusion = false, gpu_hiz = false, hiz_two_phase = false;   // docs/OCCLUSION.md
+    bool pvs = true;               // BSP visibility culling for scenes with brushes (docs/BRUSHES.md)
     RenderSettings scene_defaults; // what a scene without its own "render" keys gets
   } rendering;
 

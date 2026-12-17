@@ -23,6 +23,8 @@ class OcclusionCuller {
   builds a max-depth pyramid and tests the world bounds of every other draw item against it. Same frame, so there is no lag or popping. Conservative: pixel-centre sampling
   is covered by dilating the tested rectangle one pixel, and partially covered pixels store the farthest depth they can contain (slope bias).
 * `OcclusionPipeline`: runs several cullers in order (e.g. a portal/PVS culler, then software occlusion).
+* `brush::PvsCulling` (`brush/bsp.h`): the potentially visible set of a brush level's BSP tree; drops items no portal lets the camera see. See
+  [docs/BRUSHES.md](BRUSHES.md#visibility-bsp-portals-pvs). `ignis_run` puts it first when a scene has brushes.
 * `FunctionOcclusion`: a lambda `(DrawItem, SceneAssets) -> hidden`, for game-specific rules (rooms, distance classes, debug).
 * Your own: derive from `OcclusionCuller`. A GPU Hi-Z culler, a baked PVS or a hardware-query culler fit the same interface; if it can provide a depth pyramid through
   `depth_pyramid()` the GPU cluster pass uses it too.

@@ -50,6 +50,8 @@ std::vector<SettingField> make_fields() {
        IGNIS_FIELD(rendering.gpu_hiz)},
       {"rendering", "hiz_two_phase", "Performance", "Two-phase Hi-Z", "Re-tests what last frame hid against this frame's depth: no one-frame pop-in.", T::Bool, 0, 0, nullptr,
        IGNIS_FIELD(rendering.hiz_two_phase)},
+      {"rendering", "pvs", "Performance", "BSP visibility (brushes)", "Builds a BSP tree with portals from the brushes and skips what no portal lets the camera see.",
+       T::Bool, 0, 0, nullptr, IGNIS_FIELD(rendering.pvs)},
       // ---- engine
       {"engine", "physics_hz", "Engine", "Physics rate (Hz)", "Fixed physics steps per second.", T::Float, 10, 1000, nullptr, IGNIS_FIELD(engine.physics_hz)},
       {"engine", "max_physics_steps", "Engine", "Physics steps per frame (max)", "Time beyond this many steps is dropped, so a slow frame slows the game.", T::Int, 1, 64, nullptr,

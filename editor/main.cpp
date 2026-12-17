@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -48,6 +48,7 @@ struct Options {
   bool brush_demo = false;   // --brush-demo [--brush-save PATH.ignis]: a room cut from a block; a face move with undo / redo, a face material and fit, a body
   bool brush_scene = false;  // --brush-scene: only the brush demo's scene (the block, the room and the door; the Brush tool on), for scripted --drag / --click runs
   std::string brush_mode;    // --brush-mode faces|vertices|edges|clip: the Brush tool's mode at start
+  bool pvs = false, show_portals = false;   // View > BSP visibility: cull the viewport with the PVS / draw the portals; the summary prints a pvs: line
   std::string brush_save;    // landing on the room's floor while simulating, and (with --brush-save) the brushes surviving a save and reopen
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
@@ -113,6 +114,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--brush-demo")) o->brush_demo = true;
     else if (!std::strcmp(argv[i], "--brush-scene")) o->brush_scene = true;
     else if (!std::strcmp(argv[i], "--brush-mode") && i + 1 < argc) o->brush_mode = argv[++i];
+    else if (!std::strcmp(argv[i], "--pvs")) o->pvs = true;
+    else if (!std::strcmp(argv[i], "--show-portals")) o->show_portals = true;
     else if (!std::strcmp(argv[i], "--brush-save") && i + 1 < argc) o->brush_save = argv[++i];
     else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
     else if (!std::strcmp(argv[i], "--scatter-demo")) o->scatter_demo = true;
@@ -333,6 +336,7 @@ struct VulkanHost {
         ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
       }
       ro.particles = ui.particle_frame();
+      ro.occlusion = ui.occlusion_culler();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
     }
@@ -563,6 +567,7 @@ struct D3D12Host {
         ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
       }
       ro.particles = ui.particle_frame();
+      ro.occlusion = ui.occlusion_culler();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
     }
@@ -1133,6 +1138,7 @@ int run(const Options& opt) {
     ui.camera().look_at(look);
     ui.focus_panel("Inspector");
   }
+  if (opt.pvs || opt.show_portals) ui.set_pvs(opt.pvs, opt.show_portals);
   if (!opt.brush_mode.empty()) {
     static const char* kModes[] = {"faces", "vertices", "edges", "clip"};
     for (int i = 0; i < 4; ++i)
@@ -1541,6 +1547,17 @@ int run(const Options& opt) {
                     doc.can_undo() ? 1 : 0);
         const sky::Sky* sk = se.valid() ? doc.world.get<sky::Sky>(se) : nullptr;
         if (!sk || sk->time != 16.5f || std::strcmp(ss.weather, "storm") != 0 || ss.weather_progress < 1.f) rc = 4;   // the preview never touches the scene's clock
+      }
+      if (opt.pvs || opt.show_portals) {
+        const auto& t = ui.pvs().tree();
+        if (t && !t->empty()) {
+          const brush::BspStats& bs = t->stats();
+          const int32_t cl = ui.pvs().camera_leaf();
+          std::printf("pvs: leaves=%u (%u empty) portals=%u areas=%u leaked=%u builds=%u camera_leaf=%d sees=%u culled=%u of %u\n", bs.leaves, bs.empty_leaves, bs.portals, bs.areas,
+                      bs.leaked_areas, ui.pvs_builds(), cl, cl >= 0 ? t->visible_count(uint32_t(cl)) : 0u, ui.pvs().stats().culled, ui.pvs().stats().tested);
+        } else {
+          std::printf("pvs: no tree\n");
+        }
       }
       if (opt.brush_demo) {
         const auto& st = ui.brush_system().stats();

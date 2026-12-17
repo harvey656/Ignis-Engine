@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "brush/brush.h"
+#include "brush/bsp.h"
 #include "core/ecs.h"
 #include "render/scene_assets.h"
 #include "scene/scene.h"
@@ -27,6 +28,11 @@ std::vector<Entity> spawn_brushes(World& world, const std::vector<Brush>& shape,
 // submesh per material, face materials past `material_count` (and kNoAsset) use `default_material`. Uses WorldMatrix (else the Transform). Empty when
 // none of them shows a face. For turning brushes into a static mesh.
 MeshData bake_brushes(World& world, const std::vector<Entity>& which, const Mat4& world_to_mesh, uint32_t material_count, uint32_t default_material);
+
+// Builds `tree` (bsp.h) from every brush in the world, in CSG order, placed by WorldMatrix (else the Transform). False when no brush shows a face.
+bool build_world_bsp(World& world, BspTree* tree, const BspOptions& opt = {});
+// Changes whenever a brush is added, removed, edited or moved: rebuild the BSP when it differs from the one it was built with.
+uint64_t brushes_signature(World& world);
 
 class BrushSystem {
  public:

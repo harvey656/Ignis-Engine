@@ -119,6 +119,50 @@ The library functions behind these are in `engine/brush/brush.h`: `brush_vertice
 `editor_tool_brush_vertex_*` and `editor_tool_brush_clip_*` drag a corner and a cut line, and `--brush-demo` (with `--brush-save`)
 also moves an edge, extrudes, clips, undoes, converts and undoes again.
 
+## Visibility (BSP, portals, PVS)
+
+![the portal view in room A: the camera's leaf in yellow, portals it sees in green, hidden ones in red](images/editor-bsp.png)
+
+Brush levels get visibility culling in the Quake style (`engine/brush/bsp.h`):
+
+1. **Tree.** The visible faces of all brushes (after CSG) split space into a BSP tree. Splitting planes are picked from the faces of each node (the most
+   common planes are scored: fewer cuts, a balanced split, axis-aligned planes preferred), and the tree stops when no face crosses a node. So every leaf is a
+   convex cell that is wholly solid or wholly empty; a point inside it decides which (the last brush in CSG order holding it). The tree covers the brushes'
+   bounds plus 1 m.
+2. **Portals.** Each split leaves a polygon on its plane, clipped to the node's cell and cut again as the cells below split; where two empty leaves meet,
+   the piece between them is a portal. Leaves joined by portals form **areas**; an area with a leaf on the edge of the tree's box is open to the outside
+   (it **leaks**).
+3. **PVS.** For every empty leaf of a sealed area, a portal flow follows each chain of portals out of it and clips every next portal by the separating
+   planes of the first portal and the last one crossed. A leaf is in the potentially visible set when some line from the start leaf gets through every portal
+   on the way. The test errs towards "visible" (1 mm of slack, seeing is made mutual), so nothing that can be seen is ever culled. A leaf in a leaking area
+   sees the whole area (the space outside the tree is not a convex cell, so portals cannot judge it), and a leaf whose flow takes too long (`vis_budget`)
+   falls back to its area too.
+4. **Culling.** `PvsCulling` is an `OcclusionCuller` (docs/OCCLUSION.md): it finds the camera's leaf and drops every opaque and blended draw item whose world
+   bounds touch no leaf in its PVS. Items poking out of the tree's box, skinned items, and everything when the camera is outside the box or inside solid space,
+   are kept.
+
+```cpp
+auto tree = std::make_shared<brush::BspTree>();
+brush::build_world_bsp(world, tree.get());     // every Brush entity, in CSG order
+brush::PvsCulling pvs(tree);
+SceneRenderOptions ro;  ro.occlusion = &pvs;   // or first in an OcclusionPipeline
+```
+
+The culling works per draw item, so it pays off for things inside rooms: the walls a subtraction carves out, props and other meshes. A level built as one
+big block with rooms cut out still draws the block's outside faces as one item. To get culling, seal the level: an area that opens to the outside (a door
+in an outer wall) sees all of itself, though separate sealed areas still hide each other. `brushes_signature()` changes with any brush edit or move.
+
+* **ignis_run** builds the tree when a scene has brushes and rebuilds it when they change; `--no-pvs` (or project setting `rendering.pvs`) turns it off.
+  The headless summary prints a `pvs:` line (leaves, portals, areas, leaks, build time, the camera's leaf, how many draws were culled).
+* **Editor**: View > **BSP visibility** turns on **Cull with the PVS** for the viewport and **Show portals** (the camera's leaf in yellow, portals it sees in
+  green, the rest in red), with the tree's numbers. The tree is rebuilt whenever the brushes change while either is on. `--pvs` / `--show-portals` turn them on
+  from the command line.
+* `samples/assets/bsp_scene.json`: two rooms joined by a U-shaped corridor in a sealed block. From room A, room B and its pillar are culled and the picture
+  is the same as without culling (`run_bsp_*`, `editor_pvs_*`). `test_bsp` checks the straight and U-shaped corridors, a leak, separate sealed rooms, the
+  culler, and a 5 x 5 grid of rooms where every clear line between two random points must be in the PVS.
+
+Typical cost: the 5 x 5 grid (720 faces, 280 nodes, 260 portals) builds in about 4 ms and its PVS in about 50 ms.
+
 ## Limits
 
 * T-junctions are not fixed. Where a face was cut, the edges of the neighbouring pieces may not share vertices, so a pixel-wide crack
@@ -127,4 +171,5 @@ also moves an edge, extrudes, clips, undoes, converts and undoes again.
   merged into larger polygons.
 * Vertex editing keeps brushes convex: there is no way to make a concave brush, only to build one from several.
 * Converting to a static mesh writes a new file each time (a numeric suffix is added); the file is not deleted on undo.
-* BSP visibility culling is a later stage.
+* The PVS is built at load and after edits, not saved; a big level pays its build time on load. Detail brushes (that should not split the tree) and
+  manual area portals (doors that close) are not supported yet.

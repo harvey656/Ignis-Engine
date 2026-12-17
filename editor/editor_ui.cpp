@@ -1,5 +1,6 @@
 #include "editor_ui.h"
 #include "editor_icons.h"
+#include "brush_view.h"
 #include "theme.h"
 #include "physics/physics.h"
 
@@ -1136,6 +1137,7 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Align view to selection", "Alt+F", false, doc_.primary() != 0)) align_view_to_selection();
     ImGui::MenuItem("Local gizmo space", "X", &gizmo_local_);
     ImGui::MenuItem("Shadows", nullptr, &shadows_);
+    pvs_menu();
     if (ImGui::BeginMenu("Rendering")) {
       ImGui::SliderFloat("Shadow softness", &render_.shadow_softness, 0.f, 4.f, "%.2f");
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = fixed PCF; above 0 the penumbra widens with blocker distance (PCSS)");
@@ -1810,6 +1812,7 @@ void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
     }
   }
   nav_overlays(pj, dl);
+  pvs_overlays(brushview::Proj{pj.vp, pj.origin, pj.size}, dl);
   ai_overlays(pj, dl);
   net_overlays(pj, dl);
   if (!show_overlays_) return;

@@ -67,7 +67,7 @@ add_library(ignis_terrain STATIC engine/terrain/terrain.cpp engine/terrain/terra
 target_link_libraries(ignis_terrain PUBLIC ignis_render ignis_cluster ignis_sky)
 
 # Brushes: convex CSG brushes for level blockout, their generated meshes and colliders (docs/BRUSHES.md). Output is plain SceneAssets content.
-add_library(ignis_brush STATIC engine/brush/brush.cpp engine/brush/brush_scene.cpp)
+add_library(ignis_brush STATIC engine/brush/brush.cpp engine/brush/brush_scene.cpp engine/brush/bsp.cpp)
 target_link_libraries(ignis_brush PUBLIC ignis_render)
 
 # Sky (Lumina step 1): time of day, sun / moon / stars, the physical atmosphere model (docs/LIGHTING.md)
@@ -252,6 +252,9 @@ if(IGNIS_BUILD_TESTS)
   add_executable(test_brush tests/test_brush.cpp)
   target_link_libraries(test_brush PRIVATE ignis_brush)
   add_test(NAME brush COMMAND test_brush)
+  add_executable(test_bsp tests/test_bsp.cpp)
+  target_link_libraries(test_bsp PRIVATE ignis_brush)
+  add_test(NAME bsp COMMAND test_bsp)
   add_executable(test_terrain_scene tests/test_terrain_scene.cpp)
   target_link_libraries(test_terrain_scene PRIVATE ignis_terrain)
   add_test(NAME terrain_scene COMMAND test_terrain_scene)
@@ -683,6 +686,9 @@ if(IGNIS_BUILD_SAMPLES)
         # clouds drifting with the wind, drawn volumetrically from a camera looking up (validation on)
         add_test(NAME run_clouds_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/clouds_scene.json --cam 0,2,20 --look 0,12,0 --headless run_clouds_vulkan.png --frames 60 --validation)
         set_tests_properties(run_clouds_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "clouds: volume, coverage 0\\.50, [0-9]+% of the light through")
+        # BSP visibility: from room A of a sealed brush level, room B (round a U-bend) and its pillar are dropped; the picture is the same without it
+        add_test(NAME run_bsp_vulkan COMMAND ignis_run --api vulkan --scene ${CMAKE_SOURCE_DIR}/samples/assets/bsp_scene.json --cam -23,3,-4 --look -15,2,3 --headless run_bsp_vulkan.png --frames 4 --validation)
+        set_tests_properties(run_bsp_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "pvs: leaves=[0-9]+ \\([0-9]+ empty\\) portals=[0-9]+ areas=2 leaked=1 build=[0-9.]+ms camera_leaf=[0-9]+ sees=[0-9]+ culled=2 of 8")
         if(IGNIS_ASSETS)  # a skinned, animated glTF played by the runner (validation on)
           add_test(NAME run_anim_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/wave_column.gltf --play --headless run_anim_vulkan.png --frames 90 --validation)
           add_test(NAME run_morph_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/morph_sheet.gltf --play --headless run_morph_vulkan.png --frames 70 --validation)
@@ -735,6 +741,8 @@ if(IGNIS_BUILD_SAMPLES)
         # time of day: 120 frames at 1/60 s with half an hour per second of play moves the clock an hour; the directional light follows the sun
         add_test(NAME run_sky_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --headless run_sky_d3d12.png --frames 120)
         set_tests_properties(run_sky_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "sky: 2026-06-21 18:30, sun elevation 2[45]\\.[0-9], moon [0-9]+% lit at [-0-9.]+, light sun 2\\.[0-9]+")
+        add_test(NAME run_bsp_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/bsp_scene.json --cam -23,3,-4 --look -15,2,3 --headless run_bsp_d3d12.png --frames 4)
+        set_tests_properties(run_bsp_d3d12 PROPERTIES PASS_REGULAR_EXPRESSION "pvs: leaves=[0-9]+ \\([0-9]+ empty\\) portals=[0-9]+ areas=2 leaked=1 build=[0-9.]+ms camera_leaf=[0-9]+ sees=[0-9]+ culled=2 of 8")
         # the sky's images are rebuilt on a worker and swapped while rendering (the clock runs fast): no frame may wait for the whole GPU
         # project settings: half-speed game time moves the same sky clock half as far (17:30 + 30 minutes, not an hour); explicit options still win
         add_test(NAME run_settings_d3d12 COMMAND ignis_run --api d3d12 --scene ${CMAKE_SOURCE_DIR}/samples/assets/sky_scene.json --settings ${CMAKE_SOURCE_DIR}/tests/data/settings_slow_motion.json --headless run_settings_d3d12.png --frames 120)
@@ -798,7 +806,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/bsp_view.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -876,6 +884,11 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
                  --brush-demo --brush-save ${CMAKE_BINARY_DIR}/brush_demo_${api}/p.ignis --frames 24 --validation)
         set_tests_properties(editor_brush_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                              PASS_REGULAR_EXPRESSION "brush-demo: brushes=3 surfaces=5 moved=6\\.00 undo=4\\.00 redo=6\\.00 [^\n]* rest=1\\.[23][0-9] roundtrip=ok[\r\n]+brush-edit: vertex=3\\.00 extrude=1\\.00 clip=2 after_clip=6 after_undo=5 mesh=ok tris=20 file=ok after_convert=3 after_undo_convert=5")
+        # BSP visibility in the editor: the sample brush level opened, the PVS culls room B from room A, the portals drawn
+        add_test(NAME editor_pvs_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_pvs_${api}.png
+                 --project ${CMAKE_SOURCE_DIR}/samples/assets/bsp_scene.json --pvs --show-portals --cam -23,3,-4 --look -15,2,3 --frames 8 --validation)
+        set_tests_properties(editor_pvs_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "pvs: leaves=[0-9]+ \\([0-9]+ empty\\) portals=[0-9]+ areas=2 leaked=1 builds=1 camera_leaf=[0-9]+ sees=[0-9]+ culled=2 of 8")
         add_test(NAME editor_tool_brush_vertex_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_brush_vertex_${api}.png
                  --size 1280x800 --brush-scene --tool brush --brush-mode vertices --drag 757,295,757,245 --frames 16 --validation)
         set_tests_properties(editor_tool_brush_vertex_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300

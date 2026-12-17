@@ -43,6 +43,7 @@
 //   --max-fps N                             cap the frame rate at N frames per second (0: no cap); windowed only
 //   --settings FILE                         project settings to use (default: the project's config/settings.json; docs/PROJECTS.md); options given here override it
 //   --frame-stats                           time every frame and print the median, 99th percentile, worst frame and hitch count at exit (headless: also builds the sky on a worker, as a window does)
+//   --no-pvs                                no BSP visibility culling (on by default when the scene has brushes: docs/BRUSHES.md#visibility-bsp-portals-pvs)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
 //                                           limited to a quarter of the --stream budget
@@ -86,6 +87,7 @@
 #include "terrain/voxel.h"
 #include "terrain/water.h"
 #include "brush/brush_scene.h"
+#include "brush/bsp.h"
 #include "terrain/scatter.h"
 #include "sky/sky.h"
 #include "terrain/wind.h"
@@ -136,6 +138,7 @@ struct Options {
   std::string settings_path, project_name;   // --settings; the project's name (the window title)
   ProjectSettings settings;       // the project's config/settings.json (defaults without one); explicit options override it
   std::set<std::string> given;    // the options on the command line ("--present", ...)
+  bool pvs = true;
   bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
@@ -439,6 +442,14 @@ int run(const Options& opt) {
 
   if (opt.clusters) std::printf("clusters: %zu meshes converted\n", cluster::clusterize_assets(&assets));
   SoftwareOcclusion occlusion;
+  // BSP visibility (brush/bsp.h): rebuilt whenever the brushes change; runs before the CPU occlusion when both are on
+  brush::PvsCulling pvs;
+  uint64_t pvs_signature = 0;
+  bool pvs_built = false;
+  double pvs_build_ms = 0;
+  OcclusionPipeline pvs_and_occlusion;
+  pvs_and_occlusion.add(std::shared_ptr<OcclusionCuller>(&pvs, [](OcclusionCuller*) {}));
+  pvs_and_occlusion.add(std::shared_ptr<OcclusionCuller>(&occlusion, [](OcclusionCuller*) {}));
   // streaming: big textures keep a small baseline in `assets`, big meshes their coarsest LOD; the rest comes from packs / memory as the camera needs it. New assets (a script loading a
   // model, generated content) are adopted as they appear; what the terrain / voxel / scatter / water systems generate stays out.
   std::unique_ptr<stream::AssetStreamer> streamer;
@@ -625,6 +636,17 @@ int run(const Options& opt) {
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);
       water_moved |= scatter_sys.update(world, assets, &terrain_sys, dt);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
       water_moved |= brush_sys.update(world, assets, &hs.physics);        // brush meshes are rewritten in place when a brush (or one it touches) changes
+      if (opt.pvs && (!pvs_built || brush_sys.stats().rebuilt > 0)) {
+        const uint64_t sig = brush::brushes_signature(world);
+        if (!pvs_built || sig != pvs_signature) {
+          auto tree = std::make_shared<brush::BspTree>();
+          if (brush::build_world_bsp(world, tree.get())) pvs.set_tree(tree);
+          else pvs.set_tree(nullptr);
+          pvs_build_ms = tree->stats().tree_ms + tree->stats().vis_ms;
+          pvs_signature = sig;
+          pvs_built = true;
+        }
+      }
     }
     propagate_transforms(world, &jobs);
     hs.audio->update(dt);
@@ -674,7 +696,10 @@ int run(const Options& opt) {
       ro.shadows &= rs.shadows; ro.ssao &= rs.ssao; ro.bloom &= rs.bloom; ro.taa &= rs.taa; ro.dof &= rs.dof; ro.auto_exposure &= rs.auto_exposure;
     }
     if (opt.clusters) ro.cluster_pixels = opt.cluster_pixels;
-    if (opt.occlusion) ro.occlusion = &occlusion;
+    const bool use_pvs = opt.pvs && pvs.tree() && !pvs.tree()->empty();
+    if (use_pvs && opt.occlusion) ro.occlusion = &pvs_and_occlusion;
+    else if (use_pvs) ro.occlusion = &pvs;
+    else if (opt.occlusion) ro.occlusion = &occlusion;
     ro.gpu_hiz = opt.gpu_hiz;
     ro.hiz_two_phase = opt.hiz_two_phase;
     stats = app.render(world, cam, ro, hs.ui ? &hs.ui->system.frame : nullptr, hs.ui ? &hs.ui->atlas : nullptr);
@@ -783,6 +808,12 @@ int run(const Options& opt) {
     if (!app.read_back(px, w, h) || !write_png_rgba(opt.headless_png, px.data(), w, h)) { std::fprintf(stderr, "could not write %s\n", opt.headless_png.c_str()); return 1; }
     std::printf("wrote %s (%ux%u): %d frames, %u draws, %u lights, %zu entities, script reloads %u, validation messages: %u, occluded %u (%u occluders, %u tris, %u tested)\n", opt.headless_png.c_str(), w, h, frame,
                 stats.draws, stats.lights, world.entity_count(), rt.reload_count(), app.validation_messages(), stats.occluded, occlusion.stats().occluders, occlusion.stats().occluder_tris, occlusion.stats().tested);
+    if (pvs.tree() && !pvs.tree()->empty()) {
+      const brush::BspStats& bs = pvs.tree()->stats();
+      const int32_t cl = pvs.camera_leaf();
+      std::printf("pvs: leaves=%u (%u empty) portals=%u areas=%u leaked=%u build=%.1fms camera_leaf=%d sees=%u culled=%u of %u\n", bs.leaves, bs.empty_leaves, bs.portals,
+                  bs.areas, bs.leaked_areas, pvs_build_ms, cl, cl >= 0 ? pvs.tree()->visible_count(uint32_t(cl)) : 0u, pvs.stats().culled, pvs.stats().tested);
+    }
     return app.validation_messages() == 0 ? 0 : 2;
   }
   std::printf("%d frames, validation messages: %u\n", frame, app.validation_messages());
@@ -856,6 +887,7 @@ int main(int argc, char** argv) {
       if (argv[i][10] == '=') opt.cluster_pixels = float(std::atof(argv[i] + 11));
     }
     else if (!std::strcmp(argv[i], "--occlusion")) opt.occlusion = true;
+    else if (!std::strcmp(argv[i], "--no-pvs")) opt.pvs = false;
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;
     else if (!std::strcmp(argv[i], "--max-fps") && i + 1 < argc) opt.max_fps = std::max(float(std::atof(argv[++i])), 0.f);
@@ -908,6 +940,7 @@ int main(int argc, char** argv) {
     if (unset("--max-fps")) opt.max_fps = ps.rendering.max_fps;
     if (unset("--clusters")) { opt.clusters = ps.rendering.clusters; opt.cluster_pixels = ps.rendering.cluster_pixels; }
     if (unset("--occlusion")) opt.occlusion = ps.rendering.occlusion;
+    if (unset("--no-pvs")) opt.pvs = ps.rendering.pvs;
     if (unset("--gpu-hiz") && unset("--hiz-two-phase")) { opt.gpu_hiz = ps.rendering.gpu_hiz || ps.rendering.hiz_two_phase; opt.hiz_two_phase = ps.rendering.hiz_two_phase; }
     if (unset("--stream")) { opt.stream = ps.engine.streaming; opt.stream_mb = ps.engine.stream_budget_mb; }
     if (unset("--stream-radius")) opt.stream_radius = ps.engine.stream_radius;

@@ -52,6 +52,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   `meshes/` and swaps them for a mesh entity, as one undo step. See [docs/BRUSHES.md](docs/BRUSHES.md#editing-corners-edges-and-cuts).
 * Brushes: new library functions (`move_vertices`, `extrude_face`, `clip_brush`, `brush_from_points`, `bake_brushes`) and a glTF
   writer (`gltf::write_mesh_gltf`, textures embedded as PNG).
+* Brushes: BSP visibility. The brushes' faces build a BSP tree with portals between empty leaves and a portal-flow PVS (`brush/bsp.h`);
+  `PvsCulling` drops draw items no portal lets the camera see. On by default in `ignis_run` for scenes with brushes (`--no-pvs`, project
+  setting `rendering.pvs`), rebuilt when brushes change; the editor's View > BSP visibility culls the viewport and draws the portals. Sample
+  `samples/assets/bsp_scene.json`. See [docs/BRUSHES.md](docs/BRUSHES.md#visibility-bsp-portals-pvs).
 * Editor fix: dragging a brush face handle no longer splits into several undo steps.
 * Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 
