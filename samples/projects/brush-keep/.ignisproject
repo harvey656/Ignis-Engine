@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Brush Keep",
   "description": "A small keep carved out of one solid block with brushes: a pillared hall, a gallery up a flight of stairs, a chamber and a crypt. A Rust script tours it, reads the BSP visibility and shuts a gate brush that seals a room off.",
-  "engine": "0.1.2",
+  "engine": "0.1.3",
   "main_scene": "scenes/main.json",
   "thumbnail": "thumbnail.png",
   "script": "script/target/release/{lib:brush_keep}"

@@ -5,8 +5,20 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased
+### 0.1.3 (2026-12-17)
 
+Levels can be **built from brushes**: add and subtract boxes, wedges, cylinders, cones and stairs in the editor, edit their corners, edges and faces, and
+let a BSP tree with portals cull what no room can see. **Importing** grows up: FBX and OBJ next to glTF, many more image and audio formats,
+per-file import settings with reimport on change and drag and drop, generated levels of detail, collision shapes, lightmap UVs and texture
+compression, an asset cache that cooks models once, and **File > Package Project** for a game that runs on its own. The clouds get 3D shapes, cloud
+types, new lighting, a horizon and a night sky with the Milky Way. Scripts can make brushes and ask what can be seen from where, shown off by the new
+**Brush Keep** sample. Projects from 0.1.2 open unchanged.
+
+![the Brush Keep sample: a hall carved from one block with brushes, the stairs up to the gallery and a script's gate across the west corridor](docs/images/brush-keep.png)
+
+![the editor's brush tools](docs/images/editor-brush.png)
+
+* Samples: every sample project now asks for engine 0.1.3.
 * Clouds: stars, the moon and the sun's disc no longer show through the clouds (volume and layer mode).
 * Clouds: the volume is no longer grainy: steps grow with distance and read a matching mip, and the start offset is an even
   per-pixel pattern instead of random noise.

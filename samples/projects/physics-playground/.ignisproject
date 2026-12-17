@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Physics Playground",
   "description": "Rigid bodies, colliders and a picker script: click crates to kick them, with overlap shockwaves.",
-  "engine": "0.1.2",
+  "engine": "0.1.3",
   "main_scene": "scenes/main.json",
   "script": "script/target/release/{lib:physics_picker}"
 }

@@ -38,7 +38,9 @@ Kept honest on purpose; update it when something changes. Each area's own docume
   sorting. The D3D12 particle code is validated on WARP only.
 * Brushes ([docs/BRUSHES.md](BRUSHES.md)): the CSG does not fix T-junctions, so hairline cracks can show along cut edges. Brush colliders follow the entity's local `Transform`, so a parented
   brush collides in the wrong place. Vertex editing keeps brushes convex, and a mesh converted from brushes is not removed on undo. BSP
-  visibility only culls in sealed areas (a leaking area sees all of itself) and is rebuilt at load, not saved.
+  visibility only culls in sealed areas (a leaking area sees all of itself) and is rebuilt at load and after every brush change (a script's
+  included) on the main thread, not saved: a change stalls a frame for the build (about 70 ms for the Brush Keep sample). There are no detail
+  brushes or area portals (doors that close without a rebuild).
 * UI ([docs/UI.md](UI.md)): left-to-right text only (no shaping, bidi, colour glyphs or ligatures); single-line text fields without IME or undo; vertical scrolling only; world-space panels are drawn after
   tone mapping without a depth test.
 

@@ -10,6 +10,8 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ![the editor's Level Design workspace](docs/images/editor-level-design.png)
 
+![Brushes in 0.1.3: the Brush Keep sample, a keep carved out of one block](docs/images/brush-keep.png)
+
 ![Project Settings in 0.1.2: the Day and Night sample's input actions](docs/images/editor-project-settings.png)
 
 ![Lumina's sky: a valley at sunrise, morning, late afternoon and by moonlight, with volumetric clouds](docs/images/lumina-day-night.png)
