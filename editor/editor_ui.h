@@ -140,6 +140,21 @@ public:
   // New brush entities filling the world box mn..mx (stairs: one per step); selected; returns the first uid (0 if the box is too small).
   uint64_t create_brush(int shape, bool subtract, const float mn[3], const float mx[3]);
   const ::ignis::brush::BrushSystem& brush_system() const { return brushes_; }
+  // Brush editing modes of the Brush tool: 0 faces (draw, pick, face handles; Shift+drag a handle extrudes), 1 vertices, 2 edges, 3 clip.
+  enum class BrushMode : int { Faces = 0, Vertices = 1, Edges = 2, Clip = 3, Count = 4 };
+  void set_brush_mode(BrushMode m);
+  BrushMode brush_mode() const { return brush_mode_; }
+  // The edits behind those modes, each one undo step (scripted runs call them directly). Corners are indices into brush::brush_vertices of the brush;
+  // `world_delta` is in world space. False when the result would not be a valid convex brush.
+  bool brush_move_vertices(uint64_t uid, const std::vector<uint32_t>& corners, const float world_delta[3]);
+  // A new brush pulled out of a face (same parent, transform, operation and order); its uid, 0 when it cannot be made.
+  uint64_t brush_extrude(uint64_t uid, int face, float distance);
+  // Cuts a brush by the world plane dot(n, p) == d. keep: 0 both (the front part becomes a new brush), 1 the back (dot < d), 2 the front. Returns the
+  // number of brushes left from it (0: the plane does not cut it, nothing changed).
+  int brush_clip(uint64_t uid, const float n_world[3], float d_world, int keep);
+  // Bakes the visible faces of these brushes into one static mesh: written as a glTF next to the project (meshes/NAME.gltf; the project must have
+  // been saved) and imported, placed where the brushes were; the brushes are deleted. One undo step. Returns the new entity, 0 on failure (*error).
+  uint64_t convert_brushes_to_mesh(const std::vector<uint64_t>& uids, std::string* error = nullptr);
   void set_place_kind(int k) { place_kind_ = k; }   // Place tool: the primitive kind of create_primitive (0 empty .. 7 spot light), -1 the selected prefab
   // Content browser thumbnails (editor/thumbnails.cpp, docs/EDITOR.md#content-browser): models, prefabs and scenes are rendered by the host with
   // a second scene renderer, one per frame: thumbnail_job() hands out the next one (its own document, view and environment), and the host
@@ -363,6 +378,25 @@ private:
   bool brush_press_ = false, brush_drawing_ = false;
   ImVec2 brush_press_pos_{};
   float brush_a_[3] = {}, brush_b_[3] = {};
+  void brush_edit_viewport(ImDrawList* dl, const ViewSpec& v);   // vertex / edge modes
+  void brush_clip_viewport(ImDrawList* dl, const ViewSpec& v);   // clip mode
+  void brush_clip_apply();
+  BrushMode brush_mode_ = BrushMode::Faces;
+  std::vector<uint32_t> vert_sel_;          // selected corners (vertex mode) or edges (edge mode) of the primary brush
+  uint64_t vert_uid_ = 0;                   // the brush vert_sel_ belongs to
+  int vert_hover_ = -1, vert_drag_ = -1;    // handle under the mouse / being dragged (-1: none)
+  int vert_axis_ = 1;                       // world axis normal to the drag plane
+  float vert_drag_origin_[3] = {}, vert_drag_done_[3] = {};
+  std::vector<std::byte> vert_drag_start_;  // the brush when the drag began
+  bool extrude_ = false;                    // the face drag extrudes a new brush instead of moving the face
+  float extrude_dist_ = 1.f;                // the inspector's Extrude amount
+  int extrude_request_ = -1;                // the inspector's Extrude button: this face of the primary brush (done at the start of the next frame)
+  bool convert_pending_ = false;            // the inspector asked to convert the selected brushes (done at the start of the next frame)
+  uint64_t extrude_uid_ = 0;
+  bool clip_has_ = false, clip_dragging_ = false;
+  int clip_keep_ = 0;                       // 0 both, 1 back, 2 front
+  float clip_n_[3] = {0, 1, 0}, clip_d_ = 0.f;   // the clip plane (world)
+  ImVec2 clip_p0_{}, clip_p1_{};
   uint64_t face_uid_ = 0;
   int face_sel_ = -1;
   int face_drag_ = -1, face_hover_ = -1;

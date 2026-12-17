@@ -364,6 +364,231 @@ void face_texcoord(const float n[3], const FaceUV& uv, const float p[3], float o
   out[1] = rv / sv + uv.shift[1];
 }
 
+// ---------------------------------------------------------------- vertex editing
+
+namespace {
+
+constexpr double kVertexMerge = 1e-4;   // corners closer than this are one corner (metres)
+
+uint32_t find_or_add(std::vector<Vec3d>& verts, Vec3d p) {
+  for (uint32_t i = 0; i < verts.size(); ++i)
+    if (length(verts[i] - p) < kVertexMerge) return i;
+  verts.push_back(p);
+  return uint32_t(verts.size() - 1);
+}
+
+int find_vertex(const std::vector<Vec3d>& verts, Vec3d p) {
+  for (uint32_t i = 0; i < verts.size(); ++i)
+    if (length(verts[i] - p) < kVertexMerge) return int(i);
+  return -1;
+}
+
+// The face of `like` (with a polygon) facing most nearly along n; ~0u when it has none.
+uint32_t nearest_face(const Brush& like, Vec3d n) {
+  uint32_t best = ~0u;
+  double best_dot = -2.0;
+  for (uint32_t f = 0; f < like.face_count && f < kMaxBrushFaces; ++f) {
+    const Plane pl = plane_of(like, f);
+    const double d = dot(pl.n, n);
+    if (d > best_dot && !face_polygon(like, f).empty()) { best_dot = d; best = f; }
+  }
+  return best;
+}
+
+void copy_face_look(const Brush& from, uint32_t f, Brush& to, uint32_t g) {
+  if (f >= kMaxBrushFaces || g >= kMaxBrushFaces) return;
+  to.materials[g] = from.materials[f];
+  std::copy(from.uv + f * 5, from.uv + f * 5 + 5, to.uv + g * 5);
+}
+
+}  // namespace
+
+std::vector<Vec3d> brush_vertices(const Brush& b) {
+  std::vector<Vec3d> verts;
+  if (!brush_valid(b)) return verts;
+  for (uint32_t f = 0; f < b.face_count; ++f)
+    for (const Vec3d& v : face_polygon(b, f)) find_or_add(verts, v);
+  return verts;
+}
+
+std::vector<uint32_t> face_vertices(const Brush& b, uint32_t face, const std::vector<Vec3d>& verts) {
+  std::vector<uint32_t> out;
+  for (const Vec3d& v : face_polygon(b, face)) {
+    const int i = find_vertex(verts, v);
+    if (i < 0) continue;
+    if (!out.empty() && out.back() == uint32_t(i)) continue;   // a sliver edge shorter than the merge distance
+    out.push_back(uint32_t(i));
+  }
+  while (out.size() > 1 && out.front() == out.back()) out.pop_back();
+  return out;
+}
+
+std::vector<BrushEdge> brush_edges(const Brush& b, const std::vector<Vec3d>& verts) {
+  std::vector<BrushEdge> out;
+  for (uint32_t f = 0; f < b.face_count; ++f) {
+    const std::vector<uint32_t> fv = face_vertices(b, f, verts);
+    for (size_t i = 0; i < fv.size() && fv.size() >= 2; ++i) {
+      BrushEdge e{std::min(fv[i], fv[(i + 1) % fv.size()]), std::max(fv[i], fv[(i + 1) % fv.size()])};
+      if (e.a == e.b) continue;
+      bool seen = false;
+      for (const BrushEdge& o : out) seen |= o.a == e.a && o.b == e.b;
+      if (!seen) out.push_back(e);
+    }
+  }
+  return out;
+}
+
+bool brush_from_points(const std::vector<Vec3d>& in, const Brush& like, Brush* out) {
+  std::vector<Vec3d> pts;
+  for (const Vec3d& p : in) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return false;
+    find_or_add(pts, p);
+  }
+  if (pts.size() < 4 || pts.size() > 256) return false;
+  Vec3d mn = pts[0], mx = pts[0];
+  for (const Vec3d& p : pts) {
+    mn = {std::min(mn.x, p.x), std::min(mn.y, p.y), std::min(mn.z, p.z)};
+    mx = {std::max(mx.x, p.x), std::max(mx.y, p.y), std::max(mx.z, p.z)};
+  }
+  const double ext = std::max(length(mx - mn), 1e-9), eps = 1e-6 * std::max(ext, 1.0);
+  // every plane through three of the points with all points on one side is a hull face (brute force: brushes have few corners)
+  std::vector<Plane> planes;
+  const size_t n = pts.size();
+  for (size_t i = 0; i < n; ++i)
+    for (size_t j = i + 1; j < n; ++j)
+      for (size_t k = j + 1; k < n; ++k) {
+        Vec3d nn = cross(pts[j] - pts[i], pts[k] - pts[i]);
+        const double l = length(nn);
+        if (l < 1e-9 * ext * ext) continue;
+        nn = nn * (1.0 / l);
+        double d = dot(nn, pts[i]);
+        bool pos = false, neg = false;
+        for (const Vec3d& p : pts) {
+          const double s = dot(nn, p) - d;
+          pos |= s > eps;
+          neg |= s < -eps;
+          if (pos && neg) break;
+        }
+        if (pos == neg) continue;   // points on both sides, or all on the plane
+        if (pos) { nn = nn * -1.0; d = -d; }
+        bool dup = false;
+        for (const Plane& q : planes) dup |= dot(q.n, nn) > 1.0 - 1e-7 && std::fabs(q.d - d) < eps * 10.0;
+        if (!dup) planes.push_back({nn, d});
+      }
+  if (planes.size() < 4 || planes.size() > kMaxBrushFaces) return false;
+  // planes lying on a face of `like` first, in its order, then the new ones
+  std::vector<std::pair<uint32_t, uint32_t>> order;   // (sort key, plane index)
+  for (uint32_t i = 0; i < planes.size(); ++i) {
+    uint32_t key = 1000 + i;
+    for (uint32_t f = 0; f < like.face_count && f < kMaxBrushFaces; ++f) {
+      const Plane lp = plane_of(like, f);
+      if (dot(lp.n, planes[i].n) > 1.0 - 1e-6 && std::fabs(lp.d - planes[i].d) < 1e-4) { key = f; break; }
+    }
+    order.push_back({key, i});
+  }
+  std::sort(order.begin(), order.end());
+  Brush b;
+  b.op = like.op;
+  b.order = like.order;
+  b.collide = like.collide;
+  for (const auto& [key, i] : order) {
+    const Plane& pl = planes[i];
+    const float nf[3] = {float(pl.n.x), float(pl.n.y), float(pl.n.z)};
+    const uint32_t g = b.face_count;
+    if (!add_face(b, nf, float(pl.d))) return false;
+    const uint32_t src = key < kMaxBrushFaces ? key : nearest_face(like, pl.n);
+    if (src != ~0u) copy_face_look(like, src, b, g);
+  }
+  if (!brush_valid(b)) return false;
+  *out = b;
+  return true;
+}
+
+bool move_vertices(Brush& b, const std::vector<uint32_t>& which, const float delta[3]) {
+  if (!std::isfinite(delta[0]) || !std::isfinite(delta[1]) || !std::isfinite(delta[2])) return false;
+  std::vector<Vec3d> verts = brush_vertices(b);
+  if (verts.empty()) return false;
+  for (uint32_t i : which) {
+    if (i >= verts.size()) return false;
+  }
+  std::vector<bool> moved(verts.size(), false);
+  for (uint32_t i : which) moved[i] = true;
+  for (size_t i = 0; i < verts.size(); ++i)
+    if (moved[i]) verts[i] = verts[i] + Vec3d{delta[0], delta[1], delta[2]};
+  Brush t;
+  if (!brush_from_points(verts, b, &t)) return false;
+  // every corner must still be a corner (two that met become one)
+  const std::vector<Vec3d> after = brush_vertices(t);
+  for (const Vec3d& v : verts)
+    if (find_vertex(after, v) < 0) return false;
+  b = t;
+  return true;
+}
+
+bool extrude_face(const Brush& b, uint32_t face, float distance, Brush* out) {
+  if (face >= b.face_count || !std::isfinite(distance) || std::fabs(distance) < 1e-3f) return false;
+  const std::vector<Vec3d> poly = face_polygon(b, face);
+  if (poly.size() < 3) return false;
+  const Plane pl = plane_of(b, face);
+  std::vector<Vec3d> pts = poly;
+  for (const Vec3d& v : poly) pts.push_back(v + pl.n * double(distance));
+  Brush like = b;
+  like.op = uint32_t(BrushOp::Add);
+  Brush t;
+  if (!brush_from_points(pts, like, &t)) return false;
+  t.op = b.op;
+  for (uint32_t g = 0; g < t.face_count; ++g)
+    if (std::fabs(std::fabs(dot(plane_of(t, g).n, pl.n)) - 1.0) < 1e-6) copy_face_look(b, face, t, g);   // the cap and the base
+  *out = t;
+  return true;
+}
+
+void compact_brush(Brush& b) {
+  Brush t = b;
+  t.face_count = 0;
+  for (uint32_t f = 0; f < b.face_count && f < kMaxBrushFaces; ++f) {
+    if (face_polygon(b, f).empty()) continue;
+    const Plane pf = plane_of(b, f);
+    bool dup = false;
+    for (uint32_t g = 0; g < t.face_count; ++g) {
+      const Plane pg = plane_of(t, g);
+      dup |= dot(pf.n, pg.n) > 1.0 - 1e-9 && std::fabs(pf.d - pg.d) < 1e-6;
+    }
+    if (dup) continue;
+    const uint32_t g = t.face_count++;
+    std::copy(b.planes + f * 4, b.planes + f * 4 + 4, t.planes + g * 4);
+    copy_face_look(b, f, t, g);
+  }
+  for (uint32_t g = t.face_count; g < kMaxBrushFaces; ++g) {
+    std::fill(t.planes + g * 4, t.planes + g * 4 + 4, 0.f);
+    t.materials[g] = 0;
+    std::fill(t.uv + g * 5, t.uv + g * 5 + 5, 0.f);
+  }
+  b = t;
+}
+
+uint32_t clip_brush(const Brush& b, const float n[3], float d, Brush* back, Brush* front) {
+  uint32_t mask = 0;
+  const double l = std::sqrt(double(n[0]) * n[0] + double(n[1]) * n[1] + double(n[2]) * n[2]);
+  if (!(l > 1e-12) || !std::isfinite(d) || !brush_valid(b)) return 0;
+  const Vec3d nn{n[0] / l, n[1] / l, n[2] / l};
+  for (int side = 0; side < 2; ++side) {
+    Brush t = b;
+    compact_brush(t);
+    const float s = side == 0 ? 1.f : -1.f;
+    const float pn[3] = {float(nn.x) * s, float(nn.y) * s, float(nn.z) * s};
+    const uint32_t src = nearest_face(b, nn * double(s));
+    const uint32_t g = t.face_count;
+    if (!add_face(t, pn, float(d / l) * s)) continue;
+    if (src != ~0u) copy_face_look(b, src, t, g);
+    compact_brush(t);
+    if (!brush_valid(t)) continue;   // nothing of the brush on this side
+    if (side == 0) { if (back) *back = t; mask |= 1u; }
+    else { if (front) *front = t; mask |= 2u; }
+  }
+  return mask;
+}
+
 // ---------------------------------------------------------------- CSG
 
 namespace {

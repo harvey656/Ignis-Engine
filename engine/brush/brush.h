@@ -64,6 +64,31 @@ void translate_brush(Brush& b, const float offset[3]);
 // Alignment that fits the texture once across the face (scale = the face's extent along u / v), its corner at the face's corner.
 FaceUV fit_face_uv(const Brush& b, uint32_t face);
 
+// ---- vertex editing (stage 2) ----
+// A brush is its planes, but it can be edited by its corners: these give the corners and edges, and rebuild a brush as the convex hull of points.
+// The unique corners of a valid brush (local space), in a fixed order (by face, then around each face); empty when it is not valid.
+std::vector<Vec3d> brush_vertices(const Brush& b);
+struct BrushEdge { uint32_t a = 0, b = 0; };   // indices into brush_vertices()
+std::vector<BrushEdge> brush_edges(const Brush& b, const std::vector<Vec3d>& verts);
+// Indices into `verts` of a face's corners, around the face (empty when the face has no polygon).
+std::vector<uint32_t> face_vertices(const Brush& b, uint32_t face, const std::vector<Vec3d>& verts);
+// The convex hull of `pts` as a brush (planes in local space). Each face takes the material and alignment of the face of `like` that faces most nearly
+// the same way (faces lying on a plane of `like` keep its index order first); op, order and collide come from `like`. False when the points span no
+// volume or the hull needs more than kMaxBrushFaces faces.
+bool brush_from_points(const std::vector<Vec3d>& pts, const Brush& like, Brush* out);
+// Moves the corners `which` (indices into brush_vertices(b)) by `delta` (local) and rebuilds the brush around all corners. False, and b unchanged, when
+// the result is not a valid solid, needs too many faces, or a corner would end up inside it (the shape would no longer be convex there).
+bool move_vertices(Brush& b, const std::vector<uint32_t>& which, const float delta[3]);
+// A new brush pulled out of face `face`: the face's polygon swept `distance` along its outward normal (a prism on top of the face). The faces copy the
+// brush's materials and alignment (the cap and base copy the face's own). False for a face without a polygon or a distance under 1 mm.
+bool extrude_face(const Brush& b, uint32_t face, float distance, Brush* out);
+// Cuts a brush by the plane dot(n, p) == d (local): `back` is the part with dot(n, p) < d, `front` the rest. Each new face copies the face that faces
+// most nearly the same way. Returns a mask: 1 when `back` holds part of the brush, 2 when `front` does (3: the plane really cuts it; a plane that
+// misses gives the whole brush on one side).
+uint32_t clip_brush(const Brush& b, const float n[3], float d, Brush* back, Brush* front);
+// Drops faces whose plane does not touch the solid (after cuts) and repeated planes, keeping the order of the rest.
+void compact_brush(Brush& b);
+
 // ---- reading them ----
 FaceUV face_uv(const Brush& b, uint32_t face);
 void set_face_uv(Brush& b, uint32_t face, const FaceUV& uv);

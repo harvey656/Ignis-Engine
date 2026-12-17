@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <chrono>
 #include <cmath>
@@ -46,6 +46,8 @@ struct Options {
   std::string scatter_save;  // --scatter-save PATH.ignis: save the project (writes the density mask), open it again and check the instance count survived
   std::string voxel_save;  // --voxel-save PATH.ignis: save the project (writes the .vox), open it again and check the cells survived
   bool brush_demo = false;   // --brush-demo [--brush-save PATH.ignis]: a room cut from a block; a face move with undo / redo, a face material and fit, a body
+  bool brush_scene = false;  // --brush-scene: only the brush demo's scene (the block, the room and the door; the Brush tool on), for scripted --drag / --click runs
+  std::string brush_mode;    // --brush-mode faces|vertices|edges|clip: the Brush tool's mode at start
   std::string brush_save;    // landing on the room's floor while simulating, and (with --brush-save) the brushes surviving a save and reopen
   std::string terrain_save;  // --terrain-save PATH.ignis: after the strokes, save the project, open it again and check the heights survived
   std::string ui_file, ui_select;
@@ -109,6 +111,8 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--vfx-demo")) o->vfx_demo = true;
     else if (!std::strcmp(argv[i], "--terrain-demo")) o->terrain_demo = true;
     else if (!std::strcmp(argv[i], "--brush-demo")) o->brush_demo = true;
+    else if (!std::strcmp(argv[i], "--brush-scene")) o->brush_scene = true;
+    else if (!std::strcmp(argv[i], "--brush-mode") && i + 1 < argc) o->brush_mode = argv[++i];
     else if (!std::strcmp(argv[i], "--brush-save") && i + 1 < argc) o->brush_save = argv[++i];
     else if (!std::strcmp(argv[i], "--voxel-demo")) o->voxel_demo = true;
     else if (!std::strcmp(argv[i], "--scatter-demo")) o->scatter_demo = true;
@@ -1113,7 +1117,7 @@ int run(const Options& opt) {
     ui.focus_panel("Terrain");
   }
   uint64_t bd_block = 0, bd_room = 0;
-  if (opt.brush_demo) {  // a block with a room and a door cut out of it, the Brush tool on, the block selected
+  if (opt.brush_demo || opt.brush_scene) {  // a block with a room and a door cut out of it, the Brush tool on, the block selected
     Document& d = doc;
     if (!opt.brush_save.empty()) std::filesystem::create_directories(std::filesystem::absolute(opt.brush_save).parent_path());
     d.new_project();
@@ -1128,6 +1132,11 @@ int run(const Options& opt) {
     const float look[3] = {0.f, 1.5f, 0.f};
     ui.camera().look_at(look);
     ui.focus_panel("Inspector");
+  }
+  if (!opt.brush_mode.empty()) {
+    static const char* kModes[] = {"faces", "vertices", "edges", "clip"};
+    for (int i = 0; i < 4; ++i)
+      if (opt.brush_mode == kModes[i]) ui.set_brush_mode(EditorUi::BrushMode(i));
   }
   if (opt.scatter_demo) {  // a terrain with a conifer scatter, selected, with the paint tool on; dabs are applied in the frame loop once the instances are placed
     Document& d = doc;
@@ -1195,6 +1204,22 @@ int run(const Options& opt) {
     return 0;
   };
   uint64_t bd_body = 0;
+  // stage 2 (vertex / edge editing, extrude, clip, convert): only with --brush-save (converting needs a saved project)
+  uint64_t bd_pillar = 0, bd_ext = 0, bd_mesh = 0;
+  float bd_vtx = -1.f, bd_extw = -1.f;
+  int bd_clip = -1, bd_after_clip = -1, bd_after_undo = -1, bd_after_convert = -1, bd_after_unconvert = -1;
+  uint32_t bd_tris = 0;
+  bool bd_mesh_file = false;
+  auto bd_count = [&] { int n = 0; doc.world.each<brush::Brush>([&](Entity, brush::Brush&) { ++n; }); return n; };
+  auto bd_world_box = [&](uint64_t u, float mn[3], float mx[3]) {
+    const Entity e = doc.find(u);
+    const brush::Brush* b = e.valid() ? doc.world.get<brush::Brush>(e) : nullptr;
+    const WorldMatrix* wm = e.valid() ? doc.world.get<WorldMatrix>(e) : nullptr;
+    float lo[3], hi[3];
+    if (!b || !wm || !brush::brush_bounds(*b, lo, hi)) return false;
+    for (int a = 0; a < 3; ++a) { mn[a] = lo[a] + wm->m.m[12 + a]; mx[a] = hi[a] + wm->m.m[12 + a]; }   // unrotated brushes
+    return true;
+  };
   size_t vox_before = 0;
   uint32_t scatter_before = 0;
   auto scatter_entity = [&] { Entity se; doc.world.each<terrain::Scatter>([&](Entity e, terrain::Scatter&) { se = e; }); return se; };
@@ -1380,6 +1405,48 @@ int run(const Options& opt) {
         if (const Transform* t = e.valid() ? doc.world.get<Transform>(e) : nullptr) bd_rest = t->position[1];
         ui.stop_simulation();
       }
+      if (!opt.brush_save.empty()) {
+        if (frame == 15) {   // a 2 m pillar beside the block; its top edge on the +x side up by 1 m (a ramp-topped block)
+          const float p0[3] = {-8.f, 0.f, -1.f}, p1[3] = {-6.f, 2.f, 1.f};
+          bd_pillar = ui.create_brush(0, false, p0, p1);
+          doc.update();
+          const Entity e = doc.find(bd_pillar);
+          std::vector<uint32_t> edge;
+          if (const brush::Brush* b = e.valid() ? doc.world.get<brush::Brush>(e) : nullptr) {
+            const std::vector<brush::Vec3d> v = brush::brush_vertices(*b);
+            for (uint32_t i = 0; i < v.size(); ++i) if (v[i].x > 0.5 && v[i].y > 0.5) edge.push_back(i);
+          }
+          const float up[3] = {0.f, 1.f, 0.f};
+          float mn[3], mx[3];
+          if (ui.brush_move_vertices(bd_pillar, edge, up) && (doc.update(), bd_world_box(bd_pillar, mn, mx))) bd_vtx = mx[1];
+        }
+        if (frame == 16) {   // its -x face (face 1) pulled out 1 m into a new brush
+          bd_ext = ui.brush_extrude(bd_pillar, 1, 1.f);
+          doc.update();
+          float mn[3], mx[3];
+          if (bd_ext && bd_world_box(bd_ext, mn, mx)) bd_extw = mx[0] - mn[0];
+        }
+        if (frame == 17) {   // the block cut in two at x = 1
+          const float n[3] = {1.f, 0.f, 0.f};
+          bd_clip = ui.brush_clip(bd_block, n, 1.f, 0);
+          bd_after_clip = bd_count();
+        }
+        if (frame == 18) { doc.undo(); bd_after_undo = bd_count(); }
+        if (frame == 19) {   // the pillar and its extrusion baked into one static mesh
+          std::string err;
+          bd_mesh = ui.convert_brushes_to_mesh({bd_pillar, bd_ext}, &err);
+          if (!bd_mesh) std::fprintf(stderr, "brush demo: convert failed: %s\n", err.c_str());
+          doc.update();
+          bd_after_convert = bd_count();
+          doc.world.each<MeshRenderer>([&](Entity me, MeshRenderer& mr) {
+            uint64_t u = doc.uid_of(me);
+            while (u && u != bd_mesh) u = doc.parent_of(u);
+            if (u == bd_mesh && mr.mesh < doc.assets.meshes.size()) bd_tris += uint32_t(doc.assets.meshes[mr.mesh].indices.size() / 3);
+          });
+          bd_mesh_file = std::filesystem::exists(std::filesystem::absolute(opt.brush_save).parent_path() / "meshes" / "Brushes.gltf");
+        }
+        if (frame == 21) { doc.undo(); bd_after_unconvert = bd_count(); }
+      }
     }
     if (opt.scatter_demo && headless) {
       const Entity se = scatter_entity();
@@ -1417,6 +1484,10 @@ int run(const Options& opt) {
     if (window) {
       const std::string t = ui.window_title();
       if (t != title) { title = t; window->set_title(t); }
+    }
+    if (synced_revision != doc.assets_revision()) {   // assets replaced during this frame (an import, brushes converted to a mesh): upload before drawing them
+      host.sync_assets(&doc.assets);
+      synced_revision = doc.assets_revision();
     }
     stats = host.render(ui, doc, headless && frame == opt.frames - 1);
     ++frame;
@@ -1475,6 +1546,12 @@ int run(const Options& opt) {
         const auto& st = ui.brush_system().stats();
         std::printf("brush-demo: brushes=%d surfaces=%u moved=%.2f undo=%.2f redo=%.2f material=%d fit=%.2fx%.2f rest=%.2f roundtrip=%s\n", bd_brushes, st.surfaces, bd_moved, bd_undo, bd_redo,
                     bd_mat == ~0u ? -1 : int(bd_mat), bd_fit[0], bd_fit[1], bd_rest, opt.brush_save.empty() ? "skipped" : bd_roundtrip ? "ok" : "FAILED");
+        if (!opt.brush_save.empty()) {
+          std::printf("brush-edit: vertex=%.2f extrude=%.2f clip=%d after_clip=%d after_undo=%d mesh=%s tris=%u file=%s after_convert=%d after_undo_convert=%d\n", bd_vtx, bd_extw,
+                      bd_clip, bd_after_clip, bd_after_undo, bd_mesh ? "ok" : "FAILED", bd_tris, bd_mesh_file ? "ok" : "missing", bd_after_convert, bd_after_unconvert);
+          if (std::fabs(bd_vtx - 3.f) > 1e-3f || std::fabs(bd_extw - 1.f) > 1e-3f || bd_clip != 2 || bd_after_clip != 6 || bd_after_undo != 5 || !bd_mesh || !bd_mesh_file ||
+              bd_after_convert != 3 || bd_after_unconvert != 5) rc = 4;
+        }
         if (bd_brushes != 3 || std::fabs(bd_moved - 6.f) > 1e-4f || std::fabs(bd_undo - 4.f) > 1e-4f || std::fabs(bd_redo - 6.f) > 1e-4f || std::fabs(bd_rest - 1.25f) > 0.05f ||
             (!opt.brush_save.empty() && !bd_roundtrip)) rc = 4;
       }

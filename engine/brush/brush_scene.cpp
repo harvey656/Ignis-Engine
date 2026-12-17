@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 
 #include "physics/physics.h"
 #include "scene/transform.h"
@@ -86,6 +87,67 @@ TextureData dev_grid() {
 }
 
 }  // namespace
+
+MeshData bake_brushes(World& world, const std::vector<Entity>& which, const Mat4& world_to_mesh, uint32_t material_count, uint32_t default_material) {
+  struct Live { Entity e; const Brush* b; Mat4 m; bool want; };
+  std::vector<Live> live;
+  world.each<Brush>([&](Entity e, Brush& b) { live.push_back({e, &b, world_of(world, e), std::find(which.begin(), which.end(), e) != which.end()}); });
+  std::sort(live.begin(), live.end(), [](const Live& a, const Live& b) { return a.b->order != b.b->order ? a.b->order < b.b->order : a.e.index < b.e.index; });
+  std::vector<CsgBrush> in;
+  for (const Live& l : live) in.push_back({l.b, l.m, l.want});
+  const std::vector<std::vector<CsgPolygon>> polys = csg(in);
+  // each brush's mesh in its own space (normals and texture coordinates as the brush shows them), then moved into the mesh space
+  std::map<uint32_t, std::pair<std::vector<Vertex>, std::vector<uint32_t>>> by_mat;
+  for (size_t i = 0; i < live.size(); ++i) {
+    if (!live[i].want || polys[i].empty()) continue;
+    Mat4 inv;
+    if (!invert(live[i].m, &inv)) continue;
+    const MeshData part = brush_mesh(*live[i].b, polys[i], inv, material_count, default_material);
+    const Mat4 to = world_to_mesh * live[i].m;
+    // normals: the inverse transpose of the 3x3 part
+    Mat4 nt;
+    const bool have_nt = invert(to, &nt);
+    for (const SubMesh& sm : part.submeshes) {
+      auto& [verts, idx] = by_mat[sm.material];
+      std::map<uint32_t, uint32_t> remap;
+      for (uint32_t k = 0; k < sm.index_count; ++k) {
+        const uint32_t src = part.indices[sm.first_index + k];
+        auto it = remap.find(src);
+        if (it == remap.end()) {
+          Vertex v = part.vertices[src];
+          const float p[3] = {v.pos[0], v.pos[1], v.pos[2]}, n[3] = {v.normal[0], v.normal[1], v.normal[2]};
+          for (int r = 0; r < 3; ++r) v.pos[r] = to.m[r] * p[0] + to.m[4 + r] * p[1] + to.m[8 + r] * p[2] + to.m[12 + r];
+          float nn[3];
+          for (int r = 0; r < 3; ++r)
+            nn[r] = have_nt ? nt.m[r * 4] * n[0] + nt.m[r * 4 + 1] * n[1] + nt.m[r * 4 + 2] * n[2] : to.m[r] * n[0] + to.m[4 + r] * n[1] + to.m[8 + r] * n[2];
+          const float l = std::sqrt(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
+          for (int r = 0; r < 3; ++r) v.normal[r] = l > 0.f ? nn[r] / l : n[r];
+          it = remap.emplace(src, uint32_t(verts.size())).first;
+          verts.push_back(v);
+        }
+        idx.push_back(it->second);
+      }
+    }
+  }
+  MeshData out;
+  for (auto& [mat, vi] : by_mat) {
+    auto& [verts, idx] = vi;
+    if (idx.empty()) continue;
+    SubMesh sm;
+    sm.material = mat;
+    sm.first_index = uint32_t(out.indices.size());
+    sm.index_count = uint32_t(idx.size());
+    const uint32_t base = uint32_t(out.vertices.size());
+    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (const Vertex& v : verts)
+      for (int a = 0; a < 3; ++a) { mn[a] = std::min(mn[a], v.pos[a]); mx[a] = std::max(mx[a], v.pos[a]); }
+    out.vertices.insert(out.vertices.end(), verts.begin(), verts.end());
+    for (uint32_t k : idx) out.indices.push_back(base + k);
+    for (int a = 0; a < 3; ++a) { sm.bmin[a] = mn[a]; sm.bmax[a] = mx[a]; }
+    out.submeshes.push_back(sm);
+  }
+  return out;
+}
 
 void BrushSystem::ensure_material(SceneAssets& assets) {
   if (material_ != kNoAsset && material_ < assets.materials.size()) return;

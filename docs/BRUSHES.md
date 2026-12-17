@@ -94,10 +94,37 @@ Hidden brushes hide their surfaces. `--brush-demo` builds a block with a room an
 sets a material, saves and reopens the scene, and drops a crate on the floor; the `editor_brush_*` CTests check its numbers, and
 `editor_tool_brush_*` checks drawing a box.
 
+### Editing corners, edges and cuts
+
+The bar's first buttons pick what the Brush tool edits: **Faces** (above), **Vertices**, **Edges** and **Clip**.
+
+* **Vertices / Edges.** The selected brush shows a dot on every corner (or the middle of every edge). Click one to pick it, Shift+click
+  to add more, and drag to move them. The drag runs on a plane facing the camera's main axis (top view: the ground; side views: upright),
+  snapped to the grid, Ctrl for free. The brush is rebuilt as the convex hull of its moved corners, so a corner pulled up on a box
+  splits its top into two faces. A move that would fold a corner inside the rest (a concave shape) or flatten the brush is refused.
+  Faces keep their material and alignment; a new face takes the look of the old face nearest to it.
+* **Extrude.** In Faces mode, Shift+drag a face's handle to pull a new brush out of that face (same cross-section, same face looks),
+  or type an amount in the inspector and press **Extrude face**. The new brush sits centred on its own entity next to the source in the CSG
+  order, and is selected.
+* **Clip.** Drag a line across the viewport: the cut is the plane through that line along the view direction. The preview shows the
+  part kept in orange and the other in blue. Tab cycles what to keep (both, the back, the front), Enter or **Cut** applies, Esc cancels.
+  Keeping both splits the brush into two entities.
+* **Convert to static mesh** (inspector, with brushes selected; the project must be saved): bakes the selected brushes, with their CSG
+  applied, into one glTF file under `<project>/meshes/`, imports it as a normal mesh entity at the brushes' place, and deletes the brushes.
+  Materials and textures are carried over (textures as embedded PNG). One undo step brings the brushes back; the file stays.
+
+The library functions behind these are in `engine/brush/brush.h`: `brush_vertices`, `brush_edges`, `brush_from_points`,
+`move_vertices`, `extrude_face`, `clip_brush`, `compact_brush`; `bake_brushes` (brush_scene.h) and `gltf::write_mesh_gltf`
+(`engine/asset/gltf_write.h`) do the conversion. `--brush-mode vertices|edges|clip` starts the tool in a mode;
+`editor_tool_brush_vertex_*` and `editor_tool_brush_clip_*` drag a corner and a cut line, and `--brush-demo` (with `--brush-save`)
+also moves an edge, extrudes, clips, undoes, converts and undoes again.
+
 ## Limits
 
 * T-junctions are not fixed. Where a face was cut, the edges of the neighbouring pieces may not share vertices, so a pixel-wide crack
   can show at some angles.
 * Each rebuild re-runs the CSG over the touching brushes, which is fine for blockout-sized levels (hundreds of brushes). The mesh is not
   merged into larger polygons.
-* Vertex and edge editing, extrude, clip, conversion to a static mesh, and BSP visibility culling are later stages.
+* Vertex editing keeps brushes convex: there is no way to make a concave brush, only to build one from several.
+* Converting to a static mesh writes a new file each time (a numeric suffix is added); the file is not deleted on undo.
+* BSP visibility culling is a later stage.

@@ -23,6 +23,11 @@ BrushComponents register_brush_components(World& world, SceneSchema& schema);
 // Adds the brushes of `shape` to the world, each a new entity with a Transform at `position`; returns them.
 std::vector<Entity> spawn_brushes(World& world, const std::vector<Brush>& shape, const float position[3], const char* name = "brush");
 
+// The visible faces of the brushes `which` (CSG against every brush in the world, in CSG order) as one mesh in the space given by `world_to_mesh`: one
+// submesh per material, face materials past `material_count` (and kNoAsset) use `default_material`. Uses WorldMatrix (else the Transform). Empty when
+// none of them shows a face. For turning brushes into a static mesh.
+MeshData bake_brushes(World& world, const std::vector<Entity>& which, const Mat4& world_to_mesh, uint32_t material_count, uint32_t default_material);
+
 class BrushSystem {
  public:
   // Call after the world matrices are up to date. Brushes that were added, removed, moved or edited are rebuilt together with the brushes they touch (before or

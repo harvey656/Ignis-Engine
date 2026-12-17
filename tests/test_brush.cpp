@@ -396,6 +396,90 @@ int main() {
     world.each<BrushSurface>([&](Entity, BrushSurface&) { ++surfaces; });
     CHECK(surfaces == 3 && assets.materials.size() == materials0 + 1);
   }
+  // ---- vertex editing, extrude, clip (stage 2)
+  {
+    float mn[3], mx[3];
+    Brush b = box(1, 1, 1);
+    b.materials[2] = 7;   // +y (top)
+    const std::vector<Vec3d> v = brush_vertices(b);
+    CHECK(v.size() == 8);
+    CHECK(brush_edges(b, v).size() == 12);
+    CHECK(face_vertices(b, 2, v).size() == 4);
+    // rebuilding a box from its corners gives the same box, faces in the same order
+    Brush r;
+    CHECK(brush_from_points(v, b, &r) && r.face_count == 6 && r.materials[2] == 7);
+    for (uint32_t f = 0; f < 6; ++f) CHECK(near(r.planes[f * 4], b.planes[f * 4]) && near(r.planes[f * 4 + 1], b.planes[f * 4 + 1]) && near(r.planes[f * 4 + 3], b.planes[f * 4 + 3]));
+    // too few / flat points
+    const std::vector<Vec3d> flat = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {1, 0, 1}};
+    CHECK(!brush_from_points(flat, b, &r));
+    // one top corner up by 1: the top splits into two triangles, the box gets taller there
+    int top = -1;
+    for (uint32_t i = 0; i < v.size(); ++i)
+      if (v[i].x > 0.5 && v[i].y > 0.5 && v[i].z > 0.5) top = int(i);
+    CHECK(top >= 0);
+    Brush m = b;
+    const float up[3] = {0, 1, 0};
+    CHECK(move_vertices(m, {uint32_t(top)}, up));
+    CHECK(m.face_count == 7 && brush_bounds(m, mn, mx) && near(mx[1], 2) && near(mn[1], -1));
+    CHECK(brush_vertices(m).size() == 8);
+    // the new top faces keep the top's material; the sides theirs
+    uint32_t tops = 0;
+    for (uint32_t f = 0; f < m.face_count; ++f) tops += m.planes[f * 4 + 1] > 0.3f && m.materials[f] == 7 ? 1u : 0u;
+    CHECK(tops == 2);
+    // moving a top corner down into the box makes it concave: refused, unchanged
+    Brush c = b;
+    const float in[3] = {-0.5f, -1.5f, -0.5f};
+    CHECK(!move_vertices(c, {uint32_t(top)}, in) && c.face_count == 6);
+    CHECK(!move_vertices(c, {99}, up));
+    // an edge (two top corners at +x) up: a ramp-topped box
+    std::vector<uint32_t> edge;
+    for (uint32_t i = 0; i < v.size(); ++i)
+      if (v[i].x > 0.5 && v[i].y > 0.5) edge.push_back(i);
+    CHECK(edge.size() == 2);
+    Brush e = b;
+    CHECK(move_vertices(e, edge, up) && e.face_count == 6 && brush_bounds(e, mn, mx) && near(mx[1], 2));
+    // the whole top face (all four corners) up: same as move_face
+    Brush t = b;
+    CHECK(move_vertices(t, face_vertices(b, 2, v), up) && t.face_count == 6 && brush_bounds(t, mn, mx) && near(mx[1], 2) && near(mn[1], -1));
+
+    // extrude the +x face by 2: a 2 x 2 x 2 box from x 1 to 3, cap and base with the face's material
+    Brush b2 = box(1, 1, 1);
+    b2.materials[0] = 3;
+    Brush x;
+    CHECK(extrude_face(b2, 0, 2.f, &x) && x.face_count == 6 && brush_bounds(x, mn, mx));
+    CHECK(near(mn[0], 1) && near(mx[0], 3) && near(mn[1], -1) && near(mx[1], 1));
+    uint32_t caps = 0;
+    for (uint32_t f = 0; f < x.face_count; ++f) caps += std::fabs(x.planes[f * 4]) > 0.99f && x.materials[f] == 3 ? 1u : 0u;
+    CHECK(caps == 2);
+    CHECK(!extrude_face(b2, 0, 0.f, &x) && !extrude_face(b2, 40, 1.f, &x));
+    // extruding a cylinder's top: a prism with as many sides
+    Brush cyl = make_cylinder(1.f, 1.f, 8);
+    CHECK(extrude_face(cyl, 0, 1.f, &x) && x.face_count == 10 && brush_bounds(x, mn, mx) && near(mn[1], 1) && near(mx[1], 2));
+
+    // clip the box by x = 0.25: back from -1 to 0.25, front from 0.25 to 1
+    Brush bk, fr;
+    const float nx[3] = {1, 0, 0};
+    CHECK(clip_brush(b2, nx, 0.25f, &bk, &fr) == 3);
+    CHECK(brush_bounds(bk, mn, mx) && near(mn[0], -1) && near(mx[0], 0.25f) && bk.face_count == 6);
+    CHECK(brush_bounds(fr, mn, mx) && near(mn[0], 0.25f) && near(mx[0], 1) && fr.face_count == 6);
+    // the new face of the back part faces +x and copies the +x face's material
+    CHECK(bk.planes[(bk.face_count - 1) * 4] > 0.99f && bk.materials[bk.face_count - 1] == 3);
+    // a diagonal cut of the box gives two prisms with 5 faces each
+    const float nd[3] = {1, 1, 0};
+    CHECK(clip_brush(b2, nd, 0.f, &bk, &fr) == 3 && bk.face_count == 5 && fr.face_count == 5);
+    // a plane that misses: everything on one side
+    CHECK(clip_brush(b2, nx, 5.f, &bk, &fr) == 1 && bk.face_count == 6);
+    CHECK(clip_brush(b2, nx, -5.f, &bk, &fr) == 2);
+    // a plane on a face: the whole brush behind it, no duplicate face
+    CHECK(clip_brush(b2, nx, 1.f, &bk, &fr) == 1 && bk.face_count == 6);
+    // compact drops a plane that does not touch the solid
+    Brush cc = box(1, 1, 1);
+    const float far[3] = {0, 1, 0};
+    add_face(cc, far, 5.f);
+    CHECK(cc.face_count == 7);
+    compact_brush(cc);
+    CHECK(cc.face_count == 6 && brush_valid(cc));
+  }
   std::printf("brush OK\n");
   return 0;
 }

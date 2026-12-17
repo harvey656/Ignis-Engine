@@ -620,9 +620,22 @@ void EditorUi::frame(const FrameInput& in) {
   tick_simulation(in.dt);
   ImGuiIO& io = ImGui::GetIO();
   ImGuizmo::BeginFrame();
-  if (doc_.in_edit() && !ImGui::IsAnyItemActive() && !gizmo_was_using_) doc_.end_edit();  // a widget vanished mid-edit
+  if (doc_.in_edit() && !ImGui::IsAnyItemActive() && !gizmo_was_using_ && face_drag_ < 0 && vert_drag_ < 0) doc_.end_edit();  // a widget vanished mid-edit (brush handle drags keep theirs)
   doc_.update();
   sync_hidden();
+  if (extrude_request_ >= 0) {   // the brush inspector's Extrude button
+    const uint64_t u = brush_extrude(doc_.primary(), extrude_request_, extrude_dist_);
+    if (u) { doc_.select(u); face_uid_ = u; face_sel_ = -1; }
+    else error("extrude: the face cannot be extruded by that distance");
+    extrude_request_ = -1;
+    doc_.update();
+  }
+  if (convert_pending_) {   // the brush inspector's Convert button: safe here, outside any component UI
+    convert_pending_ = false;
+    std::string err;
+    if (!convert_brushes_to_mesh(doc_.selection(), &err)) error("convert to mesh: " + err);
+    doc_.update();
+  }
 
   // viewport camera
   if (looking_) {

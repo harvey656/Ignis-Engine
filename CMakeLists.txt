@@ -35,7 +35,7 @@ endif()
 
 if(IGNIS_ASSETS)
   include(cmake/IgnisAssetDeps.cmake)
-  add_library(ignis_asset STATIC engine/asset/gltf.cpp engine/asset/image.cpp engine/asset/instantiate.cpp engine/asset/scene_assets_gltf.cpp engine/asset/animation.cpp engine/asset/animation_graph.cpp engine/asset/sprite.cpp)
+  add_library(ignis_asset STATIC engine/asset/gltf.cpp engine/asset/image.cpp engine/asset/instantiate.cpp engine/asset/scene_assets_gltf.cpp engine/asset/animation.cpp engine/asset/animation_graph.cpp engine/asset/sprite.cpp engine/asset/gltf_write.cpp)
   target_link_libraries(ignis_asset PUBLIC ignis_core ignis_render)
   target_link_libraries(ignis_asset PRIVATE ignis_stb)
   if(MSVC)
@@ -798,7 +798,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -873,9 +873,17 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
                  --tool brush --drag 600,600,900,700 --frames 16 --validation)
         set_tests_properties(editor_tool_brush_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "tool: brush, brush: Box add [0-9.]+ x 3\\.00 x [0-9.]+")
         add_test(NAME editor_brush_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_brush_${api}.png
-                 --brush-demo --brush-save ${CMAKE_BINARY_DIR}/brush_demo_${api}/p.ignis --frames 20 --validation)
+                 --brush-demo --brush-save ${CMAKE_BINARY_DIR}/brush_demo_${api}/p.ignis --frames 24 --validation)
         set_tests_properties(editor_brush_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
-                             PASS_REGULAR_EXPRESSION "brush-demo: brushes=3 surfaces=3 moved=6\\.00 undo=4\\.00 redo=6\\.00 .* rest=1\\.[23][0-9] roundtrip=ok")
+                             PASS_REGULAR_EXPRESSION "brush-demo: brushes=3 surfaces=5 moved=6\\.00 undo=4\\.00 redo=6\\.00 [^\n]* rest=1\\.[23][0-9] roundtrip=ok[\r\n]+brush-edit: vertex=3\\.00 extrude=1\\.00 clip=2 after_clip=6 after_undo=5 mesh=ok tris=20 file=ok after_convert=3 after_undo_convert=5")
+        add_test(NAME editor_tool_brush_vertex_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_brush_vertex_${api}.png
+                 --size 1280x800 --brush-scene --tool brush --brush-mode vertices --drag 757,295,757,245 --frames 16 --validation)
+        set_tests_properties(editor_tool_brush_vertex_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "tool: brush, brush: moved 1 corner\\(s\\) by \\(0\\.00, [1-9]\\.[0-9]+, ")
+        add_test(NAME editor_tool_brush_clip_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_tool_brush_clip_${api}.png
+                 --size 1280x800 --brush-scene --tool brush --brush-mode clip --drag 655,230,655,450 --frames 16 --validation)
+        set_tests_properties(editor_tool_brush_clip_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "tool: brush, brush: clip plane \\(0\\.[5-8][0-9], -?0\\.0[0-9], -0\\.[6-8][0-9]\\)")
         add_test(NAME editor_thumbnails_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_thumbnails_${api}.png
                  --assets-dir ${CMAKE_SOURCE_DIR}/samples/assets --thumb-dir none --size 1600x1400 --frames 30 --validation)
         set_tests_properties(editor_thumbnails_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "thumbnails: 5 ready \\(5 rendered")

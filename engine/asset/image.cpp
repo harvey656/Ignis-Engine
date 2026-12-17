@@ -4,6 +4,11 @@
 #define STBI_NO_STDIO
 #define STBI_MAX_DIMENSIONS 16384
 #include <stb_image.h>
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include <stb_image_write.h>
+
+#include <cstdlib>
 
 #include <fstream>
 #include <iterator>
@@ -20,6 +25,17 @@ DecodedImage decode_image(const uint8_t* data, size_t size) {
   out.height = uint32_t(h);
   out.rgba.assign(px, px + size_t(w) * size_t(h) * 4);
   stbi_image_free(px);
+  return out;
+}
+
+std::vector<uint8_t> encode_png(const uint8_t* rgba, uint32_t width, uint32_t height) {
+  std::vector<uint8_t> out;
+  if (!rgba || width == 0 || height == 0 || width > 16384 || height > 16384) return out;
+  int len = 0;
+  unsigned char* png = stbi_write_png_to_mem(rgba, int(width * 4), int(width), int(height), 4, &len);
+  if (!png) return out;
+  out.assign(png, png + len);
+  std::free(png);
   return out;
 }
 

@@ -46,6 +46,14 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   order and collision, and per face the material, texture shift, scale and rotation, with fit / reset / rotate 90 / to all faces.
   Create > Brush adds any shape. Brushes are picked by their volume, subtractions are outlined in orange, and brushes collide while
   simulating. See [docs/BRUSHES.md](docs/BRUSHES.md#in-the-editor).
+* Editor: brush editing modes on the Brush tool's bar: Vertices and Edges (pick and drag corners or edges, snapped; the brush is rebuilt
+  as the hull of its corners, concave moves are refused), extrude (Shift+drag a face handle, or the inspector's Extrude face), and Clip
+  (drag a cut line; keep either side or split into two brushes). **Convert to static mesh** bakes selected brushes into a glTF under
+  `meshes/` and swaps them for a mesh entity, as one undo step. See [docs/BRUSHES.md](docs/BRUSHES.md#editing-corners-edges-and-cuts).
+* Brushes: new library functions (`move_vertices`, `extrude_face`, `clip_brush`, `brush_from_points`, `bake_brushes`) and a glTF
+  writer (`gltf::write_mesh_gltf`, textures embedded as PNG).
+* Editor fix: dragging a brush face handle no longer splits into several undo steps.
+* Editor fix: an import or conversion in the middle of a frame no longer renders with stale mesh buffers (validation errors).
 
 ### 0.1.2 (2026-12-16)
 

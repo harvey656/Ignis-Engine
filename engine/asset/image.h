@@ -20,6 +20,9 @@ struct DecodedImage {
 DecodedImage decode_image(const uint8_t* data, size_t size);
 inline DecodedImage decode_image(const gltf::Image& img) { return decode_image(img.data.data(), img.data.size()); }
 
+// 8-bit RGBA (row 0 = top) -> PNG file bytes (deflate-compressed); empty for no pixels or sides over 16384.
+std::vector<uint8_t> encode_png(const uint8_t* rgba, uint32_t width, uint32_t height);
+
 struct DecodedHdr {
   uint32_t width = 0, height = 0;
   std::vector<float> rgb;  // linear float RGB, row 0 = top

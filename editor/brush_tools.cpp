@@ -12,65 +12,16 @@
 #include <ImGuizmo.h>
 
 #include "brush/brush_scene.h"
+#include "brush_view.h"
 #include "editor_icons.h"
 #include "editor_ui.h"
 #include "theme.h"
 
 namespace ignis::editor {
 using brush::Brush;
+using namespace brushview;
 
 namespace {
-
-struct Proj {
-  Mat4 vp;
-  ImVec2 origin, size;
-  void clip(const float p[3], float c[4]) const {
-    for (int r = 0; r < 4; ++r) c[r] = vp.at(r, 0) * p[0] + vp.at(r, 1) * p[1] + vp.at(r, 2) * p[2] + vp.at(r, 3);
-  }
-  ImVec2 screen(const float c[4]) const {
-    return ImVec2(origin.x + (c[0] / c[3] * 0.5f + 0.5f) * size.x, origin.y + (1.f - (c[1] / c[3] * 0.5f + 0.5f)) * size.y);
-  }
-  bool point(const float p[3], ImVec2* out) const {
-    float c[4];
-    clip(p, c);
-    if (c[2] < 0 || c[3] <= 1e-6f) return false;
-    *out = screen(c);
-    return true;
-  }
-  void line(ImDrawList* dl, const float a[3], const float b[3], ImU32 col, float th = 1.f) const {
-    float ca[4], cb[4];
-    clip(a, ca);
-    clip(b, cb);
-    if (ca[2] < 0 && cb[2] < 0) return;
-    if (ca[2] < 0 || cb[2] < 0) {
-      float* out = ca[2] < 0 ? ca : cb;
-      const float* in = ca[2] < 0 ? cb : ca;
-      const float t = in[2] / (in[2] - out[2]);
-      for (int i = 0; i < 4; ++i) out[i] = in[i] + (out[i] - in[i]) * t;
-    }
-    if (ca[3] <= 1e-6f || cb[3] <= 1e-6f) return;
-    dl->AddLine(screen(ca), screen(cb), col, th);
-  }
-};
-
-void xform(const Mat4& m, const float p[3], float out[3]) {
-  for (int r = 0; r < 3; ++r) out[r] = m.m[r] * p[0] + m.m[4 + r] * p[1] + m.m[8 + r] * p[2] + m.m[12 + r];
-}
-
-float snap(float v, float step) { return step > 0.f ? std::round(v / step) * step : v; }
-
-// The faces of a brush as world-space polygons (empty for faces that do not touch the solid).
-std::vector<std::vector<std::array<float, 3>>> world_faces(const Brush& b, const Mat4& m) {
-  std::vector<std::vector<std::array<float, 3>>> out(b.face_count);
-  for (uint32_t f = 0; f < b.face_count; ++f)
-    for (const brush::Vec3d& v : brush::face_polygon(b, f)) {
-      const float p[3] = {float(v.x), float(v.y), float(v.z)};
-      std::array<float, 3> w;
-      xform(m, p, w.data());
-      out[f].push_back(w);
-    }
-  return out;
-}
 
 std::string face_label(const Brush& b, uint32_t f) {
   const float* n = b.planes + f * 4;
@@ -185,6 +136,9 @@ void EditorUi::brush_tool_viewport(ImDrawList* dl, const ViewSpec& v) {
       for (size_t i = 0; i < poly.size(); ++i) pj.line(dl, poly[i].data(), poly[(i + 1) % poly.size()].data(), col, sub ? 1.5f : 1.f);
   });
 
+  if (brush_mode_ == BrushMode::Vertices || brush_mode_ == BrushMode::Edges) { brush_edit_viewport(dl, v); return; }
+  if (brush_mode_ == BrushMode::Clip) { brush_clip_viewport(dl, v); return; }
+
   // the selected brush: outline, the selected face, a handle per face
   face_hover_ = -1;
   const Entity pe = prim ? doc_.find(prim) : Entity{};
@@ -226,24 +180,51 @@ void EditorUi::brush_tool_viewport(ImDrawList* dl, const ViewSpec& v) {
     const Entity e = doc_.find(face_uid_);
     if (!e.valid() || !doc_.world.has<Brush>(e) || face_drag_start_.size() != sizeof(Brush)) {
       face_drag_ = -1;
-      doc_.end_edit();
+      extrude_ = false;
+      extrude_uid_ = 0;
+      if (doc_.in_edit()) doc_.end_edit();
     } else {
       const float px = (io.MousePos.x - face_drag_px_[0]) * face_drag_dir_[0] + (io.MousePos.y - face_drag_px_[1]) * face_drag_dir_[1];
       const float delta = snap(px / face_drag_units_, grid);
       Brush b;
       std::memcpy(&b, face_drag_start_.data(), sizeof b);
-      if (delta != face_drag_done_ && brush::move_face(b, uint32_t(face_drag_), delta)) {
+      if (extrude_) {
+        // Shift+drag: a new brush grows out of the face (made at the first step, updated after; centred on release)
+        Brush x;
+        if (delta != face_drag_done_ && brush::extrude_face(b, uint32_t(face_drag_), delta, &x)) {
+          if (!doc_.in_edit()) doc_.begin_edit("Extrude brush face");
+          if (!extrude_uid_) {
+            Transform t;
+            if (const Transform* st = doc_.world.get<Transform>(e)) t = *st;
+            extrude_uid_ = doc_.create_entity(doc_.name_of(face_uid_), doc_.parent_of(face_uid_), &t);
+            if (extrude_uid_) doc_.add_component(extrude_uid_, doc_.brush.brush);
+          }
+          if (extrude_uid_) doc_.set_component(extrude_uid_, doc_.brush.brush, &x);
+          face_drag_done_ = delta;
+        }
+      } else if (delta != face_drag_done_ && brush::move_face(b, uint32_t(face_drag_), delta)) {
+        if (!doc_.in_edit()) doc_.begin_edit("Move brush face");
         face_drag_done_ = delta;
         doc_.set_component(face_uid_, doc_.brush.brush, &b);
       }
-      std::snprintf(buf, sizeof buf, "%+.2f m", face_drag_done_);
+      std::snprintf(buf, sizeof buf, extrude_ ? "extrude %+.2f m" : "%+.2f m", face_drag_done_);
       dl->AddText(ImVec2(io.MousePos.x + 14, io.MousePos.y - 18), theme::text(), buf);
       if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        doc_.end_edit();
-        std::snprintf(buf, sizeof buf, "brush: face %d moved %.2f m", face_drag_, face_drag_done_);
+        if (extrude_ && extrude_uid_) recentre_brush(doc_, extrude_uid_);
+        if (doc_.in_edit()) doc_.end_edit();
+        if (extrude_ && extrude_uid_) {
+          std::snprintf(buf, sizeof buf, "brush: face %d extruded %.2f m", face_drag_, face_drag_done_);
+          doc_.select(extrude_uid_);
+          face_uid_ = extrude_uid_;
+          face_sel_ = -1;
+        } else {
+          std::snprintf(buf, sizeof buf, "brush: face %d moved %.2f m", face_drag_, face_drag_done_);
+          face_sel_ = face_drag_;
+        }
         tool_report_ = buf;
-        face_sel_ = face_drag_;
         face_drag_ = -1;
+        extrude_ = false;
+        extrude_uid_ = 0;
       }
     }
     return;
@@ -273,7 +254,8 @@ void EditorUi::brush_tool_viewport(ImDrawList* dl, const ViewSpec& v) {
           face_drag_done_ = 0.f;
           face_drag_start_.resize(sizeof(Brush));
           std::memcpy(face_drag_start_.data(), pb, sizeof(Brush));
-          doc_.begin_edit("Move brush face");
+          extrude_ = io.KeyShift;   // Shift: extrude a new brush; the edit opens at the first real change
+          extrude_uid_ = 0;
           return;
         }
       }
@@ -358,6 +340,53 @@ void EditorUi::brush_tool_bar() {
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(ICON_HAMMER "  Brush");
   ImGui::SameLine();
+  static const char* kModes[] = {"Faces", "Vertices", "Edges", "Clip"};
+  static const char* kModeTips[] = {"Draw brushes, pick faces, drag face handles (Shift+drag: extrude a new brush)", "Drag the selected brush's corners",
+                                    "Drag the selected brush's edges", "Drag a line across the selected brush to cut it"};
+  for (int i = 0; i < int(BrushMode::Count); ++i) {
+    if (i) ImGui::SameLine(0, 2.f);
+    const bool on = int(brush_mode_) == i;
+    if (on) ImGui::PushStyleColor(ImGuiCol_Button, theme::accent(0.45f));
+    if (ImGui::Button(kModes[i])) set_brush_mode(BrushMode(i));
+    if (on) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", kModeTips[i]);
+  }
+  ImGui::SameLine();
+  auto grid_combo = [&] {
+    label("Grid");
+    ImGui::SetNextItemWidth(fh * 3.f);
+    char cur[16];
+    std::snprintf(cur, sizeof cur, "%g m", brush_grid_);
+    if (ImGui::BeginCombo("##grid", cur)) {
+      for (float g : kGrids) {
+        char t[16];
+        std::snprintf(t, sizeof t, "%g m", g);
+        if (ImGui::Selectable(t, brush_grid_ == g)) brush_grid_ = g;
+      }
+      ImGui::EndCombo();
+    }
+  };
+  if (brush_mode_ == BrushMode::Vertices || brush_mode_ == BrushMode::Edges) {
+    grid_combo();
+    ImGui::SameLine();
+    label("Drag: move on the plane facing you   Shift: add   Ctrl: free");
+    return;
+  }
+  if (brush_mode_ == BrushMode::Clip) {
+    grid_combo();
+    ImGui::SameLine();
+    label("Keep");
+    ImGui::SetNextItemWidth(fh * 3.4f);
+    static const char* kKeep[] = {"Both", "Back", "Front"};
+    ImGui::Combo("##keep", &clip_keep_, kKeep, 3);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!clip_has_);
+    if (ImGui::Button("Cut")) brush_clip_apply();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    label("Drag a line   Enter: cut   Tab: keep");
+    return;
+  }
   ImGui::SetNextItemWidth(fh * 4.6f);
   if (ImGui::BeginCombo("##shape", brush::shape_name(brush::BrushShape(brush_shape_)))) {
     for (int k = 0; k < int(brush::BrushShape::Count); ++k)
@@ -378,18 +407,7 @@ void EditorUi::brush_tool_bar() {
   ImGui::DragFloat("##h", &brush_height_, 0.05f, 0.05f, 100.f, "%.2f m");
   brush_height_ = std::clamp(brush_height_, 0.05f, 1000.f);
   ImGui::SameLine();
-  label("Grid");
-  ImGui::SetNextItemWidth(fh * 3.f);
-  char cur[16];
-  std::snprintf(cur, sizeof cur, "%g m", brush_grid_);
-  if (ImGui::BeginCombo("##grid", cur)) {
-    for (float g : kGrids) {
-      char t[16];
-      std::snprintf(t, sizeof t, "%g m", g);
-      if (ImGui::Selectable(t, brush_grid_ == g)) brush_grid_ = g;
-    }
-    ImGui::EndCombo();
-  }
+  grid_combo();
   const brush::BrushShape s = brush::BrushShape(brush_shape_);
   if (s == brush::BrushShape::Cylinder || s == brush::BrushShape::Cone || s == brush::BrushShape::Stairs) {
     ImGui::SameLine();
@@ -399,7 +417,7 @@ void EditorUi::brush_tool_bar() {
     ImGui::DragInt("##n", &n, 0.2f, s == brush::BrushShape::Stairs ? 1 : 3, s == brush::BrushShape::Stairs ? 64 : 30);
   }
   ImGui::SameLine();
-  label("Drag: draw   Shift: flip   Ctrl: free");
+  label("Drag: draw   Shift: flip / extrude   Ctrl: free");
 }
 
 void EditorUi::brush_inspector(uint64_t uid, void* bytes, bool* changed, bool* begin, bool* end) {
@@ -438,6 +456,10 @@ void EditorUi::brush_inspector(uint64_t uid, void* bytes, bool* changed, bool* b
     for (uint32_t f = 0; f < b.face_count; ++f) brush::set_face_uv(b, f, brush::FaceUV{});
     once();
   }
+
+  if (ImGui::Button(ICON_BOX " Convert to static mesh")) convert_pending_ = true;
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+    ImGui::SetTooltip("Bakes the visible faces of the selected brushes into one mesh (saved as a glTF in the project's meshes folder) and deletes the brushes");
 
   // the face
   if (face_uid_ != uid) { face_uid_ = uid; face_sel_ = -1; }
@@ -495,6 +517,11 @@ void EditorUi::brush_inspector(uint64_t uid, void* bytes, bool* changed, bool* b
     once();
   }
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Give every face this face's material and alignment");
+  ImGui::SetNextItemWidth(ImGui::GetFrameHeight() * 4.f);
+  ImGui::DragFloat("##exd", &extrude_dist_, 0.05f, -100.f, 100.f, "%.2f m");
+  ImGui::SameLine();
+  if (ImGui::Button("Extrude face")) extrude_request_ = int(f);
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("A new brush pulled out of this face by the distance on the left");
 }
 
 }  // namespace ignis::editor
