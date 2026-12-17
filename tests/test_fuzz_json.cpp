@@ -18,6 +18,8 @@
 #include "ai/ai.h"
 #include "ai/ai_scene.h"
 #include "audio/audio_scene.h"
+#include "brush/brush_scene.h"
+#include "brush/bsp.h"
 #include "audio/sound.h"
 #include "check.h"
 #include "nav/nav_scene.h"
@@ -194,6 +196,7 @@ bool load_scene(const json::Value& doc, const std::string& base_dir) {
   vfx::register_vfx_components(world, schema);
   audio::register_audio_components(world, schema);
   net::register_net_components(world, schema);
+  brush::register_brush_components(world, schema);
   RenderSettings rs;
   scene_from_json(world, schema, doc, &rs);   // throws on a bad scene
   SceneAssets assets;
@@ -203,6 +206,7 @@ bool load_scene(const json::Value& doc, const std::string& base_dir) {
   terrain::WaterSystem water_sys;
   terrain::ScatterSystem scatter_sys;
   terrain::WindSystem wind_sys;
+  brush::BrushSystem brush_sys;
   for (int f = 0; f < 2; ++f) {
     propagate_transforms(world);
     terrain_sys.update(world, assets, terrain::TerrainView{}, &physics);
@@ -212,7 +216,10 @@ bool load_scene(const json::Value& doc, const std::string& base_dir) {
     wind_sys.update(world, &terrain_sys, 1.f / 60);
     ai_sys.update(world, 1.f / 60, ai::AIInputs{&nav_sys, &physics});
     nav_sys.update(world, 1.f / 60, nav::NavInputs{&terrain_sys, &physics, &assets});
+    brush_sys.update(world, assets, &physics);
   }
+  brush::BspTree bsp;   // what ignis_run builds for the PVS
+  brush::build_world_bsp(world, &bsp);
   return true;
 }
 
