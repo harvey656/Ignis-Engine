@@ -898,7 +898,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_drop_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_drop_${api}.png --size 1280x800
                  --drop ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf@640,450 --drop ${CMAKE_SOURCE_DIR}/samples/assets/sky.hdr --frames 8 --validation)
         set_tests_properties(editor_drop_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
-                             PASS_REGULAR_EXPRESSION "import: imports=1 drops=2 reimports=0 first=checker_cubes\\.gltf meshes=2 materials=3 textures=1 scale=1 height=1\\.000 selected=checker_cubes at -?[0-9]+\\.[0-9]+ 0\\.00 -?[0-9]+\\.[0-9]+")
+                             PASS_REGULAR_EXPRESSION "import: imports=1 drops=2 reimports=0 first=checker_cubes\\.gltf meshes=2 materials=3 textures=1 scale=1 height=1\\.000 selected=checker_cubes at -?[0-9]+\\.[0-9]+ -?0\\.00 -?[0-9]+\\.[0-9]+")
         foreach(kind reimport watch)
           file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/import_${kind}_${api})
           add_test(NAME import_copy_${kind}_${api} COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf ${CMAKE_BINARY_DIR}/import_${kind}_${api}/checker_cubes.gltf)

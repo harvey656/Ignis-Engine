@@ -41,7 +41,8 @@ void EditorUi::import_gltf(const std::string& path, const float* at) {
   detach_generated();
   std::string err;
   Transform t;
-  if (at) std::copy(at, at + 3, t.position);
+  if (at)
+    for (int i = 0; i < 3; ++i) t.position[i] = at[i] + 0.f;   // + 0: no negative zero from a ray hit
   const uint64_t root = doc_.import_gltf(path, 0, &err, at ? &t : nullptr);
   if (!root) {
     error(err);
