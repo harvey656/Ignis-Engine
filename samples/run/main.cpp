@@ -85,6 +85,7 @@
 #include "terrain/terrain_scene.h"
 #include "terrain/voxel.h"
 #include "terrain/water.h"
+#include "brush/brush_scene.h"
 #include "terrain/scatter.h"
 #include "sky/sky.h"
 #include "terrain/wind.h"
@@ -273,6 +274,8 @@ int run(const Options& opt) {
   terrain::register_water_components(world, cpp_schema(cworld));
   terrain::VoxelSystem voxel_sys;
   terrain::WaterSystem water_sys;
+  brush::register_brush_components(world, cpp_schema(cworld));  // Brush solids for scenes; the system below runs the CSG and builds their meshes / colliders
+  brush::BrushSystem brush_sys;
   terrain::register_scatter_components(world, cpp_schema(cworld));
   terrain::ScatterSystem scatter_sys;
   terrain::register_wind_components(world, cpp_schema(cworld));
@@ -462,6 +465,7 @@ int run(const Options& opt) {
       world.each<terrain::VoxelChunk>([&](Entity e, terrain::VoxelChunk&) { mark(world.get<MeshRenderer>(e)); });
       world.each<terrain::ScatterCell>([&](Entity e, terrain::ScatterCell&) { mark(world.get<MeshRenderer>(e)); });
       world.each<terrain::WaterSurface>([&](Entity e, terrain::WaterSurface&) { mark(world.get<MeshRenderer>(e)); });
+      world.each<brush::BrushSurface>([&](Entity e, brush::BrushSurface&) { mark(world.get<MeshRenderer>(e)); });
     };
     streamer->adopt(assets);
     const auto st = streamer->stats();
@@ -620,6 +624,7 @@ int run(const Options& opt) {
       terrain_sys.update(world, assets, tv, &hs.physics);
       water_moved = water_sys.update(world, assets, &terrain_sys, dt);
       water_moved |= scatter_sys.update(world, assets, &terrain_sys, dt);  // before propagate: new chunk entities get their matrices this frame; meshes are synced below
+      water_moved |= brush_sys.update(world, assets, &hs.physics);        // brush meshes are rewritten in place when a brush (or one it touches) changes
     }
     propagate_transforms(world, &jobs);
     hs.audio->update(dt);

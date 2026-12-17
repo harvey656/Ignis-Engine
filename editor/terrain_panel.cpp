@@ -46,12 +46,14 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
       terrain_.reset();
       voxel_.reset();
       water_.reset();
+      brushes_.reset();
       scatter_.reset();
     } else {
       terrain_.detach(doc_.world, doc_.assets);
       voxel_.detach(doc_.world, doc_.assets);
       scatter_.detach(doc_.world, doc_.assets);
       water_.detach(doc_.world, doc_.assets);
+      brushes_.detach(doc_.world, doc_.assets);
       doc_.assets_changed();
       bumped = true;
     }
@@ -70,6 +72,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   bool appended = terrain_.update(doc_.world, doc_.assets, tv, nullptr);
   appended |= voxel_.update(doc_.world, doc_.assets);
   appended |= water_.update(doc_.world, doc_.assets, &terrain_, in_dt);
+  appended |= brushes_.update(doc_.world, doc_.assets);
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
   wind_.update(doc_.world, &terrain_, in_dt);
   { float w[2]; terrain::mean_wind(doc_.world, w); sky_.set_wind(w[0], w[1]); }   // the clouds drift with the wind

@@ -25,6 +25,7 @@
 #include "terrain/terrain_scene.h"
 #include "terrain/voxel.h"
 #include "terrain/water.h"
+#include "brush/brush_scene.h"
 #include "terrain/scatter.h"
 #include "sky/sky.h"
 #include "terrain/wind.h"
@@ -143,6 +144,7 @@ public:
   terrain::WindComponents wind{};        // Wind (global wind field) and WindDrag (bodies pushed by it)
   terrain::ScatterComponents scatter{};  // Scatter (foliage / rocks placed by rules) and ScatterCell (generated, never saved)
   terrain::WaterComponents water{};      // Water (a wave-animated surface with a baked shoreline) and WaterSurface (generated, never saved)
+  ::ignis::brush::BrushComponents brush{};  // Brush (a convex CSG solid for level blockout) and BrushSurface (generated, never saved)
   terrain::VoxelComponents voxel{};      // VoxelTerrain (a block volume) and VoxelChunk (generated, never saved)  // Terrain (a heightfield the editor sculpts) and TerrainChunk (its generated entities, never saved)
   ComponentId gltf_node_comp = kInvalidComponent;
   ComponentId prefab_link_comp = kInvalidComponent, prefab_instance_comp = kInvalidComponent;

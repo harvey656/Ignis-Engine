@@ -460,6 +460,7 @@ private:
   terrain::TerrainSystem terrain_;
   terrain::VoxelSystem voxel_;
   terrain::WaterSystem water_;
+  ::ignis::brush::BrushSystem brushes_;   // CSG of the scene's Brush entities: generated surfaces (never saved)
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
   sky::SkySystem sky_;      // time of day + atmosphere; the clock runs only while playing

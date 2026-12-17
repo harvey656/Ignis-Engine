@@ -36,6 +36,8 @@ Kept honest on purpose; update it when something changes. Each area's own docume
   keeps the old uploads until the renderer is recreated. Ground detail is limited by the one baked splat texture.
 * VFX ([docs/VFX.md](VFX.md)): particles are not in the TAA motion vectors and receive no shadows; the GPU simulation has no sub-emitters, events, sounds, physics collisions, ribbons, mesh particles or
   sorting. The D3D12 particle code is validated on WARP only.
+* Brushes ([docs/BRUSHES.md](BRUSHES.md)): the CSG does not fix T-junctions, so hairline cracks can show along cut edges. Brush colliders follow the entity's local `Transform`, so a parented
+  brush collides in the wrong place. The editor has no brush colliders while simulating, and no brush tools yet.
 * UI ([docs/UI.md](UI.md)): left-to-right text only (no shaping, bidi, colour glyphs or ligatures); single-line text fields without IME or undo; vertical scrolling only; world-space panels are drawn after
   tone mapping without a depth test.
 

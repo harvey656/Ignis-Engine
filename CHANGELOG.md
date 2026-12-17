@@ -35,6 +35,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   quality, resolution, temporal, coverage, density, type and the light shafts.
 * Day and Night sample: half-size temporal clouds and light shafts by default; new keys C (the clouds' cost), M (volumetric / layer) and
   L (light shafts).
+* Brushes (new, `engine/brush/`): convex brushes for level blockout. A `Brush` component (up to 32 planes, add or subtract, CSG order,
+  a material and texture alignment per face) and shapes (box, wedge, cylinder, cone, stairs). The new `BrushSystem` runs the CSG,
+  keeps only the visible faces, builds a mesh per brush (a generated child entity, never saved) and a static mesh collider, and only
+  rebuilds the brushes around a change. It runs in `ignis_run` and the editor. See [docs/BRUSHES.md](docs/BRUSHES.md).
 
 ### 0.1.2 (2026-12-16)
 

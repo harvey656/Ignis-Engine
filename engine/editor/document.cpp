@@ -71,6 +71,7 @@ Document::Document() {
   terrain = terrain::register_terrain_components(world, schema);
   voxel = terrain::register_voxel_components(world, schema);
   water = terrain::register_water_components(world, schema);
+  brush = ::ignis::brush::register_brush_components(world, schema);
   scatter = terrain::register_scatter_components(world, schema);
   wind = terrain::register_wind_components(world, schema);
   sky = sky::register_sky_components(world, schema);
@@ -1342,6 +1343,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
     so.skip_entities_with.push_back(terrain.chunk);
     so.skip_entities_with.push_back(voxel.chunk);
     so.skip_entities_with.push_back(water.surface);
+    so.skip_entities_with.push_back(brush.surface);
     so.skip_entities_with.push_back(scatter.cell);
     doc.set("scene", scene_to_json(world, schema, so));
     if (json::Value ov = prefab_overrides_json(); !ov.as_array().empty()) doc.set("prefab_overrides", std::move(ov));
