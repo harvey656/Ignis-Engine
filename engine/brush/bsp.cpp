@@ -298,20 +298,36 @@ struct Flow {
   std::vector<char> in_stack;
   uint64_t steps = 0, budget = 0;
   bool over = false;
+  // For each portal seen from either side (2 * portal + (the leaf it leads into == leaf[1])), every leaf a line through it could reach at all
+  // (portal_flood); the flow narrows the set along its path and stops where nothing new is left in it.
+  const uint64_t* might_see = nullptr;
+  size_t words = 0;
+  std::vector<std::vector<uint64_t>> might_stack;   // one set per recursion depth
 
   static Pl oriented(const BspPortal& p, uint32_t into) {
     const Pl pl{{p.plane[0], p.plane[1], p.plane[2]}, p.plane[3]};
     return p.leaf[0] == into ? pl : flip(pl);
   }
+  static size_t directed(const BspPortal& p, uint32_t pid, uint32_t into) { return size_t(pid) * 2 + (p.leaf[0] == into ? 0 : 1); }
   void mark(uint32_t leaf) { row[leaf >> 6] |= uint64_t(1) << (leaf & 63); }
+  static bool has(const uint64_t* set, uint32_t leaf) { return (set[leaf >> 6] >> (leaf & 63)) & 1; }
+  // `out` = `might` narrowed to what the directed portal can reach; false when that holds nothing `row` does not already have
+  bool narrow(const uint64_t* might, size_t dp, uint64_t* out) const {
+    const uint64_t* m = might_see + dp * words;
+    uint64_t fresh = 0;
+    for (size_t w = 0; w < words; ++w) { out[w] = might[w] & m[w]; fresh |= out[w] & ~row[w]; }
+    return fresh != 0;
+  }
 
-  // Everything seen from `source` (a portal into `leaf`, plane `srcpl` facing into the flow) through `pass` (the last portal crossed, plane `passpl`).
-  void run(uint32_t leaf, const W& source, const Pl& srcpl, const W* pass, const Pl* passpl) {
+  // Everything seen from `source` (a portal into `leaf`, plane `srcpl` facing into the flow) through `pass` (the last portal crossed, plane `passpl`),
+  // among the leaves of `might`.
+  void run(uint32_t leaf, const W& source, const Pl& srcpl, const W* pass, const Pl* passpl, const uint64_t* might, size_t depth) {
+    if (might_stack.size() <= depth) might_stack.resize(depth + 1);
     for (uint32_t pid : (*leaves)[leaf].portals) {
       if (over) return;
       const BspPortal& p = (*portals)[pid];
       const uint32_t next = p.leaf[0] == leaf ? p.leaf[1] : p.leaf[0];
-      if (in_stack[next]) continue;
+      if (in_stack[next] || !has(might, next)) continue;
       if (++steps > budget) { over = true; return; }
       const Pl q = oriented(p, next);
       W t(p.winding.begin(), p.winding.end());
@@ -328,12 +344,42 @@ struct Flow {
         if (s.empty()) continue;
       }
       mark(next);
+      std::vector<uint64_t>& child = might_stack[depth];
+      child.resize(words);
+      if (!narrow(might, directed(p, pid, next), child.data())) continue;   // nothing beyond it that is not seen already
       in_stack[next] = 1;
-      run(next, s, srcpl, &t, &q);
+      run(next, s, srcpl, &t, &q, child.data(), depth + 1);
       in_stack[next] = 0;
     }
   }
 };
+
+// The leaves a line entering `into` through portal `pid` could reach: flood through every portal with some part in front of the entry portal whose
+// far side the entry portal partly lies behind. A line through a chain of portals crosses each plane once, forwards, so it passes these tests for
+// the entry portal and every portal after it: the flow may intersect the sets of all the portals it crosses.
+void portal_flood(const std::vector<BspLeaf>& leaves, const std::vector<BspPortal>& portals, uint32_t pid, uint32_t into, uint64_t* out,
+                  std::vector<uint32_t>& stack) {
+  const BspPortal& src = portals[pid];
+  const Pl srcpl = Flow::oriented(src, into);
+  const W& sw = src.winding;
+  auto set = [&](uint32_t l) { out[l >> 6] |= uint64_t(1) << (l & 63); };
+  set(into);
+  stack.assign(1, into);
+  while (!stack.empty()) {
+    const uint32_t leaf = stack.back();
+    stack.pop_back();
+    for (uint32_t qid : leaves[leaf].portals) {
+      if (qid == pid) continue;
+      const BspPortal& q = portals[qid];
+      const uint32_t next = q.leaf[0] == leaf ? q.leaf[1] : q.leaf[0];
+      if (Flow::has(out, next)) continue;
+      if (keep_front(q.winding, srcpl, kVisEps).empty()) continue;
+      if (keep_back(sw, Flow::oriented(q, next), kVisEps).empty()) continue;
+      set(next);
+      stack.push_back(next);
+    }
+  }
+}
 
 }  // namespace
 
@@ -505,6 +551,19 @@ bool BspTree::build(const std::vector<CsgBrush>& brushes, const BspOptions& opt)
   for (uint32_t i = 0; i < leaves_.size(); ++i)
     if (!leaves_[i].solid) area_leaves[leaves_[i].area].push_back(i);
   Flow flow{this, &leaves_, &portals_, nullptr, std::vector<char>(leaves_.size(), 0), 0, opt.vis_budget, false};
+  std::vector<uint64_t> might_see;
+  if (opt.vis) {
+    might_see.assign(portals_.size() * 2 * words_, 0);
+    std::vector<uint32_t> stack;
+    for (uint32_t pid = 0; pid < portals_.size(); ++pid)
+      for (int side = 0; side < 2; ++side) {
+        const uint32_t into = portals_[pid].leaf[side];
+        if (areas_[leaves_[into].area].leaked) continue;   // a leaked area sees all of itself without the flow
+        portal_flood(leaves_, portals_, pid, into, &might_see[(size_t(pid) * 2 + side) * words_], stack);
+      }
+  }
+  flow.might_see = might_see.data();
+  flow.words = words_;
   for (uint32_t i = 0; i < leaves_.size(); ++i) {
     const BspLeaf& L = leaves_[i];
     if (L.solid) continue;
@@ -521,8 +580,12 @@ bool BspTree::build(const std::vector<CsgBrush>& brushes, const BspOptions& opt)
       const uint32_t next = p.leaf[0] == i ? p.leaf[1] : p.leaf[0];
       flow.mark(next);
       const Pl q = Flow::oriented(p, next);
+      const uint64_t* might = flow.might_see + Flow::directed(p, pid, next) * words_;
+      bool fresh = false;
+      for (size_t w = 0; w < words_ && !fresh; ++w) fresh = (might[w] & ~row[w]) != 0;
+      if (!fresh) continue;
       flow.in_stack[next] = 1;
-      flow.run(next, p.winding, q, nullptr, nullptr);
+      flow.run(next, p.winding, q, nullptr, nullptr, might, 0);
       flow.in_stack[next] = 0;
       if (flow.over) break;
     }

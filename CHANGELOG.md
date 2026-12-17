@@ -102,6 +102,15 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   model cooked into `game/cooked/` with a manifest; model sources, Rust sources, caches and the editor project are left out; optional zip
   keeping Unix modes. `ignis_run` with no arguments runs `game/.ignisproject` next to it. See [docs/PACKAGING.md](docs/PACKAGING.md).
 * Editor fix: the "(off: the system's)" note in Preferences sits next to the title bar option it explains again.
+* Scripts: brushes and BSP visibility (C and Rust). `brush_spawn` adds a box, wedge, cylinder, cone or stairs filling a world box (add or
+  subtract), `brush_info` reads one, `brush_set_material` paints a face or all of them; `bsp_info`, `bsp_locate`, `bsp_can_see` and
+  `bsp_box_visible` ask the BSP tree what can be seen from where. The tree is the one `ignis_run` culls with, rebuilt once after brushes
+  change. See [docs/BRUSHES.md](docs/BRUSHES.md#scripts).
+* Brushes: the PVS builds much faster. Each portal first gets the leaves a line through it could reach at all, and the portal flow stops
+  where it can find nothing new; open rooms with many brushes in them build in tens of milliseconds instead of seconds.
+* Sample project **Brush Keep**: a keep carved out of one solid block with brushes (a pillared hall, stairs to a gallery, a chamber, a
+  crypt), toured by a Rust script that paints the floors, shuts a gate brush across a corridor when the camera is away and opens it when it
+  comes near, and lights up the watchers the PVS says could see the camera. See [docs/BRUSHES.md](docs/BRUSHES.md#sample-brush-keep).
 
 ### 0.1.2 (2026-12-16)
 

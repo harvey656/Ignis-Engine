@@ -1,0 +1,19 @@
+{
+  "format": "ignis-project-settings",
+  "version": 1,
+  "rendering": {
+    "dof": false,
+    "auto_exposure": false
+  },
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "Brush Keep"
+  },
+  "input": {
+    "actions": {
+      "gate.lock": ["G"],
+      "tour.pause": ["Space"]
+    }
+  }
+}

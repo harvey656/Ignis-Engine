@@ -193,6 +193,36 @@ typedef struct IgnisCloudSettings {
   float light_shafts;   /* strength of the rays from the sun or moon, 0 off .. 1 */
 } IgnisCloudSettings;
 
+/* Brushes and BSP visibility (IgnisHost::brush_* / bsp_*; docs/BRUSHES.md, "Scripts"). Shapes for brush_spawn: */
+typedef enum IgnisBrushShape {
+  IGNIS_BRUSH_BOX = 0, IGNIS_BRUSH_WEDGE = 1, IGNIS_BRUSH_CYLINDER = 2, IGNIS_BRUSH_CONE = 3, IGNIS_BRUSH_STAIRS = 4
+} IgnisBrushShape;
+typedef struct IgnisBrushInfo {
+  uint32_t faces;       /* planes of the convex solid */
+  uint32_t op;          /* 0 adds solid, 1 subtracts (carves the brushes before it in CSG order) */
+  uint32_t order;       /* CSG order: lower first */
+  uint32_t collide;     /* 1: its visible faces get a static collider */
+  float min[3], max[3]; /* world bounds */
+} IgnisBrushInfo;
+/* The BSP tree of the world's brushes (built on first use and again whenever a brush changes). */
+typedef struct IgnisBspInfo {
+  uint32_t leaves, empty_leaves, solid_leaves;
+  uint32_t portals;       /* between two empty leaves */
+  uint32_t areas;         /* connected groups of empty leaves */
+  uint32_t leaked_areas;  /* areas open to the space round the level (every leaf of one sees the whole area) */
+  float min[3], max[3];   /* the box the tree covers */
+  float average_visible;  /* mean number of leaves an empty leaf can see (itself included) */
+  float build_ms;         /* time of the last build */
+} IgnisBspInfo;
+/* Where a point lies in the tree. */
+typedef struct IgnisBspPoint {
+  int32_t leaf;            /* -1 outside the tree's box */
+  uint32_t solid;          /* 1: inside solid space */
+  uint32_t area;           /* its area (0xFFFFFFFF when solid or outside) */
+  uint32_t visible_leaves; /* how many leaves it can see (0 when solid or outside) */
+  uint32_t leaked;         /* 1: its area is open to the outside */
+} IgnisBspPoint;
+
 /* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
 typedef struct IgnisAiValue {
   uint32_t type;
@@ -496,6 +526,25 @@ typedef struct IgnisHost {
    * them back (out-of-range values are clamped when the sky next updates; NaN or infinite ones are refused: IGNIS_ERR_INVALID_ARG, nothing changed). */
   uint32_t (*clouds_get)(void* user, IgnisCloudSettings* out);
   IgnisResult (*clouds_set)(void* user, const IgnisCloudSettings* in);
+  /* Brushes and BSP visibility (docs/BRUSHES.md, "Scripts"); members below exist only if `size` covers them (check against
+   * offsetof(IgnisHost, bsp_box_visible) + sizeof(void*)). They work in hosts that run brushes (ignis_run, the editor's Simulate).
+   * brush_spawn adds the brushes of a shape filling the world box min..max (stairs give one brush per step, the others one), each an entity
+   * with a Transform at its centre, after every existing brush in CSG order; op 0 adds solid, 1 subtracts. It writes up to `max` entities to
+   * `out` (may be null) and returns how many brushes it made (0: bad arguments). Their meshes and colliders appear at the next update; destroy
+   * the entities to remove them. brush_info fills `out` for a brush entity (1) or returns 0. brush_set_material sets the material
+   * (create_material) of one face, or of every face with face 0xFFFFFFFF (IGNIS_NO_ASSET: the default grid).
+   * bsp_info fills `out` and returns 1, or 0 when no brush shows a face (no tree). bsp_locate fills `out` for a point (1 inside the tree's
+   * box, 0 outside or no tree). bsp_can_see answers whether anything at `to` could be seen from `from` by the potentially visible sets:
+   * 0 only when it surely cannot (different sealed areas, no line of sight through the portals, or either point in solid space), 1 otherwise,
+   * including points outside the tree's box and worlds with no brushes. bsp_box_visible does the same for a world box. PVS answers are
+   * conservative and ignore entities: use them to skip work (AI, sounds, effects) for what is out of sight, not as a line-of-sight test. */
+  uint32_t (*brush_spawn)(void* user, uint32_t shape, const float min[3], const float max[3], uint32_t op, IgnisEntity* out, uint32_t max_out);
+  uint32_t (*brush_info)(void* user, IgnisEntity brush, IgnisBrushInfo* out);
+  IgnisResult (*brush_set_material)(void* user, IgnisEntity brush, uint32_t face, uint32_t material);
+  uint32_t (*bsp_info)(void* user, IgnisBspInfo* out);
+  uint32_t (*bsp_locate)(void* user, const float p[3], IgnisBspPoint* out);
+  uint32_t (*bsp_can_see)(void* user, const float from[3], const float to[3]);
+  uint32_t (*bsp_box_visible)(void* user, const float from[3], const float min[3], const float max[3]);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

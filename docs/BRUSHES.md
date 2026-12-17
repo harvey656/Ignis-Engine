@@ -161,7 +161,51 @@ in an outer wall) sees all of itself, though separate sealed areas still hide ea
   is the same as without culling (`run_bsp_*`, `editor_pvs_*`). `test_bsp` checks the straight and U-shaped corridors, a leak, separate sealed rooms, the
   culler, and a 5 x 5 grid of rooms where every clear line between two random points must be in the PVS.
 
-Typical cost: the 5 x 5 grid (720 faces, 280 nodes, 260 portals) builds in about 4 ms and its PVS in about 50 ms.
+Typical cost: the 5 x 5 grid (720 faces, 280 nodes, 260 portals) builds in about 4 ms and its PVS in about 50 ms; the Brush Keep sample (23 brushes,
+106 leaves, 151 portals) in about 70 ms all told. Before the flow, every portal gets the set of leaves a line through it could reach at all (a flood
+through each portal partly in front of it, which it partly lies behind); the flow intersects the sets of the portals it crosses and stops a chain as
+soon as nothing is left in the set that the leaf does not see already. Big open rooms broken up by many small brushes cost the most: round pillars
+(a dozen faces each) in the sample's hall make it build three to four times slower than square ones.
+
+## Scripts
+
+Scripts (C and Rust, docs/SCRIPTING.md) can make brushes and ask the BSP tree what can be seen from where. The tree is the one `ignis_run` culls with:
+it is built on the first call and again after any brush changes, so a script that adds or removes a brush pays one rebuild, at the next query or frame.
+
+| C (`IgnisHost`) | Rust (`Context`) | |
+|---|---|---|
+| `brush_spawn(shape, min, max, op, out, max_out)` | `brush_spawn(shape, min, max, subtract) -> Vec<Entity>` | Adds a box, wedge, cylinder, cone or stairs filling a world box (stairs: one brush per step, 8 steps, up along +x), each an entity at its centre, after every brush in CSG order. Returns how many it made; 0 for bad arguments. Destroy the entities to remove them. |
+| `brush_info(brush, out)` | `brush_info(e) -> Option<BrushInfo>` | Face count, operation (0 add, 1 subtract), CSG order, collide flag and world bounds. |
+| `brush_set_material(brush, face, material)` | `brush_set_material(e, face, material)` | One face, or every face (`0xFFFFFFFF` / `None`); `IGNIS_NO_ASSET` / `None` is the grey grid. The faces a subtractive brush carves are its own faces, so painting a room's brush paints its walls, floor and ceiling. A box's faces are +x, -x, +y, -y, +z, -z: a room's floor is face 3. |
+| `bsp_info(out)` | `bsp_info() -> Option<BspInfo>` | Leaves (empty / solid), portals, areas (leaked), the tree's box, the mean number of leaves an empty leaf sees, and the last build time. 0 / `None` with no brushes. |
+| `bsp_locate(p, out)` | `bsp_locate(p) -> Option<BspPoint>` | The leaf at a point: solid or not, its area, how many leaves it sees, whether its area leaks. |
+| `bsp_can_see(from, to)` | `bsp_can_see(from, to) -> bool` | Whether the PVS lets anything at `to` be seen from `from`. |
+| `bsp_box_visible(from, min, max)` | `bsp_box_visible(from, min, max) -> bool` | The same for a world box. |
+
+`bsp_can_see` answers the question the renderer's culling asks: it is false only when nothing at `to` can be seen from `from` (sealed apart, no line through the
+portals, or either point inside solid). It errs towards true, ignores entities (a crate in the way is not a wall), and is true when it cannot tell: no
+brushes, a point outside the tree's box, or a host older than these calls. Use it to skip work for what is surely out of sight (sounds, AI that only needs to
+run while it could be seen, effects), and a physics ray (`raycast`) when you need a real line of sight.
+
+```rust
+let gate = ctx.brush_spawn(BrushShape::Box, [-14.5, -0.5, -2.5], [-13.5, 4.5, 2.5], false);   // a slab across the corridor
+let _ = ctx.brush_set_material(gate[0], None, Some(iron));
+if !ctx.bsp_can_see(hall, west_chamber) { ctx.log("sealed"); }
+let _ = ctx.world.despawn(gate[0]);                                                              // open again
+```
+
+A brush must seal an opening to change what the PVS says: a slab that leaves a gap round its edges, however thin, keeps the rooms joined. Make it a little
+bigger than the opening, as the sample's gate is. `test_brush_host` checks all of it on two rooms that a corridor and a gate brush join and part.
+
+### Sample: Brush Keep
+
+![the Brush Keep's hall: square pillars, the stairs up to the gallery, the corridor west and the gate across it](images/brush-keep.png)
+
+`samples/projects/brush-keep` is a keep carved out of one solid block: a hall with four pillars and stairs up to a gallery, a corridor west to a
+chamber with a ramp, a corridor east to a crypt with two tombs and a brazier, all built from brushes (`tools/make_brush_keep.py` writes
+`scenes/main.json`). Its Rust script paints the floors (one face of each room's brush), tours the camera through the keep, and shuts a gate brush
+across the west corridor that opens when the camera comes near and shuts behind it; the log says each time whether the hall can see the west chamber.
+Three watchers glow while the PVS says they could see the camera. G locks the gate, Space stops the tour.
 
 ## Limits
 
@@ -171,5 +215,6 @@ Typical cost: the 5 x 5 grid (720 faces, 280 nodes, 260 portals) builds in about
   merged into larger polygons.
 * Vertex editing keeps brushes convex: there is no way to make a concave brush, only to build one from several.
 * Converting to a static mesh writes a new file each time (a numeric suffix is added); the file is not deleted on undo.
-* The PVS is built at load and after edits, not saved; a big level pays its build time on load. Detail brushes (that should not split the tree) and
-  manual area portals (doors that close) are not supported yet.
+* The PVS is built at load and after edits (a script's brushes included), not saved, and on the main thread: a big level pays its build time on load
+  and a brush change stalls a frame for as long. Detail brushes (that should not split the tree) and area portals (doors that close without a
+  rebuild) are not supported yet: a script can shut a door with a brush, as Brush Keep does, at the cost of a rebuild.

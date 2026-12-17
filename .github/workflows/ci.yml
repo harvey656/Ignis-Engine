@@ -66,6 +66,14 @@ jobs:
           build/ignis_run --api vulkan --project dn_demo/.ignisproject --headless dn_demo.png --frames 120 --validation | tee dn_demo.log
           grep -q "daynight: 09:00, the weather turns cloudy" dn_demo.log
           grep -q "daynight: volumetric clouds, half size + temporal, light shafts 0.6" dn_demo.log
+          rm -rf bk_demo && cp -r samples/projects/brush-keep bk_demo
+          sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" bk_demo/script/Cargo.toml
+          cargo build --release --manifest-path bk_demo/script/Cargo.toml
+          build/ignis_run --api vulkan --project bk_demo/.ignisproject --headless bk_demo.png --frames 480 --validation | tee bk_demo.log
+          grep -q "brushkeep: the hall sees the west chamber: yes; with the gate shut: no" bk_demo.log
+          grep -q "brushkeep: the west gate opens (the camera comes near): the hall sees the west chamber: yes" bk_demo.log
+          grep -q "brushkeep: the camera walks into the west chamber" bk_demo.log
+          grep -q "brushkeep: the west gate shuts (the camera has gone): the hall sees the west chamber: no" bk_demo.log
           rm -rf mp_demo && cp -r samples/projects/multiplayer-demo mp_demo
           sed -i "s#{{IGNIS_RS_PATH}}#$PWD/bindings/rust/ignis-rs#" mp_demo/script/Cargo.toml
           cargo build --release --manifest-path mp_demo/script/Cargo.toml

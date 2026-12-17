@@ -116,6 +116,10 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `nav_find_path`, `nav_nearest_point`, `nav_raycast`, `nav_random_point`, `nav_move_to`, `nav_stop`, `nav_agent_info`, `nav_add_obstacle` and `nav_remove_obstacle` query the navigation mesh and drive `NavAgent`s; members exist only if `size` covers `offsetof(IgnisHost, nav_remove_obstacle)`. See [NAVIGATION.md](NAVIGATION.md); the Pathfinding Demo sample is a Rust script using all of them.
 
+### Brushes and visibility
+
+`brush_spawn`, `brush_info`, `brush_set_material`, `bsp_info`, `bsp_locate`, `bsp_can_see` and `bsp_box_visible` make brushes (box, wedge, cylinder, cone, stairs) and ask the BSP tree of the world's brushes what can be seen from where: the potentially visible sets the renderer culls with (members exist only if `size` covers `offsetof(IgnisHost, bsp_box_visible)`). See [BRUSHES.md](BRUSHES.md#scripts); the Brush Keep sample is a Rust script using all of them.
+
 ### Game AI
 
 `ai_bb_get`, `ai_bb_set`, `ai_bb_erase`, `ai_emit_sound`, `ai_agent_info` and `ai_set_tree` work on entities with an `AIAgent` (members exist only if `size` covers `offsetof(IgnisHost, ai_set_tree)`), and the plugin may export `ignis_script_ai_action` to implement `action` nodes of behaviour trees (Rust: override `Script::ai_action`). See [AI.md](AI.md).

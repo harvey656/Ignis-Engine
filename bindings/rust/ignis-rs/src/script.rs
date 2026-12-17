@@ -190,6 +190,13 @@ struct RawHost {
     input_key: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u32) -> u32>,
     clouds_get: Option<unsafe extern "C" fn(*mut c_void, *mut CloudSettings) -> u32>,
     clouds_set: Option<unsafe extern "C" fn(*mut c_void, *const CloudSettings) -> i32>,
+    brush_spawn: Option<unsafe extern "C" fn(*mut c_void, u32, *const f32, *const f32, u32, *mut ffi::IgnisEntity, u32) -> u32>,
+    brush_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut BrushInfo) -> u32>,
+    brush_set_material: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, u32, u32) -> i32>,
+    bsp_info: Option<unsafe extern "C" fn(*mut c_void, *mut BspInfo) -> u32>,
+    bsp_locate: Option<unsafe extern "C" fn(*mut c_void, *const f32, *mut BspPointRaw) -> u32>,
+    bsp_can_see: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32) -> u32>,
+    bsp_box_visible: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *const f32) -> u32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
@@ -234,6 +241,64 @@ pub struct CloudSettings {
 }
 // IgnisCloudSettings: four uint32_t, then four float
 const _: () = assert!(std::mem::size_of::<CloudSettings>() == 32 && std::mem::offset_of!(CloudSettings, coverage) == 16);
+/// Brush shapes for [`Context::brush_spawn`] (docs/BRUSHES.md, "Scripts").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushShape { Box = 0, Wedge = 1, Cylinder = 2, Cone = 3, Stairs = 4 }
+/// A brush ([`Context::brush_info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BrushInfo {
+    /// Planes of the convex solid.
+    pub faces: u32,
+    /// 0 adds solid, 1 subtracts (carves the brushes before it in CSG order).
+    pub op: u32,
+    /// CSG order: lower first.
+    pub order: u32,
+    /// 1: its visible faces get a static collider.
+    pub collide: u32,
+    /// World bounds.
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+const _: () = assert!(std::mem::size_of::<BrushInfo>() == 40);
+/// The BSP tree of the world's brushes ([`Context::bsp_info`]); built on first use and again whenever a brush changes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BspInfo {
+    pub leaves: u32,
+    pub empty_leaves: u32,
+    pub solid_leaves: u32,
+    /// Between two empty leaves.
+    pub portals: u32,
+    /// Connected groups of empty leaves.
+    pub areas: u32,
+    /// Areas open to the space round the level (every leaf of one sees the whole area).
+    pub leaked_areas: u32,
+    /// The box the tree covers.
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    /// Mean number of leaves an empty leaf can see (itself included).
+    pub average_visible: f32,
+    /// Time of the last build, in milliseconds.
+    pub build_ms: f32,
+}
+const _: () = assert!(std::mem::size_of::<BspInfo>() == 56);
+#[repr(C)]
+#[derive(Default)]
+struct BspPointRaw { leaf: i32, solid: u32, area: u32, visible_leaves: u32, leaked: u32 }
+/// Where a point lies in the BSP tree ([`Context::bsp_locate`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BspPoint {
+    pub leaf: u32,
+    /// Inside solid space.
+    pub solid: bool,
+    /// Its area (`None` in solid space).
+    pub area: Option<u32>,
+    /// How many leaves it can see (0 in solid space).
+    pub visible_leaves: u32,
+    /// Its area is open to the outside.
+    pub leaked: bool,
+}
 /// What the sky shows this frame ([`Context::sky`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyInfo {
@@ -630,7 +695,8 @@ impl Context<'_> {
     fn has_p2p_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, sky_info) } }
     fn has_sky_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, input_action) } }
     fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, clouds_get) } }
-    fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, brush_spawn) } }
+    fn has_brush_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1204,6 +1270,63 @@ impl Context<'_> {
     pub fn set_clouds(&mut self, c: &CloudSettings) -> Result<(), Error> {
         let h = self.host();
         match h.clouds_set { Some(f) if self.has_cloud_api() => check(unsafe { f(h.user, c) }), _ => Err(Error::InvalidArg) }
+    }
+    // ---- brushes and BSP visibility (docs/BRUSHES.md, "Scripts") ----
+    /// Adds the brushes of a shape filling the world box `min`..`max` (stairs give one brush per step, the others one), each an entity at its
+    /// centre, after every existing brush in CSG order; `subtract` carves the brushes before it instead of adding solid. Their meshes and
+    /// colliders appear at the next update; destroy the entities to remove them. Empty for bad arguments (or a host older than this call).
+    pub fn brush_spawn(&mut self, shape: BrushShape, min: [f32; 3], max: [f32; 3], subtract: bool) -> Vec<Entity> {
+        let h = self.host();
+        let Some(f) = h.brush_spawn.filter(|_| self.has_brush_api()) else { return Vec::new() };
+        let mut out = vec![ffi::IgnisEntity { index: u32::MAX, generation: 0 }; 64];
+        let n = unsafe { f(h.user, shape as u32, min.as_ptr(), max.as_ptr(), subtract as u32, out.as_mut_ptr(), out.len() as u32) } as usize;
+        out.truncate(n.min(64));
+        out.into_iter().map(Entity::from).collect()
+    }
+    /// A brush entity's planes count, operation, CSG order and world bounds; `None` for anything else.
+    pub fn brush_info(&self, brush: Entity) -> Option<BrushInfo> {
+        let h = self.host();
+        let f = h.brush_info.filter(|_| self.has_brush_api())?;
+        let mut i = BrushInfo::default();
+        if unsafe { f(h.user, brush.into(), &mut i) } == 0 { None } else { Some(i) }
+    }
+    /// Sets the material ([`Context::create_material`]) of one face of a brush, or of every face with `face == None`; `material == None` is
+    /// the default grid.
+    pub fn brush_set_material(&mut self, brush: Entity, face: Option<u32>, material: Option<u32>) -> Result<(), Error> {
+        let h = self.host();
+        match h.brush_set_material {
+            Some(f) if self.has_brush_api() => check(unsafe { f(h.user, brush.into(), face.unwrap_or(u32::MAX), material.unwrap_or(u32::MAX)) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// The BSP tree of the world's brushes; `None` when no brush shows a face.
+    pub fn bsp_info(&self) -> Option<BspInfo> {
+        let h = self.host();
+        let f = h.bsp_info.filter(|_| self.has_brush_api())?;
+        let mut i = BspInfo::default();
+        if unsafe { f(h.user, &mut i) } == 0 { None } else { Some(i) }
+    }
+    /// Where a point lies in the BSP tree; `None` outside the tree's box or with no tree.
+    pub fn bsp_locate(&self, p: [f32; 3]) -> Option<BspPoint> {
+        let h = self.host();
+        let f = h.bsp_locate.filter(|_| self.has_brush_api())?;
+        let mut r = BspPointRaw::default();
+        if unsafe { f(h.user, p.as_ptr(), &mut r) } == 0 || r.leaf < 0 { return None; }
+        Some(BspPoint {
+            leaf: r.leaf as u32, solid: r.solid != 0, area: if r.solid != 0 { None } else { Some(r.area) }, visible_leaves: r.visible_leaves, leaked: r.leaked != 0,
+        })
+    }
+    /// Whether anything at `to` could be seen from `from` by the potentially visible sets: false only when it surely cannot (different sealed
+    /// areas, no line of sight through the portals, or either point in solid space). Conservative and blind to entities: use it to skip work for
+    /// what is out of sight, not as a line-of-sight test. True with no brushes (or an older host).
+    pub fn bsp_can_see(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        let h = self.host();
+        match h.bsp_can_see { Some(f) if self.has_brush_api() => (unsafe { f(h.user, from.as_ptr(), to.as_ptr()) }) != 0, _ => true }
+    }
+    /// [`Context::bsp_can_see`] for a world box.
+    pub fn bsp_box_visible(&self, from: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+        let h = self.host();
+        match h.bsp_box_visible { Some(f) if self.has_brush_api() => (unsafe { f(h.user, from.as_ptr(), min.as_ptr(), max.as_ptr()) }) != 0, _ => true }
     }
     // ---- input actions and named keys (docs/PROJECTS.md, "Input actions") ----
     /// The state of an input action of the project's settings (`config/settings.json`, `"input": {"actions": ...}`); `None` when the project has no

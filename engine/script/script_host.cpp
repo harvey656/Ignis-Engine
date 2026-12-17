@@ -16,6 +16,7 @@
 #include <string>
 
 #include "nav/nav_scene.h"
+#include "brush/brush_scene.h"
 #include "physics/hull.h"
 #include "scene/prefab_spawn.h"
 #include "scene/transform.h"
@@ -537,6 +538,157 @@ IgnisResult host_weather_set(void* user, const char* preset, float seconds) {
   if (!hs.sky || !hs.cworld || !preset) return IGNIS_ERR_INVALID_ARG;
   return hs.sky->set_weather(cpp_world(hs.cworld), preset, seconds) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- brushes and BSP visibility (docs/BRUSHES.md, "Scripts") ----
+const brush::BspTree* bsp_tree_of(HostState& hs) {
+  if (!hs.cworld) return nullptr;
+  World& w = cpp_world(hs.cworld);
+  const uint64_t sig = brush::brushes_signature(w);
+  if (!hs.bsp.built || sig != hs.bsp.signature) {
+    auto tree = std::make_shared<brush::BspTree>();
+    hs.bsp.tree = brush::build_world_bsp(w, tree.get()) ? tree : nullptr;
+    hs.bsp.signature = sig;
+    hs.bsp.built = true;
+  }
+  return hs.bsp.tree.get();
+}
+
+namespace {
+bool finite3(const float* v) { return v && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]); }
+
+Mat4 world_matrix_of(World& w, Entity e) {
+  if (const WorldMatrix* m = w.get<WorldMatrix>(e)) return m->m;
+  if (const Transform* t = w.get<Transform>(e)) return compose(*t);
+  return Mat4{};
+}
+}  // namespace
+
+uint32_t host_brush_spawn(void* user, uint32_t shape, const float mn[3], const float mx[3], uint32_t op, IgnisEntity* out, uint32_t max_out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || shape >= uint32_t(brush::BrushShape::Count) || op > 1 || !finite3(mn) || !finite3(mx)) return 0;
+  float lo[3], hi[3], c[3], neg[3];
+  for (int a = 0; a < 3; ++a) {
+    lo[a] = std::min(mn[a], mx[a]);
+    hi[a] = std::max(mn[a], mx[a]);
+    if (hi[a] - lo[a] < 1e-3f || hi[a] - lo[a] > 1e5f) return 0;
+    c[a] = 0.5f * (lo[a] + hi[a]);
+    neg[a] = -c[a];
+  }
+  std::vector<brush::Brush> shape_brushes = brush::make_shape(brush::BrushShape(shape), lo, hi);
+  if (shape_brushes.empty()) return 0;
+  World& w = cpp_world(hs.cworld);
+  uint32_t order = 0;   // after every brush already there, so a subtraction carves them and an addition fills what they carved
+  bool any = false;
+  w.each<brush::Brush>([&](Entity, brush::Brush& b) { order = std::max(order, b.order); any = true; });
+  if (any) ++order;
+  for (brush::Brush& b : shape_brushes) {
+    brush::translate_brush(b, neg);   // the entity sits at the centre of the box
+    b.op = op;
+    b.order = order++;
+  }
+  const std::vector<Entity> made = brush::spawn_brushes(w, shape_brushes, c, op ? "brush (subtract)" : "brush");
+  for (uint32_t i = 0; out && i < max_out && i < made.size(); ++i) out[i] = IgnisEntity{made[i].index, made[i].generation};
+  return uint32_t(made.size());
+}
+
+uint32_t host_brush_info(void* user, IgnisEntity ie, IgnisBrushInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld || !out) return 0;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{ie.index, ie.generation};
+  const brush::Brush* b = w.alive(e) ? w.get<brush::Brush>(e) : nullptr;
+  if (!b) return 0;
+  *out = IgnisBrushInfo{};
+  out->faces = b->face_count;
+  out->op = b->op;
+  out->order = b->order;
+  out->collide = b->collide;
+  float lmn[3], lmx[3];
+  if (brush::brush_bounds(*b, lmn, lmx)) {
+    const Mat4 m = world_matrix_of(w, e);
+    for (int a = 0; a < 3; ++a) { out->min[a] = 1e30f; out->max[a] = -1e30f; }
+    for (int k = 0; k < 8; ++k) {
+      const float p[3] = {(k & 1) ? lmx[0] : lmn[0], (k & 2) ? lmx[1] : lmn[1], (k & 4) ? lmx[2] : lmn[2]};
+      for (int a = 0; a < 3; ++a) {
+        const float v = m.at(a, 0) * p[0] + m.at(a, 1) * p[1] + m.at(a, 2) * p[2] + m.at(a, 3);
+        out->min[a] = std::min(out->min[a], v);
+        out->max[a] = std::max(out->max[a], v);
+      }
+    }
+  }
+  return 1;
+}
+
+IgnisResult host_brush_set_material(void* user, IgnisEntity ie, uint32_t face, uint32_t material) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.cworld) return IGNIS_ERR_INVALID_ARG;
+  World& w = cpp_world(hs.cworld);
+  const Entity e{ie.index, ie.generation};
+  brush::Brush* b = w.alive(e) ? w.get<brush::Brush>(e) : nullptr;
+  if (!b || (face != 0xFFFFFFFFu && face >= b->face_count)) return IGNIS_ERR_INVALID_ARG;
+  if (material != IGNIS_NO_ASSET && (!hs.assets || material >= hs.assets->materials.size())) return IGNIS_ERR_INVALID_ARG;
+  for (uint32_t f = 0; f < b->face_count && f < brush::kMaxBrushFaces; ++f)
+    if (face == 0xFFFFFFFFu || f == face) b->materials[f] = material;
+  return IGNIS_OK;
+}
+
+uint32_t host_bsp_info(void* user, IgnisBspInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  const brush::BspTree* t = bsp_tree_of(hs);
+  if (!t || !out) return 0;
+  const brush::BspStats& st = t->stats();
+  *out = IgnisBspInfo{};
+  out->leaves = st.leaves;
+  out->empty_leaves = st.empty_leaves;
+  out->solid_leaves = st.solid_leaves;
+  out->portals = st.portals;
+  out->areas = st.areas;
+  out->leaked_areas = st.leaked_areas;
+  t->bounds(out->min, out->max);
+  out->average_visible = float(st.average_visible);
+  out->build_ms = float(st.tree_ms + st.vis_ms);
+  return 1;
+}
+
+uint32_t host_bsp_locate(void* user, const float p[3], IgnisBspPoint* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!out) return 0;
+  *out = IgnisBspPoint{-1, 0, 0xFFFFFFFFu, 0, 0};
+  const brush::BspTree* t = bsp_tree_of(hs);
+  if (!t || !finite3(p)) return 0;
+  const int32_t leaf = t->leaf_at(p);
+  if (leaf < 0) return 0;
+  const brush::BspLeaf& l = t->leaves()[size_t(leaf)];
+  out->leaf = leaf;
+  out->solid = l.solid ? 1u : 0u;
+  if (!l.solid) {
+    out->area = l.area;
+    out->visible_leaves = t->visible_count(uint32_t(leaf));
+    out->leaked = l.area < t->areas().size() && t->areas()[l.area].leaked ? 1u : 0u;
+  }
+  return 1;
+}
+
+uint32_t host_bsp_can_see(void* user, const float from[3], const float to[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  const brush::BspTree* t = bsp_tree_of(hs);
+  if (!t || !finite3(from) || !finite3(to)) return 1;
+  const int32_t a = t->leaf_at(from), b = t->leaf_at(to);
+  if (a < 0 || b < 0) return 1;   // outside the tree's box: nothing is known
+  return t->leaf_sees(uint32_t(a), uint32_t(b)) ? 1u : 0u;
+}
+
+uint32_t host_bsp_box_visible(void* user, const float from[3], const float mn[3], const float mx[3]) {
+  auto& hs = *static_cast<HostState*>(user);
+  const brush::BspTree* t = bsp_tree_of(hs);
+  if (!t || !finite3(from) || !finite3(mn) || !finite3(mx)) return 1;
+  const int32_t a = t->leaf_at(from);
+  if (a < 0) return 1;
+  if (t->leaves()[size_t(a)].solid) return 0;
+  float lo[3], hi[3];
+  for (int k = 0; k < 3; ++k) { lo[k] = std::min(mn[k], mx[k]); hi[k] = std::max(mn[k], mx[k]); }
+  return t->box_visible(uint32_t(a), lo, hi) ? 1u : 0u;
+}
+
 // ---- the clouds' settings: the first sky's Clouds component and Sky.light_shafts ----
 namespace {
 template <typename F>
@@ -1374,6 +1526,11 @@ void host_bridge_net(HostState& hs, net::NetSession& session, ScriptRuntime& rt)
     c->on_despawn = [&rt](Entity e) { rt.net_event(6, 0, IgnisEntity{e.index, e.generation}); };
   }
 }
+std::shared_ptr<const brush::BspTree> host_bsp_tree(HostState& hs) {
+  bsp_tree_of(hs);
+  return hs.bsp.tree;
+}
+
 void fill_host(IgnisHost& host, HostState& hs) {
   host.size = sizeof(IgnisHost);
   host.user = &hs;
@@ -1488,6 +1645,13 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.input_key = host_input_key;
   host.clouds_get = host_clouds_get;
   host.clouds_set = host_clouds_set;
+  host.brush_spawn = host_brush_spawn;
+  host.brush_info = host_brush_info;
+  host.brush_set_material = host_brush_set_material;
+  host.bsp_info = host_bsp_info;
+  host.bsp_locate = host_bsp_locate;
+  host.bsp_can_see = host_bsp_can_see;
+  host.bsp_box_visible = host_bsp_box_visible;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

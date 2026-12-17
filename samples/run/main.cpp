@@ -650,10 +650,10 @@ int run(const Options& opt) {
       if (opt.pvs && (!pvs_built || brush_sys.stats().rebuilt > 0)) {
         const uint64_t sig = brush::brushes_signature(world);
         if (!pvs_built || sig != pvs_signature) {
-          auto tree = std::make_shared<brush::BspTree>();
-          if (brush::build_world_bsp(world, tree.get())) pvs.set_tree(tree);
-          else pvs.set_tree(nullptr);
-          pvs_build_ms = tree->stats().tree_ms + tree->stats().vis_ms;
+          // the script host's tree (the one bsp_* script calls ask), so a brush change builds it once
+          std::shared_ptr<const brush::BspTree> tree = host_bsp_tree(hs);
+          pvs.set_tree(tree);
+          pvs_build_ms = tree ? tree->stats().tree_ms + tree->stats().vis_ms : 0.0;
           pvs_signature = sig;
           pvs_built = true;
         }

@@ -10,6 +10,7 @@
 #include "audio/audio_host.h"
 #include "scene/input_map.h"
 #include "sky/sky.h"
+#include "brush/bsp.h"
 #include "terrain/terrain_scene.h"
 #include "vfx/vfx_render.h"
 #include "ui/ui_scene.h"
@@ -93,7 +94,17 @@ struct HostState {
   sky::SkySystem* sky = nullptr;              // not owned: the runtime's SkySystem, for the sky_* / weather_* functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
   InputActionMap* input = nullptr;            // not owned: the project's input actions and key states, for input_action / input_key (null = every key up)
+  // The BSP tree of the world's brushes for the bsp_* queries: built on first use, again when brushes_signature() changes.
+  struct Bsp {
+    std::shared_ptr<brush::BspTree> tree;      // null: no brush shows a face
+    uint64_t signature = 0;
+    bool built = false;
+  } bsp;
 };
+
+// The BSP tree of hs.cworld's brushes, rebuilt if they changed since the last call (null when no brush shows a face). ignis_run culls with
+// this same tree, so a brush change builds it once for both.
+std::shared_ptr<const brush::BspTree> host_bsp_tree(HostState& hs);
 
 
 // Instantiates a glTF into hs.cworld (with colliders when hs.collide_gltf is set), and animation-graph control (the --graph option).
