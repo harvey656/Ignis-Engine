@@ -1202,7 +1202,7 @@ void EditorUi::main_menu() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Puts this workspace's panels back where they started");
     ImGui::EndMenu();
   }
-  workspace_tabs();
+  workspace_menu();
   ImGui::EndMainMenuBar();
 }
 

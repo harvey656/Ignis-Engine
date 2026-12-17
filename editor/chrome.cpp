@@ -363,56 +363,37 @@ void EditorUi::build_layout(const Workspace& ws, ImGuiID dock) {
   ImGui::DockBuilderFinish(dock);
 }
 
-void EditorUi::workspace_tabs() {
+// The workspace dropdown, right after the menus: a framed button with the current workspace that opens the list of all of them (like a menu, so it
+// opens on hover once another menu is open). Previews (stubs) are marked; each entry's tooltip says what the workspace is for.
+void EditorUi::workspace_menu() {
   const ImGuiStyle& st = ImGui::GetStyle();
   const Workspace* all = workspaces();
   const Workspace& cur = current_workspace();
-  const float pad = std::round(st.FramePadding.x * 1.6f), gap = std::round(st.ItemSpacing.x * 0.6f);
-  float full = 0.f, compact = 0.f;
-  for (size_t i = 0; i < kWorkspaceCount; ++i) {
-    const float iw = ImGui::CalcTextSize(all[i].icon).x;
-    full += iw + gap + ImGui::CalcTextSize(all[i].label).x + pad * 2.f;
-    compact += iw + pad * 2.f;
-  }
-  ImGui::SameLine();
-  const float x0 = ImGui::GetCursorScreenPos().x + st.ItemSpacing.x * 2.f;
-  const float x1 = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - st.WindowPadding.x;
+  ImGui::SameLine(0.f, st.ItemSpacing.x * 2.f);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const float y0 = ImGui::GetWindowPos().y, h = ImGui::GetWindowHeight();
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  if (compact > x1 - x0) {   // not even the icons fit: one menu
-    const std::string label = std::string(cur.icon) + "  " + cur.label;
-    const float w = ImGui::CalcTextSize(label.c_str()).x + st.FramePadding.x * 2.f + 20.f;
-    ImGui::SetCursorScreenPos(ImVec2(std::max(x0, x1 - w), ImGui::GetCursorScreenPos().y));
-    if (ImGui::BeginMenu((label + "###workspace_menu").c_str())) {
-      for (size_t i = 0; i < kWorkspaceCount; ++i)
-        if (ImGui::MenuItem((std::string(all[i].icon) + "  " + all[i].label).c_str(), nullptr, &all[i] == &cur)) set_workspace(all[i].id);
-      ImGui::EndMenu();
+  dl->AddLine(ImVec2(p0.x - st.ItemSpacing.x, y0 + h * 0.25f), ImVec2(p0.x - st.ItemSpacing.x, y0 + h * 0.75f), theme::border());
+  const std::string label = std::string(cur.icon) + "  " + cur.label + "  " + ICON_CHEVRON_DOWN;
+  const float w = ImGui::CalcTextSize(label.c_str()).x + st.FramePadding.x * 2.f + st.ItemSpacing.x;
+  const float pad_y = std::round(h * 0.14f);
+  dl->AddRectFilled(ImVec2(p0.x - st.FramePadding.x * 0.5f, y0 + pad_y), ImVec2(p0.x + w - st.FramePadding.x * 0.5f, y0 + h - pad_y), theme::accent(0.14f),
+                    st.FrameRounding);
+  dl->AddRect(ImVec2(p0.x - st.FramePadding.x * 0.5f, y0 + pad_y), ImVec2(p0.x + w - st.FramePadding.x * 0.5f, y0 + h - pad_y), theme::accent(0.45f),
+              st.FrameRounding);
+  if (ImGui::BeginMenu((label + "###workspace_menu").c_str())) {
+    ImGui::TextDisabled("Workspace");
+    ImGui::Separator();
+    for (size_t i = 0; i < kWorkspaceCount; ++i) {
+      const Workspace& ws = all[i];
+      if (ImGui::MenuItem((std::string(ws.icon) + "  " + ws.label).c_str(), ws.stub ? "preview" : nullptr, &ws == &cur)) set_workspace(ws.id);
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", ws.hint);
     }
-    return;
-  }
-  const bool labels = full <= x1 - x0;
-  float x = x1 - (labels ? full : compact);
-  dl->AddLine(ImVec2(x - st.ItemSpacing.x, y0 + h * 0.25f), ImVec2(x - st.ItemSpacing.x, y0 + h * 0.75f), theme::border());
-  for (size_t i = 0; i < kWorkspaceCount; ++i) {
-    const Workspace& w = all[i];
-    const bool active = &w == &cur;
-    const float iw = ImGui::CalcTextSize(w.icon).x;
-    const float tw = labels ? iw + gap + ImGui::CalcTextSize(w.label).x + pad * 2.f : iw + pad * 2.f;
-    ImGui::SetCursorScreenPos(ImVec2(x, y0));
-    ImGui::PushID(w.id);
-    if (ImGui::InvisibleButton("##ws", ImVec2(tw, h))) set_workspace(w.id);
-    const bool hovered = ImGui::IsItemHovered();
-    ImGui::PopID();
-    if (active) dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + tw, y0 + h), theme::accent(0.12f));
-    else if (hovered) dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + tw, y0 + h), theme::col(1, 1, 1, 0.05f));
-    if (active) dl->AddRectFilled(ImVec2(x, y0 + h - 2.f), ImVec2(x + tw, y0 + h), theme::accent());
-    const float ty = std::floor(y0 + (h - ImGui::GetFontSize()) * 0.5f);
-    const ImU32 ic = active ? theme::accent() : w.stub ? theme::text_dim() : theme::text();
-    dl->AddText(ImVec2(x + pad, ty), ic, w.icon);
-    if (labels) dl->AddText(ImVec2(x + pad + iw + gap, ty), active ? theme::text() : w.stub ? theme::text_dim() : theme::text(), w.label);
-    if (hovered && ImGui::IsMouseHoveringRect(ImVec2(x, y0), ImVec2(x + tw, y0 + h)))
-      ImGui::SetTooltip("%s%s\n%s", w.label, w.stub ? "  (preview)" : "", w.hint);
-    x += tw;
+    ImGui::Separator();
+    if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
+    ImGui::EndMenu();
+  } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+    ImGui::SetTooltip("Workspace: %s\n%s", cur.label, cur.hint);
   }
 }
 

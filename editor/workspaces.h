@@ -1,5 +1,5 @@
-// Editor workspaces (docs/EDITOR.md#workspaces): each one is a set of panels with its own dock layout. The tabs on the right of the menu row
-// switch between them; a panel that several workspaces show (Viewport, Hierarchy, Inspector...) is a separate window in each, so every
+// Editor workspaces (docs/EDITOR.md#workspaces): each one is a set of panels with its own dock layout. The workspace dropdown in the menu row
+// switches between them; a panel that several workspaces show (Viewport, Hierarchy, Inspector...) is a separate window in each, so every
 // workspace keeps its own arrangement. Workspaces marked `stub` are placeholders for tools that arrive in later versions.
 #pragma once
 #include <cstddef>
@@ -21,10 +21,10 @@ struct Workspace {
   float left_w, right_w, bottom_h;   // fractions of the dock space; 0 = no such area
 };
 
-const Workspace* workspaces();     // kWorkspaceCount entries, in tab order
+const Workspace* workspaces();     // kWorkspaceCount entries, in menu order
 inline constexpr size_t kWorkspaceCount = 12;
 const Workspace* find_workspace(std::string_view id);   // nullptr when unknown
 bool workspace_has(const Workspace& w, std::string_view panel);
-const Workspace* first_workspace_with(std::string_view panel);   // the first in tab order showing that panel (nullptr: none)
+const Workspace* first_workspace_with(std::string_view panel);   // the first in menu order showing that panel (nullptr: none)
 
 }  // namespace ignis::editor

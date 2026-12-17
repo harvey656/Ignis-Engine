@@ -13,7 +13,7 @@ the document's undo history (`engine/editor/document.{h,cpp}`); the UI (`editor/
 
 ## Workspaces
 
-The tabs on the right of the menu row (also View > Workspace) switch between workspaces: each shows the panels for one job, in its own
+The workspace dropdown in the menu row, right after the menus (also View > Workspace), switches between workspaces: each shows the panels for one job, in its own
 arrangement, and remembers how you rearranged it. View > Reset layout puts the current workspace's panels back.
 
 | Workspace | Panels |

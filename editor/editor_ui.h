@@ -291,7 +291,7 @@ private:
   void title_bar();     // editor/chrome.cpp: the bars around the dock space
   void toolbar();
   void status_bar();
-  void workspace_tabs();                          // in the menu row, right-aligned
+  void workspace_menu();                          // the workspace dropdown in the menu row, after the menus
   void stub_panel(const Workspace& ws);           // placeholder of a workspace whose tool comes later
   void build_layout(const Workspace& ws, ImGuiID dock);
   void draw_workspace_panels(const Workspace& ws);
