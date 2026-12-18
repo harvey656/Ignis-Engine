@@ -51,6 +51,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   `Instance::call`) with a Functions list in the editor; new nodes MapRange, Sign, Ceil, Tan, Atan2, RandomBool, SpawnShape and
   AddShape; and the Graph Playground sample project, made of graphs only. See
   [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md#functions).
+- Lumina GI, stage 1: the core of dynamic global illumination (`gi/gi.h`): a CPU ray tracer over the scene's triangles (a BVH),
+  and a volume of irradiance probes that trace it, shade what they hit with the lights, the sky and their own previous values (light
+  bounces on), and keep octahedral irradiance and distance maps; surfaces blend the probes around them with visibility weighting, so
+  light does not leak through walls. The renderers use it from stage 2; see [docs/GLOBAL_ILLUMINATION.md](docs/GLOBAL_ILLUMINATION.md).
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)
