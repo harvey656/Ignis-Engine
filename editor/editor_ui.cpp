@@ -330,6 +330,7 @@ bool EditorUi::open_project(const std::string& path) {
     return false;
   }
   log("opened " + path);
+  if (!doc_.bookmarks.empty()) recall_bookmark(0);   // a scene with camera bookmarks opens at the first one
   project_settings_follow(path, true);
   settings_.add_recent(fs::absolute(path).lexically_normal().string());
   settings_dirty_ = true;

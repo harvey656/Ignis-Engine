@@ -144,7 +144,7 @@ The editor's text is Inter and its icons are Lucide, both built into the executa
 ## Camera bookmarks and aligning
 
 * **Bookmarks** (*View > Bookmarks*): *Save current view* stores the viewport camera (up to nine); click one to fly back to it, right-click for *Replace with current view* / *Remove*.
-  Alt+1..9 recalls, Alt+Shift+1..9 stores into that slot. They are saved in the project (`"bookmarks"`); changing them marks the project modified but is not undoable.
+  Alt+1..9 recalls, Alt+Shift+1..9 stores into that slot. They are saved in the project (`"bookmarks"`); changing them marks the project modified but is not undoable. Opening a scene that has bookmarks puts the camera at the first one.
 * **Align** (*View*): *Align selection to view* (Ctrl+Alt+F) moves the primary selected entity to the viewport camera's position and orientation (its scale is kept, parents are accounted for; one undo step),
   *Align view to selection* (Alt+F) flies the camera to the entity's pose. Together they place a camera or light by looking through it.
   `ignis_editor --headless-ui out.png --view-tools` exercises both (the `editor_view_tools_*` ctest).

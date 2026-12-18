@@ -16,6 +16,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   tiling albedo + normal layers per pixel (triplanar, Vulkan and D3D12) by the splat weights, instead of the one baked image. Layers 4..7 live in
   a second splat map, saved as `<splatmap>.layers2`. The paint brush and the editor's layer picker cover all 8 layers; missing images fall back to
   generated textures.
+* **Open World sample** (`samples/projects/open-world`): the starter project for an open-world game. A 2 km valley with six texture layers, lakes,
+  forests, wind, the physical sky with clouds and weather, and a third-person player on a lake shore; its Rust script gives the player a body
+  and binds weather and clock keys. The launcher offers it with the other samples.
 
 ### 0.1.3 (2026-12-17)
 

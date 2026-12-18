@@ -1,0 +1,261 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "render": {
+  "shadows": 1,
+  "draw_background": 1
+ },
+ "entities": [
+  {
+   "components": {
+    "Name": {
+     "text": "sun"
+    },
+    "Transform": {
+     "rotation": [
+      -0.25508,
+      -0.33001,
+      -0.09311,
+      0.90408
+     ]
+    },
+    "Light": {
+     "type": 0,
+     "color": [
+      1.0,
+      0.95,
+      0.85
+     ],
+     "intensity": 3.2,
+     "cast_shadows": 1
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "sky"
+    },
+    "Transform": {},
+    "Sky": {
+     "year": 2026,
+     "month": 6,
+     "day": 21,
+     "time": 10.5,
+     "utc_offset": 2,
+     "latitude": 47.3,
+     "longitude": 11.4,
+     "time_speed": 1,
+     "aerial_scale": 4,
+     "light_shafts": 0.5
+    },
+    "Clouds": {
+     "mode": 2,
+     "wind_scale": 3,
+     "resolution": 1,
+     "temporal": 1
+    },
+    "Weather": {
+     "preset": "fair",
+     "transition": 60,
+     "drive_wind": 1
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "terrain"
+    },
+    "Transform": {
+     "position": [
+      0,
+      0,
+      0
+     ]
+    },
+    "Terrain": {
+     "samples_x": 1025,
+     "samples_z": 1025,
+     "cell": 2,
+     "seed": 11,
+     "frequency": 0.0016,
+     "octaves": 6,
+     "amplitude": 160,
+     "offset": 70,
+     "chunk_cells": 64,
+     "max_lod": 5,
+     "texture_size": 2048,
+     "sand_height": 33.0,
+     "sand_blend": 3,
+     "snow_height": 135,
+     "snow_blend": 15,
+     "rock_start": 30,
+     "rock_full": 45
+    },
+    "TerrainLayers": {
+     "count": 6
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "lakes"
+    },
+    "Transform": {
+     "position": [
+      0,
+      30,
+      0
+     ]
+    },
+    "Water": {
+     "size_x": 2048,
+     "size_z": 2048,
+     "clarity": 7,
+     "wave_amp": 0.25,
+     "wave_length": 14,
+     "texture_size": 1024,
+     "grid": 128
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "wind"
+    },
+    "Transform": {},
+    "Wind": {
+     "direction": 25,
+     "speed": 7,
+     "gust_strength": 0.6,
+     "turbulence": 0.3,
+     "grid_cell": 8
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "conifers"
+    },
+    "Transform": {},
+    "Scatter": {
+     "kind": 0,
+     "count": 70000,
+     "seed": 3,
+     "layer": 0,
+     "layer_min": 0.6,
+     "max_slope": 26,
+     "min_height": 36.0,
+     "max_height": 120,
+     "size": 9,
+     "cell": 96
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "trees"
+    },
+    "Transform": {},
+    "Scatter": {
+     "kind": 1,
+     "count": 50000,
+     "seed": 5,
+     "layer": 0,
+     "layer_min": 0.6,
+     "max_slope": 18,
+     "min_height": 32.0,
+     "max_height": 80,
+     "size": 7,
+     "cell": 96
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "rocks"
+    },
+    "Transform": {},
+    "Scatter": {
+     "kind": 2,
+     "count": 40000,
+     "seed": 8,
+     "layer": -1,
+     "min_slope": 25,
+     "max_slope": 80,
+     "min_height": 31.0,
+     "size": 3.5,
+     "cell": 96
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "bushes"
+    },
+    "Transform": {},
+    "Scatter": {
+     "kind": 3,
+     "count": 80000,
+     "seed": 9,
+     "layer": 0,
+     "layer_min": 0.6,
+     "max_slope": 20,
+     "min_height": 32.0,
+     "max_height": 90,
+     "size": 2,
+     "cell": 96
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "player"
+    },
+    "Transform": {
+     "position": [
+      732,
+      34.5,
+      842
+     ]
+    },
+    "CharacterController": {
+     "player": 1,
+     "camera": 2,
+     "yaw": -2.75,
+     "pitch": -0.05
+    }
+   }
+  }
+ ],
+ "bookmarks": [
+  {
+   "name": "Lake shore",
+   "position": [
+    700,
+    60,
+    790
+   ],
+   "yaw": -2.75,
+   "pitch": -0.25
+  },
+  {
+   "name": "Overview",
+   "position": [
+    1024,
+    420,
+    2300
+   ],
+   "yaw": 0.0,
+   "pitch": -0.45
+  }
+ ]
+}
