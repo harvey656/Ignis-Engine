@@ -304,8 +304,9 @@ void layerSample(uint aslot, uint nslot, float sc, float nst, float3 an, float3 
   }
 }
 
-float4 main(float4 iFrag : SV_Position, bool frontFacing : SV_IsFrontFace, IG_LOC(0) float3 iWorld : TEXCOORD0,
-            IG_LOC(1) float3 iNormal : TEXCOORD1, IG_LOC(2) float2 iUV : TEXCOORD2) : SV_Target {
+// SV_IsFrontFace last: D3D12 matches the interpolated inputs to the vertex outputs by register
+float4 main(float4 iFrag : SV_Position, IG_LOC(0) float3 iWorld : TEXCOORD0, IG_LOC(1) float3 iNormal : TEXCOORD1,
+            IG_LOC(2) float2 iUV : TEXCOORD2, bool frontFacing : SV_IsFrontFace) : SV_Target {
   vWorld = iWorld;
   vNormal = iNormal;
   vUV = iUV;
