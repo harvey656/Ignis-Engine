@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Beacon Hunt",
   "description": "A playable level: collect the beacons before time runs out. Terrain, water, wind, scatter, UI, audio, VFX, physics, IK and post-processing, driven by a Rust script.",
-  "engine": "0.1.3",
+  "engine": "0.1.4",
   "main_scene": "scenes/main.json",
   "thumbnail": "thumbnail.png",
   "script": "script/target/release/{lib:beacons}"

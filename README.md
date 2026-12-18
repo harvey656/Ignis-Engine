@@ -10,7 +10,7 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ![the editor's Level Design workspace](docs/images/editor-level-design.png)
 
-![The Open World sample: the third-person player on a lake shore, with layered terrain, forests and clouds](docs/images/open-world.png)
+![Open world in 0.1.4: the Open World sample, the third-person player on a lake shore, with layered terrain, forests and clouds](docs/images/open-world.png)
 
 ![Brushes in 0.1.3: the Brush Keep sample, a keep carved out of one block](docs/images/brush-keep.png)
 

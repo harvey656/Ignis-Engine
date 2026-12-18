@@ -5,8 +5,18 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased
+### 0.1.4 (2026-12-18)
 
+Ready to start an **open-world game**. A `CharacterController` walks a capsule over terrain, meshes and brushes (slopes, steps, jumping, first-
+and third-person cameras that do not go through walls), driven by WASD and the mouse in `ignis_run` and the editor's Play, or by scripts.
+Terrains can blend up to **eight tiling texture layers** (albedo + normal, triplanar) instead of one baked image, painted with the brush. The
+new **Open World** sample puts it together: a 2 km valley with six layers, lakes, forests, sky and weather, a third-person player and a script to
+start the game in. Projects from 0.1.3 open unchanged.
+
+![the Open World sample: the third-person player on a lake shore, with layered terrain, forests and clouds](docs/images/open-world.png)
+
+* Samples: every sample project now asks for engine 0.1.4.
+* Editor: opening a scene that has camera bookmarks puts the camera at the first one.
 * **Character controller** ([docs/CHARACTER.md](docs/CHARACTER.md)): a `CharacterController` component walks a capsule over terrain, meshes,
   brushes and other colliders, with a slope limit, step-up, ground snapping, gravity and jumping, plus first- and third-person cameras (the
   third-person one does not go through walls). A `player` character is driven by WASD / Shift / Space and the mouse in `ignis_run` and the
