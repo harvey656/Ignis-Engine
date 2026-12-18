@@ -28,6 +28,8 @@ static void put(const fs::path& p, const std::string& text) {
   static int bump = 0;
   fs::last_write_time(p, fs::file_time_type::clock::now() + std::chrono::seconds(++bump));
 }
+// the library keeps canonical folders (on Windows that also expands 8.3 short names in the temp path)
+static std::string canon(const fs::path& p) { return fs::weakly_canonical(p).string(); }
 static bool same(ShaderCode c, const void* p, size_t n) { return c.size == n && std::memcmp(c.data, p, n) == 0; }
 
 int main() {
@@ -72,7 +74,7 @@ int main() {
     const auto r = lib.refresh();
     std::printf("%s", r.log.c_str());
     CHECK(r.compiled == 2 && r.failed == 0 && lib.generation() == 1);
-    CHECK(lib.origin("t.frag") == (proj / "t.frag.hlsl").string() && lib.origin("o.frag") == "built-in");
+    CHECK(lib.origin("t.frag") == canon(proj / "t.frag.hlsl") && lib.origin("o.frag") == "built-in");
     CHECK(!same(lib.get("t.frag"), kDummyA, sizeof kDummyA) && lib.get("t.frag").size % 4 == 0);
     CHECK(lib.get("t.frag").size != lib.get("t_v.frag").size ||
           std::memcmp(lib.get("t.frag").data, lib.get("t_v.frag").data, lib.get("t.frag").size) != 0);
@@ -97,7 +99,7 @@ int main() {
     CHECK(lib.refresh().compiled == 2);
     lib.revert_last();
     CHECK(lib.generation() == 4);
-    CHECK(!same(lib.get("t.frag"), kDummyA, sizeof kDummyA) && lib.origin("t.frag") == (proj / "t.frag.hlsl").string());
+    CHECK(!same(lib.get("t.frag"), kDummyA, sizeof kDummyA) && lib.origin("t.frag") == canon(proj / "t.frag.hlsl"));
     CHECK(!lib.refresh().changed());   // the reverted source is not retried until it changes
   }
   {  // a shader with no source at all goes back to its built-in when its override is deleted
@@ -110,7 +112,7 @@ int main() {
   {  // deleting the t.frag override falls back to the engine's source, which is then compiled
     fs::remove(proj / "t.frag.hlsl");
     const auto r = lib.refresh();
-    CHECK(r.compiled == 2 && lib.origin("t.frag") == (eng / "t.frag.hlsl").string());
+    CHECK(r.compiled == 2 && lib.origin("t.frag") == canon(eng / "t.frag.hlsl"));
   }
   {  // the disk cache: a second library compiling the same sources hits it
     put(proj / "t.frag.hlsl", "#include \"tint.hlsli\"\nfloat4 main() : SV_Target {\n#ifdef VARIANT\n return TINT.yxzw;\n#endif\n return TINT; }\n");
@@ -131,7 +133,7 @@ int main() {
     // force compiles engine sources on the first refresh too
     ShaderLibrary f(ShaderTarget::Dxil, kBuiltins);
     f.set_source_dirs({eng});
-    CHECK(f.refresh(true).compiled == 2 && f.origin("t_v.frag") == (eng / "t.frag.hlsl").string());
+    CHECK(f.refresh(true).compiled == 2 && f.origin("t_v.frag") == canon(eng / "t.frag.hlsl"));
   }
   fs::remove_all(root);
   std::puts("shader library ok");

@@ -11,6 +11,8 @@ static float4 fragCoord;
 static const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
            kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 175u,
            kMaterialStride = 6u;
+// material graphs: the time (wind block word 1 .w) and where a material record keeps its parameter block offset
+static const uint kMatTime = 158u, kMaterialParams = 6u;
 
 float3 envRotate(float3 d) {
   float rot = S(kEnvParams).z, c = cos(rot), s = sin(rot);
@@ -362,31 +364,75 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float3 iWorld : TEXCOORD0, IG_
     else base.rgb = baseF.rgb;
     base.a = baseF.a;
   }
+#ifdef IG_MATERIAL_GRAPH
+  // a material graph (shaders/material_graph.hlsli) starts from the material's own values and replaces what its Output node wires
+  IgMatOut mo;
+  mo.base_color = base.rgb;
+  mo.opacity = base.a;
+  {
+    float3 mr0 = tex_wrap(tex.y, vUV, wrap).rgb;
+    mo.metallic = mrc.x * mr0.b;
+    mo.roughness = mrc.y * mr0.g;
+  }
+  mo.ao = 1.0 + mrc.w * (tex_wrap(tex.w, vUV, wrap).r - 1.0);
+  mo.emissive = emisN.rgb * tex_wrap(tex2.x, vUV, wrap).rgb;
+  mo.normal = float3(0.0, 0.0, 1.0);
+  {
+    IgMatIn mi;
+    mi.world = vWorld;
+    mi.normal = normalize(frontFacing ? vNormal : -vNormal);
+    mi.uv = vUV;
+    mi.view = normalize(S(kCamera).xyz - vWorld);
+    mi.time = S(kMatTime).w;
+    mi.params = asuint(S(mb + kMaterialParams).x);
+    mi.wrap = wrap;
+    ig_material(mi, mo);
+  }
+  base = float4(mo.base_color, mo.opacity);
+#endif
   if ((flags & 1u) != 0u && base.a < mrc.z) discard;
   if ((flags & 2u) != 0u) return base;
 
   float3 N = normalize(vNormal);
   if (!frontFacing) N = -N;
+#ifdef IG_MAT_NORMAL
+  if (true) {   // the graph's tangent-space normal
+#else
   if ((flags & 4u) != 0u) {
+#endif
     float det = du1.x * du2.y - du2.x * du1.y;
     if (abs(det) > 1e-20) {
       float3 T = (dp1 * du2.y - dp2 * du1.y) / det;
       T = normalize(T - N * dot(N, T));
       float3 B = cross(N, T);
+#ifdef IG_MAT_NORMAL
+      float3 tn = mo.normal;
+#else
       float3 tn = tex_wrap(tex.z, vUV, wrap).xyz * 2.0 - 1.0;
       if (tn.z < -0.99) tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));  // BC5 (two channels, blue reads 0): rebuild z
       tn.xy *= emisN.w;
+#endif
       N = normalize(T * tn.x + B * tn.y + N * tn.z);
     }
   }
   if ((flags & 128u) != 0u && dot(layerN, layerN) > 1e-8) N = normalize(frontFacing ? layerN : -layerN);
 
+#ifdef IG_MATERIAL_GRAPH
+  float metallic = clamp(mo.metallic, 0.0, 1.0);
+  float rough = clamp(mo.roughness, 0.045, 1.0);
+  float ao = saturate(mo.ao);
+#else
   float3 mr = tex_wrap(tex.y, vUV, wrap).rgb;
   float metallic = clamp(mrc.x * mr.b, 0.0, 1.0);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);
   float ao = 1.0 + mrc.w * (tex_wrap(tex.w, vUV, wrap).r - 1.0);
+#endif
   if (pc.aoSlot != 0xFFFFFFFFu) ao *= lerp(1.0, tex_load(pc.aoSlot, ((int2)(fragCoord.xy)), 0).r, S(kPost).y);
+#ifdef IG_MATERIAL_GRAPH
+  float3 emissive = mo.emissive;
+#else
   float3 emissive = emisN.rgb * tex_wrap(tex2.x, vUV, wrap).rgb;
+#endif
 
   float3 V = normalize(S(kCamera).xyz - vWorld);
   float nv = max(dot(N, V), 1e-4);

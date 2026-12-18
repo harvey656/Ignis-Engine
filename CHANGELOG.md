@@ -19,6 +19,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   (errors keep the last good shader). A project's `shaders/` folder (or `ignis_run --shaders DIR`) overrides engine shaders by file
   name, compiled at start and cached in `.cache/shaders`. The editor has *Edit > Reload Shaders*; packages ship the HLSL sources in
   `shaders/`.
+- Material graphs, stage 1: node graphs for materials (`render/material_graph.h`, `.igmat` files): about 50 node types (textures,
+  parameters, math, vectors, UV / time / world inputs, panner, fresnel, noise, normal blending) compiled to HLSL that plugs into the
+  mesh pixel shader, with type checking and errors per node. The renderers and the editor's graph editor come next; see
+  [docs/MATERIALS.md](docs/MATERIALS.md).
 
 ### 0.1.4 (2026-12-18)
 
