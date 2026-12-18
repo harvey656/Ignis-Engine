@@ -3,6 +3,6 @@
   "version": 1,
   "name": "Graph Playground",
   "description": "Visual scripting only (no code): graphs spawn balls through a function and a trigger pad launches them.",
-  "engine": "0.1.4",
+  "engine": "0.3.0",
   "main_scene": "scenes/main.json"
 }

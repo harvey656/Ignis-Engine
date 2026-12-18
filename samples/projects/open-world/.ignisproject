@@ -3,7 +3,7 @@
   "version": 1,
   "name": "Open World",
   "description": "A 2 km valley to build an open-world game on: layered terrain, lakes, forests, sky with weather and a walkable third-person player. WASD to walk, Shift to run, Space to jump.",
-  "engine": "0.1.4",
+  "engine": "0.3.0",
   "main_scene": "scenes/main.json",
   "thumbnail": "thumbnail.png",
   "script": "script/target/release/{lib:openworld}"

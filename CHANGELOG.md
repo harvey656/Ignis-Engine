@@ -5,7 +5,18 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
-### Unreleased
+### 0.3.0 (2026-12-18)
+
+Shaders, materials, scripting and light. Both renderers now share one set of **HLSL shaders** compiled by DXC, with hot reload and
+per-project overrides. **Material graphs** build materials from nodes in the editor, with instances and parameters that scripts can
+set. **Visual scripting** writes gameplay as node graphs with no code, and the editor runs and debugs them. **Lumina GI** gives
+dynamic global illumination from probes: bounced light, rough reflections, cascades that follow the camera over open worlds, quality
+levels, an editor panel with a probe view and script calls. Projects from 0.1.4 open unchanged.
+
+![the Lumina Room sample: a lamp lights red and green walls whose colour bounces onto the floor and ceiling](docs/images/gi-room.png)
+
+* Samples: every sample project now asks for engine 0.3.0. New samples: Graph Playground (visual scripts only) and Lumina Room
+  (global illumination).
 
 - Shader pipeline, stage 1: `ShaderCompiler` compiles HLSL with the DirectX Shader Compiler (DXC) to SPIR-V and DXIL, loaded at
   run time and shipped next to the executables. The renderers move to shared HLSL in the next stages; see
