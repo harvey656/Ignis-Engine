@@ -23,6 +23,10 @@ public:
   // Loads a script plugin (include/ignis/script.h) that then runs every tick on the document's world. The plugin may create entities, meshes,
   // materials, load glTF files and add physics bodies; all of that disappears (the entities) or stays harmlessly in the asset tables (the meshes) at Stop.
   bool start_script(const std::string& path, std::string* error);
+  // Where ScriptGraph.file is looked up (the project folder). The scene's ScriptGraph components run while the simulation plays, with or
+  // without a plugin (call before the first tick).
+  void set_graph_base_dir(const std::string& dir);
+  GraphSystem* graphs() { return rt_ ? &rt_->graphs() : nullptr; }
   // Script update, animation, physics (fixed sub-steps), transform propagation. dt is clamped to the longest frame, then scaled by the time scale.
   void tick(float dt, const IgnisInput& input, const IgnisPointer* pointer = nullptr);
   // The project's timing (Project Settings > Engine); takes effect at the next tick.
@@ -56,7 +60,7 @@ public:
   // A peer-to-peer lockstep session (not owned; it must be destroyed before the simulation): scripts get the p2p_* functions and the match drives their ignis_script_p2p_*.
   // Call before start_script.
   void set_p2p(net::P2PSession* s) { host_.p2p = s; }
-  bool has_script() const { return rt_ != nullptr; }
+  bool has_script() const { return rt_ && rt_->running(); }   // a plugin is loaded
   bool quit_requested() const { return host_.quit; }  // the script asked to quit
   audio::AudioHost* audio() { return host_.audio.get(); }
   // Renderer data for the scene's particles, from the camera's view matrix (sprite textures load into the document's assets: the renderer is told to sync).
@@ -67,6 +71,7 @@ public:
 
 private:
   void finish_tick();
+  bool ensure_runtime();
   void run(float dt, const IgnisInput& input, const IgnisPointer* pointer);
   Timing timing_;
   void sync_assets();
@@ -75,6 +80,7 @@ private:
   CharacterSystem characters_;
   IgnisWorld* cworld_ = nullptr;
   std::unique_ptr<ScriptRuntime> rt_;
+  std::string graph_dir_;
   size_t meshes_at_start_ = 0, materials_at_start_ = 0;
   uint64_t ticks_ = 0;
   float last_dt_ = 1.f / 60.f;

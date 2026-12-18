@@ -5,6 +5,7 @@
 #include <string>
 
 #include "ignis/script.h"
+#include "script/graph_system.h"
 
 namespace ignis {
 
@@ -78,8 +79,11 @@ public:
   uint32_t p2p_save(uint8_t* out, uint32_t cap) { return module_ ? module_->p2p_save(&ctx_, out, cap) : 0; }
   void p2p_load(const uint8_t* d, uint32_t n) { if (module_) module_->p2p_load(&ctx_, d, n); }
   void p2p_event(uint32_t kind, uint32_t slot, uint32_t value) { if (module_) module_->p2p_event(&ctx_, kind, slot, value); }
-  // Calls stop and unloads.
+  // Calls stop and unloads; stops the visual scripts.
   void shutdown();
+  // The world's ScriptGraph components, run after the plugin's update every frame (with or without a plugin). Set its base folder
+  // (where ScriptGraph.file is looked up) before the first update.
+  GraphSystem& graphs() { return graphs_; }
 
   bool running() const { return module_ != nullptr; }
   IgnisScriptContext& context() { return ctx_; }
@@ -90,6 +94,7 @@ public:
 
 private:
   bool try_reload();
+  GraphSystem graphs_;
   IgnisApi api_{};
   IgnisHost host_{};
   IgnisScriptContext ctx_{};

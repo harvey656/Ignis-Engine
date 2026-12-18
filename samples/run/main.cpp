@@ -351,6 +351,8 @@ int run(const Options& opt) {
   host_bridge_ai(hs, ai_sys, rt);   // blackboard / perception for scripts, and script-made `action` nodes
   net::register_net_components(world, cpp_schema(cworld));   // NetIdentity, so scenes can mark what replicates
   rt.set_hot_reload(opt.hot_reload);
+  // ScriptGraph.file: relative to the project folder (the working directory) or, for a loose scene, to the scene's folder
+  if (opt.project.empty() && !opt.scene.empty()) { const size_t cut = opt.scene.find_last_of("/\\"); if (cut != std::string::npos) rt.graphs().set_base_dir(opt.scene.substr(0, cut)); }
   {   // project settings: the render defaults a scene's "render" block overrides; the physics rate
     const RenderSettings& d = opt.settings.rendering.scene_defaults;
     std::memcpy(&rt.context().render, &d, sizeof rt.context().render);
@@ -844,6 +846,7 @@ int run(const Options& opt) {
     audio_stream->unbind();
     audio_stream.reset(); audio_mgr.reset(); audio_src.reset();
   }
+  if (rt.graphs().instance_count()) std::printf("graphs: %u running, %u reloads\n", unsigned(rt.graphs().instance_count()), rt.graphs().reload_count());
   plugins.unload_all();   // their unload hooks, before the engine goes away
   rt.shutdown();
   audio_device.reset();

@@ -9,9 +9,29 @@ The code is `engine/script_graph/script_graph.h/.cpp` (namespace `ignis::sg`); t
 | Stage | What | State |
 |---|---|---|
 | 1 | Core: graph model, `.igscript` files, node library, compiler and interpreter, tests | done |
-| 2 | Runtime: a `ScriptGraph` component, engine nodes (transforms, input, physics, spawning, materials, audio), `ignis_run` and editor Play, hot reload | planned |
+| 2 | Runtime: the `ScriptGraph` component, engine nodes, `ignis_run` and editor Play, hot reload | done |
 | 3 | Editor: the Scripting workspace (node canvas, variables, compile errors on nodes, live debug highlighting) | planned |
 | 4 | Functions and macros, more nodes, a sample project | planned |
+
+## Running graphs on entities
+
+Give an entity a **ScriptGraph** component (Add Component in the editor, or `"ScriptGraph": {"file": "scripts/door.igscript"}` in a scene
+file). Its fields:
+
+| Field | |
+|---|---|
+| `file` | the `.igscript`, relative to the project folder (`ignis_run` with a loose scene: the scene's folder) |
+| `enabled` | 0 stops the graph; 1 (re)starts it |
+| `seed` | random numbers (0: derived from the entity) |
+| `status` | written by the runtime: 0 not started, 1 running, 2 the file is missing or has errors (see the log) |
+
+The script runtime (`ScriptRuntime`, used by `ignis_run` and the editor's Play) runs every ScriptGraph after the script plugin's update,
+with or without a plugin: one instance per entity, `Start` on its first frame, then `Update` every frame. Each entity's graph has its own
+variables. Graph files are compiled once and shared by every entity that uses them.
+
+**Hot reload**: save a graph while the game runs and, within half a second, every entity using it restarts with the new version
+(`Start` runs again). A version with errors is reported in the log and the last good version keeps running. The code is
+`engine/script/graph_system.h/.cpp` (`GraphSystem`, `ScriptRuntime::graphs()`).
 
 ## How a graph runs
 
@@ -55,6 +75,23 @@ A graph with errors does not run.
 | Text | Append, ToText |
 
 Random numbers come from the instance's seed, so a run can be repeated exactly.
+
+### Engine nodes
+
+Entity inputs left unconnected mean the graph's own entity ("self"). Positions, rotations and scales are the entity's Transform (world
+space for entities without a parent); rotations are in degrees (X pitch, Y yaw, Z roll); an entity faces its -Z axis.
+
+| Category | Nodes |
+|---|---|
+| Events | TriggerEnter, TriggerExit (Other: what entered or left this entity's trigger collider) |
+| Transform | GetPosition, SetPosition, Translate (world or local axes), GetRotation, SetRotation, Rotate, LookAt, GetScale, SetScale, GetForward, GetRight, GetUp |
+| Entity | FindEntity (by name), GetName, IsValid, DestroyEntity, SpawnPrefab, SendEvent (runs a custom event in another entity's graph), BroadcastEvent |
+| Input | InputAction and InputKey (Held, Pressed, Released; actions from Project Settings > Input), InputAxis (two actions as -1..1), MouseDelta |
+| Physics | AddImpulse, SetVelocity, GetVelocity, Raycast, MoveCharacter and CharacterInfo (CharacterController) |
+| Audio, effects, UI, world | PlaySound, SpawnEffect, SetUIText, SetTimeOfDay, Quit, DeltaTime |
+
+They call the engine through the script ABI (`include/ignis/script.h`), the same functions Rust and C scripts use. Tools that build graphs
+with engine nodes call `register_engine_nodes()` first (`script/graph_system.h`).
 
 ### Adding nodes
 

@@ -39,6 +39,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   math on Int/Float/Vec3, logic, vectors and text; a type-checking compiler with errors per node, and an interpreter with a step limit
   and deterministic random numbers. Hosts add nodes with `register_node`. The runtime, engine nodes and the editor follow; see
   [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md).
+- Visual scripting, stage 2: the `ScriptGraph` component runs a graph on its entity in `ignis_run` and the editor's Play, with or without a
+  script plugin (`GraphSystem`, `ScriptRuntime::graphs()`). Engine nodes for transforms, entities (find, spawn prefabs, destroy, events
+  between entities), input actions and keys, physics (impulses, velocity, raycasts, characters), triggers (TriggerEnter / TriggerExit),
+  sound, effects, UI text and the sky. Graphs hot reload; a version with errors keeps the last good one running.
+- Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)
 

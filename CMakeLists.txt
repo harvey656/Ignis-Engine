@@ -163,7 +163,7 @@ target_link_libraries(ignis PUBLIC ignis_core ignis_render)
 target_include_directories(ignis PUBLIC include)
 
 # Script runtime: loads plugins that speak include/ignis/script.h (Rust, C, C++, ...), with hot reload.
-add_library(ignis_script STATIC engine/script/script_runtime.cpp)
+add_library(ignis_script STATIC engine/script/script_runtime.cpp engine/script/graph_system.cpp)
 target_link_libraries(ignis_script PUBLIC ignis ${CMAKE_DL_LIBS})
 target_include_directories(ignis_script PUBLIC engine include)
 
@@ -454,6 +454,9 @@ if(IGNIS_BUILD_TESTS)
   add_executable(test_script_queries tests/test_script_queries.cpp)
   target_link_libraries(test_script_queries PRIVATE ignis_script_host)
   add_test(NAME script_queries COMMAND test_script_queries)
+  add_executable(test_graph_runtime tests/test_graph_runtime.cpp)
+  target_link_libraries(test_graph_runtime PRIVATE ignis_script_host)
+  add_test(NAME graph_runtime COMMAND test_graph_runtime)
   add_executable(test_terrain_host tests/test_terrain_host.cpp)
   target_link_libraries(test_terrain_host PRIVATE ignis_script_host)
   add_test(NAME terrain_host COMMAND test_terrain_host)

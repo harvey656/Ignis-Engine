@@ -418,6 +418,7 @@ void EditorUi::play_simulation() {
     sim_->set_sky(&sky_);
     sim_->set_wind(&wind_);
     sim_->set_nav(&nav_);
+    sim_->set_graph_base_dir(doc_.project_path().empty() ? fs::current_path().generic_string() : fs::path(doc_.project_path()).parent_path().generic_string());
     brushes_.update(doc_.world, doc_.assets, &sim_->physics());   // brush colliders from the first step (later edits follow in update_terrain)
     ai_.forget();
     sim_->set_ai(&ai_);

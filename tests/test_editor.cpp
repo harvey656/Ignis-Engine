@@ -13,6 +13,7 @@
 #include "editor/simulation.h"
 #include "editor/vfx_preview.h"
 #include "script/script_host.h"
+#include "script_graph/graph_component.h"
 #include "physics/physics.h"
 using namespace ignis;
 using namespace ignis::editor;
@@ -667,6 +668,35 @@ int main() {
     }
     pre.engine().render_offline(4800);
     CHECK(pre.engine().stats().active_voices == 0);                        // ending the simulation faded its voices out
+  }
+
+  // ---- simulate with a visual script (ScriptGraph component, no plugin) ----------------------------------------------------------------------
+  {
+    register_engine_nodes();
+    const std::filesystem::path gdir = std::filesystem::temp_directory_path() / "ignis_editor_graph_test";
+    std::filesystem::create_directories(gdir);
+    sg::Graph g;   // Update: Translate(self, (0, 1, 0) * DeltaTime)
+    const uint32_t u = g.add("Update"), tr = g.add("Translate"), mk = g.add("MakeVec3");
+    CHECK(g.connect(u, "Out", tr, "In") && g.connect(u, "DeltaTime", mk, "Y") && g.connect(mk, "Vector", tr, "Offset"));
+    std::string gerr;
+    CHECK(sg::save((gdir / "rise.igscript").string(), g, &gerr));
+    Document gd;
+    const uint64_t riser = gd.create_mesh_entity("Riser", Document::kBuiltinCube, 0, nullptr);
+    ScriptGraph sgc;
+    std::snprintf(sgc.file, sizeof sgc.file, "rise.igscript");
+    gd.world.add(gd.find(riser), sgc);
+    gd.update();
+    const size_t count = gd.world.entity_count();
+    {
+      Simulation sim(gd);
+      sim.set_graph_base_dir(gdir.generic_string());
+      for (int i = 0; i < 30; ++i) sim.tick(1.f / 60.f, IgnisInput{});
+      CHECK(!sim.has_script() && sim.graphs() && sim.graphs()->instance_count() == 1);
+      CHECK(near(gd.world.get<Transform>(gd.find(riser))->position[1], 0.5f));
+      CHECK(gd.world.get<ScriptGraph>(gd.find(riser))->status == 1);
+    }
+    CHECK(gd.world.entity_count() == count && near(gd.world.get<Transform>(gd.find(riser))->position[1], 0.f));   // Stop restores the scene
+    std::filesystem::remove_all(gdir);
   }
 
   // ---- simulate with a script plugin -------------------------------------------------------------------------------------------------------

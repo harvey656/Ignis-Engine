@@ -167,7 +167,7 @@ ScriptRuntime::~ScriptRuntime() { shutdown(); }
 bool ScriptRuntime::load(const std::string& path, std::string* error) {
   std::string scratch;
   std::string& err = error ? *error : scratch;
-  shutdown();
+  if (module_) { module_->stop(&ctx_); module_.reset(); }
   path_ = path;
   auto m = ScriptModule::load(path, &err);
   if (!m) return false;
@@ -218,10 +218,13 @@ void ScriptRuntime::update(float dt, const IgnisInput& input, const IgnisPointer
     }
   }
   if (module_) module_->update(&ctx_);
+  graphs_.set_hot_reload(hot_reload_);
+  graphs_.update(ctx_);   // ScriptGraph components (visual scripts)
   ++ctx_.frame;
 }
 
 void ScriptRuntime::shutdown() {
+  graphs_.clear();
   if (module_) {
     module_->stop(&ctx_);
     module_.reset();

@@ -1164,6 +1164,7 @@ void PhysicsWorld::update(World& world, float dt) {
     accumulator_ -= float(steps) * settings.fixed_dt;
   }
   if (steps > 0) run(world, settings.fixed_dt, steps);
+  else trig_events_.clear();   // a frame without a step reports nothing new (not the previous step's events again)
 }
 
 void PhysicsWorld::step(World& world, float dt) { run(world, dt, 1); }

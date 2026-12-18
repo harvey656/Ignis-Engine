@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "script_graph/graph_component.h"
+
 namespace ignis::editor {
 
 Simulation::Simulation(Document& doc, audio::Engine* audio, audio::SoundBank* bank) : doc_(doc) {
@@ -23,20 +25,31 @@ Simulation::~Simulation() {
   doc_.end_simulation();
 }
 
-bool Simulation::start_script(const std::string& path, std::string* error) {
+bool Simulation::ensure_runtime() {
+  if (rt_) return true;
   cworld_ = wrap_world(doc_.world, doc_.schema, doc_.core);
-  if (!cworld_) { if (error) *error = "cannot create the script world"; return false; }
+  if (!cworld_) return false;
   host_.cworld = cworld_;
   IgnisHost host{};
   fill_host(host, host_);
   rt_ = std::make_unique<ScriptRuntime>(cworld_, host);
+  rt_->graphs().set_base_dir(graph_dir_);
   if (host_.net) host_bridge_net(host_, *host_.net, *rt_);   // before the script's start: it registers RPCs there
   if (host_.p2p) host_bridge_p2p(host_, *host_.p2p, *rt_);
+  return true;
+}
+
+void Simulation::set_graph_base_dir(const std::string& dir) {
+  graph_dir_ = dir;
+  if (rt_) rt_->graphs().set_base_dir(dir);
+}
+
+bool Simulation::start_script(const std::string& path, std::string* error) {
+  if (!ensure_runtime()) { if (error) *error = "cannot create the script world"; return false; }
   std::string err;
   if (!rt_->load(path, &err)) {
     if (error) *error = err;
-    rt_.reset();
-    return false;
+    return false;   // the runtime stays for the scene's ScriptGraph components
   }
   if (host_.ai) host_bridge_ai(host_, *host_.ai, *rt_);
   finish_tick();  // the script's start may have made entities and meshes
@@ -89,6 +102,11 @@ void Simulation::tick(float dt, const IgnisInput& input, const IgnisPointer* poi
 
 void Simulation::run(float dt, const IgnisInput& input, const IgnisPointer* pointer) {
   last_dt_ = dt;
+  if (!rt_) {   // visual scripts need the runtime even without a plugin
+    bool graphs = false;
+    doc_.world.each<ScriptGraph>([&](Entity, ScriptGraph& g) { graphs |= g.enabled && g.file[0]; });
+    if (graphs) ensure_runtime();
+  }
   if (rt_) rt_->update(dt, input, pointer);
 #ifdef IGNIS_WITH_ASSETS
   host_.anims.update(doc_.world, dt);

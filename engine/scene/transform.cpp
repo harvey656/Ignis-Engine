@@ -2,6 +2,7 @@
 
 #include "physics/character.h"
 #include "physics/physics.h"
+#include "script_graph/graph_component.h"
 
 #include <algorithm>
 #include <vector>
@@ -339,6 +340,11 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                             {"mask", FieldType::U32, offsetof(MeshCollider, mask)},
                             {"trigger", FieldType::U32, offsetof(MeshCollider, trigger)}});
   register_character_components(world, schema);
+  schema.add<ScriptGraph>(world, "ScriptGraph",
+                          {{"file", FieldType::String, offsetof(ScriptGraph, file), uint32_t(sizeof(ScriptGraph::file))},
+                           {"enabled", FieldType::U32, offsetof(ScriptGraph, enabled)},
+                           {"seed", FieldType::U32, offsetof(ScriptGraph, seed)},
+                           {"status", FieldType::U32, offsetof(ScriptGraph, status)}});
   return c;
 }
 
