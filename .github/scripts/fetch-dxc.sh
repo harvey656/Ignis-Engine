@@ -13,7 +13,7 @@ case "$(uname -s)" in
     lib=$(find "$out" -name libdxcompiler.so | head -1) ;;
   MINGW*|MSYS*|CYGWIN*)
     curl -sSfL -o "$out/dxc.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/$nuget/microsoft.direct3d.dxc.$nuget.nupkg"
-    unzip -q "$out/dxc.zip" -d "$out"
+    "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$out/dxc.zip" -C "$out"   # Windows' bsdtar reads zip (Git Bash has no unzip, and its GNU tar cannot)
     lib=$(find "$out" -path '*bin/x64/dxcompiler.dll' | head -1) ;;
   *) echo "unsupported OS"; exit 1 ;;
 esac
