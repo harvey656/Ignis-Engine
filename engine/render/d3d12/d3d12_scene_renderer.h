@@ -17,6 +17,9 @@ class D3D12SceneRenderer {
 public:
   // Pipelines only; no content until set_assets()+sync(). Needs bindless (resource binding tier 3): throws
   // std::runtime_error otherwise. The renderer must be destroyed before the backend.
+  // Rebuilds every pipeline from the backend's shader library when its code changed (hot reload: docs/SHADERS.md). Waits for the GPU;
+  // throws if a pipeline cannot be built (callers then ShaderLibrary::revert_last() and call this again).
+  void reload_shaders();
   explicit D3D12SceneRenderer(D3D12Backend& be);
   // Convenience: renderer + set_assets(&assets) + sync(). `assets` must outlive the renderer.
   D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets);
@@ -84,6 +87,8 @@ private:
   // Copies the packed scene block into the next ring buffer (growing it if needed); returns its GPU address.
   D3D12_GPU_VIRTUAL_ADDRESS upload_block(const std::vector<float>& data);
   ID3D12PipelineState* tonemap_pso(DXGI_FORMAT target_format);
+  void make_pipelines();
+  uint64_t shader_gen_ = ~0ull;
 
   D3D12Backend* be_;
   const SceneAssets* assets_ = nullptr;

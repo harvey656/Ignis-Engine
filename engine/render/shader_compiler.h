@@ -8,6 +8,7 @@
 //
 // Thread safety: compile() may be called from several threads; each call uses its own DXC compiler object.
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,8 @@ struct ShaderResult {
 std::vector<std::string> dxc_arguments(const ShaderDesc& desc);
 // "vs_6_0" etc.
 std::string shader_profile(ShaderStage stage, const std::string& shader_model);
+// The folder of the running executable (empty if unknown).
+std::filesystem::path executable_directory();
 
 class ShaderCompiler {
  public:

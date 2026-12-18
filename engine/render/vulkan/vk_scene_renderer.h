@@ -45,6 +45,9 @@ public:
                               const SceneRenderOptions& opt = {});
 
   // Whole frame into the backbuffer (acquire() must have succeeded). Propagate transforms first.
+  // Rebuilds every pipeline from the backend's shader library when its code changed (be.shaders().refresh(): hot reload). Waits for
+  // the GPU; throws if a pipeline cannot be built (callers then ShaderLibrary::revert_last() and call this again).
+  void reload_shaders();
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
   // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const SceneRenderOptions& opt);
@@ -88,6 +91,8 @@ private:
   GpuTexture upload_texture(const TextureData& t);
   void retire_texture(GpuTexture* t);   // frees the image after the frames in flight (no GPU wait)
   void make_pipelines();
+  uint64_t shader_gen_ = ~0ull;   // ShaderLibrary::generation() the pipelines were built from
+  bool morph_layout_owned_ = false, psim_layout_owned_ = false, cull_layout_owned_ = false, hiz_layout_owned_ = false;
   VkPipeline tonemap_pipeline(VkFormat target_format);
   uint32_t texture_slot(const MaterialData& m, int texture) const;
   struct BlockBuf {

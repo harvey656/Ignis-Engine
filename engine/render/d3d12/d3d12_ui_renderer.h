@@ -10,6 +10,8 @@ namespace ignis {
 
 class D3D12UiRenderer {
 public:
+  // Rebuilds the pipelines when the backend's shader library changed (hot reload: docs/SHADERS.md).
+  void reload_shaders();
   explicit D3D12UiRenderer(D3D12Backend& be);   // needs bindless (resource binding tier 3); throws std::runtime_error otherwise
   ~D3D12UiRenderer();
   D3D12UiRenderer(const D3D12UiRenderer&) = delete;
@@ -44,6 +46,8 @@ private:
   D3D12Backend* be_;
   ComPtr<ID3DBlob> vs_, ps_;
   std::vector<std::pair<DXGI_FORMAT, ComPtr<ID3D12PipelineState>>> psos_;
+  uint64_t shader_gen_ = 0;
+  bool reloaded_ = false;
   Image atlas_;
   uint32_t atlas_w_ = 0;
   uint64_t atlas_revision_ = 0;

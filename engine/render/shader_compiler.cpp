@@ -184,6 +184,8 @@ std::string shader_profile(ShaderStage stage, const std::string& shader_model) {
   return p + shader_model;
 }
 
+std::filesystem::path executable_directory() { return executable_dir(); }
+
 std::vector<std::string> dxc_arguments(const ShaderDesc& d) {
   std::vector<std::string> a;
   if (!d.path.empty()) a.push_back(d.path);   // the source's name: errors and #include "x" relative to it

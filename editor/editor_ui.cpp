@@ -571,6 +571,14 @@ void EditorUi::prefab_items(uint64_t uid) {
   if (ImGui::MenuItem("Reload Prefab Files")) reload_prefabs();
 }
 
+void EditorUi::shader_report(const std::string& summary, const std::string& errors, bool popup) {
+  if (!errors.empty()) {
+    if (popup) error(errors);
+    else log("error: " + errors);
+  }
+  if (!summary.empty() || popup) log(summary.empty() ? std::string("shaders: up to date") : summary);
+}
+
 void EditorUi::copy_selection(bool cut) {
   if (doc_.selection().empty()) return;
   ImGui::SetClipboardText(doc_.copy_text(doc_.selection()).c_str());
@@ -1053,6 +1061,7 @@ void EditorUi::main_menu() {
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_SETTINGS "  Project Settings...")) ps_open_ = true;
     if (ImGui::MenuItem(ICON_PUZZLE "  Plugins...")) plugins_open_ = true;
+    if (ImGui::MenuItem("Reload Shaders")) request_shader_reload();
     if (ImGui::MenuItem(ICON_SETTINGS "  Preferences...")) prefs_open_ = true;
     ImGui::EndMenu();
   }

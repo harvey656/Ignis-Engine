@@ -9,6 +9,7 @@
 
 #include "platform/window.h"
 #include "render/scene_view.h"
+#include "render/shader_reload.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include "render/vulkan/vk_scene_renderer.h"
 #include "render/vulkan/vk_ui_renderer.h"
@@ -48,6 +49,8 @@ struct VulkanApp {
     return true;
   }
   void sync() { renderer->sync(); }  // after appending meshes / textures / materials to the assets
+  // Hot shader reload (render/shader_reload.h): recompiles changed sources and rebuilds the renderers' pipelines.
+  ShaderLibrary::Refresh reload_shaders(bool force = false) { return refresh_and_reload(be->shaders(), force, renderer.get(), ui.get()); }
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }
@@ -101,6 +104,8 @@ struct D3D12App {
     return true;
   }
   void sync() { renderer->sync(); }  // after appending meshes / textures / materials to the assets
+  // Hot shader reload (render/shader_reload.h): recompiles changed sources and rebuilds the renderers' pipelines.
+  ShaderLibrary::Refresh reload_shaders(bool force = false) { return refresh_and_reload(be->shaders(), force, renderer.get(), ui.get()); }
   uint32_t gpu_morph_targets() const { return renderer->gpu_morph_targets(); }
   bool acquire() { return be->acquire(); }
   SceneRenderStats render(World& w, Entity cam, const SceneRenderOptions& o) { return renderer->render(*be, w, cam, o); }

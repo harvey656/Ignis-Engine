@@ -17,6 +17,7 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#include "render/shader_reload.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include <imgui_impl_vulkan.h>
 #include "asset/import_settings.h"
@@ -239,6 +240,7 @@ struct VulkanHost {
   VkDescriptorSet vp_set = VK_NULL_HANDLE;
   bool imgui_ready = false;
 
+  ShaderLibrary::Refresh reload_shaders() { return refresh_and_reload(be->shaders(), false, renderer.get(), uir.get(), thumb_r.get()); }
   bool init(Window* window, const Options& opt, std::string* err) {
     VulkanBackendDesc bd;
     bd.app_name = "Ignis Editor";
@@ -467,6 +469,7 @@ struct D3D12Host {
   bool imgui_ready = false;
 
   ~D3D12Host() { uir.reset(); thumb_r.reset(); renderer.reset(); }  // before the backend
+  ShaderLibrary::Refresh reload_shaders() { return refresh_and_reload(be->shaders(), false, renderer.get(), uir.get(), thumb_r.get()); }
   bool init(Window* window, const Options& opt, std::string* err) {
     D3D12BackendDesc bd;
     bd.app_name = "Ignis Editor";
@@ -1268,7 +1271,21 @@ int run(const Options& opt) {
   float fps = 60.f;
   std::string title;
   SceneRenderStats stats;
+  // shaders (docs/SHADERS.md): the project's shaders/ folder overrides engine shaders; with a window, sources are watched (Edit > Reload Shaders
+  // forces a look)
+  const bool shader_sources = setup_shader_sources(host.be->shaders(), opt.project_root.empty() ? std::filesystem::path() : std::filesystem::path(opt.project_root));
+  auto last_shader_poll = std::chrono::steady_clock::now();
+  auto shader_refresh = [&](bool manual) {
+    const ShaderLibrary::Refresh r = host.reload_shaders();
+    ui.shader_report(refresh_summary(r), r.log, manual);
+  };
+  if (shader_sources) shader_refresh(false);
   while (true) {
+    if (ui.take_shader_reload()) shader_refresh(true);
+    if (shader_sources && window && std::chrono::steady_clock::now() - last_shader_poll > std::chrono::milliseconds(500)) {
+      last_shader_poll = std::chrono::steady_clock::now();
+      shader_refresh(false);
+    }
     if (window) {
       if (!window->pump()) break;
       if (window->consume_close_request()) ui.request_quit();

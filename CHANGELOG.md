@@ -15,6 +15,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   `dxc` instead of `glslangValidator`. Pictures are unchanged.
 - Shader pipeline, stage 3: the Direct3D 12 renderer uses the same files, compiled to DXIL (shader model 6.0) at build time, instead
   of its own copies compiled by FXC at start-up. One source for both backends; D3D12 builds now need `dxc` too.
+- Shader pipeline, stage 4: shaders hot reload. Save a shader and `ignis_run` or the editor recompiles it and rebuilds the pipelines
+  (errors keep the last good shader). A project's `shaders/` folder (or `ignis_run --shaders DIR`) overrides engine shaders by file
+  name, compiled at start and cached in `.cache/shaders`. The editor has *Edit > Reload Shaders*; packages ship the HLSL sources in
+  `shaders/`.
 
 ### 0.1.4 (2026-12-18)
 

@@ -11,37 +11,6 @@
 #include <stdexcept>
 #include <string>
 
-// the shaders, compiled from shaders/*.hlsl to DXIL at build time (docs/SHADERS.md)
-#include "fullscreen.vert.dxil.h"
-#include "post_tonemap.frag.dxil.h"
-#include "exposure_lum.frag.dxil.h"
-#include "exposure_adapt.frag.dxil.h"
-#include "prepass.vert.dxil.h"
-#include "prepass_skin.vert.dxil.h"
-#include "prepass.frag.dxil.h"
-#include "taa.frag.dxil.h"
-#include "shafts.frag.dxil.h"
-#include "ssao.frag.dxil.h"
-#include "ssao_blur.frag.dxil.h"
-#include "bloom.frag.dxil.h"
-#include "dof.frag.dxil.h"
-#include "morph.comp.dxil.h"
-#include "cluster_cull.comp.dxil.h"
-#include "hiz_build.comp.dxil.h"
-#include "particle_sim.comp.dxil.h"
-#include "mesh.vert.dxil.h"
-#include "mesh_skin.vert.dxil.h"
-#include "mesh.frag.dxil.h"
-#include "particle.vert.dxil.h"
-#include "particle.frag.dxil.h"
-#include "shadow.vert.dxil.h"
-#include "shadow_skin.vert.dxil.h"
-#include "shadow.frag.dxil.h"
-#include "sky.vert.dxil.h"
-#include "sky.frag.dxil.h"
-#include "sky_clouds.frag.dxil.h"
-
-#define IGNIS_DXIL_BLOB(name) D3D12Backend::shader_blob(dxil_##name, sizeof(dxil_##name))
 
 namespace ignis {
 
@@ -214,47 +183,66 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
   const uint8_t white[4] = {255, 255, 255, 255};
   white_ = upload_texture(be, make_texture(white, 1, 1, true));
   white_slot_ = be.bindless_add_image(white_.Get());
+  make_pipelines();
+}
 
-  auto vs = IGNIS_DXIL_BLOB(mesh_vert);
-  auto ps = IGNIS_DXIL_BLOB(mesh_frag);
+void D3D12SceneRenderer::reload_shaders() {
+  if (shader_gen_ == be_->shaders().generation()) return;
+  be_->wait_idle();
+  tone_pso_.clear();
+  be_->set_bypass_pipeline_library(true);   // the library knows these names with the old shaders
+  try {
+    make_pipelines();
+  } catch (...) {
+    be_->set_bypass_pipeline_library(false);
+    throw;
+  }
+  be_->set_bypass_pipeline_library(false);
+}
+
+void D3D12SceneRenderer::make_pipelines() {
+  D3D12Backend& be = *be_;
+  shader_gen_ = be.shaders().generation();
+  auto vs = D3D12Backend::shader_blob(be.shaders().get("mesh.vert"));
+  auto ps = D3D12Backend::shader_blob(be.shaders().get("mesh.frag"));
   static const wchar_t* names[2][2] = {{L"pbr_opaque", L"pbr_opaque_ds"}, {L"pbr_blend", L"pbr_blend_ds"}};
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl) pso_[blend][dbl] = make_mesh_pso(be, names[blend][dbl], vs.Get(), ps.Get(), blend != 0, dbl != 0);
   {
-    auto kvs = IGNIS_DXIL_BLOB(mesh_skin_vert);
+    auto kvs = D3D12Backend::shader_blob(be.shaders().get("mesh_skin.vert"));
     static const wchar_t* snames[2][2] = {{L"pbr_skin_opaque", L"pbr_skin_opaque_ds"}, {L"pbr_skin_blend", L"pbr_skin_blend_ds"}};
     for (int blend = 0; blend < 2; ++blend)
       for (int dbl = 0; dbl < 2; ++dbl)
         skin_pso_[blend][dbl] = make_mesh_pso(be, snames[blend][dbl], kvs.Get(), ps.Get(), blend != 0, dbl != 0, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
   }
   {
-    auto svs = IGNIS_DXIL_BLOB(shadow_vert);
-    auto sps = IGNIS_DXIL_BLOB(shadow_frag);
+    auto svs = D3D12Backend::shader_blob(be.shaders().get("shadow.vert"));
+    auto sps = D3D12Backend::shader_blob(be.shaders().get("shadow.frag"));
     shadow_pso_ = make_mesh_pso(be, L"pbr_shadow", svs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
-    auto ssvs = IGNIS_DXIL_BLOB(shadow_skin_vert);
+    auto ssvs = D3D12Backend::shader_blob(be.shaders().get("shadow_skin.vert"));
     shadow_skin_pso_ = make_mesh_pso(be, L"pbr_shadow_skin", ssvs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT, true);
   }
   {
-    auto kvs = IGNIS_DXIL_BLOB(sky_vert);
-    auto kps = IGNIS_DXIL_BLOB(sky_frag);
+    auto kvs = D3D12Backend::shader_blob(be.shaders().get("sky.vert"));
+    auto kps = D3D12Backend::shader_blob(be.shaders().get("sky.frag"));
     sky_pso_ = make_sky_pso(be, kvs.Get(), kps.Get());
-    auto cps = IGNIS_DXIL_BLOB(sky_clouds_frag);
+    auto cps = D3D12Backend::shader_blob(be.shaders().get("sky_clouds.frag"));
     cloud_pso_ = make_post_pso(be, L"clouds", kvs.Get(), cps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
   }
   {
     try {  // particles are optional: if this does not build, scenes render without them
-      auto pvs = IGNIS_DXIL_BLOB(particle_vert);
-      auto pps = IGNIS_DXIL_BLOB(particle_frag);
+      auto pvs = D3D12Backend::shader_blob(be.shaders().get("particle.vert"));
+      auto pps = D3D12Backend::shader_blob(be.shaders().get("particle.frag"));
       static const wchar_t* pnames[3] = {L"particle_alpha", L"particle_additive", L"particle_premultiplied"};
       for (int k = 0; k < 3; ++k) particle_pso_[k] = make_particle_pso(be, pnames[k], pvs.Get(), pps.Get(), k);
     } catch (const std::exception& e) {
       std::fprintf(stderr, "particle shaders unavailable (%s); particles are not drawn\n", e.what());
     }
   }
-  tone_vs_ = IGNIS_DXIL_BLOB(fullscreen_vert);
-  tone_ps_ = IGNIS_DXIL_BLOB(post_tonemap_frag);
+  tone_vs_ = D3D12Backend::shader_blob(be.shaders().get("fullscreen.vert"));
+  tone_ps_ = D3D12Backend::shader_blob(be.shaders().get("post_tonemap.frag"));
   try {  // morph targets on the GPU; if this does not build, the CPU path stays in use
-    auto cs = IGNIS_DXIL_BLOB(morph_comp);
+    auto cs = D3D12Backend::shader_blob(be.shaders().get("morph.comp"));
     D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
     cd.pRootSignature = be.bindless_root_signature();
     cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
@@ -263,7 +251,7 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     std::fprintf(stderr, "morph compute shader unavailable (%s); morph targets use the CPU path\n", e.what());
   }
   try {  // GPU particle simulation; if this does not build, GPU effects are not simulated
-    auto cs = IGNIS_DXIL_BLOB(particle_sim_comp);
+    auto cs = D3D12Backend::shader_blob(be.shaders().get("particle_sim.comp"));
     D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
     cd.pRootSignature = be.bindless_root_signature();
     cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
@@ -272,7 +260,7 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     std::fprintf(stderr, "particle simulation shader unavailable (%s); GPU particle effects are not simulated\n", e.what());
   }
   try {  // GPU cluster culling + indirect draws; if this does not build, clustered meshes draw their full-detail level
-    auto cs = IGNIS_DXIL_BLOB(cluster_cull_comp);
+    auto cs = D3D12Backend::shader_blob(be.shaders().get("cluster_cull.comp"));
     D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
     cd.pRootSignature = be.bindless_root_signature();
     cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
@@ -290,7 +278,7 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     std::fprintf(stderr, "cluster culling unavailable (%s); clustered meshes draw at full detail\n", e.what());
   }
   try {  // GPU Hi-Z pyramid (SceneRenderOptions::gpu_hiz); without it the option does nothing
-    auto hs = IGNIS_DXIL_BLOB(hiz_build_comp);
+    auto hs = D3D12Backend::shader_blob(be.shaders().get("hiz_build.comp"));
     D3D12_COMPUTE_PIPELINE_STATE_DESC hd{};
     hd.pRootSignature = be.bindless_root_signature();
     hd.CS = {hs->GetBufferPointer(), hs->GetBufferSize()};
@@ -300,25 +288,25 @@ D3D12SceneRenderer::D3D12SceneRenderer(D3D12Backend& be) : be_(&be) {
     std::fprintf(stderr, "GPU Hi-Z unavailable (%s)\n", e.what());
   }
   {
-    auto pvs = IGNIS_DXIL_BLOB(prepass_vert);
-    auto pps = IGNIS_DXIL_BLOB(prepass_frag);
+    auto pvs = D3D12Backend::shader_blob(be.shaders().get("prepass.vert"));
+    auto pps = D3D12Backend::shader_blob(be.shaders().get("prepass.frag"));
     prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    auto spvs = IGNIS_DXIL_BLOB(prepass_skin_vert);
+    auto spvs = D3D12Backend::shader_blob(be.shaders().get("prepass_skin.vert"));
     prepass_skin_pso_ = make_mesh_pso(be, L"pbr_prepass_skin", spvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT, true);
-    auto sps = IGNIS_DXIL_BLOB(ssao_frag);
-    auto bps = IGNIS_DXIL_BLOB(ssao_blur_frag);
-    auto kps = IGNIS_DXIL_BLOB(bloom_frag);
+    auto sps = D3D12Backend::shader_blob(be.shaders().get("ssao.frag"));
+    auto bps = D3D12Backend::shader_blob(be.shaders().get("ssao_blur.frag"));
+    auto kps = D3D12Backend::shader_blob(be.shaders().get("bloom.frag"));
     ssao_pso_ = make_post_pso(be, L"post_ssao", tone_vs_.Get(), sps.Get(), DXGI_FORMAT_R32_FLOAT);
     blur_pso_ = make_post_pso(be, L"post_blur", tone_vs_.Get(), bps.Get(), DXGI_FORMAT_R32_FLOAT);
-    auto tps = IGNIS_DXIL_BLOB(taa_frag);
+    auto tps = D3D12Backend::shader_blob(be.shaders().get("taa.frag"));
     taa_pso_ = make_post_pso(be, L"post_taa", tone_vs_.Get(), tps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    auto dps = IGNIS_DXIL_BLOB(dof_frag);
+    auto dps = D3D12Backend::shader_blob(be.shaders().get("dof.frag"));
     dof_pso_ = make_post_pso(be, L"post_dof", tone_vs_.Get(), dps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    auto shps = IGNIS_DXIL_BLOB(shafts_frag);
+    auto shps = D3D12Backend::shader_blob(be.shaders().get("shafts.frag"));
     shafts_pso_ = make_post_pso(be, L"post_shafts", tone_vs_.Get(), shps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     bloom_pso_ = make_post_pso(be, L"post_bloom", tone_vs_.Get(), kps.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    auto als = IGNIS_DXIL_BLOB(exposure_lum_frag);
-    auto aas = IGNIS_DXIL_BLOB(exposure_adapt_frag);
+    auto als = D3D12Backend::shader_blob(be.shaders().get("exposure_lum.frag"));
+    auto aas = D3D12Backend::shader_blob(be.shaders().get("exposure_adapt.frag"));
     ae_lum_pso_ = make_post_pso(be, L"post_ae_lum", tone_vs_.Get(), als.Get(), DXGI_FORMAT_R32_FLOAT);
     ae_adapt_pso_ = make_post_pso(be, L"post_ae_adapt", tone_vs_.Get(), aas.Get(), DXGI_FORMAT_R32_FLOAT);
   }
@@ -1395,11 +1383,11 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
                    cl->ResourceBarrier(1, &back);
                  }
                  cl->SetPipelineState(cull_pso_.Get());
-                 const uint32_t clear_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 0, st->cl_commands};
+                 const uint32_t clear_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, st->cl_commands};   // mode 1: zero the counters
                  d.bind_bindless_compute(clear_k, 24);
                  cl->Dispatch((jobs * 3 + 63) / 64, 1, 1);
                  uav_barrier();
-                 const uint32_t cull_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 1, st->cl_commands};
+                 const uint32_t cull_k[24] = {cl_slot_jobs_, cl_slot_cmds_, cl_slot_counts_, jobs, 0, st->cl_commands};   // mode 0: select
                  d.bind_bindless_compute(cull_k, 24);
                  uint32_t widest = 1;
                  for (size_t j = 0; j < jobs; ++j) { uint32_t n; std::memcpy(&n, st->cl_data.data() + j * 72 + 1, 4); widest = std::max(widest, n); }

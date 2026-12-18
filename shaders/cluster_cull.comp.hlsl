@@ -14,7 +14,7 @@
 #include "ignis.hlsli"
 struct PC {
   uint jobs, cmds, counts, job_count;      // bindless buffer slots
-  uint mode, n_cmds, pyr_slot, pyr_dims;   // mode 0 / 2; commands per region; mode 2: pyramid buffer slot, width | height << 12 | levels << 24
+  uint mode, n_cmds, pyr_slot, pyr_dims;   // mode 0 / 2 (1: zero the 3 * job_count counters, for D3D12, which has no buffer fill); commands per region; mode 2: pyramid buffer slot, width | height << 12 | levels << 24
   float4 vp[4];                            // mode 2: this frame's view-projection rows
 };
 IG_PUSH(PC, pc);
@@ -22,6 +22,10 @@ float F(uint buf, uint i) { return buf_f(buf, i); }
 uint atomic_add1(uint buf, uint i) { uint old; IG_BUF(buf).InterlockedAdd(i * 4, 1u, old); return old; }
 
 [numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint3 dtid : SV_DispatchThreadID) {
+  if (pc.mode == 1u) {
+    if (dtid.x < pc.job_count * 3u) buf_set_u(pc.counts, dtid.x, 0u);
+    return;
+  }
   uint job = gid.y;
   if (job >= pc.job_count) return;
   uint jb = job * 72u;

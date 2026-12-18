@@ -594,23 +594,23 @@ void D3D12Backend::retire_device_buffer(D3D12BufferRef b) {
 
 ComPtr<ID3D12PipelineState> D3D12Backend::create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {
   ComPtr<ID3D12PipelineState> pso;
-  if (library_ && SUCCEEDED(library_->LoadGraphicsPipeline(name, &d, IID_PPV_ARGS(&pso)))) {
+  if (library_ && !bypass_library_ && SUCCEEDED(library_->LoadGraphicsPipeline(name, &d, IID_PPV_ARGS(&pso)))) {
     ++pso_hits_;
     return pso;
   }
   IGNIS_DX(device_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)));
-  if (library_) library_->StorePipeline(name, pso.Get());  // E_INVALIDARG if the name exists: harmless
+  if (library_ && !bypass_library_) library_->StorePipeline(name, pso.Get());  // E_INVALIDARG if the name exists: harmless
   return pso;
 }
 
 ComPtr<ID3D12PipelineState> D3D12Backend::create_compute_pso(const wchar_t* name, const D3D12_COMPUTE_PIPELINE_STATE_DESC& d) {
   ComPtr<ID3D12PipelineState> pso;
-  if (library_ && SUCCEEDED(library_->LoadComputePipeline(name, &d, IID_PPV_ARGS(&pso)))) {
+  if (library_ && !bypass_library_ && SUCCEEDED(library_->LoadComputePipeline(name, &d, IID_PPV_ARGS(&pso)))) {
     ++pso_hits_;
     return pso;
   }
   IGNIS_DX(device_->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso)));
-  if (library_) library_->StorePipeline(name, pso.Get());
+  if (library_ && !bypass_library_) library_->StorePipeline(name, pso.Get());
   return pso;
 }
 

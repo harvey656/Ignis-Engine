@@ -54,6 +54,9 @@
 //                                           added while running are adopted too (terrain, voxel and scatter meshes are kept to the camera's surroundings instead, see --stream-radius); sounds of AudioSources within hearing range are decoded ahead of time. Closing lines report what is
 //                                           resident. With --clusters the cluster hierarchy of big meshes streams too (far detail stays out of memory).
 //   --no-hot-reload                         do not watch the plugin file
+//   --shaders DIR                           HLSL shader overrides: a file named like an engine shader (mesh.frag.hlsl, ...) replaces it (docs/SHADERS.md); a project's
+//                                           shaders/ folder works the same way. With a window, shader sources are watched and recompiled when saved
+//   --no-hot-shaders                        do not watch shader sources (overrides are still compiled at start)
 //   --asset-cache DIR                       cache cooked models in DIR (asset/asset_cache.h); with --project they go to <project>/.cache/cooked unless
 //                                           --no-asset-cache is given, and a project with cooked/manifest.json (a packaged game) loads them from there
 //   (no arguments)                          next to game/.ignisproject (a packaged game, editor/package.h): runs that project
@@ -127,6 +130,8 @@ namespace {
 struct Options {
   std::string api, script, scene, gltf, hdr, headless_png, audio_out, mixer, ui_font, ui_font_bold, project, exe_dir;
   std::string plugin_dir;                                    // --plugin-dir
+  std::string shader_dir;                                    // --shaders DIR (absolute)
+  bool hot_shaders = true;                                   // --no-hot-shaders turns the watch off
   std::vector<std::pair<std::string, bool>> plugin_switch;   // --enable-plugin / --disable-plugin
   bool no_audio = false, binaural = false;
   uint32_t audio_channels = 2;
@@ -515,6 +520,17 @@ int run(const Options& opt) {
   if (!app.init(window.get(), opt.validation, assets, &err)) { std::fprintf(stderr, "init: %s\n", err.c_str()); return 1; }
   if (window && app.be->present_mode() != opt.present) std::printf("present: %s is not available here, using %s\n", present_mode_name(opt.present), present_mode_name(app.be->present_mode()));
   if (opt.occlusion_stats) app.renderer->set_cluster_readback(true);
+  // shaders (docs/SHADERS.md): --shaders DIR and the project's shaders/ folder override engine shaders by file name; with a window, sources
+  // (the engine's too, when they are found) are watched and recompiled when saved
+  const bool shader_sources = setup_shader_sources(app.be->shaders(), opt.project.empty() ? std::filesystem::path() : std::filesystem::path("."), opt.shader_dir);
+  const bool watch_shaders = shader_sources && window && opt.hot_shaders;
+  auto shader_refresh = [&] {
+    const ShaderLibrary::Refresh r = app.reload_shaders();
+    if (!r.log.empty()) std::fprintf(stderr, "%s", r.log.c_str());
+    if (const std::string line = refresh_summary(r); !line.empty()) std::printf("%s\n", line.c_str());
+  };
+  if (shader_sources) shader_refresh();
+  auto last_shader_poll = std::chrono::steady_clock::now();
 #ifdef IGNIS_WITH_ASSETS
   if (hs.ui) {
     // UI images: decoded and uploaded on first use, shared by path
@@ -569,6 +585,7 @@ int run(const Options& opt) {
     const float real_dt = std::min(headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count(), opt.settings.engine.max_frame_time);
     float dt = real_dt * opt.settings.engine.time_scale;
     last = now;
+    if (watch_shaders && now - last_shader_poll > std::chrono::milliseconds(500)) { last_shader_poll = now; shader_refresh(); }
     if (window && !(hs.ui && hs.ui->system.wants_text_input())) input_map.update([&](InputKey k) { return window->input_down(k); });
     else input_map.update(nullptr);   // headless, or typing into a text field: every key up
     plugins.frame(real_dt, true);
@@ -945,6 +962,8 @@ int main(int argc, char** argv) {
     }
     else if (!std::strncmp(argv[i], "--stream-radius=", 16)) opt.stream_radius = std::max(float(std::atof(argv[i] + 16)), 1.f);
     else if (!std::strcmp(argv[i], "--no-hot-reload")) opt.hot_reload = false;
+    else if (!std::strcmp(argv[i], "--shaders") && i + 1 < argc) { std::error_code ec; opt.shader_dir = std::filesystem::absolute(argv[++i], ec).string(); }
+    else if (!std::strcmp(argv[i], "--no-hot-shaders")) opt.hot_shaders = false;
     else if (!std::strcmp(argv[i], "--asset-cache") && i + 1 < argc) opt.asset_cache = argv[++i];
     else if (!std::strcmp(argv[i], "--no-asset-cache")) opt.no_asset_cache = true;
     else if (!std::strcmp(argv[i], "--plugin-dir") && i + 1 < argc) opt.plugin_dir = argv[++i];

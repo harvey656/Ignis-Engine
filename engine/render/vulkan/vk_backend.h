@@ -10,6 +10,7 @@
 
 #include "render/backend.h"
 #include "render/render_graph.h"
+#include "render/shader_library.h"
 #include "vk_context.h"
 #include "vk_swapchain.h"
 
@@ -151,6 +152,9 @@ public:
   // Run `fn` at backend shutdown (pipelines, layouts, shader modules...).
   void defer_destroy(std::function<void(VkDevice)> fn) { deferred_.push_back(std::move(fn)); }
   VkShaderModule create_shader_module(const uint32_t* words, size_t byte_count);
+  VkShaderModule create_shader_module(const ShaderCode& c) { return create_shader_module(static_cast<const uint32_t*>(c.data), c.size); }
+  // The renderers' shaders (built-in SPIR-V, or compiled from sources for hot reload: docs/SHADERS.md)
+  ShaderLibrary& shaders() { return shaders_; }
 
   // ---- headless readback ------------------------------------------------------------
   void request_readback() { readback_requested_ = true; }
@@ -162,6 +166,7 @@ public:
   bool validation_active() const { return ctx_->validation_active; }
 
 private:
+  ShaderLibrary shaders_{ShaderTarget::Spirv, builtin_shaders_spirv()};
   // Per-frame, per-logical-queue command storage. Each batch (submission) takes one command buffer.
   struct QueueFrame {
     VkCommandPool pool = VK_NULL_HANDLE;

@@ -8,34 +8,6 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "fullscreen.vert.spv.h"
-#include "mesh.frag.spv.h"
-#include "morph.comp.spv.h"
-#include "particle.frag.spv.h"
-#include "particle_sim.comp.spv.h"
-#include "cluster_cull.comp.spv.h"
-#include "hiz_build.comp.spv.h"
-#include "particle.vert.spv.h"
-#include "mesh.vert.spv.h"
-#include "mesh_skin.vert.spv.h"
-#include "prepass_skin.vert.spv.h"
-#include "shadow_skin.vert.spv.h"
-#include "shadow.frag.spv.h"
-#include "sky.frag.spv.h"
-#include "sky_clouds.frag.spv.h"
-#include "sky.vert.spv.h"
-#include "shadow.vert.spv.h"
-#include "post_tonemap.frag.spv.h"
-#include "exposure_lum.frag.spv.h"
-#include "exposure_adapt.frag.spv.h"
-#include "prepass.frag.spv.h"
-#include "prepass.vert.spv.h"
-#include "ssao.frag.spv.h"
-#include "shafts.frag.spv.h"
-#include "taa.frag.spv.h"
-#include "dof.frag.spv.h"
-#include "ssao_blur.frag.spv.h"
-#include "bloom.frag.spv.h"
 
 namespace ignis {
 
@@ -811,14 +783,15 @@ VkBuffer VkSceneRenderer::upload_particles(const std::vector<ParticleInstance>& 
 
 void VkSceneRenderer::make_pipelines() {
   VulkanBackend& be = *be_;
+  shader_gen_ = be.shaders().generation();
   VkDevice dev = be.device();
-  VkShaderModule vs = be.create_shader_module(spv_mesh_vert, sizeof(spv_mesh_vert));
-  VkShaderModule fs = be.create_shader_module(spv_mesh_frag, sizeof(spv_mesh_frag));
-  VkShaderModule svs = be.create_shader_module(spv_shadow_vert, sizeof(spv_shadow_vert));
-  VkShaderModule sfs = be.create_shader_module(spv_shadow_frag, sizeof(spv_shadow_frag));
-  VkShaderModule skin_vs = be.create_shader_module(spv_mesh_skin_vert, sizeof(spv_mesh_skin_vert));
-  VkShaderModule skin_svs = be.create_shader_module(spv_shadow_skin_vert, sizeof(spv_shadow_skin_vert));
-  {
+  VkShaderModule vs = be.create_shader_module(be.shaders().get("mesh.vert"));
+  VkShaderModule fs = be.create_shader_module(be.shaders().get("mesh.frag"));
+  VkShaderModule svs = be.create_shader_module(be.shaders().get("shadow.vert"));
+  VkShaderModule sfs = be.create_shader_module(be.shaders().get("shadow.frag"));
+  VkShaderModule skin_vs = be.create_shader_module(be.shaders().get("mesh_skin.vert"));
+  VkShaderModule skin_svs = be.create_shader_module(be.shaders().get("shadow_skin.vert"));
+  if (!block_layout_) {   // layouts, the descriptor pool and sets: once (reload_shaders() only rebuilds pipelines)
     VkDescriptorSetLayoutBinding sb{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     sl.bindingCount = 1;
@@ -847,8 +820,10 @@ void VkSceneRenderer::make_pipelines() {
   plc.pSetLayouts = sets;
   plc.pushConstantRangeCount = 1;
   plc.pPushConstantRanges = &pcr;
-  IGNIS_VK(vkCreatePipelineLayout(dev, &plc, nullptr, &layout_));
-  be.defer_destroy([l = layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
+  if (!layout_) {
+    IGNIS_VK(vkCreatePipelineLayout(dev, &plc, nullptr, &layout_));
+    be.defer_destroy([l = layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
+  }
   {  // morph targets on the GPU: a compute pass at the start of the frame writes into the vertex buffers (see sync())
     VkPushConstantRange mpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * 4};
     VkPipelineLayoutCreateInfo mlc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -856,13 +831,14 @@ void VkSceneRenderer::make_pipelines() {
     mlc.pSetLayouts = &bl;
     mlc.pushConstantRangeCount = 1;
     mlc.pPushConstantRanges = &mpc;
-    IGNIS_VK(vkCreatePipelineLayout(dev, &mlc, nullptr, &morph_layout_));
-    VkShaderModule cs = be.create_shader_module(spv_morph_comp, sizeof(spv_morph_comp));
+    if (!morph_layout_) IGNIS_VK(vkCreatePipelineLayout(dev, &mlc, nullptr, &morph_layout_));
+    VkShaderModule cs = be.create_shader_module(be.shaders().get("morph.comp"));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
     ci.layout = morph_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &morph_pipeline_));
-    be.defer_destroy([p = morph_pipeline_, l = morph_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+    be.defer_destroy([p = morph_pipeline_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
+    if (!morph_layout_owned_) { morph_layout_owned_ = true; be.defer_destroy([l = morph_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); }); }
   }
   {  // GPU particle simulation (shaders/particle_sim.comp): one compute pipeline, three modes picked by a push constant
     VkPushConstantRange ppc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * 4};
@@ -871,13 +847,14 @@ void VkSceneRenderer::make_pipelines() {
     plc2.pSetLayouts = &bl;
     plc2.pushConstantRangeCount = 1;
     plc2.pPushConstantRanges = &ppc;
-    IGNIS_VK(vkCreatePipelineLayout(dev, &plc2, nullptr, &psim_layout_));
-    VkShaderModule cs = be.create_shader_module(spv_particle_sim_comp, sizeof(spv_particle_sim_comp));
+    if (!psim_layout_) IGNIS_VK(vkCreatePipelineLayout(dev, &plc2, nullptr, &psim_layout_));
+    VkShaderModule cs = be.create_shader_module(be.shaders().get("particle_sim.comp"));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
     ci.layout = psim_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &psim_pipeline_));
-    be.defer_destroy([p = psim_pipeline_, l = psim_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+    be.defer_destroy([p = psim_pipeline_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
+    if (!psim_layout_owned_) { psim_layout_owned_ = true; be.defer_destroy([l = psim_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); }); }
   }
   if (be.context().indirect_count_supported) {  // GPU cluster selection (shaders/cluster_cull.comp)
     VkPushConstantRange cpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullPush)};
@@ -886,26 +863,28 @@ void VkSceneRenderer::make_pipelines() {
     clc.pSetLayouts = &bl;
     clc.pushConstantRangeCount = 1;
     clc.pPushConstantRanges = &cpc;
-    IGNIS_VK(vkCreatePipelineLayout(dev, &clc, nullptr, &cull_layout_));
-    VkShaderModule cs = be.create_shader_module(spv_cluster_cull_comp, sizeof(spv_cluster_cull_comp));
+    if (!cull_layout_) IGNIS_VK(vkCreatePipelineLayout(dev, &clc, nullptr, &cull_layout_));
+    VkShaderModule cs = be.create_shader_module(be.shaders().get("cluster_cull.comp"));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
     ci.layout = cull_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &ci, nullptr, &cull_pipeline_));
-    be.defer_destroy([p = cull_pipeline_, l = cull_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+    be.defer_destroy([p = cull_pipeline_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
+    if (!cull_layout_owned_) { cull_layout_owned_ = true; be.defer_destroy([l = cull_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); }); }
     VkPushConstantRange hpc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 11 * 4};  // GPU Hi-Z build (shaders/hiz_build.comp)
     VkPipelineLayoutCreateInfo hlc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     hlc.setLayoutCount = 1;
     hlc.pSetLayouts = &bl;
     hlc.pushConstantRangeCount = 1;
     hlc.pPushConstantRanges = &hpc;
-    IGNIS_VK(vkCreatePipelineLayout(dev, &hlc, nullptr, &hiz_layout_));
-    VkShaderModule hs = be.create_shader_module(spv_hiz_build_comp, sizeof(spv_hiz_build_comp));
+    if (!hiz_layout_) IGNIS_VK(vkCreatePipelineLayout(dev, &hlc, nullptr, &hiz_layout_));
+    VkShaderModule hs = be.create_shader_module(be.shaders().get("hiz_build.comp"));
     VkComputePipelineCreateInfo hci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     hci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, hs, "main", nullptr};
     hci.layout = hiz_layout_;
     IGNIS_VK(vkCreateComputePipelines(dev, be.pipeline_cache(), 1, &hci, nullptr, &hiz_pipeline_));
-    be.defer_destroy([p = hiz_pipeline_, l = hiz_layout_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); vkDestroyPipelineLayout(d, l, nullptr); });
+    be.defer_destroy([p = hiz_pipeline_](VkDevice d) { vkDestroyPipeline(d, p, nullptr); });
+    if (!hiz_layout_owned_) { hiz_layout_owned_ = true; be.defer_destroy([l = hiz_layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); }); }
   }
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl)
@@ -913,10 +892,10 @@ void VkSceneRenderer::make_pipelines() {
                                              dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
 
   {
-    VkShaderModule kvs = be.create_shader_module(spv_sky_vert, sizeof(spv_sky_vert));
-    VkShaderModule kfs = be.create_shader_module(spv_sky_frag, sizeof(spv_sky_frag));
+    VkShaderModule kvs = be.create_shader_module(be.shaders().get("sky.vert"));
+    VkShaderModule kfs = be.create_shader_module(be.shaders().get("sky.frag"));
     sky_pipeline_ = make_pipeline(be, kvs, kfs, layout_, hdr_format_, depth_format_, false, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS_OR_EQUAL, false);
-    VkShaderModule cfs = be.create_shader_module(spv_sky_clouds_frag, sizeof(spv_sky_clouds_frag));
+    VkShaderModule cfs = be.create_shader_module(be.shaders().get("sky_clouds.frag"));
     cloud_pipeline_ = make_pipeline(be, kvs, cfs, layout_, hdr_format_, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   }
   shadow_pipeline_ = make_pipeline(be, svs, sfs, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
@@ -927,8 +906,8 @@ void VkSceneRenderer::make_pipelines() {
                                                   dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT, VK_COMPARE_OP_LESS, true, true);
 
   {  // particles: per-instance vertex input (ParticleInstance), blended, depth-tested without writing
-    VkShaderModule pvs = be.create_shader_module(spv_particle_vert, sizeof(spv_particle_vert));
-    VkShaderModule pfs = be.create_shader_module(spv_particle_frag, sizeof(spv_particle_frag));
+    VkShaderModule pvs = be.create_shader_module(be.shaders().get("particle.vert"));
+    VkShaderModule pfs = be.create_shader_module(be.shaders().get("particle.frag"));
     VkVertexInputBindingDescription pb{0, sizeof(ParticleInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
     VkVertexInputAttributeDescription pa[4] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, pos)},
                                                {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ParticleInstance, color)},
@@ -944,31 +923,38 @@ void VkSceneRenderer::make_pipelines() {
                                              false, false, &pv, k);
   }
 
-  tone_vs_ = be.create_shader_module(spv_fullscreen_vert, sizeof(spv_fullscreen_vert));
-  tone_fs_ = be.create_shader_module(spv_post_tonemap_frag, sizeof(spv_post_tonemap_frag));
-  prepass_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_vert, sizeof(spv_prepass_vert)),
-                                    be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
+  tone_vs_ = be.create_shader_module(be.shaders().get("fullscreen.vert"));
+  tone_fs_ = be.create_shader_module(be.shaders().get("post_tonemap.frag"));
+  prepass_pipeline_ = make_pipeline(be, be.create_shader_module(be.shaders().get("prepass.vert")),
+                                    be.create_shader_module(be.shaders().get("prepass.frag")), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                     depth_format_, true, false, VK_CULL_MODE_NONE);
-  prepass_skin_pipeline_ = make_pipeline(be, be.create_shader_module(spv_prepass_skin_vert, sizeof(spv_prepass_skin_vert)),
-                                         be.create_shader_module(spv_prepass_frag, sizeof(spv_prepass_frag)), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
+  prepass_skin_pipeline_ = make_pipeline(be, be.create_shader_module(be.shaders().get("prepass_skin.vert")),
+                                         be.create_shader_module(be.shaders().get("prepass.frag")), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                          depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
-  ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_frag, sizeof(spv_ssao_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+  ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("ssao.frag")), layout_, VK_FORMAT_R32_SFLOAT,
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  blur_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_ssao_blur_frag, sizeof(spv_ssao_blur_frag)), layout_, VK_FORMAT_R32_SFLOAT,
+  blur_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("ssao_blur.frag")), layout_, VK_FORMAT_R32_SFLOAT,
                                  VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  taa_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_taa_frag, sizeof(spv_taa_frag)), layout_, hdr_format_,
+  taa_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("taa.frag")), layout_, hdr_format_,
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  dof_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_dof_frag, sizeof(spv_dof_frag)), layout_, hdr_format_,
+  dof_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("dof.frag")), layout_, hdr_format_,
                                 VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  shafts_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_shafts_frag, sizeof(spv_shafts_frag)), layout_, hdr_format_,
+  shafts_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("shafts.frag")), layout_, hdr_format_,
                                    VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_bloom_frag, sizeof(spv_bloom_frag)), layout_, hdr_format_,
+  bloom_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("bloom.frag")), layout_, hdr_format_,
                                   VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  ae_lum_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_exposure_lum_frag, sizeof(spv_exposure_lum_frag)), layout_,
+  ae_lum_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("exposure_lum.frag")), layout_,
                                   VK_FORMAT_R32_SFLOAT, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
-  ae_adapt_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(spv_exposure_adapt_frag, sizeof(spv_exposure_adapt_frag)), layout_,
+  ae_adapt_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("exposure_adapt.frag")), layout_,
                                     VK_FORMAT_R32_SFLOAT, VK_FORMAT_UNDEFINED, false, false, VK_CULL_MODE_NONE);
   tonemap_pipeline(be.backbuffer_format_hint());
+}
+
+void VkSceneRenderer::reload_shaders() {
+  if (shader_gen_ == be_->shaders().generation()) return;
+  be_->wait_idle();   // the old pipelines may be in flight; they are destroyed with the backend (a reload is a development action)
+  tone_pipes_.clear();
+  make_pipelines();
 }
 
 VkPipeline VkSceneRenderer::tonemap_pipeline(VkFormat fmt) {

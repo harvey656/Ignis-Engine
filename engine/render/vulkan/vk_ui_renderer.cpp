@@ -4,8 +4,6 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "ui.frag.spv.h"
-#include "ui.vert.spv.h"
 
 namespace ignis {
 namespace {
@@ -58,11 +56,21 @@ VkUiRenderer::VkUiRenderer(VulkanBackend& be) : be_(&be) {
   plc.pPushConstantRanges = &pcr;
   IGNIS_VK(vkCreatePipelineLayout(be.device(), &plc, nullptr, &layout_));
   be.defer_destroy([l = layout_](VkDevice d) { vkDestroyPipelineLayout(d, l, nullptr); });
-  vs_ = be.create_shader_module(spv_ui_vert, sizeof(spv_ui_vert));
-  fs_ = be.create_shader_module(spv_ui_frag, sizeof(spv_ui_frag));
+  vs_ = be.create_shader_module(be.shaders().get("ui.vert"));
+  fs_ = be.create_shader_module(be.shaders().get("ui.frag"));
+  shader_gen_ = be.shaders().generation();
   vbufs_.resize(4);
   ibufs_.resize(4);
   pipeline(be.backbuffer_format_hint());
+}
+
+void VkUiRenderer::reload_shaders() {
+  if (shader_gen_ == be_->shaders().generation()) return;
+  be_->wait_idle();
+  shader_gen_ = be_->shaders().generation();
+  vs_ = be_->create_shader_module(be_->shaders().get("ui.vert"));
+  fs_ = be_->create_shader_module(be_->shaders().get("ui.frag"));
+  pipes_.clear();   // rebuilt on use; the old ones go with the backend
 }
 
 VkUiRenderer::~VkUiRenderer() {

@@ -22,6 +22,7 @@
 
 #include "render/backend.h"
 #include "render/render_graph.h"
+#include "render/shader_library.h"
 
 #if defined(__MINGW32__) && !defined(__ID3D12PipelineLibrary_INTERFACE_DEFINED__)
 // mingw-w64's d3d12.h declares ID3D12Device1::CreatePipelineLibrary but not the interface it returns.
@@ -142,6 +143,10 @@ public:
   // ---- pipeline cache ----------------------------------------------------------------------------------------------
   // Create PSOs through these so they are looked up in / stored to the pipeline library. `name` must be unique
   // per pipeline. Without library support (older runtimes, Wine/vkd3d) they simply create the PSO.
+  // The renderers' shaders (built-in DXIL, or compiled from sources for hot reload: docs/SHADERS.md)
+  ShaderLibrary& shaders() { return shaders_; }
+  // While set, PSOs are created without the pipeline library (its entries are keyed by name: rebuilt shaders would not match them).
+  void set_bypass_pipeline_library(bool on) { bypass_library_ = on; }
   ComPtr<ID3D12PipelineState> create_graphics_pso(const wchar_t* name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d);
   ComPtr<ID3D12PipelineState> create_compute_pso(const wchar_t* name, const D3D12_COMPUTE_PIPELINE_STATE_DESC& d);
   bool pipeline_cache_supported() const { return library_ != nullptr; }
@@ -186,6 +191,7 @@ public:
   static ComPtr<ID3DBlob> compile_hlsl(const char* source, const char* entry, const char* target);
   // a precompiled shader (DXIL built from shaders/*.hlsl, docs/SHADERS.md) as a blob
   static ComPtr<ID3DBlob> shader_blob(const void* code, size_t size);
+  static ComPtr<ID3DBlob> shader_blob(const ShaderCode& c) { return shader_blob(c.data, c.size); }
 
   // Records into a temporary DIRECT command list, submits it and waits for the GPU to go idle. For load-time uploads
   // (staging copies), never per frame. The caller owns resource states: leave copied-to resources in their final state.
@@ -202,6 +208,8 @@ public:
   bool read_back(std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h);  // sRGB-encoded RGBA8
 
 private:
+  ShaderLibrary shaders_{ShaderTarget::Dxil, builtin_shaders_dxil()};
+  bool bypass_library_ = false;
   struct CmdSlot {
     ComPtr<ID3D12CommandAllocator> alloc;
     ComPtr<ID3D12GraphicsCommandList> list;

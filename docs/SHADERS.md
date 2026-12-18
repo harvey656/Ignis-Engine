@@ -1,6 +1,6 @@
 # Shaders
 
-Ignis is moving to **one set of HLSL shaders for both backends**, compiled by the DirectX Shader Compiler (DXC): to SPIR-V for
+Ignis has **one set of HLSL shaders for both backends**, compiled by the DirectX Shader Compiler (DXC): to SPIR-V for
 Vulkan and to DXIL (shader model 6) for Direct3D 12. Both scene renderers and both UI renderers use the files in `shaders/`.
 
 | Stage | What | State |
@@ -8,7 +8,7 @@ Vulkan and to DXIL (shader model 6) for Direct3D 12. Both scene renderers and bo
 | 1 | DXC toolchain: `ShaderCompiler`, shipped DXC library, CI | done |
 | 2 | Vulkan renderer on the shared HLSL (SPIR-V) | done |
 | 3 | D3D12 renderer on the same files (DXIL) | done |
-| 4 | Hot reload, variants, cache, project shader folders | planned |
+| 4 | Hot reload, variants, cache, project shader folders | done |
 
 ## The shader files (`shaders/`)
 
@@ -63,6 +63,37 @@ ignis::ShaderResult r = ignis::ShaderCompiler::get().compile(d);
 - `IGNIS_SPIRV` or `IGNIS_DXIL` is defined to 1 so a shader can branch on the target.
 - Release builds use `-O3` and strip DXIL debug data and reflection; `debug = true` gives `-Zi -Od` with embedded debug info.
 - `dxc_arguments(desc)` returns the exact command line, which also works with the `dxc` executable.
+
+## Hot reload and project shaders (`render/shader_library.h`)
+
+Each backend has a `ShaderLibrary` (`be->shaders()`) that the renderers take their code from by name (`"mesh.frag"`,
+`"mesh_skin.vert"`, ...). It starts with the code built into the engine and can compile replacements from source while running.
+
+- **Project overrides.** Put a file named like an engine shader in your project's `shaders/` folder (or pass `ignis_run --shaders DIR`)
+  and it replaces the engine's: copy `mesh.frag.hlsl` from the engine's `shaders/` folder and change it. Folders are searched in
+  order: `--shaders`, then `<project>/shaders`, then the engine's own sources. An override can `#include "ignis.hlsli"` and the other
+  engine headers; a header next to it with the same name wins for that shader. Overrides are compiled when the game starts (DXC ships
+  next to the executables).
+- **Hot reload.** With a window, `ignis_run` and the editor look for changed sources twice a second; the editor's *Edit > Reload
+  Shaders* looks at once. A shader is recompiled when its file or anything it includes changes, then the renderers rebuild their
+  pipelines (after waiting for the GPU). A shader that does not compile keeps its last good code and its errors go to the console
+  (the editor's Console panel); a shader that compiles but cannot make a pipeline is undone the same way. Deleting an override goes
+  back to the engine's shader. `ignis_run --no-hot-shaders` turns the watch off (overrides still compile at start).
+- **Engine sources.** The engine's own `shaders/` folder is found through `IGNIS_SHADER_DIR`, then `shaders/` next to the executable
+  (packages ship it), then the source tree it was built from. Its files are taken to match the built-in code until they change, so
+  editing them in a source checkout also reloads live.
+- **Variants.** A shader name is a source file plus at most one define (`mesh_skin.vert` = `mesh.vert.hlsl` with `SKINNED`). The table
+  comes from the build (`cmake/IgnisShaders.cmake` writes it next to the embedded code), so overriding `mesh.vert.hlsl` replaces both.
+- **Cache.** Compiled code is kept in `<project>/.cache/shaders` (without a project: the system temp folder), keyed by the source,
+  the compile arguments and the contents of every included file, so starting again does not compile again.
+
+From code: `setup_shader_sources(lib, project_dir, extra_dir)` points a library at those folders and `refresh_and_reload(lib, force,
+&scene_renderer, &ui_renderer, ...)` recompiles and rebuilds (`render/shader_reload.h`); the samples' `VulkanApp` / `D3D12App` wrap it
+as `app.reload_shaders()`.
+
+Limits: an override must keep the engine shader's interface (inputs, outputs, bindings, push block), since the renderers build the
+same pipelines around it; overriding a header (`ignis.hlsli`, `vertex_common.hlsli`) in a project only affects shaders compiled from
+that project, not the engine's own built-in code. Changing push-constant layouts or adding passes still needs C++.
 
 ## Where DXC comes from
 

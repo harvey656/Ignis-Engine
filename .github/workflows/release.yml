@@ -44,6 +44,7 @@ jobs:
           unpacked/ignis_run --version
           unpacked/ignis_relay --version
           test -f unpacked/libdxcompiler.so
+          test -f unpacked/shaders/ignis.hlsli && test -f unpacked/shaders/mesh.frag.hlsl
           cat unpacked/ignis-install.json
       - uses: actions/upload-artifact@v4
         with: { name: engine-linux, path: "dist/*.tar.gz" }

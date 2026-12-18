@@ -5,9 +5,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "ui.vert.dxil.h"   // compiled from shaders/ui.*.hlsl at build time
-#include "ui.frag.dxil.h"
-
 namespace ignis {
 namespace {
 
@@ -47,8 +44,9 @@ bool is_srgb(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f =
 
 D3D12UiRenderer::D3D12UiRenderer(D3D12Backend& be) : be_(&be) {
   be.bindless_root_signature();   // throws when bindless is unsupported
-  vs_ = D3D12Backend::shader_blob(dxil_ui_vert, sizeof(dxil_ui_vert));
-  ps_ = D3D12Backend::shader_blob(dxil_ui_frag, sizeof(dxil_ui_frag));
+  vs_ = D3D12Backend::shader_blob(be.shaders().get("ui.vert"));
+  shader_gen_ = be.shaders().generation();
+  ps_ = D3D12Backend::shader_blob(be.shaders().get("ui.frag"));
   vbufs_.resize(4);
   ibufs_.resize(4);
   pso(D3D12Backend::kBackbufferFormat);
@@ -127,6 +125,16 @@ void D3D12UiRenderer::sync_atlas(ui::GlyphAtlas& atlas) {
   while (atlas.take_dirty(&x, &y, &w, &h)) {}
 }
 
+void D3D12UiRenderer::reload_shaders() {
+  if (shader_gen_ == be_->shaders().generation()) return;
+  be_->wait_idle();
+  shader_gen_ = be_->shaders().generation();
+  vs_ = D3D12Backend::shader_blob(be_->shaders().get("ui.vert"));
+  ps_ = D3D12Backend::shader_blob(be_->shaders().get("ui.frag"));
+  psos_.clear();
+  reloaded_ = true;
+}
+
 ID3D12PipelineState* D3D12UiRenderer::pso(DXGI_FORMAT fmt) {
   for (auto& p : psos_)
     if (p.first == fmt) return p.second.Get();
@@ -158,7 +166,14 @@ ID3D12PipelineState* D3D12UiRenderer::pso(DXGI_FORMAT fmt) {
   d.RTVFormats[0] = fmt;
   d.SampleDesc = {1, 0};
   const std::wstring name = L"ui_" + std::to_wstring(unsigned(fmt));
-  psos_.push_back({fmt, be_->create_graphics_pso(name.c_str(), d)});
+  be_->set_bypass_pipeline_library(reloaded_);   // after a reload the library's entry for this name has the old shaders
+  try {
+    psos_.push_back({fmt, be_->create_graphics_pso(name.c_str(), d)});
+  } catch (...) {
+    be_->set_bypass_pipeline_library(false);
+    throw;
+  }
+  be_->set_bypass_pipeline_library(false);
   return psos_.back().second.Get();
 }
 

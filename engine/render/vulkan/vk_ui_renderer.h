@@ -11,6 +11,8 @@ namespace ignis {
 
 class VkUiRenderer {
 public:
+  // Rebuilds the pipelines when the backend's shader library changed (hot reload: docs/SHADERS.md).
+  void reload_shaders();
   explicit VkUiRenderer(VulkanBackend& be);   // needs bindless (VulkanBackend::bindless_supported()); throws std::runtime_error otherwise
   ~VkUiRenderer();
   VkUiRenderer(const VkUiRenderer&) = delete;
@@ -50,6 +52,7 @@ private:
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
   std::vector<std::pair<VkFormat, VkPipeline>> pipes_;
+  uint64_t shader_gen_ = 0;
   Image atlas_;
   uint64_t atlas_revision_ = 0;
   std::vector<Image> images_;      // by texture id (image == null: free)

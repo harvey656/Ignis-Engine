@@ -123,6 +123,10 @@ public:
   struct WindowState { bool real = false, custom_frame = false, maximized = false; };   // real = false: headless (the title bar is drawn anyway)
   void set_window_state(const WindowState& s) { win_state_ = s; }
   WindowCommand take_window_command() { const WindowCommand c = win_cmd_; win_cmd_ = WindowCommand::None; return c; }
+  // Edit > Reload Shaders: main.cpp recompiles changed shader sources (docs/SHADERS.md) and reports with shader_report().
+  bool take_shader_reload() { const bool r = shader_reload_; shader_reload_ = false; return r; }
+  void request_shader_reload() { shader_reload_ = true; }
+  void shader_report(const std::string& summary, const std::string& errors, bool popup);   // popup: errors in a dialog, else in the console
   bool title_bar_drag_at(float x, float y) const;
   // Workspaces (editor/workspaces.h): switching keeps each one's layout. Unknown ids are ignored.
   void set_workspace(const std::string& id);
@@ -682,7 +686,7 @@ private:
   RenderSettings render_;
   float fov_deg_ = 60.f;
 
-  bool quit_ = false, reset_layout_ = false;
+  bool quit_ = false, reset_layout_ = false, shader_reload_ = false;
   bool want_unsaved_popup_ = false, want_error_popup_ = false;
   std::function<void()> pending_action_;
   std::string error_;
