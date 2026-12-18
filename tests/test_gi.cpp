@@ -139,7 +139,7 @@ int main() {
     const std::vector<float>& a = v.irradiance_atlas();
     const uint32_t w = v.irradiance_width();
     CHECK(w == 4 * 8 && v.irradiance_height() == 2 * 8 && v.distance_width() == 4 * 16);
-    CHECK(a[(0 * w + 1) * 4] == a[(1 * w + 6) * 4] && a[(0 * w + 0) * 4] == a[(6 * w + 6) * 4] && a[3] == 1.f);
+    CHECK(a[(0 * w + 1) * 4] == a[(1 * w + 6) * 4] && a[(0 * w + 0) * 4] == a[(6 * w + 6) * 4] && a[3] == 2.f);
   }
 
   // ---- colour bleeding: a red wall tints the white floor next to it ----
@@ -229,6 +229,99 @@ int main() {
     CHECK(c.probe_updates(3) == 1 && c.probe_updates(4) == 0);
     c.update(s, l, 4);
     CHECK(c.probe_updates(4) == 1 && c.probe_updates(0) == 2 && c.probe_updates(2) == 1);
+  }
+
+
+  // ---- scrolling keeps the probes that stay in range; new ones are traced first ----
+  {
+    TraceScene s;
+    s.build();
+    Lights l;
+    l.sky = [](V3 d) { return V3{d.x * 0.5f + 0.5f, 0.3f, 0.2f}; };
+    VolumeDesc d;
+    d.spacing = {1, 1, 1};
+    d.counts[0] = 4;
+    d.counts[1] = 2;
+    d.counts[2] = 3;
+    ProbeVolume v(d);
+    v.update(s, l);
+    const V3 before = v.probe_irradiance(1 + 4 * 1 + 8 * 2, {1, 0, 0});   // probe (1, 1, 2)
+    v.scroll(1, 0, 0);
+    CHECK(near(v.desc().origin.x, 1.f, 1e-6f) && v.fresh_probes() == 2 * 3);
+    const V3 after = v.probe_irradiance(0 + 4 * 1 + 8 * 2, {1, 0, 0});    // the same probe is now (0, 1, 2)
+    CHECK(near(before.x, after.x, 1e-6f) && near(before.y, after.y, 1e-6f) && v.probe_updates(0 + 4 + 16) == 1);
+    CHECK(v.probe_updates(3) == 0 && v.irradiance_atlas()[(0 * v.irradiance_width() + 3 * 8 + 2) * 4 + 3] == 0.f);   // a new probe is not used yet
+    v.update(s, l, 6);
+    CHECK(v.fresh_probes() == 0 && v.probe_updates(0) == 1);
+    v.scroll(0, 0, -10);   // all out of range
+    CHECK(v.fresh_probes() == v.probe_count());
+  }
+
+  // ---- relocation: a probe inside a small solid box moves out of it and is used ----
+  {
+    TraceScene s;
+    const uint32_t m = s.add_material({});
+    box(s, {0.75f, -0.25f, -0.25f}, {1.25f, 0.25f, 0.25f}, m, false);   // around the probe at (1, 0, 0)
+    quad(s, {-5, -1, -5}, {5, -1, -5}, {5, -1, 5}, {-5, -1, 5}, {0, 1, 0}, m);
+    s.build();
+    Lights l;
+    l.sky = [](V3) { return V3{1, 1, 1}; };
+    VolumeDesc d;
+    d.spacing = {1, 1, 1};
+    d.counts[0] = 3;
+    d.counts[1] = 1;
+    d.counts[2] = 2;
+    d.relocate = true;
+    ProbeVolume v(d);
+    uint32_t moved = 0;
+    for (int i = 0; i < 4; ++i) moved += v.update(s, l).relocated;
+    const V3 p = v.probe_position(1), o = v.probe_offset(1);
+    const bool out = std::abs(p.x - 1.f) > 0.25f || std::abs(p.y) > 0.25f || std::abs(p.z) > 0.25f;
+    std::printf("relocation: probe 1 moved by (%.2f %.2f %.2f), %u moves\n", o.x, o.y, o.z, moved);
+    CHECK(moved >= 1 && out && v.probe_active(1) && v.probe_updates(1) > 0);
+    CHECK(std::abs(o.x) <= 0.45f + 1e-5f && std::abs(o.y) <= 0.45f + 1e-5f && std::abs(o.z) <= 0.45f + 1e-5f);
+    CHECK(length(v.probe_offset(0)) < 1e-6f);   // probes in the open stay put
+    const float a = v.irradiance_atlas()[(1 * v.irradiance_width() + 8 + 1) * 4 + 3];
+    CHECK(near(a, 2.f + o.y, 1e-5f));   // the offset reaches the renderers
+  }
+
+  // ---- cascades: snapped levels of doubling spacing that follow a point ----
+  {
+    TraceScene s;
+    s.build();
+    Lights l;
+    l.sky = [](V3) { return V3{0.4f, 0.5f, 0.6f}; };
+    VolumeDesc d;
+    d.spacing = {1, 1, 1};
+    d.counts[0] = 4;
+    d.counts[1] = 4;
+    d.counts[2] = 4;
+    ProbeCascades c;
+    c.configure(d, 2);
+    CHECK(c.levels() == 2 && c.probe_count() == 128);
+    c.follow({10.3f, 1.2f, -3.7f});
+    CHECK(near(c.level(0).desc().origin.x, 8.5f, 1e-5f) && near(c.level(0).desc().origin.z, -5.5f, 1e-5f) && near(c.level(1).desc().spacing.x, 2.f, 1e-6f));
+    CHECK(near(c.level(1).desc().origin.x, 7.f, 1e-5f));   // (floor(10.3 / 2) - 2 + 0.5) * 2
+    c.update(s, l);
+    float cov = 0;
+    V3 e = c.irradiance({10.f, 1.f, -4.f}, {0, 1, 0}, {}, &cov);
+    CHECK(cov == 1.f && near(e.x, 0.4f, 1e-3f) && near(e.z, 0.6f, 1e-3f));
+    e = c.irradiance({12.5f, 1.f, -4.f}, {0, 1, 0}, {}, &cov);   // outside level 0, inside level 1
+    CHECK(cov == 1.f && near(e.y, 0.5f, 1e-3f));
+    c.irradiance({40.f, 1.f, -4.f}, {0, 1, 0}, {}, &cov);
+    CHECK(cov == 0.f);
+    const uint32_t fresh = c.follow({11.4f, 1.2f, -3.7f});   // one cell along x for level 0, none for level 1
+    CHECK(fresh == 16 && c.level(0).fresh_probes() == 16 && c.level(1).fresh_probes() == 0);
+    const UpdateStats st = c.update(s, l, 16);
+    CHECK(st.probes == 16 && c.level(0).fresh_probes() == 0);
+    std::vector<float> atlas;
+    uint32_t w = 0, h = 0;
+    c.irradiance_atlas(&atlas, &w, &h);
+    CHECK(w == 128 && h == 64 && atlas.size() == size_t(w) * h * 4);
+    c.distance_atlas(&atlas, &w, &h);
+    CHECK(w == 256 && h == 128 && atlas.size() == size_t(w) * h * 4);
+    c.place({0, 0, 0});   // a fixed volume: centred as it is
+    CHECK(near(c.level(0).desc().origin.x, -1.5f, 1e-6f) && near(c.level(1).desc().origin.x, -3.f, 1e-6f));
   }
 
   std::printf("gi: ok\n");

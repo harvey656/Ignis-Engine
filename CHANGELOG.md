@@ -59,6 +59,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   lights and the sky, updates the probes on the job system and passes the atlases to Vulkan and Direct3D 12, whose mesh and particle
   shaders take their diffuse ambient light from the probes. Runs in `ignis_run` (`--no-gi` to turn it off) and the editor viewport;
   Cornell box sample in `samples/assets/gi`. Spot lights in the GI tracer now use the renderer's cone falloff.
+- Lumina GI, stage 3: open worlds. `GiVolume` gains `cascades` (up to 4 nested levels of doubling spacing, blended without seams),
+  `follow_camera` (levels scroll with the camera by whole cells, keeping the probes still in range), `relocate` (probes move out of walls
+  and away from surfaces) and `budget_ms` (probes per frame adapt to a time budget). New and moved probes are traced first. Terrains are
+  traced as a coarse height grid around the camera (`TerrainSystem::surface_at`), only meshes near the camera are gathered, and only the
+  probes that changed are converted for upload. The open-world sample uses three levels.
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)

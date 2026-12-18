@@ -11,6 +11,8 @@ player on a lake shore.
   weather in the Lighting workspace, then Play.
 * Your own textures: in the `terrain` entity's **TerrainLayers** component, set `albedo0`..`albedo5` / `normal0`..`normal5` to image paths in the
   project (and `tile`, metres per repeat). Empty paths use the generated textures.
+* Bounced light: the `lumina gi` entity's **GiVolume** keeps three levels of irradiance probes (4, 8 and 16 m apart) around the camera, traced
+  within 6 ms a frame; see docs/GLOBAL_ILLUMINATION.md. `--no-gi` turns it off.
 * Your game code: `script/src/lib.rs` (Rust). It already finds the player and follows it with a body; see docs/SCRIPTING.md and docs/CHARACTER.md.
 
 Sizes to know: the terrain loads in full (heights, collider, all chunks) when the scene opens, so a much larger world is better split into several

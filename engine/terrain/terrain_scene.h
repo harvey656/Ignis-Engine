@@ -70,6 +70,8 @@ class TerrainSystem {
   bool height_at(World& world, float x, float z, float* y, float* normal = nullptr) const;
   // Nearest terrain surface hit by the ray (direction need not be unit length), up to max_distance.
   bool raycast(World& world, const float origin[3], const float dir[3], float max_distance, TerrainHit* hit) const;
+  // Height and surface colour (linear: the layer colours blended by the splat weights, without detail noise) at world (x, z); for Lumina GI's ground.
+  bool surface_at(World& world, float x, float z, float* y, float rgb[3]) const;
 
   // Built data of a terrain entity (null if it has none yet / is not a terrain).
   const TerrainData* data(Entity terrain) const;

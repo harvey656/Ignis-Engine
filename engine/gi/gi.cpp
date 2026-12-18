@@ -297,17 +297,51 @@ void ProbeVolume::reset() {
     p.d2.assign(kDT * kDT, 0.f);
     p.updates = 0;
     p.active = true;
+    p.offset = {};
   }
   irr_atlas_.assign(size_t(irradiance_width()) * irradiance_height() * 4, 0.f);
-  dist_atlas_.assign(size_t(distance_width()) * distance_height() * 2, 0.f);
+  dist_atlas_.assign(size_t(distance_width()) * distance_height() * 4, 0.f);
+  dirty_all_ = true;
+  dirty_.clear();
   for (uint32_t i = 0; i < probe_count(); ++i) write_tiles(i);
   next_ = 0;
   ++version_;
 }
 
-V3 ProbeVolume::probe_position(uint32_t i) const {
+V3 ProbeVolume::grid_position(uint32_t i) const {
   const uint32_t x = i % desc_.counts[0], y = (i / desc_.counts[0]) % desc_.counts[1], z = i / (desc_.counts[0] * desc_.counts[1]);
   return desc_.origin + V3{desc_.spacing.x * float(x), desc_.spacing.y * float(y), desc_.spacing.z * float(z)};
+}
+V3 ProbeVolume::probe_position(uint32_t i) const { return grid_position(i) + state_[i].offset; }
+
+uint32_t ProbeVolume::fresh_probes() const {
+  uint32_t n = 0;
+  for (const Probe& p : state_) n += p.updates == 0 ? 1 : 0;
+  return n;
+}
+
+void ProbeVolume::scroll(int dx, int dy, int dz) {
+  if (!dx && !dy && !dz) return;
+  const int c[3] = {int(desc_.counts[0]), int(desc_.counts[1]), int(desc_.counts[2])};
+  std::vector<Probe> old(state_.size());
+  old.swap(state_);
+  for (Probe& p : state_) {
+    p.irr.assign(kIT * kIT, V3{});
+    p.d1.assign(kDT * kDT, 0.f);
+    p.d2.assign(kDT * kDT, 0.f);
+  }
+  for (int z = 0; z < c[2]; ++z)
+    for (int y = 0; y < c[1]; ++y)
+      for (int x = 0; x < c[0]; ++x) {
+        const int sx = x + dx, sy = y + dy, sz = z + dz;   // where this probe's grid point was
+        if (sx < 0 || sy < 0 || sz < 0 || sx >= c[0] || sy >= c[1] || sz >= c[2]) continue;
+        state_[size_t(x) + size_t(c[0]) * (size_t(y) + size_t(c[1]) * size_t(z))] = std::move(old[size_t(sx) + size_t(c[0]) * (size_t(sy) + size_t(c[1]) * size_t(sz))]);
+      }
+  desc_.origin = desc_.origin + V3{desc_.spacing.x * float(dx), desc_.spacing.y * float(dy), desc_.spacing.z * float(dz)};
+  dirty_all_ = true;
+  dirty_.clear();
+  for (uint32_t i = 0; i < probe_count(); ++i) write_tiles(i);
+  ++version_;
 }
 
 float ProbeVolume::max_distance() const {
@@ -317,8 +351,16 @@ float ProbeVolume::max_distance() const {
   return 1.5f * s * c;
 }
 
+void ProbeVolume::take_dirty(std::vector<uint32_t>* probes, bool* all) {
+  probes->swap(dirty_);
+  dirty_.clear();
+  *all = dirty_all_;
+  dirty_all_ = false;
+}
+
 void ProbeVolume::write_tiles(uint32_t i) {
   const Probe& p = state_[i];
+  if (!dirty_all_) dirty_.push_back(i);
   const uint32_t x = i % desc_.counts[0], y = (i / desc_.counts[0]) % desc_.counts[1], z = i / (desc_.counts[0] * desc_.counts[1]);
   const uint32_t col = x + y * desc_.counts[0], row = z;
   {
@@ -333,7 +375,7 @@ void ProbeVolume::write_tiles(uint32_t i) {
         o[0] = c.x;
         o[1] = c.y;
         o[2] = c.z;
-        o[3] = p.active ? 1.f : 0.f;
+        o[3] = p.active && p.updates > 0 ? 2.f + p.offset.y / desc_.spacing.y : 0.f;
       }
   }
   {
@@ -344,9 +386,11 @@ void ProbeVolume::write_tiles(uint32_t i) {
         int sx, sy;
         border_source(tx, ty, kDT, &sx, &sy);
         const size_t k = size_t(sy - 1) * kDT + size_t(sx - 1);
-        float* o = &dist_atlas_[((oy + size_t(ty)) * w + ox + size_t(tx)) * 2];
+        float* o = &dist_atlas_[((oy + size_t(ty)) * w + ox + size_t(tx)) * 4];
         o[0] = p.d1[k];
         o[1] = p.d2[k];
+        o[2] = p.offset.x / desc_.spacing.x;
+        o[3] = p.offset.z / desc_.spacing.z;
       }
   }
 }
@@ -358,14 +402,26 @@ UpdateStats ProbeVolume::update(const TraceScene& scene, const Lights& lights, u
   const float tmax = max_distance();
   const float eps = 1e-3f * std::max(desc_.spacing.x, std::max(desc_.spacing.y, desc_.spacing.z));
   ++frame_;
-  std::vector<uint32_t> batch(n);
-  for (uint32_t k = 0; k < n; ++k) batch[k] = (next_ + k) % total;
-  next_ = (next_ + n) % total;
+  // probes never traced first, then round robin over the others
+  std::vector<uint32_t> batch;
+  batch.reserve(n);
+  for (uint32_t i = 0; i < total && batch.size() < n; ++i)
+    if (state_[i].updates == 0) batch.push_back(i);
+  const uint32_t start = next_;
+  for (uint32_t k = 0; k < total && batch.size() < n; ++k) {
+    const uint32_t i = (start + k) % total;
+    if (state_[i].updates == 0) continue;
+    batch.push_back(i);
+    next_ = (i + 1) % total;
+  }
+  const float smin = std::min(desc_.spacing.x, std::min(desc_.spacing.y, desc_.spacing.z));
 
   struct Result {
     std::vector<V3> irr;
     std::vector<float> d1, d2;
     bool active = true;
+    bool moved = false;
+    V3 offset;
   };
   std::vector<Result> res(n);
   const uint32_t R = desc_.rays;
@@ -415,6 +471,8 @@ UpdateStats ProbeVolume::update(const TraceScene& scene, const Lights& lights, u
       random_rotation(rng, rot);
       const V3 origin = probe_position(pi);
       uint32_t back = 0;
+      float near_back = 1e30f, near_front = 1e30f;
+      V3 back_dir{}, front_dir{};
       for (uint32_t r = 0; r < R; ++r) {
         const V3 f = fibonacci(r, R);
         const V3 d = normalize({dot(rot[0], f), dot(rot[1], f), dot(rot[2], f)});
@@ -425,15 +483,28 @@ UpdateStats ProbeVolume::update(const TraceScene& scene, const Lights& lights, u
           dist[r] = tmax;
         } else if (!h.front) {
           ++back;
+          if (h.t < near_back) { near_back = h.t; back_dir = d; }
           rad[r] = {};
           dist[r] = h.t * 0.2f;   // (shortened: back faces must not let surfaces see this probe)
         } else {
           rad[r] = shade(origin + d * h.t, h.normal, scene.material(h.material));
           dist[r] = h.t;
+          if (h.t < near_front) { near_front = h.t; front_dir = d; }
         }
       }
       Result& out = res[k];
       out.active = float(back) <= desc_.backface_limit * float(R);
+      if (desc_.relocate) {
+        const V3 was = state_[pi].offset;
+        const float keep = desc_.min_frontface * smin;
+        V3 off = was;
+        if (!out.active && near_back < 1e29f) off = off + back_dir * (near_back + keep * 0.5f);   // out through the nearest back face
+        else if (near_front < keep) off = off - front_dir * (keep - near_front);              // away from a surface it is too close to
+        const V3 lim = desc_.spacing * 0.45f;
+        off = {std::clamp(off.x, -lim.x, lim.x), std::clamp(off.y, -lim.y, lim.y), std::clamp(off.z, -lim.z, lim.z)};
+        out.offset = off;
+        out.moved = length(off - was) > 0.01f * smin;
+      }
       out.irr.resize(kIT * kIT);
       for (int j = 0; j < kIT; ++j)
         for (int i = 0; i < kIT; ++i) {
@@ -483,6 +554,12 @@ UpdateStats ProbeVolume::update(const TraceScene& scene, const Lights& lights, u
     }
     p.active = r.active;
     ++p.updates;
+    if (r.moved) {
+      // a probe that was inside geometry starts again from its new place (traced first next time); one nudged off a surface keeps its light
+      if (!r.active) p.updates = 0;
+      p.offset = r.offset;
+      ++st.relocated;
+    }
     write_tiles(batch[k]);
   }
   st.probes = n;
@@ -518,13 +595,13 @@ V3 ProbeVolume::probe_distance(uint32_t i, V3 dir) const {
   const float ax = std::clamp(fx - float(x0), 0.f, 1.f), ay = std::clamp(fy - float(y0), 0.f, 1.f);
   const size_t ox = size_t(x + y * desc_.counts[0]) * kDTile, oy = size_t(z) * kDTile;
   auto at = [&](int tx, int ty) {
-    const float* p = &dist_atlas_[((oy + size_t(ty)) * w + ox + size_t(tx)) * 2];
+    const float* p = &dist_atlas_[((oy + size_t(ty)) * w + ox + size_t(tx)) * 4];
     return V3{p[0], p[1], 0};
   };
   return lerp3(lerp3(at(x0, y0), at(x0 + 1, y0), ax), lerp3(at(x0, y0 + 1), at(x0 + 1, y0 + 1), ax), ay);
 }
 
-V3 ProbeVolume::irradiance(V3 P, V3 N, V3 view, float* coverage) const {
+V3 ProbeVolume::irradiance(V3 P, V3 N, V3 view, float* coverage, float* inner) const {
   const float smin = std::min(desc_.spacing.x, std::min(desc_.spacing.y, desc_.spacing.z));
   const V3 bias = (N * desc_.normal_bias - view * desc_.view_bias) * smin;
   const V3 Pb = P + bias;
@@ -575,7 +652,154 @@ V3 ProbeVolume::irradiance(V3 P, V3 N, V3 view, float* coverage) const {
     ws += w;
   }
   if (coverage) *coverage = ws > 0 ? std::clamp(1.f - outside, 0.f, 1.f) : 0.f;
+  if (inner) *inner = ws > 0 ? std::clamp(-outside, 0.f, 1.f) : 0.f;
   return ws > 0 ? sum * (1.f / ws) : V3{};
+}
+
+// ---- cascades ---------------------------------------------------------------------------------------------------------------------------
+namespace {
+VolumeDesc level_desc(const VolumeDesc& base, uint32_t c, V3 origin) {
+  VolumeDesc d = base;
+  const float f = float(1u << c);
+  d.spacing = base.spacing * f;
+  d.max_distance = base.max_distance * f;
+  d.seed = base.seed + c * 7919u;
+  d.origin = origin;
+  return d;
+}
+}  // namespace
+
+void ProbeCascades::configure(const VolumeDesc& base, uint32_t levels) {
+  base_ = base;
+  vols_.clear();
+  levels = std::clamp(levels, 1u, 4u);
+  for (uint32_t c = 0; c < levels; ++c) vols_.push_back(std::make_unique<ProbeVolume>(level_desc(base, c, base.origin)));
+  snapped_ = false;
+}
+
+bool ProbeCascades::place(V3 centre) {
+  bool changed = false;
+  for (uint32_t c = 0; c < levels(); ++c) {
+    const VolumeDesc& d = vols_[c]->desc();
+    const V3 o = centre - V3{d.spacing.x * float(d.counts[0] - 1), d.spacing.y * float(d.counts[1] - 1), d.spacing.z * float(d.counts[2] - 1)} * 0.5f;
+    if (snapped_ || o.x != d.origin.x || o.y != d.origin.y || o.z != d.origin.z) {
+      vols_[c] = std::make_unique<ProbeVolume>(level_desc(base_, c, o));
+      changed = true;
+    }
+  }
+  snapped_ = false;
+  return changed;
+}
+
+uint32_t ProbeCascades::follow(V3 centre) {
+  uint32_t fresh = 0;
+  for (uint32_t c = 0; c < levels(); ++c) {
+    ProbeVolume& v = *vols_[c];
+    const VolumeDesc& d = v.desc();
+    const float sp[3] = {d.spacing.x, d.spacing.y, d.spacing.z}, ce[3] = {centre.x, centre.y, centre.z}, org[3] = {d.origin.x, d.origin.y, d.origin.z};
+    double want[3];
+    int delta[3];
+    bool far = !snapped_;
+    for (int a = 0; a < 3; ++a) {
+      // cell k's centre is (k + 0.5) * spacing; the camera's cell sits in the middle of the grid
+      const double k0 = std::floor(double(ce[a]) / sp[a]) - double(d.counts[a] / 2);
+      want[a] = (k0 + 0.5) * sp[a];
+      const double dk = std::round((want[a] - double(org[a])) / sp[a]);
+      delta[a] = int(std::clamp(dk, -1e6, 1e6));
+      if (std::abs(dk) >= double(d.counts[a])) far = true;
+    }
+    if (far) {
+      vols_[c] = std::make_unique<ProbeVolume>(level_desc(base_, c, V3{float(want[0]), float(want[1]), float(want[2])}));
+      fresh += vols_[c]->probe_count();
+    } else if (delta[0] || delta[1] || delta[2]) {
+      const uint32_t before = v.fresh_probes();
+      v.scroll(delta[0], delta[1], delta[2]);
+      fresh += v.fresh_probes() - std::min(before, v.fresh_probes());
+    }
+  }
+  snapped_ = true;
+  return fresh;
+}
+
+uint32_t ProbeCascades::probe_count() const {
+  uint32_t n = 0;
+  for (const auto& v : vols_) n += v->probe_count();
+  return n;
+}
+
+UpdateStats ProbeCascades::update(const TraceScene& scene, const Lights& lights, uint32_t budget, JobSystem* jobs) {
+  UpdateStats st;
+  const uint32_t L = levels();
+  std::vector<uint32_t> share(L, 0);
+  if (budget == 0) {
+    for (uint32_t c = 0; c < L; ++c) share[c] = vols_[c]->probe_count();
+  } else {
+    uint32_t left = std::min(budget, probe_count());
+    for (uint32_t c = 0; c < L && left; ++c) {   // new probes first, finest level first
+      share[c] = std::min(vols_[c]->fresh_probes(), left);
+      left -= share[c];
+    }
+    static constexpr uint32_t kWeight[4] = {4, 2, 1, 1};
+    uint32_t wsum = 0;
+    for (uint32_t c = 0; c < L; ++c) wsum += kWeight[c];
+    const uint32_t pool = left;
+    for (uint32_t c = 0; c < L && left; ++c) {
+      const uint32_t want = std::min({pool * kWeight[c] / wsum, vols_[c]->probe_count() - share[c], left});
+      share[c] += want;
+      left -= want;
+    }
+    for (uint32_t c = 0; c < L && left; ++c) {   // rounding: the rest goes to whoever has room
+      const uint32_t more = std::min(vols_[c]->probe_count() - share[c], left);
+      share[c] += more;
+      left -= more;
+    }
+  }
+  for (uint32_t c = 0; c < L; ++c) {
+    if (!share[c]) {
+      for (uint32_t i = 0; i < vols_[c]->probe_count(); ++i) st.inactive += vols_[c]->probe_active(i) ? 0 : 1;
+      continue;
+    }
+    const UpdateStats s = vols_[c]->update(scene, lights, share[c], jobs);
+    st.probes += s.probes;
+    st.rays += s.rays;
+    st.inactive += s.inactive;
+    st.relocated += s.relocated;
+  }
+  return st;
+}
+
+V3 ProbeCascades::irradiance(V3 P, V3 N, V3 view, float* coverage) const {
+  V3 sum{};
+  float remain = 1.f;
+  for (uint32_t c = 0; c < levels() && remain > 0.f; ++c) {
+    float cov = 0, inner = 0;
+    const V3 e = vols_[c]->irradiance(P, N, view, &cov, &inner);
+    const float use = c + 1 == levels() ? cov : inner;   // the outermost level fades out beyond its last probes
+    sum = sum + e * (use * remain);
+    remain *= 1.f - use;
+  }
+  if (coverage) *coverage = 1.f - remain;
+  return remain < 1.f ? sum * (1.f / (1.f - remain)) : V3{};
+}
+
+void ProbeCascades::irradiance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const {
+  out->clear();
+  *w = vols_.empty() ? 0 : vols_[0]->irradiance_width();
+  *h = 0;
+  for (const auto& v : vols_) {
+    out->insert(out->end(), v->irradiance_atlas().begin(), v->irradiance_atlas().end());
+    *h += v->irradiance_height();
+  }
+}
+
+void ProbeCascades::distance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const {
+  out->clear();
+  *w = vols_.empty() ? 0 : vols_[0]->distance_width();
+  *h = 0;
+  for (const auto& v : vols_) {
+    out->insert(out->end(), v->distance_atlas().begin(), v->distance_atlas().end());
+    *h += v->distance_height();
+  }
 }
 
 }  // namespace ignis::gi

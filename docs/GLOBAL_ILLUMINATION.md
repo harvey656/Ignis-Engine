@@ -17,7 +17,7 @@ inside geometry (most of their rays hit back faces) are switched off. Updates ar
 |---|---|---|
 | 1 | Core: CPU ray tracer (BVH), probe volume, octahedral maps, visibility, multiple bounces, tests | done |
 | 2 | Renderers: the `GiVolume` component, scene gather, probe atlases sampled by mesh and particle shaders on Vulkan and Direct3D 12 | done |
-| 3 | Open worlds: cascades that follow the camera, terrain, update scheduling, probe relocation | planned |
+| 3 | Open worlds: cascades that follow the camera, terrain, update scheduling, probe relocation | done |
 | 4 | Rough reflections from the probes, quality settings | planned |
 | 5 | Editor panel and probe view, script ABI, sample project | planned |
 
@@ -35,6 +35,10 @@ Add a **`GiVolume`** component to an entity: the volume is a box of `size` metre
 | `intensity` | 1 | Multiplies the bounced light. |
 | `hysteresis` | 0.95 | How much of the old value an update keeps. |
 | `enabled` | 1 | 0 turns the volume off. |
+| `cascades` | 1 | Levels of probes (1 to 4): level c has the counts of level 0 and 2^c times its spacing, so each covers twice the extent of the one inside it. |
+| `follow_camera` | 0 | 1: the levels centre on the camera and scroll with it (the entity's position is unused). For open worlds. |
+| `relocate` | 1 | Moves probes out of walls and away from surfaces, within 0.45 of their cell. |
+| `budget_ms` | 0 | > 0: the probes traced each frame adapt to keep the update near this many milliseconds (`probes_per_frame` stays the cap). |
 
 `GiSystem` (`engine/gi/gi_system.h`) does the rest each frame, in `ignis_run` and the editor viewport: it gathers the scene's static
 and moving meshes (rebuilding the BVH only when meshes, transforms or materials change), their materials (base colour times the
@@ -50,8 +54,42 @@ to the environment light at its edges.
 ignis_run --gltf samples/assets/gi/cornell.gltf --scene samples/assets/gi/cornell_scene.json --cam 0,2,7.5 --look 0,1.9,0
 ```
 
-Tests: `run_gi_vulkan` / `run_gi_d3d12` render the Cornell box; `test_vulkan_scene` and `test_d3d12_scene` check on the GPU that a
+Tests: `run_gi_vulkan` / `run_gi_d3d12` render the Cornell box; `run_gi_cascades_vulkan` runs the open-world sample with three
+levels following the camera over the terrain; `test_vulkan_scene` and `test_d3d12_scene` check on the GPU that a
 red carpet tints the wall behind it and that a wall in shadow gets bounced light.
+
+## Open worlds
+
+A few hundred metres of terrain cannot be covered with probes 2 m apart, and need not be: detail matters near the camera. Give the
+volume `follow_camera` 1 and `cascades` 2 to 4, and keep `size` / `spacing` to what the camera's surroundings need:
+
+```json
+"GiVolume": {"size": [48, 24, 48], "spacing": 4, "rays": 96, "probes_per_frame": 384, "cascades": 3, "follow_camera": 1, "budget_ms": 6}
+```
+
+This is the open-world sample's volume: 12 x 6 x 12 probes a level, levels 4, 8 and 16 m apart covering 48, 96 and 192 m around the
+camera (2592 probes).
+
+- **Cascades.** A surface uses the finest level that covers it. Inside a level's last cell it blends into the next level, and past the
+  outermost level into the environment light, so there are no seams.
+- **Scrolling.** Each level's probes sit on a world-aligned grid (cell centres). When the camera crosses a cell, the level moves by
+  whole cells: probes still in range keep their light, and only the slab that came into range is new.
+- **Scheduling.** Probes never traced (new, scrolled in or moved by relocation) go first, finest level first. The rest of the frame's
+  budget is shared 4 : 2 : 1 between the levels from the finest out, round robin within a level. With `budget_ms` the count adapts to
+  the measured cost of a probe. New probes are not used until traced, so the lighting never shows black probes.
+- **Scene region.** Only meshes within the outermost level and half its extent around it are traced. The region moves in steps of a
+  quarter of that extent, so the trace scene (a BVH) is rebuilt only every so often as the camera travels, and when something in the
+  region changes.
+- **Terrain.** `ignis_run` and the editor give GiSystem the terrain as a ground function (`GiSystem::set_ground`,
+  `TerrainSystem::surface_at`): the region's ground is sampled as a grid of up to 160 x 160 cells (at most half the spacing apart) with
+  the splat layers' colours, in place of the terrain's chunk meshes. Scatter (grass, trees) is left out: too many triangles for what it adds.
+- **Relocation.** A probe whose rays mostly hit back faces is inside geometry: it moves out through the nearest back face, up to 0.45 of
+  its cell, and is traced again. One closer than 0.2 cells to a surface moves away from it. The offsets reach the shaders through the
+  atlases, so lighting is sampled from where the probe really is.
+
+Costs (lavapipe CI machine, 8 threads): the open-world volume above settles at about 60 to 80 probes a frame in its 6 ms budget, plus
+under a millisecond to convert the changed tiles; a frame where a level scrolls converts and uploads its whole atlas again (a few ms).
+The atlases are uploaded whole whenever they change.
 
 ## The core
 

@@ -234,6 +234,34 @@
      "pitch": -0.05
     }
    }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "lumina gi"
+    },
+    "Transform": {
+     "position": [
+      0,
+      0,
+      0
+     ]
+    },
+    "GiVolume": {
+     "size": [
+      48,
+      24,
+      48
+     ],
+     "spacing": 4,
+     "rays": 96,
+     "probes_per_frame": 384,
+     "cascades": 3,
+     "follow_camera": 1,
+     "budget_ms": 6,
+     "intensity": 1
+    }
+   }
   }
  ],
  "bookmarks": [

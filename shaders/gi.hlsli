@@ -4,7 +4,7 @@
 #define IGNIS_GI_HLSLI
 #define kGiBase 175u
 
-bool giOn() { return (asuint(S(kGiBase).w) & 1u) != 0u; }
+bool giOn() { return (asuint(S(kGiBase).x) & 1u) != 0u; }
 
 float2 giOct(float3 d) {
   d /= (abs(d.x) + abs(d.y) + abs(d.z));
@@ -18,20 +18,26 @@ float2 giTileUV(uint col, uint row, float3 d, float inner, float2 atlas) {
   return t / atlas;
 }
 
-float3 giIrradiance(float3 P, float3 N, float3 view, out float cover) {
+// One level: irradiance / pi, with `cover` (1 up to its outermost probes, 0 one cell beyond) and `inner` (1 a cell inside them, 0 at them).
+float3 giLevel(uint level, float3 P, float3 N, float3 view, out float cover, out float inner) {
   cover = 0.0;
-  if (!giOn()) return float3(0.0, 0.0, 0.0);
-  float4 g0 = S(kGiBase), g1 = S(kGiBase + 1u), g3 = S(kGiBase + 3u);
-  uint4 g2 = asuint(S(kGiBase + 2u));
-  uint3 cnt = max(g2.xyz, uint3(1u, 1u, 1u));
-  uint irrSlot = g2.w, distSlot = asuint(g3.z);
-  float2 irrAtlas = float2(float(cnt.x * cnt.y * 8u), float(cnt.z * 8u));
-  float2 distAtlas = float2(float(cnt.x * cnt.y * 16u), float(cnt.z * 16u));
-  float3 Pb = P + N * g3.x - view * g3.y;
-  float3 gp = (Pb - g0.xyz) / g1.xyz;
+  inner = 0.0;
+  uint4 g0 = asuint(S(kGiBase));
+  uint3 cnt = max(asuint(S(kGiBase + 1u).xyz), uint3(1u, 1u, 1u));
+  float4 g2 = S(kGiBase + 2u);
+  float3 spacing = g2.xyz * float(1u << level);
+  float3 origin = S(kGiBase + 3u + level).xyz;
+  uint irrSlot = g0.z, distSlot = g0.w;
+  uint levels = max(g0.y, 1u);
+  float2 irrAtlas = float2(float(cnt.x * cnt.y * 8u), float(cnt.z * levels * 8u));
+  float2 distAtlas = float2(float(cnt.x * cnt.y * 16u), float(cnt.z * levels * 16u));
+  float bias = g2.w * min(spacing.x, min(spacing.y, spacing.z));
+  float3 Pb = P + (N - view) * bias;
+  float3 gp = (Pb - origin) / spacing;
   float3 hi = float3(cnt) - 1.0;
   float3 out3 = max(-gp, gp - hi);
   float outside = max(out3.x, max(out3.y, out3.z));
+  if (outside >= 1.0) return float3(0.0, 0.0, 0.0);
   int3 base = int3(clamp(floor(gp), float3(0.0, 0.0, 0.0), max(hi - 1.0, float3(0.0, 0.0, 0.0))));
   float3 alpha = clamp(gp - float3(base), 0.0, 1.0);
   float3 sum = float3(0.0, 0.0, 0.0);
@@ -41,10 +47,11 @@ float3 giIrradiance(float3 P, float3 N, float3 view, out float cover) {
     int3 idx = base + off;
     if (any(idx > int3(hi))) continue;
     float3 tri3 = lerp(1.0 - alpha, alpha, float3(off));
-    uint col = uint(idx.x) + uint(idx.y) * cnt.x, row = uint(idx.z);
+    uint col = uint(idx.x) + uint(idx.y) * cnt.x, row = uint(idx.z) + level * cnt.z;
     float4 irr = tex_level(irrSlot, giTileUV(col, row, N, 6.0, irrAtlas), 0.0);
     if (irr.a < 0.5) continue;   // a probe inside geometry, or not traced yet
-    float3 pp = g0.xyz + float3(idx) * g1.xyz;
+    float2 offXZ = tex_level(distSlot, (float2(float(col), float(row)) * 16.0 + 8.0) / distAtlas, 0.0).ba;   // the tile's centre: its relocation offset
+    float3 pp = origin + (float3(idx) + float3(offXZ.x, irr.a - 2.0, offXZ.y)) * spacing;
     float3 toProbe = normalize(pp - P);
     float wrap = (dot(toProbe, N) + 1.0) * 0.5;
     float w = wrap * wrap + 0.2;
@@ -64,6 +71,26 @@ float3 giIrradiance(float3 P, float3 N, float3 view, out float cover) {
   }
   if (ws <= 0.0) return float3(0.0, 0.0, 0.0);
   cover = clamp(1.0 - outside, 0.0, 1.0);
-  return sum / ws * g1.w;
+  inner = clamp(-outside, 0.0, 1.0);
+  return sum / ws;
+}
+
+// Irradiance / pi at P over the levels (the CPU twin is gi::ProbeCascades::irradiance), times the intensity; `cover`: how much of it to use.
+float3 giIrradiance(float3 P, float3 N, float3 view, out float cover) {
+  cover = 0.0;
+  if (!giOn()) return float3(0.0, 0.0, 0.0);
+  uint levels = clamp(asuint(S(kGiBase).y), 1u, 4u);
+  float3 sum = float3(0.0, 0.0, 0.0);
+  float remain = 1.0;
+  for (uint c = 0u; c < levels; ++c) {
+    float cv, inn;
+    float3 e = giLevel(c, P, N, view, cv, inn);
+    float use = c + 1u == levels ? cv : inn;
+    sum += e * (use * remain);
+    remain *= 1.0 - use;
+    if (remain <= 0.0) break;
+  }
+  cover = 1.0 - remain;
+  return remain < 1.0 ? sum / (1.0 - remain) * S(kGiBase + 1u).w : float3(0.0, 0.0, 0.0);
 }
 #endif

@@ -353,7 +353,11 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                         {"probes_per_frame", FieldType::U32, offsetof(GiVolume, probes_per_frame)},
                         {"intensity", FieldType::F32, offsetof(GiVolume, intensity)},
                         {"hysteresis", FieldType::F32, offsetof(GiVolume, hysteresis)},
-                        {"enabled", FieldType::U32, offsetof(GiVolume, enabled)}});
+                        {"enabled", FieldType::U32, offsetof(GiVolume, enabled)},
+                        {"cascades", FieldType::U32, offsetof(GiVolume, cascades)},
+                        {"follow_camera", FieldType::U32, offsetof(GiVolume, follow_camera)},
+                        {"relocate", FieldType::U32, offsetof(GiVolume, relocate)},
+                        {"budget_ms", FieldType::F32, offsetof(GiVolume, budget_ms)}});
   return c;
 }
 

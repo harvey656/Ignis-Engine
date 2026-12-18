@@ -770,9 +770,9 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
   }
   if (in.gi && in.gi_irradiance_slot != ~0u && in.gi_distance_slot != ~0u) {
     std::memcpy(v4(kGi), in.gi->v, sizeof in.gi->v);
-    put_u32(v4(kGi) + 3, 1u);
-    put_u32(v4(kGi + 2) + 3, in.gi_irradiance_slot);
-    put_u32(v4(kGi + 3) + 2, in.gi_distance_slot);
+    put_u32(v4(kGi) + 0, 1u);
+    put_u32(v4(kGi) + 2, in.gi_irradiance_slot);
+    put_u32(v4(kGi) + 3, in.gi_distance_slot);
   }
   if (in.wind) {
     std::memcpy(v4(kWind), in.wind->v, sizeof in.wind->v);

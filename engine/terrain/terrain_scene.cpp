@@ -316,6 +316,50 @@ bool TerrainSystem::height_at(World& world, float x, float z, float* y, float* n
   return false;
 }
 
+bool TerrainSystem::surface_at(World& world, float x, float z, float* y, float rgb[3]) const {
+  for (const auto& [key, up] : inst_) {
+    const Instance& in = *up;
+    if (in.failed || !world.alive(in.entity) || !in.data.hf.valid()) continue;
+    const Mat4 wm = world_matrix_of(world, in.entity);
+    Mat4 inv;
+    if (!invert(wm, &inv)) continue;
+    const Heightfield& hf = in.data.hf;
+    float lh = 0.f, lp[3];
+    if (std::abs(wm.m[4]) < 1e-6f && std::abs(wm.m[6]) < 1e-6f) {   // the terrain's up axis is vertical: local x, z do not depend on the height
+      const float wp[3] = {x, 0.f, z};
+      xform_point(inv, wp, lp);
+      if (lp[0] < 0 || lp[2] < 0 || lp[0] > hf.extent_x() || lp[2] > hf.extent_z()) continue;
+      lh = hf.height_at(lp[0], lp[2]);
+      const float local[3] = {lp[0], lh, lp[2]};
+      float w3[3];
+      xform_point(wm, local, w3);
+      *y = w3[1];
+    } else {
+      if (!height_at(world, x, z, y)) continue;
+      const float wp[3] = {x, *y, z};
+      xform_point(inv, wp, lp);
+      lh = lp[1];
+    }
+    float w[kTerrainLayers];
+    if (!in.data.splat.empty()) {
+      in.data.splat_at(lp[0], lp[2], w);
+    } else {
+      const float e = hf.cell();
+      const float dx = hf.height_at(lp[0] + e, lp[2]) - hf.height_at(lp[0] - e, lp[2]), dz = hf.height_at(lp[0], lp[2] + e) - hf.height_at(lp[0], lp[2] - e);
+      const float slope = std::atan(std::sqrt(dx * dx + dz * dz) / (2.f * e)) * 57.29578f;
+      rule_weights(in.data.paged() ? in.data.rules : in.params, slope, lh, w);
+    }
+    for (int c = 0; c < 3; ++c) {
+      float v = 0;
+      for (uint32_t l = 0; l < kTerrainLayers; ++l) v += w[l] * in.params.layer_color[l * 3 + c];
+      v = std::clamp(v, 0.f, 1.f);
+      rgb[c] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);   // the colours are sRGB (baked into an sRGB texture)
+    }
+    return true;
+  }
+  return false;
+}
+
 bool TerrainSystem::raycast(World& world, const float origin[3], const float dir[3], float max_distance, TerrainHit* hit) const {
   const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
   if (dl < 1e-12f) return false;

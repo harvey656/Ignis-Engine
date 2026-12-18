@@ -14,6 +14,12 @@ struct GiVolume {
   float intensity = 1.f;               // scales the bounced light
   float hysteresis = 0.95f;            // how much of the old value an update keeps (smoother, slower to react)
   uint32_t enabled = 1;
+  // Open worlds: levels of probes, each twice the spacing and extent of the one inside it (1..4), and whether they centre on the camera
+  // (scrolling with it; the entity's position is then unused) instead of the entity.
+  uint32_t cascades = 1;
+  uint32_t follow_camera = 0;
+  uint32_t relocate = 1;               // move probes out of walls and away from surfaces (within their cell)
+  float budget_ms = 0.f;               // > 0: probes per frame adapt to keep an update near this many milliseconds (probes_per_frame is the cap)
 };
 
 }  // namespace ignis

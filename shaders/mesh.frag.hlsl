@@ -10,7 +10,7 @@ static float2 vUV;
 static float4 fragCoord;
 
 static const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 179u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 182u,
            kMaterialStride = 7u;
 // material graphs: the time (wind block word 1 .w) and where a material record keeps its parameter block offset
 static const uint kMatTime = 158u, kMaterialParams = 6u;

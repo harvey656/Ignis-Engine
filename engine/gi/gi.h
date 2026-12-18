@@ -6,11 +6,13 @@
 // unit envDiffuse uses in mesh.frag) and the mean distance and squared distance to geometry, which hides probes behind walls when
 // a surface samples the grid (Chebyshev test). Updates are spread over frames (`budget` probes at a time) and blended over time.
 //
-// Stage 1 (this file) is the CPU core; the renderers sample the atlases from stage 2 on. See docs/GLOBAL_ILLUMINATION.md.
+// Probes stuck in or too close to geometry can move within their cell (relocation). ProbeCascades nests volumes of doubling spacing
+// around a point (the camera, for open worlds) and scrolls them as it moves. See docs/GLOBAL_ILLUMINATION.md.
 #pragma once
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "scene/transform.h"
@@ -120,6 +122,10 @@ struct VolumeDesc {
   float normal_bias = 0.25f;       // sampling: offsets from the surface, in units of the smallest spacing
   float view_bias = 0.25f;
   float backface_limit = 0.25f;    // a probe whose rays hit back faces more often than this is inside geometry: not used
+  // Relocation: a probe inside geometry moves past the nearest back face, one too close to a surface (closer than min_frontface x the
+  // smallest spacing) moves away from it; never more than 0.45 x the spacing from its grid point. A moved probe is traced again.
+  bool relocate = false;
+  float min_frontface = 0.2f;
   uint64_t seed = 1;
 };
 
@@ -130,6 +136,7 @@ struct UpdateStats {
   uint32_t probes = 0;
   uint64_t rays = 0;
   uint32_t inactive = 0;   // probes found inside geometry (of all probes)
+  uint32_t relocated = 0;  // probes that moved in this update
 };
 
 class ProbeVolume {
@@ -137,24 +144,32 @@ public:
   explicit ProbeVolume(const VolumeDesc& desc);
   const VolumeDesc& desc() const { return desc_; }
   uint32_t probe_count() const { return uint32_t(state_.size()); }
-  V3 probe_position(uint32_t probe) const;
+  V3 probe_position(uint32_t probe) const;        // the grid point plus the relocation offset
+  V3 grid_position(uint32_t probe) const;
+  V3 probe_offset(uint32_t probe) const { return state_[probe].offset; }
   bool probe_active(uint32_t probe) const { return state_[probe].active; }
   uint32_t probe_updates(uint32_t probe) const { return state_[probe].updates; }
 
-  // Traces `budget` probes (round robin, all of them with 0) and blends the results in. Probes use the previous values of the other
-  // probes for light that bounces, so repeated updates converge to multiple bounces.
+  // Traces `budget` probes (all of them with 0) and blends the results in: probes never traced (new, scrolled in or relocated) first,
+  // then round robin. Probes use the previous values of the other probes for light that bounces, so repeated updates converge to
+  // multiple bounces.
   UpdateStats update(const TraceScene& scene, const Lights& lights, uint32_t budget = 0, JobSystem* jobs = nullptr);
   void reset();   // forget everything (after a big change)
+  // Moves the grid by whole cells (origin += d * spacing). Probes still inside keep their values; the new ones start untraced.
+  void scroll(int dx, int dy, int dz);
+  uint32_t fresh_probes() const;   // probes not traced yet
 
   // Irradiance / pi arriving at P on a surface with normal N (unit), seen from `view` (unit, from the eye to P; zero: none), from the
   // probes around P with visibility weighting. *coverage (optional): 1 inside the volume, falling to 0 outside it (blend with
   // another source of ambient light there).
-  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr) const;
+  // *inner (optional): 1 at least one cell inside the outermost probes, falling to 0 at them (where a finer cascade hands over).
+  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr, float* inner = nullptr) const;
   V3 probe_irradiance(uint32_t probe, V3 dir) const;   // one probe's value for direction dir (bilinear on its map)
   V3 probe_distance(uint32_t probe, V3 dir) const;     // (mean, mean of squares, 0)
 
-  // Atlases for the renderers: probe (x, y, z) has tile column x + y * counts[0] and row z. Irradiance: RGBA float (a: 1 for active
-  // probes, 0 for inactive), 8 x 8 texels a probe; distance: RG float, 16 x 16 a probe. Borders repeat the opposite edge as octahedral
+  // Atlases for the renderers: probe (x, y, z) has tile column x + y * counts[0] and row z. Irradiance: RGBA float (a: 0 for probes
+  // not used - inside geometry or not traced yet -, else 2 + the relocation offset's y / spacing.y), 8 x 8 texels a probe; distance:
+  // RGBA float (mean, mean of squares, offset x / spacing.x, offset z / spacing.z), 16 x 16 a probe. Borders repeat the opposite edge as octahedral
   // maps need for bilinear filtering. `version` changes with every update.
   uint32_t irradiance_width() const { return tiles_x_ * (kIrradianceTexels + 2); }
   uint32_t irradiance_height() const { return tiles_y_ * (kIrradianceTexels + 2); }
@@ -163,6 +178,8 @@ public:
   const std::vector<float>& irradiance_atlas() const { return irr_atlas_; }
   const std::vector<float>& distance_atlas() const { return dist_atlas_; }
   uint64_t version() const { return version_; }
+  // Probes whose tiles were rewritten since the last call (all of them after a reset or scroll: *all set), for uploading only what changed.
+  void take_dirty(std::vector<uint32_t>* probes, bool* all);
 
 private:
   struct Probe {
@@ -170,6 +187,7 @@ private:
     std::vector<float> d1, d2;    // kDistanceTexels^2
     uint32_t updates = 0;
     bool active = true;
+    V3 offset;                    // relocation
   };
   void write_tiles(uint32_t probe);
   float max_distance() const;
@@ -181,6 +199,38 @@ private:
   uint64_t version_ = 0;
   uint32_t tiles_x_ = 0, tiles_y_ = 0;
   std::vector<float> irr_atlas_, dist_atlas_;
+  std::vector<uint32_t> dirty_;
+  bool dirty_all_ = true;
+};
+
+// Nested probe volumes for large scenes: level c has the counts of level 0 and 2^c times its spacing, so each covers twice the
+// extent of the one inside it. Surfaces use the finest level that covers them, blending into the next one near its edge.
+class ProbeCascades {
+public:
+  // `base`: level 0 (its origin is replaced by place()/follow()); levels: 1..4.
+  void configure(const VolumeDesc& base, uint32_t levels);
+  uint32_t levels() const { return uint32_t(vols_.size()); }
+  ProbeVolume& level(uint32_t c) { return *vols_[c]; }
+  const ProbeVolume& level(uint32_t c) const { return *vols_[c]; }
+  // Centres every level on `centre` as it is (a fixed volume): a level whose origin changes is made anew (returns true then).
+  bool place(V3 centre);
+  // Centres the levels on `centre` with their probes on a world-aligned grid (cell centres at (k + 0.5) x spacing), scrolling each
+  // level by whole cells as the centre moves: only probes that come into range are new. Returns the probes that became new.
+  uint32_t follow(V3 centre);
+  // Spends `budget` probe updates (0: every probe) over the levels: first probes not traced yet (finest level first), the rest in
+  // proportion 4 : 2 : 1 : 1 from the finest level out.
+  UpdateStats update(const TraceScene& scene, const Lights& lights, uint32_t budget = 0, JobSystem* jobs = nullptr);
+  uint32_t probe_count() const;
+  // As ProbeVolume::irradiance, over the levels.
+  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr) const;
+  // The levels' atlases one above the other (level c's rows start at c x its height).
+  void irradiance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const;
+  void distance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const;
+
+private:
+  std::vector<std::unique_ptr<ProbeVolume>> vols_;
+  VolumeDesc base_;
+  bool snapped_ = false;
 };
 
 // Octahedral mapping of unit directions to [-1, 1]^2 and back.

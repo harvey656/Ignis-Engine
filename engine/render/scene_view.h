@@ -145,17 +145,19 @@ struct ParticleFrame;  // render/particle_view.h
 
 inline constexpr float kAutoExposureKey = 0.18f;  // the scene luminance auto exposure maps to exposure 1
 
-// Lumina GI (gi/gi.h, gi/gi_system.h): a volume of irradiance probes; four float4 in the scene block at sceneblock::kGi. Surfaces inside it take their diffuse
-// ambient light from the probes instead of the sky / environment (blending back to those at the volume's edge). [0] the first probe's position, flags (uint bits;
-// written by pack_scene_block: 1 = on) | [1] spacing xyz (m), intensity | [2] probe counts xyz (uint bits), irradiance atlas slot (uint bits; written by
-// pack_scene_block) | [3] normal bias (m), view bias (m), distance atlas slot (uint bits; written by pack_scene_block), 0. The atlases are RGBA16F images
-// (gi::ProbeVolume): irradiance 8 x 8 texels a probe (rgb, a = probe in use), distance 16 x 16 (r mean, g mean of squares); probe (x, y, z) is the tile
-// in column x + y * counts.x, row z.
+// Lumina GI (gi/gi.h, gi/gi_system.h): up to four nested probe volumes (cascades); seven float4 in the scene block at sceneblock::kGi. Surfaces inside them take
+// their diffuse ambient light from the probes instead of the sky / environment (the finest level that covers them, blending into the next one near its edge
+// and back to the environment beyond the outermost). [0] flags (uint bits; 1 = on, written by pack_scene_block), levels (uint), irradiance atlas slot, distance
+// atlas slot (uint bits; written by pack_scene_block) | [1] probe counts xyz of every level (uint bits), intensity | [2] level 0 spacing xyz (m; level c has 2^c
+// times it), sampling bias (x the level's smallest spacing) | [3 + c] level c's first probe position xyz, 0. The atlases are RGBA16F images
+// (gi::ProbeVolume), the levels one above the other: irradiance 8 x 8 texels a probe (rgb, a = 0: probe not used, else 2 + relocation offset y / spacing y),
+// distance 16 x 16 (r mean, g mean of squares, b / a relocation offset x / z over the spacing); probe (x, y, z) of level c is the tile in column
+// x + y * counts.x, row z + c * counts.z.
 struct GiFrame {
   uint64_t id = 0;                         // changes whenever the atlases are rewritten: renderers upload them again
   const TextureData* irradiance = nullptr;
   const TextureData* distance = nullptr;
-  float v[16] = {};
+  float v[28] = {};
 };
 
 struct SceneRenderOptions {
@@ -294,8 +296,8 @@ constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
 constexpr uint32_t kSky = 161;          // 14 float4: see SkyFrame
-constexpr uint32_t kGi = 175;           // 4 float4: see GiFrame
-constexpr uint32_t kMaterials = 179;
+constexpr uint32_t kGi = 175;           // 7 float4: see GiFrame
+constexpr uint32_t kMaterials = 182;
 constexpr uint32_t kMaterialStride = 7;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, layer table
                                          // [6] uint material-graph parameter block (float4 index), graph index (~0u: none), 0, 0

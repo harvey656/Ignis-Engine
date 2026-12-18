@@ -84,6 +84,8 @@ struct EditorUi::Projector {
 
 EditorUi::EditorUi(Document& doc) : doc_(doc), files_(".") {
   terrain_.set_image_loader(load_image_rgba);   // TerrainLayers images
+  gi_.set_ground([this](float x, float z, float* y, float rgb[3]) { return terrain_.surface_at(doc_.world, x, z, y, rgb); },   // terrains as a coarse grid
+                 [this](Entity e) { return doc_.world.has<terrain::TerrainChunk>(e) || doc_.world.has<terrain::ScatterCell>(e); });
   anim_ = std::make_unique<AnimationPreview>(doc_);
   audio_ = std::make_unique<AudioPreview>();
   vfxp_ = std::make_unique<VfxPreview>(doc_, &audio_->engine(), &audio_->bank());

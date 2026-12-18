@@ -307,6 +307,8 @@ int run(const Options& opt) {
   sky::register_sky_components(world, cpp_schema(cworld));
   sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
   GiSystem gi_sys;          // Lumina GI: bounced light from GiVolume probes
+  gi_sys.set_ground([&](float x, float z, float* y, float rgb[3]) { return terrain_sys.surface_at(world, x, z, y, rgb); },   // terrains as a coarse grid
+                    [&](Entity e) { return world.has<terrain::TerrainChunk>(e) || world.has<terrain::ScatterCell>(e); });   // (grass and the like: too many triangles)
   sky_sys.set_async(!headless || opt.frame_stats);   // interactive: rebuild the sky images on a worker; headless captures stay exact
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
@@ -755,7 +757,8 @@ int run(const Options& opt) {
     ro.time = float(game_time);
     sky_sys.apply(&ro);   // a Sky entity: the physical sky replaces the background and the ambient light
     if (opt.gi) {   // after the sky: the probes see its light
-      gi_sys.update(world, assets, ro, &jobs);
+      const auto* cw = world.get<WorldMatrix>(cam);
+      gi_sys.update(world, assets, ro, &jobs, cw ? &cw->m.m[12] : nullptr);
       gi_sys.apply(&ro);
     }
     {   // project settings: effects switched off for the whole project
@@ -807,8 +810,9 @@ int run(const Options& opt) {
   }
   if (gi_sys.frame()) {
     const GiSystem::Stats& gs = gi_sys.stats();
-    std::printf("gi: %u probes (%u in use), %llu probe updates, %zu triangles, %u scene builds, last update %.1f ms\n", gs.probes, gs.active_probes,
-                (unsigned long long)gs.probe_updates, gs.triangles, gs.scene_builds, double(gs.last_ms));
+    std::printf("gi: %u probes (%u in use), %u levels, %llu probe updates (%u in the last), %u scrolled in, %u relocated, %zu triangles, %u scene builds, last update %.1f ms\n",
+                gs.probes, gs.active_probes, gs.levels, (unsigned long long)gs.probe_updates, gs.last_probes, gs.scrolled, gs.relocated, gs.triangles, gs.scene_builds,
+                double(gs.last_ms));
   }
   if (nav_sys.ready()) {
     const nav::Stats ns = nav_sys.mesh.stats();
