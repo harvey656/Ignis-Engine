@@ -34,6 +34,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   recompiling. Texture parameters load their images (`GraphTextures`). Scripts load graphs and drive instances (`material_graph_load`,
   `material_set_graph`, `material_set_param`, `material_get_param`, `material_set_texture`; Rust `ctx.material_*`); new example
   `bindings/rust/examples/glow`. See [docs/MATERIALS.md](docs/MATERIALS.md#instances).
+- Visual scripting, stage 1: script graphs (`engine/script_graph`, `.igscript` files), Blueprint-style node graphs with exec and data
+  pins. Events (Start, Update, custom events), flow (Branch, Sequence, ForLoop, WhileLoop, DoOnce, FlipFlop, Gate, Delay), variables,
+  math on Int/Float/Vec3, logic, vectors and text; a type-checking compiler with errors per node, and an interpreter with a step limit
+  and deterministic random numbers. Hosts add nodes with `register_node`. The runtime, engine nodes and the editor follow; see
+  [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md).
 
 ### 0.1.4 (2026-12-18)
 
