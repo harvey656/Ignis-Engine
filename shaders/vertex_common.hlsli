@@ -57,7 +57,7 @@ float3 skin(VIn v, uint base, out float3 n) {
 // Vertex sway in the global wind (see WindFrame in render/scene_view.h; mirrored in terrain::wind_at): uv.y = stiffness,
 // uv.x inside its 8-texel palette block = per-instance phase. Only materials with the wind flag and wind_strength > 0 move.
 float3 windSway(float3 world, float2 uv, uint material) {
-  uint mb = kMat0 + material * 6u;
+  uint mb = kMat0 + material * 7u;
   float k = S(mb + 5u).z;
   if ((Su(mb + 4u).y & 64u) == 0u || k <= 0.0) return world;
   float4 w0 = S(kWindBase), w1 = S(kWindBase + 1u), w2 = S(kWindBase + 2u);
@@ -93,11 +93,33 @@ float3 windSway(float3 world, float2 uv, uint material) {
 
 // Alpha-masked materials: discard below the cutoff (depth-only passes).
 void alpha_test(uint material, float2 uv) {
-  uint mb = kMat0 + material * 6u;
+  uint mb = kMat0 + material * 7u;
   uint4 tex = Su(mb + 3u);
   uint flags = Su(mb + 4u).y;
   if ((flags & 1u) != 0u) {
     float a = S(mb).a * tex_wrap(tex.x, uv, (flags >> 4) & 3u).a;
+#if defined(IG_MATERIAL_GRAPH) && defined(IG_MAT_OPACITY)
+    {  // a material graph's Opacity (depth passes only know the uv: world position, normal and view direction read as zero / up)
+      IgMatOut mo;
+      mo.base_color = (float3)(1.0);
+      mo.opacity = a;
+      mo.metallic = 0.0;
+      mo.roughness = 1.0;
+      mo.normal = float3(0.0, 0.0, 1.0);
+      mo.ao = 1.0;
+      mo.emissive = (float3)(0.0);
+      IgMatIn mi;
+      mi.world = (float3)(0.0);
+      mi.normal = float3(0.0, 1.0, 0.0);
+      mi.uv = uv;
+      mi.view = float3(0.0, 1.0, 0.0);
+      mi.time = S(kWindBase + 1u).w;
+      mi.params = Su(mb + 6u).x;
+      mi.wrap = (flags >> 4) & 3u;
+      ig_material(mi, mo);
+      a = mo.opacity;
+    }
+#endif
     if (a < S(mb + 2u).z) discard;
   }
 }

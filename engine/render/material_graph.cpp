@@ -729,9 +729,10 @@ class Compiler {
 
 Compiled compile(const Graph& g) { return Compiler(g).run(); }
 
-std::string mesh_shader_source(const Compiled& c) {
+std::string pass_shader_source(const Compiled& c, const std::string& file) {
   return "// material graph " + std::to_string(c.hash) + "\n#define IG_MATERIAL_GRAPH 1\n#include \"material_graph.hlsli\"\n" + c.function +
-         "#include \"mesh.frag.hlsl\"\n";
+         "#include \"" + file + "\"\n";
 }
+std::string mesh_shader_source(const Compiled& c) { return pass_shader_source(c, "mesh.frag.hlsl"); }
 
 }  // namespace ignis::matgraph

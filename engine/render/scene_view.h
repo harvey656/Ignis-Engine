@@ -182,6 +182,7 @@ struct SceneRenderOptions {
   const ParticleFrame* particles = nullptr;
   // Wind for vertex sway, copied by add_passes(); may be null (still air).
   const WindFrame* wind = nullptr;
+  float time = 0.f;   // seconds since start: material graphs' Time and Panner nodes (with a wind frame, its time is used)
   const SkyFrame* sky = nullptr;  // physical sky (needs env.draw_background for the background); null: the gradient / environment map
   // Clustered submeshes (SubMesh::cluster_count > 0, see cluster/cluster.h): the renderer picks the cut of each hierarchy on the GPU so that no cluster is off by
   // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
@@ -279,8 +280,9 @@ constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projectio
 constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
 constexpr uint32_t kSky = 161;          // 14 float4: see SkyFrame
 constexpr uint32_t kMaterials = 175;
-constexpr uint32_t kMaterialStride = 6;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
-                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, 0
+constexpr uint32_t kMaterialStride = 7;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
+                                         // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, layer table
+                                         // [6] uint material-graph parameter block (float4 index), graph index (~0u: none), 0, 0
 constexpr uint32_t kFlagAlphaMask = 1u << 0, kFlagUnlit = 1u << 1, kFlagNormalMap = 1u << 2, kFlagDetail = 1u << 3, kFlagWrapShift = 4,  // bits 4..5: WrapMode
                          kFlagWind = 1u << 6, kFlagLayers = 1u << 7;
 // Texture layers of a material with kFlagLayers: material vec4 [5].w (uint) is the index of its table: [0] uint layer count, splat slot (layers 0..3),
@@ -359,6 +361,7 @@ struct SceneBlockInputs {
   const SkyFrame* sky = nullptr;         // may be null
   uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u, sky_noise_slot = ~0u, sky_detail_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
+  float time = 0.f;                // seconds (material graphs' Time node); a wind frame's own time wins
 };
 void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(const MaterialData&, int)>& texture_slot, std::vector<float>* out);
 

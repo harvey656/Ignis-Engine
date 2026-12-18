@@ -276,6 +276,20 @@ ShaderLibrary::Refresh ShaderLibrary::refresh(bool force) {
   return out;
 }
 
+ShaderResult ShaderLibrary::compile_graph(const matgraph::Compiled& graph, const std::string& pass) {
+  ShaderResult r;
+  std::vector<fs::path> dirs = dirs_;
+  if (dirs.empty())
+    if (fs::path e = engine_shader_dir(); !e.empty()) dirs.push_back(e);
+  if (dirs.empty()) { r.log = "the engine's shader sources (shaders/) were not found, so material graphs cannot be compiled"; return r; }
+  if (!graph.ok) { r.log = "the material graph has errors"; return r; }
+  ShaderDesc d = engine_shader_desc(target_, pass, "");
+  d.source = matgraph::pass_shader_source(graph, pass + ".hlsl");
+  d.path = (dirs.back() / ("material_graph_" + pass + ".hlsl")).string();   // only names it in messages
+  for (const fs::path& p : dirs) d.include_dirs.push_back(p.string());
+  return cache_.compile(d);
+}
+
 void ShaderLibrary::revert_last() {
   if (last_changed_.empty()) return;
   for (size_t i : last_changed_) {

@@ -137,6 +137,8 @@ Compiled compile(const Graph& g);
 // The complete pixel shader source for a compiled graph: the mesh pixel shader (shaders/mesh.frag.hlsl) with ig_material() plugged in.
 // Compile it as a pixel shader with the engine's shader folder on the include path.
 std::string mesh_shader_source(const Compiled& c);
+// The same for another pass's pixel shader file ("shadow.frag.hlsl", "prepass.frag.hlsl": depth passes, which use only Opacity).
+std::string pass_shader_source(const Compiled& c, const std::string& file);
 
 // The parameter block with every parameter at its default; texture slots are filled by `texture_slot(param)` (the renderer's bindless index).
 template <class SlotFn>

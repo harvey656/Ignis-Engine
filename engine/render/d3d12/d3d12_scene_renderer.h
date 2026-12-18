@@ -20,6 +20,11 @@ public:
   // Rebuilds every pipeline from the backend's shader library when its code changed (hot reload: docs/SHADERS.md). Waits for the GPU;
   // throws if a pipeline cannot be built (callers then ShaderLibrary::revert_last() and call this again).
   void reload_shaders();
+  // Material graphs (SceneAssets::material_graphs, docs/MATERIALS.md): pipelines are built when a graph first appears or its code changes
+  // (at the next add_passes). A graph that does not compile draws as its plain material; the errors are kept here.
+  const std::string& material_graph_log() const { return graph_log_; }
+  uint32_t material_graph_pipelines() const;
+  uint32_t material_graph_builds() const { return graph_builds_; }
   explicit D3D12SceneRenderer(D3D12Backend& be);
   // Convenience: renderer + set_assets(&assets) + sync(). `assets` must outlive the renderer.
   D3D12SceneRenderer(D3D12Backend& be, const SceneAssets& assets);
@@ -89,6 +94,18 @@ private:
   ID3D12PipelineState* tonemap_pso(DXGI_FORMAT target_format);
   void make_pipelines();
   uint64_t shader_gen_ = ~0ull;
+  // material graphs: one set of PSOs per SceneAssets::material_graphs entry
+  struct GraphPsos {
+    uint64_t hash = 0;   // Compiled::hash they were built for (0: none)
+    bool ok = false;
+    ComPtr<ID3D12PipelineState> main[2][2], skin[2][2], shadow, shadow_skin, prepass, prepass_skin;   // depth passes: graphs that write Opacity
+  };
+  std::vector<GraphPsos> graph_psos_;
+  uint64_t graph_shader_gen_ = ~0ull;
+  uint32_t graph_builds_ = 0;
+  std::string graph_log_;
+  ComPtr<ID3DBlob> mesh_vs_, mesh_skin_vs_, shadow_vs_, shadow_skin_vs_, prepass_vs_, prepass_skin_vs_;
+  void update_graphs();
 
   D3D12Backend* be_;
   const SceneAssets* assets_ = nullptr;

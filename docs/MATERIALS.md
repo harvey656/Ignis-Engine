@@ -8,7 +8,7 @@ material.
 | Stage | What | State |
 |---|---|---|
 | 1 | Graph core: data model, node library, `.igmat` files, type checking, HLSL code generation, the mesh-shader hook | done |
-| 2 | Renderer: graph materials on both backends (a pipeline per graph, parameter blocks, cutout / blended graphs in every pass) | planned |
+| 2 | Renderer: graph materials on both backends (pipelines per graph, parameter blocks, cut-out graphs in the depth passes) | done |
 | 3 | Editor: node graph editor with live preview and error display, hot recompile | planned |
 | 4 | Material instances (parameter overrides), scripts setting parameters, packaging, sample, docs | planned |
 
@@ -68,6 +68,31 @@ JSON, written by `matgraph::save` and read by `matgraph::load`:
 
 Inputs are keyed by pin name; a link names the source node and its output index. Unknown node types, pins and properties are dropped
 with a warning, so files from newer engines still open.
+
+## Graph materials in the renderers
+
+A scene's graphs live in `SceneAssets::material_graphs` (`MaterialGraphAsset`: a name and its `matgraph::Compiled`); a material uses
+one by index:
+
+```cpp
+assets.material_graphs.push_back({"materials/rock.igmat", matgraph::compile(graph)});
+MaterialData& m = assets.materials[k];
+m.graph = int(assets.material_graphs.size()) - 1;
+m.graph_params = {...};   // optional: one float4 per parameter in slot order (texture parameters: x = texture index, -1 = white)
+```
+
+- Both scene renderers build pipelines for a graph the first time it is drawn and again whenever its code (`Compiled::hash`) or the
+  engine's shaders (hot reload) change; that compiles the graph inside `mesh.frag` (and, for graphs that write Opacity, inside
+  `shadow.frag` and `prepass.frag`) with DXC, through the shader cache. Parameters are not code: changing `graph_params`, the
+  graph's parameter defaults, or which material uses which graph costs nothing.
+- Every material that uses the same graph shares its pipelines; each material has its own parameter block in the scene block (material
+  record word 6: the block's offset and the graph's index).
+- A graph that does not compile, or a machine without DXC or the engine's `shaders/` folder, draws the material as a plain one; the
+  reason is in `renderer.material_graph_log()`.
+- Cut-out graphs: a material with `alpha = MaterialAlpha::Mask` discards where Opacity is below its cutoff, in the colour pass and in the
+  shadow and depth passes. The depth passes only know the uv, so an Opacity that depends on the world position, normal or view direction
+  is evaluated with those at zero there (its shadow may not match).
+- Time: `SceneRenderOptions::time` (seconds) drives the Time and Panner nodes (a wind frame's own time wins when there is one).
 
 ## The shader side
 

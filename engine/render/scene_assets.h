@@ -2,9 +2,11 @@
 // (Vulkan, D3D12) upload exactly this, so content from glTF files and procedural content take the same path.
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/ecs.h"
+#include "render/material_graph.h"
 #include "scene/transform.h"
 
 namespace ignis {
@@ -179,6 +181,18 @@ struct MaterialData {
   uint32_t layer_count = 0;
   Layer layers[kMaxLayers];
   int splat_texture2 = -1;
+  // Material graph (docs/MATERIALS.md): an index into SceneAssets::material_graphs (-1: none). The graph replaces what its Output node wires;
+  // everything above still supplies the rest. `graph_params` overrides the graph's parameter block: one float4 per parameter in slot order
+  // (texture parameters: x = index into SceneAssets::textures, -1 = white); missing values are the graph's defaults.
+  int graph = -1;
+  std::vector<float> graph_params;
+};
+
+// A compiled material graph that materials refer to (MaterialData::graph). Renderers build pipelines for it and rebuild them when
+// `compiled.hash` changes; a graph that is not `compiled.ok` (or a machine without DXC) draws as the plain material.
+struct MaterialGraphAsset {
+  std::string name;              // usually the .igmat path
+  matgraph::Compiled compiled;
 };
 
 // One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.
@@ -193,6 +207,7 @@ struct SceneAssets {
   std::vector<MeshData> meshes;
   std::vector<TextureData> textures;
   std::vector<MaterialData> materials;
+  std::vector<MaterialGraphAsset> material_graphs;
 };
 
 // Procedural content for samples and tests.

@@ -23,6 +23,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   parameters, math, vectors, UV / time / world inputs, panner, fresnel, noise, normal blending) compiled to HLSL that plugs into the
   mesh pixel shader, with type checking and errors per node. The renderers and the editor's graph editor come next; see
   [docs/MATERIALS.md](docs/MATERIALS.md).
+- Material graphs, stage 2: both renderers draw graph materials (`SceneAssets::material_graphs`, `MaterialData::graph` and
+  `graph_params`): pipelines per graph, built on first use and when the graph changes; per-material parameter blocks that change without
+  rebuilding; cut-out graphs also in shadows and the depth pre-pass. `SceneRenderOptions::time` feeds the Time node.
 
 ### 0.1.4 (2026-12-18)
 

@@ -200,11 +200,70 @@ void D3D12SceneRenderer::reload_shaders() {
   be_->set_bypass_pipeline_library(false);
 }
 
+uint32_t D3D12SceneRenderer::material_graph_pipelines() const {
+  uint32_t n = 0;
+  for (const GraphPsos& g : graph_psos_) n += g.ok;
+  return n;
+}
+
+void D3D12SceneRenderer::update_graphs() {
+  if (!assets_) return;
+  D3D12Backend& be = *be_;
+  ShaderLibrary& lib = be.shaders();
+  if (graph_shader_gen_ != lib.generation()) {   // the engine's shaders changed (hot reload): every graph is rebuilt on them
+    if (!graph_psos_.empty()) be.wait_idle();
+    for (GraphPsos& g : graph_psos_) g = GraphPsos{};
+    graph_shader_gen_ = lib.generation();
+  }
+  const std::vector<MaterialGraphAsset>& graphs = assets_->material_graphs;
+  graph_psos_.resize(graphs.size());
+  for (size_t i = 0; i < graphs.size(); ++i) {
+    const MaterialGraphAsset& ga = graphs[i];
+    GraphPsos& gp = graph_psos_[i];
+    const uint64_t want = ga.compiled.ok ? ga.compiled.hash : 0;
+    if (gp.hash == want) continue;   // built (or failed) for this code already
+    if (gp.ok) be.wait_idle();       // the old PSOs may be in flight
+    gp = GraphPsos{};
+    gp.hash = want;
+    if (!want) continue;
+    auto fail = [&](const std::string& why) { graph_log_ += "material graph " + ga.name + ": " + why + "\n"; };
+    const ShaderResult fs = lib.compile_graph(ga.compiled, "mesh.frag");
+    if (!fs.ok) { fail(fs.log); continue; }
+    be.set_bypass_pipeline_library(true);   // graph PSOs change with the graph: keep them out of the on-disk pipeline library
+    try {
+      auto ps = D3D12Backend::shader_blob(fs.code.data(), fs.code.size());
+      for (int blend = 0; blend < 2; ++blend)
+        for (int dbl = 0; dbl < 2; ++dbl) {
+          gp.main[blend][dbl] = make_mesh_pso(be, L"graph", mesh_vs_.Get(), ps.Get(), blend != 0, dbl != 0);
+          gp.skin[blend][dbl] = make_mesh_pso(be, L"graph_skin", mesh_skin_vs_.Get(), ps.Get(), blend != 0, dbl != 0, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+        }
+      if (ga.compiled.usage.opacity) {   // cut-out graphs: the depth passes test the graph's Opacity too
+        const ShaderResult sfs = lib.compile_graph(ga.compiled, "shadow.frag"), pfs = lib.compile_graph(ga.compiled, "prepass.frag");
+        if (!sfs.ok || !pfs.ok) throw std::runtime_error(sfs.ok ? pfs.log : sfs.log);
+        auto sps = D3D12Backend::shader_blob(sfs.code.data(), sfs.code.size());
+        auto pps = D3D12Backend::shader_blob(pfs.code.data(), pfs.code.size());
+        gp.shadow = make_mesh_pso(be, L"graph_shadow", shadow_vs_.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
+        gp.shadow_skin = make_mesh_pso(be, L"graph_shadow_skin", shadow_skin_vs_.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT, true);
+        gp.prepass = make_mesh_pso(be, L"graph_prepass", prepass_vs_.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        gp.prepass_skin = make_mesh_pso(be, L"graph_prepass_skin", prepass_skin_vs_.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT, true);
+      }
+      gp.ok = true;
+      ++graph_builds_;
+    } catch (const std::exception& e) {
+      fail(e.what());
+      gp = GraphPsos{};
+      gp.hash = want;
+    }
+    be.set_bypass_pipeline_library(false);
+  }
+}
+
 void D3D12SceneRenderer::make_pipelines() {
   D3D12Backend& be = *be_;
   shader_gen_ = be.shaders().generation();
   auto vs = D3D12Backend::shader_blob(be.shaders().get("mesh.vert"));
   auto ps = D3D12Backend::shader_blob(be.shaders().get("mesh.frag"));
+  mesh_vs_ = vs;   // material graphs reuse the vertex stages
   static const wchar_t* names[2][2] = {{L"pbr_opaque", L"pbr_opaque_ds"}, {L"pbr_blend", L"pbr_blend_ds"}};
   for (int blend = 0; blend < 2; ++blend)
     for (int dbl = 0; dbl < 2; ++dbl) pso_[blend][dbl] = make_mesh_pso(be, names[blend][dbl], vs.Get(), ps.Get(), blend != 0, dbl != 0);
@@ -214,6 +273,7 @@ void D3D12SceneRenderer::make_pipelines() {
     for (int blend = 0; blend < 2; ++blend)
       for (int dbl = 0; dbl < 2; ++dbl)
         skin_pso_[blend][dbl] = make_mesh_pso(be, snames[blend][dbl], kvs.Get(), ps.Get(), blend != 0, dbl != 0, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+    mesh_skin_vs_ = kvs;
   }
   {
     auto svs = D3D12Backend::shader_blob(be.shaders().get("shadow.vert"));
@@ -221,6 +281,8 @@ void D3D12SceneRenderer::make_pipelines() {
     shadow_pso_ = make_mesh_pso(be, L"pbr_shadow", svs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT);
     auto ssvs = D3D12Backend::shader_blob(be.shaders().get("shadow_skin.vert"));
     shadow_skin_pso_ = make_mesh_pso(be, L"pbr_shadow_skin", ssvs.Get(), sps.Get(), false, true, DXGI_FORMAT_R32_FLOAT, true);
+    shadow_vs_ = svs;
+    shadow_skin_vs_ = ssvs;
   }
   {
     auto kvs = D3D12Backend::shader_blob(be.shaders().get("sky.vert"));
@@ -293,6 +355,8 @@ void D3D12SceneRenderer::make_pipelines() {
     prepass_pso_ = make_mesh_pso(be, L"pbr_prepass", pvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
     auto spvs = D3D12Backend::shader_blob(be.shaders().get("prepass_skin.vert"));
     prepass_skin_pso_ = make_mesh_pso(be, L"pbr_prepass_skin", spvs.Get(), pps.Get(), false, true, DXGI_FORMAT_R32G32B32A32_FLOAT, true);
+    prepass_vs_ = pvs;
+    prepass_skin_vs_ = spvs;
     auto sps = D3D12Backend::shader_blob(be.shaders().get("ssao.frag"));
     auto bps = D3D12Backend::shader_blob(be.shaders().get("ssao_blur.frag"));
     auto kps = D3D12Backend::shader_blob(be.shaders().get("bloom.frag"));
@@ -815,6 +879,7 @@ SceneRenderStats D3D12SceneRenderer::render(D3D12Backend& be, World& world, Enti
 
 SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle bb, uint32_t width,
                                                 uint32_t height, const SceneRenderOptions& opt) {
+  update_graphs();
   struct FrameState {
     DrawList dl;
     std::vector<SceneLight> lights;
@@ -831,6 +896,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     D3D12_GPU_VIRTUAL_ADDRESS block = 0;
     ParticleFrame particles;
     WindFrame wind;
+    float time = 0.f;   // SceneRenderOptions::time
     SkyFrame sky;   // valid when has_sky (its table pointers are not used after the upload)
     bool has_sky = false;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
@@ -857,6 +923,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   const bool scene = assets_ && opt.draw_scene;
   if (scene && opt.particles) st->particles = *opt.particles;
   if (scene && opt.wind) st->wind = *opt.wind;
+  st->time = opt.time;
   if (scene && psim_pso_ && !st->particles.gpu.empty()) {  // GPU particles: make sure every emitter has its buffers and gather this frame's data into one upload
     using namespace gpu_particles;
     ++gpu_frame_;
@@ -1278,6 +1345,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.sky_detail_slot = cloud_detail_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
+    in.time = st->time;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData&, int t) { return texture_slot(t); }, &data);
     st->block = upload_block(data);
@@ -1434,6 +1502,12 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
       ID3D12PipelineState* pso = mode == 1   ? (skinned ? shadow_skin_pso_ : shadow_pso_).Get()
                                  : mode == 2 ? (skinned ? prepass_skin_pso_ : prepass_pso_).Get()
                                              : (skinned ? skin_pso_ : pso_)[blend][mat.double_sided ? 1 : 0].Get();
+      if (mat.graph >= 0 && size_t(mat.graph) < graph_psos_.size() && graph_psos_[size_t(mat.graph)].ok) {   // a material graph
+        const GraphPsos& gp = graph_psos_[size_t(mat.graph)];
+        if (mode == 0) pso = (skinned ? gp.skin : gp.main)[blend][mat.double_sided ? 1 : 0].Get();
+        else if (mode == 1 && gp.shadow) pso = (skinned ? gp.shadow_skin : gp.shadow).Get();
+        else if (mode == 2 && gp.prepass) pso = (skinned ? gp.prepass_skin : gp.prepass).Get();
+      }
       if (pso != *bound_pso) { cl->SetPipelineState(pso); *bound_pso = pso; }
       if (it.mesh != *bound_mesh) {
         const D3D12_VERTEX_BUFFER_VIEW vbvs[2] = {gm.vbv, gm.skin ? gm.skin_vbv : gm.vbv};  // stream 1 is only read by skinned pipelines

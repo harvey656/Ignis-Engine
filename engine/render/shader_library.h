@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "render/material_graph.h"
 #include "render/shader_compiler.h"
 
 namespace ignis {
@@ -91,6 +92,10 @@ class ShaderLibrary {
   void revert_last();
   // Counts refreshes that changed code; renderers compare it to know whether to rebuild.
   uint64_t generation() const { return generation_; }
+
+  // Compiles a material graph into a pass's pixel shader (`pass`: "mesh.frag", "shadow.frag" or "prepass.frag"), through the disk cache, with
+  // the source folders (or, without any, the engine's own shaders) on the include path, so project overrides of the pass apply too.
+  ShaderResult compile_graph(const matgraph::Compiled& graph, const std::string& pass);
 
  private:
   struct Entry {

@@ -791,6 +791,7 @@ void VkSceneRenderer::make_pipelines() {
   VkShaderModule sfs = be.create_shader_module(be.shaders().get("shadow.frag"));
   VkShaderModule skin_vs = be.create_shader_module(be.shaders().get("mesh_skin.vert"));
   VkShaderModule skin_svs = be.create_shader_module(be.shaders().get("shadow_skin.vert"));
+  mesh_vs_ = vs; mesh_skin_vs_ = skin_vs; shadow_vs_ = svs; shadow_skin_vs_ = skin_svs;   // material graphs reuse the vertex stages
   if (!block_layout_) {   // layouts, the descriptor pool and sets: once (reload_shaders() only rebuilds pipelines)
     VkDescriptorSetLayoutBinding sb{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -925,10 +926,12 @@ void VkSceneRenderer::make_pipelines() {
 
   tone_vs_ = be.create_shader_module(be.shaders().get("fullscreen.vert"));
   tone_fs_ = be.create_shader_module(be.shaders().get("post_tonemap.frag"));
-  prepass_pipeline_ = make_pipeline(be, be.create_shader_module(be.shaders().get("prepass.vert")),
+  prepass_vs_ = be.create_shader_module(be.shaders().get("prepass.vert"));
+  prepass_skin_vs_ = be.create_shader_module(be.shaders().get("prepass_skin.vert"));
+  prepass_pipeline_ = make_pipeline(be, prepass_vs_,
                                     be.create_shader_module(be.shaders().get("prepass.frag")), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                     depth_format_, true, false, VK_CULL_MODE_NONE);
-  prepass_skin_pipeline_ = make_pipeline(be, be.create_shader_module(be.shaders().get("prepass_skin.vert")),
+  prepass_skin_pipeline_ = make_pipeline(be, prepass_skin_vs_,
                                          be.create_shader_module(be.shaders().get("prepass.frag")), layout_, VK_FORMAT_R32G32B32A32_SFLOAT,
                                          depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
   ssao_pipeline_ = make_pipeline(be, tone_vs_, be.create_shader_module(be.shaders().get("ssao.frag")), layout_, VK_FORMAT_R32_SFLOAT,
@@ -955,6 +958,62 @@ void VkSceneRenderer::reload_shaders() {
   be_->wait_idle();   // the old pipelines may be in flight; they are destroyed with the backend (a reload is a development action)
   tone_pipes_.clear();
   make_pipelines();
+}
+
+uint32_t VkSceneRenderer::material_graph_pipelines() const {
+  uint32_t n = 0;
+  for (const GraphPipes& g : graph_pipes_) n += g.ok;
+  return n;
+}
+
+void VkSceneRenderer::update_graphs() {
+  if (!assets_) return;
+  VulkanBackend& be = *be_;
+  ShaderLibrary& lib = be.shaders();
+  if (graph_shader_gen_ != lib.generation()) {   // the engine's shaders changed (hot reload): every graph is rebuilt on them
+    for (GraphPipes& g : graph_pipes_) g = GraphPipes{};
+    graph_shader_gen_ = lib.generation();
+  }
+  const std::vector<MaterialGraphAsset>& graphs = assets_->material_graphs;
+  graph_pipes_.resize(graphs.size());
+  for (size_t i = 0; i < graphs.size(); ++i) {
+    const MaterialGraphAsset& ga = graphs[i];
+    GraphPipes& gp = graph_pipes_[i];
+    const uint64_t want = ga.compiled.ok ? ga.compiled.hash : 0;
+    if (gp.hash == want) continue;   // built (or failed) for this code already
+    gp = GraphPipes{};
+    gp.hash = want;
+    if (!want) continue;
+    auto fail = [&](const std::string& why) { graph_log_ += "material graph " + ga.name + ": " + why + "\n"; };
+    const ShaderResult fs = lib.compile_graph(ga.compiled, "mesh.frag");
+    if (!fs.ok) { fail(fs.log); continue; }
+    try {
+      VkShaderModule fm = be.create_shader_module(ShaderCode{fs.code.data(), fs.code.size()});
+      for (int blend = 0; blend < 2; ++blend)
+        for (int dbl = 0; dbl < 2; ++dbl) {
+          const VkCullModeFlags cull = dbl ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+          gp.main[blend][dbl] = make_pipeline(be, mesh_vs_, fm, layout_, hdr_format_, depth_format_, true, blend != 0, cull);
+          gp.skin[blend][dbl] = make_pipeline(be, mesh_skin_vs_, fm, layout_, hdr_format_, depth_format_, true, blend != 0, cull, VK_COMPARE_OP_LESS, true, true);
+        }
+      if (ga.compiled.usage.opacity) {   // cut-out graphs: the depth passes test the graph's Opacity too
+        const ShaderResult sfs = lib.compile_graph(ga.compiled, "shadow.frag"), pfs = lib.compile_graph(ga.compiled, "prepass.frag");
+        if (!sfs.ok || !pfs.ok) { fail(sfs.ok ? pfs.log : sfs.log); gp = GraphPipes{}; gp.hash = want; continue; }
+        VkShaderModule sm = be.create_shader_module(ShaderCode{sfs.code.data(), sfs.code.size()});
+        VkShaderModule pm = be.create_shader_module(ShaderCode{pfs.code.data(), pfs.code.size()});
+        gp.shadow = make_pipeline(be, shadow_vs_, sm, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
+        gp.shadow_skin = make_pipeline(be, shadow_skin_vs_, sm, layout_, VK_FORMAT_R32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE, VK_COMPARE_OP_LESS, true, true);
+        gp.prepass = make_pipeline(be, prepass_vs_, pm, layout_, VK_FORMAT_R32G32B32A32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE);
+        gp.prepass_skin = make_pipeline(be, prepass_skin_vs_, pm, layout_, VK_FORMAT_R32G32B32A32_SFLOAT, depth_format_, true, false, VK_CULL_MODE_NONE,
+                                        VK_COMPARE_OP_LESS, true, true);
+      }
+      gp.ok = true;
+      ++graph_builds_;
+    } catch (const std::exception& e) {
+      fail(e.what());
+      gp = GraphPipes{};
+      gp.hash = want;
+    }
+  }
 }
 
 VkPipeline VkSceneRenderer::tonemap_pipeline(VkFormat fmt) {
@@ -988,6 +1047,7 @@ SceneRenderStats VkSceneRenderer::render(VulkanBackend& be, World& world, Entity
 
 SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const ViewSpec& view, ResourceHandle target, uint32_t width,
                                              uint32_t height, const SceneRenderOptions& opt) {
+  update_graphs();
   struct FrameState {
     DrawList dl;
     std::vector<SceneLight> lights;
@@ -1005,6 +1065,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     VkDescriptorSet block = VK_NULL_HANDLE;
     ParticleFrame particles;
     WindFrame wind;
+    float time = 0.f;   // SceneRenderOptions::time
     SkyFrame sky;   // valid when has_sky (its table pointers are not used after the upload)
     bool has_sky = false;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
@@ -1031,6 +1092,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
   const bool scene = assets_ && opt.draw_scene;
   if (scene && opt.particles) st->particles = *opt.particles;
   if (scene && opt.wind) st->wind = *opt.wind;
+  st->time = opt.time;
   if (scene && !st->particles.gpu.empty()) {  // GPU particles: make sure every emitter has its buffers and gather this frame's data into one upload
     using namespace gpu_particles;
     ++gpu_frame_;
@@ -1467,6 +1529,7 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
     in.sky_detail_slot = cloud_detail_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
+    in.time = st->time;
     std::vector<float> data;
     pack_scene_block(in, [this](const MaterialData& m, int t) { return texture_slot(m, t); }, &data);
     st->block = upload_block(data);
@@ -1620,6 +1683,12 @@ SceneRenderStats VkSceneRenderer::add_passes(RenderGraph& g, World& world, const
       VkPipeline pipe = mode == 1   ? (skinned ? shadow_skin_pipeline_ : shadow_pipeline_)
                         : mode == 2 ? (skinned ? prepass_skin_pipeline_ : prepass_pipeline_)
                                     : (skinned ? skin_pipelines_ : pipelines_)[blend][mat.double_sided ? 1 : 0];
+      if (mat.graph >= 0 && size_t(mat.graph) < graph_pipes_.size() && graph_pipes_[size_t(mat.graph)].ok) {   // a material graph
+        const GraphPipes& gp = graph_pipes_[size_t(mat.graph)];
+        if (mode == 0) pipe = (skinned ? gp.skin : gp.main)[blend][mat.double_sided ? 1 : 0];
+        else if (mode == 1 && gp.shadow) pipe = skinned ? gp.shadow_skin : gp.shadow;
+        else if (mode == 2 && gp.prepass) pipe = skinned ? gp.prepass_skin : gp.prepass;
+      }
       if (pipe != *bound_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); *bound_pipe = pipe; }
       if (it.mesh != bound_mesh) {
         VkBuffer vbs[2] = {gm.vertices.buffer, gm.skin.buffer ? gm.skin.buffer : gm.vertices.buffer};  // stream 1 is only read by skinned pipelines

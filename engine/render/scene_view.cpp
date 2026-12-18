@@ -663,7 +663,17 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     if (m.layer_count > 0 && m.splat_texture >= 0) layer_f4 += 1 + std::min<size_t>(m.layer_count, MaterialData::kMaxLayers);
   }
   size_t layer_base = map_base + map_f4;
-  out->assign((layer_base + layer_f4) * 4, 0.f);
+  // material-graph parameter blocks follow the layer tables
+  auto graph_of = [&](const MaterialData& m) -> const matgraph::Compiled* {
+    if (m.graph < 0 || size_t(m.graph) >= in.assets->material_graphs.size()) return nullptr;
+    const matgraph::Compiled& c = in.assets->material_graphs[size_t(m.graph)].compiled;
+    return c.ok ? &c : nullptr;
+  };
+  size_t param_f4 = 0;
+  for (size_t i = 0; i < nmat; ++i)
+    if (const matgraph::Compiled* c = graph_of(i < nbase ? in.assets->materials[i] : (*in.extra_materials)[i - nbase])) param_f4 += c->param_vec4s;
+  size_t param_base = layer_base + layer_f4;
+  out->assign((param_base + param_f4) * 4, 0.f);
   float* b = out->data();
   auto v4 = [&](uint32_t idx) { return b + size_t(idx) * 4; };
   auto put_u32 = [](float* dst, uint32_t v) { std::memcpy(dst, &v, 4); };
@@ -767,6 +777,7 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
       put_u32(v4(kWind + 3) + 3, uint32_t(map_base));
     }
   }
+  if (v4(kWind + 1)[3] == 0.f) v4(kWind + 1)[3] = in.time;   // the time (material graphs): the wind frame's, else the frame's
   for (size_t i = 0; i < nmat; ++i) {
     const MaterialData& m = i < nbase ? in.assets->materials[i] : (*in.extra_materials)[i - nbase];
     float* p = v4(kMaterials + uint32_t(i) * kMaterialStride);
@@ -789,6 +800,23 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     put_u32(p + 18, ds);
     put_u32(p + 19, ss);
     p[20] = m.detail_scale; p[21] = m.detail_strength; p[22] = m.wind_strength; p[23] = 0.f;
+    put_u32(p + 25, ~0u);
+    if (const matgraph::Compiled* c = graph_of(m)) {   // the parameter block: the graph's defaults, then the material's overrides
+      put_u32(p + 24, uint32_t(param_base));
+      put_u32(p + 25, uint32_t(m.graph));
+      for (const matgraph::Param& gp : c->params) {
+        float* d = v4(uint32_t(param_base + gp.slot));
+        const size_t o = size_t(gp.slot) * 4;
+        const bool given = m.graph_params.size() >= o + 4;
+        if (gp.kind == matgraph::ParamKind::Texture) {
+          const int t = given ? int(std::lround(m.graph_params[o])) : -1;
+          put_u32(d, slot(m, t >= 0 && size_t(t) < in.assets->textures.size() ? t : -1));
+        } else {
+          for (int k = 0; k < 4; ++k) d[k] = given ? m.graph_params[o + size_t(k)] : gp.value[size_t(k)];
+        }
+      }
+      param_base += c->param_vec4s;
+    }
     if (m.layer_count > 0 && m.splat_texture >= 0) {
       const uint32_t n = std::min<uint32_t>(m.layer_count, MaterialData::kMaxLayers);
       const uint32_t ss = slot(clamped, m.splat_texture), ss2 = m.splat_texture2 >= 0 ? slot(clamped, m.splat_texture2) : ~0u;

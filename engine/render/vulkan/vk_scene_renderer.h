@@ -48,6 +48,11 @@ public:
   // Rebuilds every pipeline from the backend's shader library when its code changed (be.shaders().refresh(): hot reload). Waits for
   // the GPU; throws if a pipeline cannot be built (callers then ShaderLibrary::revert_last() and call this again).
   void reload_shaders();
+  // Material graphs (SceneAssets::material_graphs, docs/MATERIALS.md): pipelines are built when a graph first appears or its code changes
+  // (at the next add_passes). A graph that does not compile draws as its plain material; the errors are kept here.
+  const std::string& material_graph_log() const { return graph_log_; }
+  uint32_t material_graph_pipelines() const;   // graphs that currently have pipelines
+  uint32_t material_graph_builds() const { return graph_builds_; }   // graph pipeline sets built so far (tests: parameter changes do not rebuild)
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const float clear_color[3] = nullptr);
   // Same with full options (environment, shadows); `opt.draw_scene` is set from the camera.
   SceneRenderStats render(VulkanBackend& be, World& world, Entity camera, const SceneRenderOptions& opt);
@@ -92,6 +97,20 @@ private:
   void retire_texture(GpuTexture* t);   // frees the image after the frames in flight (no GPU wait)
   void make_pipelines();
   uint64_t shader_gen_ = ~0ull;   // ShaderLibrary::generation() the pipelines were built from
+  // material graphs: one set of pipelines per SceneAssets::material_graphs entry
+  struct GraphPipes {
+    uint64_t hash = 0;     // Compiled::hash they were built for (0: none)
+    bool ok = false;
+    VkPipeline main[2][2] = {}, skin[2][2] = {};   // [blend][double sided]
+    VkPipeline shadow = VK_NULL_HANDLE, shadow_skin = VK_NULL_HANDLE, prepass = VK_NULL_HANDLE, prepass_skin = VK_NULL_HANDLE;   // graphs that write Opacity
+  };
+  std::vector<GraphPipes> graph_pipes_;
+  uint64_t graph_shader_gen_ = ~0ull;
+  uint32_t graph_builds_ = 0;
+  std::string graph_log_;
+  VkShaderModule mesh_vs_ = VK_NULL_HANDLE, mesh_skin_vs_ = VK_NULL_HANDLE, shadow_vs_ = VK_NULL_HANDLE, shadow_skin_vs_ = VK_NULL_HANDLE,
+                 prepass_vs_ = VK_NULL_HANDLE, prepass_skin_vs_ = VK_NULL_HANDLE;
+  void update_graphs();
   bool morph_layout_owned_ = false, psim_layout_owned_ = false, cull_layout_owned_ = false, hiz_layout_owned_ = false;
   VkPipeline tonemap_pipeline(VkFormat target_format);
   uint32_t texture_slot(const MaterialData& m, int texture) const;

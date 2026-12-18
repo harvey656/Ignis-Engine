@@ -579,11 +579,13 @@ int run(const Options& opt) {
   double net_now = 0;
   net::P2PSession::Phase p2p_phase = net::P2PSession::Phase::Connecting;
   const auto net_start = std::chrono::steady_clock::now();
+  double game_time = 0.0;   // seconds of game time (material graphs' Time node)
   while ((headless || window->pump()) && (total < 0 || frame < total) && !hs.quit) {
     const auto now = std::chrono::steady_clock::now();
     // real time (clamped to the longest frame of the project settings) and game time (scaled)
     const float real_dt = std::min(headless ? 1.f / 60.f : std::chrono::duration<float>(now - last).count(), opt.settings.engine.max_frame_time);
     float dt = real_dt * opt.settings.engine.time_scale;
+    game_time += dt;
     last = now;
     if (watch_shaders && now - last_shader_poll > std::chrono::milliseconds(500)) { last_shader_poll = now; shader_refresh(); }
     if (window && !(hs.ui && hs.ui->system.wants_text_input())) input_map.update([&](InputKey k) { return window->input_down(k); });
@@ -742,6 +744,7 @@ int run(const Options& opt) {
     if (envmap) ro.env.map = envmap.get();
     ro.particles = &hs.vfx->frame;
     ro.wind = wind_sys.frame();
+    ro.time = float(game_time);
     sky_sys.apply(&ro);   // a Sky entity: the physical sky replaces the background and the ambient light
     {   // project settings: effects switched off for the whole project
       const ProjectSettings::Rendering& rs = opt.settings.rendering;
