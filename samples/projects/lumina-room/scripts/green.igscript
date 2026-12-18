@@ -1,0 +1,52 @@
+{
+ "format": "ignis-script-graph",
+ "version": 1,
+ "variables": [],
+ "functions": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": "Start",
+   "x": 0,
+   "y": 0
+  },
+  {
+   "id": 2,
+   "type": "AddShape",
+   "x": 240,
+   "y": 0,
+   "inputs": {
+    "Shape": 0,
+    "Color": [
+     0.1,
+     0.6,
+     0.12
+    ]
+   }
+  },
+  {
+   "id": 3,
+   "type": "Print",
+   "x": 520,
+   "y": 0,
+   "inputs": {
+    "Text": "room: walls built"
+   }
+  }
+ ],
+ "links": [
+  {
+   "from": 1,
+   "out": "Out",
+   "to": 2,
+   "in": "In"
+  },
+  {
+   "from": 2,
+   "out": "Out",
+   "to": 3,
+   "in": "In"
+  }
+ ],
+ "next_id": 4
+}

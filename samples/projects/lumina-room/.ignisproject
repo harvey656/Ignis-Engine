@@ -1,0 +1,8 @@
+{
+  "format": "ignis-project",
+  "version": 1,
+  "name": "Lumina Room",
+  "description": "Lumina GI in a room built from graphs: a swinging lamp lights coloured walls that bounce light onto each other.",
+  "engine": "0.1.4",
+  "main_scene": "scenes/main.json"
+}

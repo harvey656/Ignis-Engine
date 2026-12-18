@@ -64,6 +64,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   and away from surfaces) and `budget_ms` (probes per frame adapt to a time budget). New and moved probes are traced first. Terrains are
   traced as a coarse height grid around the camera (`TerrainSystem::surface_at`), only meshes near the camera are gathered, and only the
   probes that changed are converted for upload. The open-world sample uses three levels.
+- Lumina GI, stage 5: editor, scripts and a sample. The editor's **Lumina GI** panel (Lighting workspace) shows the volume's stats,
+  rebuilds the probes and sets the project's GI switch and quality; *Show probes* draws the probes in the viewport coloured by
+  their light; *Create > GI volume* adds a volume sized to the scene. Scripts get `gi_info`, `gi_sample`, `gi_set_quality` and
+  `gi_reset` (C `IgnisHost`, Rust `Host`). New sample project `lumina-room`: a graph-built room with a swinging lamp. See
+  [docs/GLOBAL_ILLUMINATION.md](docs/GLOBAL_ILLUMINATION.md#editor).
 - Lumina GI, stage 4: reflections and quality. Rough surfaces inside a volume reflect the probes' light along the reflection vector,
   and sky reflections dim where the probes see less light than the sky gives (no more sky reflected indoors); `GiVolume::reflections`
   turns both off. GI quality (Low, Medium, High, Epic) scales rays, probes per frame and levels: project settings Effects > Lumina GI /

@@ -80,6 +80,14 @@ bool parse_gi_quality(const char* s, GiQuality* out) {
   return false;
 }
 
+gi::V3 GiSystem::sample(gi::V3 P, gi::V3 N, float* coverage) const {
+  if (coverage) *coverage = 0.f;
+  if (!volume_) return {};
+  const float l = gi::length(N);
+  if (!(l > 1e-6f)) return {};
+  return volume_->irradiance(P, N * (1.f / l), {}, coverage) * intensity_;
+}
+
 void GiSystem::reset() {
   volume_.reset();
   scene_.clear();
@@ -383,7 +391,7 @@ void GiSystem::update(World& world, const SceneAssets& assets, const SceneRender
   std::memcpy(&frame_.v[0], &flags, 4);
   std::memcpy(&frame_.v[1], &levels, 4);
   for (int a = 0; a < 3; ++a) std::memcpy(&frame_.v[4 + a], &d.counts[a], 4);
-  frame_.v[7] = std::max(vol->intensity, 0.f);
+  frame_.v[7] = intensity_ = std::max(vol->intensity, 0.f);
   frame_.v[8] = d.spacing.x;
   frame_.v[9] = d.spacing.y;
   frame_.v[10] = d.spacing.z;

@@ -46,6 +46,8 @@ public:
   const GiFrame* frame() const { return volume_ ? &frame_ : nullptr; }   // null without a volume
   void apply(SceneRenderOptions* ro) const { ro->gi = frame(); }
   const gi::ProbeCascades* volume() const { return volume_.get(); }
+  // The light the probes give at P on a surface facing N (irradiance / pi times the volume's intensity), and how much they cover P (0: none).
+  gi::V3 sample(gi::V3 P, gi::V3 N, float* coverage) const;
   const Stats& stats() const { return stats_; }
   void reset();   // forget the volume and the scene (rebuilt on the next update)
   // Full updates of every probe when a volume is (re)made, so the first frames are already lit (2 by default; 0: build up over frames).
@@ -72,6 +74,7 @@ private:
   TextureData irr_tex_, dist_tex_;
   Stats stats_;
   uint32_t warm_ = 2;
+  float intensity_ = 1.f;
   GiQuality quality_ = GiQuality::High;
 };
 

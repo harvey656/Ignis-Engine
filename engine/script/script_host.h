@@ -10,6 +10,7 @@
 #include "audio/audio_host.h"
 #include "scene/input_map.h"
 #include "sky/sky.h"
+#include "gi/gi_system.h"
 #include "brush/bsp.h"
 #include "terrain/terrain_scene.h"
 #include "vfx/vfx_render.h"
@@ -91,6 +92,7 @@ struct HostState {
   ScriptRuntime* net_rt = nullptr;            // not owned: receives the RPC / event callbacks of that session
   net::P2PSession* p2p = nullptr;             // not owned: the process's lockstep match, for the p2p_* functions of the script ABI (null = none)
   ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
+  GiSystem* gi = nullptr;                     // not owned: the runtime's GiSystem, for the gi_* functions of the script ABI (null = none)
   sky::SkySystem* sky = nullptr;              // not owned: the runtime's SkySystem, for the sky_* / weather_* functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
   GraphTextures graph_textures;                // material graphs' texture parameters (loaded into `assets`)

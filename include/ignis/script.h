@@ -231,6 +231,16 @@ typedef struct IgnisCharacterInfo {
   uint32_t grounded;       /* 1: standing on walkable ground */
   float yaw, pitch;        /* view angles (radians) */
 } IgnisCharacterInfo;
+/* Lumina GI's state (docs/GLOBAL_ILLUMINATION.md#scripts). */
+typedef struct IgnisGiInfo {
+  uint32_t probes, active_probes;   /* of every level; active: not inside geometry */
+  uint32_t levels;                  /* cascades in use */
+  uint32_t quality;                 /* 0 low, 1 medium, 2 high, 3 epic */
+  uint32_t reflections;             /* 1: rough reflections from the probes */
+  uint32_t triangles;               /* in the scene the probes trace */
+  uint64_t probe_updates;           /* since the volume was made */
+  float last_ms;                    /* the last update's time */
+} IgnisGiInfo;
 /* Game AI (docs/AI.md). A blackboard value: type 0 none, 1 bool (number 0/1), 2 number, 3 vec3, 4 entity, 5 text. */
 typedef struct IgnisAiValue {
   uint32_t type;
@@ -575,6 +585,16 @@ typedef struct IgnisHost {
   IgnisResult (*material_set_param)(void* user, uint32_t material, const char* name, const float value[4]);
   uint32_t (*material_get_param)(void* user, uint32_t material, const char* name, float out[4]);
   IgnisResult (*material_set_texture)(void* user, uint32_t material, const char* name, const char* path);
+  /* Lumina GI (docs/GLOBAL_ILLUMINATION.md#scripts); members below exist only if `size` covers them (check against offsetof(IgnisHost, gi_reset) +
+   * sizeof(void*)). They work in hosts that run GI (ignis_run, the editor's Simulate) once a GiVolume is in the scene. gi_info fills `out` (1) or
+   * returns 0 without a volume. gi_sample gives the bounced light arriving at `p` on a surface facing `n` (rgb, in the units of envDiffuse: irradiance / pi,
+   * times the volume's intensity) and in out[3] how much the probes cover p (0 outside every level); it returns 1 when out[3] > 0. Use it for "how
+   * lit is this spot" (stealth, AI, exposure hints); add the direct lights yourself if you need them. gi_set_quality sets the scalability (0 low ..
+   * 3 epic; IGNIS_ERR_INVALID_ARG above). gi_reset forgets the probes: they are traced again from scratch (after teleporting far, say). */
+  uint32_t (*gi_info)(void* user, IgnisGiInfo* out);
+  uint32_t (*gi_sample)(void* user, const float p[3], const float n[3], float out[4]);
+  IgnisResult (*gi_set_quality)(void* user, uint32_t quality);
+  IgnisResult (*gi_reset)(void* user);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

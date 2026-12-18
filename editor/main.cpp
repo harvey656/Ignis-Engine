@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--script-graph-demo good|broken] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--package-demo OUT_DIR] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--script-graph-demo good|broken] [--gi-demo FILE.gltf] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--package-demo OUT_DIR] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <array>
 #include <chrono>
@@ -94,6 +94,7 @@ struct Options {
   int vfx_emitter = 0;
   bool vfx_open_all = false;
   bool copy_paste = false;
+  std::string gi_demo;     // --gi-demo FILE.gltf: the model, a lamp and a GI volume around it, the Lighting workspace with the probe view on
   bool sky_demo = false;   // --sky-demo: a Sky in the Lighting workspace, the weather changed to a storm while the time-lapse runs
   bool prefab_demo = false, physics_demo = false, nav_demo = false, ai_demo = false, net_demo = false, lockstep_demo = false;
   std::string animate;  // CLIP,TIME[,SEL:TARGET:W]: previews a clip at TIME (and sets a morph weight) before the shot
@@ -162,6 +163,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--physics-demo")) o->physics_demo = true;
     else if (!std::strcmp(argv[i], "--nav-demo")) o->nav_demo = true;
     else if (!std::strcmp(argv[i], "--sky-demo")) o->sky_demo = true;
+    else if (!std::strcmp(argv[i], "--gi-demo") && i + 1 < argc) o->gi_demo = argv[++i];
     else if (!std::strcmp(argv[i], "--ai-demo")) o->ai_demo = true;
     else if (!std::strcmp(argv[i], "--net-demo")) o->net_demo = true;
     else if (!std::strcmp(argv[i], "--lockstep-demo")) o->lockstep_demo = true;
@@ -1148,6 +1150,28 @@ int run(const Options& opt) {
     const float look[3] = {0, 0.8f, 0};
     ui.camera().look_at(look);
   }
+  if (!opt.gi_demo.empty()) {  // a model with a lamp inside and a GiVolume around it (Add > GI volume), probes shown
+    Document& d = doc;
+    d.new_project();
+    std::string err;
+    if (!d.import_gltf(opt.gi_demo, 0, &err)) std::fprintf(stderr, "gi-demo: %s\n", err.c_str());
+    Transform lt;
+    lt.position[1] = 3.5f;
+    lt.position[2] = 0.3f;
+    const uint64_t lu = d.create_light_entity("Lamp", LightType::Point, 0, &lt);
+    Light l = *d.world.get<Light>(d.find(lu));
+    l.intensity = 14.f;
+    l.range = 0.f;
+    d.set_component(lu, d.core.light, &l);
+    d.update();
+    ui.add_gi_volume();
+    d.update();
+    ui.set_workspace("lighting");
+    ui.show_gi_probes(true, 0);
+    ui.camera().position[0] = 0.f; ui.camera().position[1] = 2.f; ui.camera().position[2] = 7.5f;
+    const float look[3] = {0.f, 1.9f, 0.f};
+    ui.camera().look_at(look);
+  }
   if (opt.sky_demo) {  // a Sky in late afternoon with cumulus, the Lighting workspace, the time-lapse on; the frame loop turns the weather to a storm
     Document& d = doc;
     d.new_project();
@@ -1636,6 +1660,12 @@ int run(const Options& opt) {
           std::printf("voxel-roundtrip: before=%zu after=%zu %s\n", vox_before, after, after == vox_before && !edited ? "ok" : "MISMATCH");
           if (after != vox_before || edited) rc = 4;
         }
+      }
+      if (!opt.gi_demo.empty()) {
+        const GiSystem::Stats& gs = ui.gi().stats();
+        std::printf("gi-demo: volume=%d probes=%u in_use=%u levels=%u updates=%llu drawn=%zu triangles=%zu\n", ui.scene_gi_volume().valid() ? 1 : 0, gs.probes,
+                    gs.active_probes, gs.levels, (unsigned long long)gs.probe_updates, ui.gi_probes_drawn(), gs.triangles);
+        if (!ui.scene_gi_volume().valid() || gs.probes == 0 || ui.gi_probes_drawn() == 0) rc = 4;
       }
       if (opt.sky_demo) {
         const sky::SkyState& ss = ui.sky().state();

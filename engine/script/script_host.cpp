@@ -536,6 +536,47 @@ IgnisResult host_sky_set_time_speed(void* user, float speed) {
   });
   return found ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
 }
+// ---- Lumina GI (docs/GLOBAL_ILLUMINATION.md#scripts) ----
+uint32_t host_gi_info(void* user, IgnisGiInfo* out) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!out || !hs.gi || !hs.gi->frame()) return 0;
+  const GiSystem::Stats& s = hs.gi->stats();
+  *out = {};
+  out->probes = s.probes;
+  out->active_probes = s.active_probes;
+  out->levels = s.levels;
+  out->quality = uint32_t(hs.gi->quality());
+  out->reflections = s.reflections ? 1u : 0u;
+  out->triangles = uint32_t(s.triangles);
+  out->probe_updates = s.probe_updates;
+  out->last_ms = s.last_ms;
+  return 1;
+}
+uint32_t host_gi_sample(void* user, const float p[3], const float n[3], float out[4]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!out) return 0;
+  out[0] = out[1] = out[2] = out[3] = 0.f;
+  if (!p || !n || !hs.gi) return 0;
+  float cov = 0.f;
+  const gi::V3 e = hs.gi->sample({p[0], p[1], p[2]}, {n[0], n[1], n[2]}, &cov);
+  out[0] = e.x;
+  out[1] = e.y;
+  out[2] = e.z;
+  out[3] = cov;
+  return cov > 0.f ? 1u : 0u;
+}
+IgnisResult host_gi_set_quality(void* user, uint32_t quality) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.gi || quality > 3) return IGNIS_ERR_INVALID_ARG;
+  hs.gi->set_quality(GiQuality(quality));
+  return IGNIS_OK;
+}
+IgnisResult host_gi_reset(void* user) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.gi) return IGNIS_ERR_INVALID_ARG;
+  hs.gi->reset();
+  return IGNIS_OK;
+}
 IgnisResult host_weather_set(void* user, const char* preset, float seconds) {
   auto& hs = *static_cast<HostState*>(user);
   if (!hs.sky || !hs.cworld || !preset) return IGNIS_ERR_INVALID_ARG;
@@ -1770,6 +1811,10 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.material_set_param = host_material_set_param;
   host.material_get_param = host_material_get_param;
   host.material_set_texture = host_material_set_texture;
+  host.gi_info = host_gi_info;
+  host.gi_sample = host_gi_sample;
+  host.gi_set_quality = host_gi_set_quality;
+  host.gi_reset = host_gi_reset;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

@@ -1,0 +1,105 @@
+{
+ "format": "ignis-script-graph",
+ "version": 1,
+ "variables": [],
+ "functions": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": "Start",
+   "x": 0,
+   "y": 0
+  },
+  {
+   "id": 2,
+   "type": "Print",
+   "x": 240,
+   "y": 0,
+   "inputs": {
+    "Text": "lamp: swinging"
+   }
+  },
+  {
+   "id": 3,
+   "type": "Update",
+   "x": 0,
+   "y": 160
+  },
+  {
+   "id": 4,
+   "type": "Time",
+   "x": 0,
+   "y": 320
+  },
+  {
+   "id": 5,
+   "type": "Sin",
+   "x": 200,
+   "y": 320
+  },
+  {
+   "id": 6,
+   "type": "Multiply",
+   "x": 380,
+   "y": 320,
+   "inputs": {
+    "B": 1.3
+   }
+  },
+  {
+   "id": 7,
+   "type": "MakeVec3",
+   "x": 560,
+   "y": 320,
+   "inputs": {
+    "Y": 3.3,
+    "Z": 0.3
+   }
+  },
+  {
+   "id": 8,
+   "type": "SetPosition",
+   "x": 760,
+   "y": 160
+  }
+ ],
+ "links": [
+  {
+   "from": 1,
+   "out": "Out",
+   "to": 2,
+   "in": "In"
+  },
+  {
+   "from": 3,
+   "out": "Out",
+   "to": 8,
+   "in": "In"
+  },
+  {
+   "from": 4,
+   "out": "Seconds",
+   "to": 5,
+   "in": "X"
+  },
+  {
+   "from": 5,
+   "out": "Result",
+   "to": 6,
+   "in": "A"
+  },
+  {
+   "from": 6,
+   "out": "Result",
+   "to": 7,
+   "in": "X"
+  },
+  {
+   "from": 7,
+   "out": "Vector",
+   "to": 8,
+   "in": "Position"
+  }
+ ],
+ "next_id": 9
+}

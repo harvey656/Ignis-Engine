@@ -317,6 +317,7 @@ int run(const Options& opt) {
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
   hs.terrain = &terrain_sys;  // script ground queries
   hs.sky = &sky_sys;          // script sky / weather functions
+  hs.gi = &gi_sys;            // script gi_* functions
   InputActionMap input_map;   // project settings > input actions: the script's input_action / input_key
   input_map.set_actions(opt.settings.input.actions);
   hs.input = &input_map;

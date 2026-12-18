@@ -1,0 +1,234 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "entities": [
+  {
+   "components": {
+    "Name": {
+     "text": "floor"
+    },
+    "Transform": {
+     "position": [
+      0,
+      -0.05,
+      0
+     ],
+     "scale": [
+      4.2,
+      0.1,
+      4.2
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/white.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "ceiling"
+    },
+    "Transform": {
+     "position": [
+      0,
+      4.05,
+      0
+     ],
+     "scale": [
+      4.2,
+      0.1,
+      4.2
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/white.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "back wall"
+    },
+    "Transform": {
+     "position": [
+      0,
+      2,
+      -2.05
+     ],
+     "scale": [
+      4.2,
+      4.2,
+      0.1
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/white.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "left wall"
+    },
+    "Transform": {
+     "position": [
+      -2.05,
+      2,
+      0
+     ],
+     "scale": [
+      0.1,
+      4.2,
+      4.2
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/red.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "right wall"
+    },
+    "Transform": {
+     "position": [
+      2.05,
+      2,
+      0
+     ],
+     "scale": [
+      0.1,
+      4.2,
+      4.2
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/green.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "tall block"
+    },
+    "Transform": {
+     "position": [
+      -0.7,
+      1.1,
+      -0.7
+     ],
+     "scale": [
+      1.1,
+      2.2,
+      1.1
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/white.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "short block"
+    },
+    "Transform": {
+     "position": [
+      0.8,
+      0.55,
+      0.4
+     ],
+     "scale": [
+      1.1,
+      1.1,
+      1.1
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/white.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "lamp"
+    },
+    "Transform": {
+     "position": [
+      0,
+      3.3,
+      0.3
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "color": [
+      1,
+      0.92,
+      0.8
+     ],
+     "intensity": 14,
+     "range": 0,
+     "cast_shadows": 1
+    },
+    "ScriptGraph": {
+     "file": "scripts/lamp.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "lumina gi"
+    },
+    "Transform": {
+     "position": [
+      0,
+      2,
+      0
+     ]
+    },
+    "GiVolume": {
+     "size": [
+      4,
+      4,
+      4
+     ],
+     "spacing": 0.8,
+     "rays": 128,
+     "probes_per_frame": 72
+    }
+   }
+  }
+ ],
+ "render": {
+  "shadows": true,
+  "ssao": false,
+  "bloom": true,
+  "sky_top": [
+   0.02,
+   0.02,
+   0.03
+  ],
+  "sky_horizon": [
+   0.02,
+   0.02,
+   0.03
+  ],
+  "ground": [
+   0.01,
+   0.01,
+   0.01
+  ],
+  "env_intensity": 0.1,
+  "implicit_sun": false
+ }
+}

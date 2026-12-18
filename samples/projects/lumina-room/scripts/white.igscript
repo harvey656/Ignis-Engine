@@ -1,0 +1,37 @@
+{
+ "format": "ignis-script-graph",
+ "version": 1,
+ "variables": [],
+ "functions": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": "Start",
+   "x": 0,
+   "y": 0
+  },
+  {
+   "id": 2,
+   "type": "AddShape",
+   "x": 240,
+   "y": 0,
+   "inputs": {
+    "Shape": 0,
+    "Color": [
+     0.78,
+     0.78,
+     0.75
+    ]
+   }
+  }
+ ],
+ "links": [
+  {
+   "from": 1,
+   "out": "Out",
+   "to": 2,
+   "in": "In"
+  }
+ ],
+ "next_id": 3
+}

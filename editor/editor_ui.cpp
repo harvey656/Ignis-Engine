@@ -420,6 +420,7 @@ void EditorUi::play_simulation() {
     sim_->set_input(&input_map_);            // Project Settings > Input: actions for the script
     sim_->set_terrain(&terrain_);
     sim_->set_sky(&sky_);
+    sim_->set_gi(&gi_);
     sim_->set_wind(&wind_);
     sim_->set_nav(&nav_);
     sim_->set_graph_base_dir(doc_.project_path().empty() ? fs::current_path().generic_string() : fs::path(doc_.project_path()).parent_path().generic_string());
@@ -1100,6 +1101,10 @@ void EditorUi::main_menu() {
     if (ImGui::MenuItem("Sky", nullptr, false, !doc_.locked())) {   // time of day, clouds and weather (one per scene)
       if (scene_sky().valid()) error("the scene already has a Sky");
       else add_sky();
+    }
+    if (ImGui::MenuItem("GI volume", nullptr, false, !doc_.locked())) {   // Lumina GI probes (the first enabled one is used)
+      if (scene_gi_volume().valid()) error("the scene already has a GiVolume");
+      else add_gi_volume();
     }
     if (ImGui::MenuItem("Wind", nullptr, false, !doc_.locked())) {   // the world's wind field (one per scene)
       bool have = false;
@@ -1824,7 +1829,40 @@ void EditorUi::ai_overlays(const Projector& pj, ImDrawList* dl) {
   });
 }
 
+// Lumina GI probes: a dot per probe of one level, coloured by the light it holds (the mean over six directions, tone-mapped), at its relocated place;
+// probes inside geometry as red rings, those not traced yet as grey rings.
+void EditorUi::gi_overlays(const Projector& pj, ImDrawList* dl) {
+  gi_probes_drawn_ = 0;
+  const gi::ProbeCascades* c = gi_.volume();
+  if (!show_gi_probes_ || !c || c->levels() == 0) return;
+  const gi::ProbeVolume& v = c->level(uint32_t(std::clamp(gi_probe_level_, 0, int(c->levels()) - 1)));
+  const gi::V3 dirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  for (uint32_t i = 0; i < v.probe_count(); ++i) {
+    const gi::V3 p = v.probe_position(i);
+    const float pf[3] = {p.x, p.y, p.z};
+    ImVec2 s;
+    if (!pj.point(pf, &s)) continue;
+    if (s.x < pj.origin.x || s.y < pj.origin.y || s.x > pj.origin.x + pj.size.x || s.y > pj.origin.y + pj.size.y) continue;
+    ++gi_probes_drawn_;
+    if (v.probe_updates(i) == 0) {
+      dl->AddCircle(s, gi_probe_size_, IM_COL32(150, 150, 150, 200), 12, 1.5f);
+      continue;
+    }
+    if (!v.probe_active(i)) {
+      dl->AddCircle(s, gi_probe_size_, IM_COL32(230, 60, 50, 230), 12, 2.f);
+      continue;
+    }
+    gi::V3 e{};
+    for (const gi::V3& d : dirs) e = e + v.probe_irradiance(i, d);
+    e = e * (1.f / 6.f);
+    auto tone = [](float x) { return int(std::lround(std::pow(std::clamp(x / (1.f + x), 0.f, 1.f), 1.f / 2.2f) * 255.f)); };
+    dl->AddCircleFilled(s, gi_probe_size_, IM_COL32(tone(e.x), tone(e.y), tone(e.z), 255), 12);
+    dl->AddCircle(s, gi_probe_size_, IM_COL32(0, 0, 0, 160), 12, 1.f);
+  }
+}
+
 void EditorUi::draw_overlays(const Projector& pj, ImDrawList* dl) {
+  gi_overlays(pj, dl);
   const ViewSpec v = view();
   if (show_grid_) {
     const float h = std::max(std::fabs(v.position[1]), 1.f);

@@ -308,6 +308,10 @@ public:
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
   Entity scene_sky() const;   // the first Sky (invalid: none)
   uint64_t add_sky();   // a Sky with Clouds and Weather (and a directional light if the scene has none), selected; returns its uid
+  Entity scene_gi_volume() const;   // the first GiVolume (invalid: none)
+  uint64_t add_gi_volume();          // a GiVolume around the scene's meshes (else 16 x 8 x 16 m at the origin), selected; returns its uid
+  void show_gi_probes(bool on, int level = 0) { show_gi_probes_ = on; gi_probe_level_ = level; }
+  size_t gi_probes_drawn() const { return gi_probes_drawn_; }   // probes the overlay drew last frame (scripted runs)
   void set_sky_preview(bool on, float hours_per_second) { sky_preview_ = on; sky_preview_speed_ = hours_per_second; }
   void set_sculpt(bool on) { sculpt_ = on; }
   bool sculpting() const { return sculpt_ && !doc_.locked(); }
@@ -400,6 +404,8 @@ private:
   void lockstep_panel();
   void layers_panel();
   void sky_panel();          // sky_panel.cpp: the Sky & Weather panel
+  void gi_panel();           // gi_panel.cpp: the Lumina GI panel
+  void gi_overlays(const Projector& pj, ImDrawList* dl);   // the probes in the viewport (editor_ui.cpp)
   // tools.cpp
   void tool_strip();
   void tool_sync();
@@ -631,6 +637,10 @@ private:
   void nav_update_test();
   ai::AISystem ai_{doc_.ai};
   bool show_ai_gizmos_ = true, show_ai_labels_ = true;
+  bool show_gi_probes_ = false;
+  int gi_probe_level_ = 0;
+  float gi_probe_size_ = 5.f;
+  size_t gi_probes_drawn_ = 0;
   std::string ai_loaded_file_, ai_doc_error_, ai_edit_key_, ai_edit_error_;
   std::vector<char> ai_edit_buf_;
   terrain::Brush brush_;

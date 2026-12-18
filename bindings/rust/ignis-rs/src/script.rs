@@ -205,6 +205,10 @@ struct RawHost {
     material_set_param: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const f32) -> i32>,
     material_get_param: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *mut f32) -> u32>,
     material_set_texture: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const c_char) -> i32>,
+    gi_info: Option<unsafe extern "C" fn(*mut c_void, *mut GiInfo) -> u32>,
+    gi_sample: Option<unsafe extern "C" fn(*mut c_void, *const f32, *const f32, *mut f32) -> u32>,
+    gi_set_quality: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    gi_reset: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
@@ -291,6 +295,34 @@ pub struct BspInfo {
     pub build_ms: f32,
 }
 const _: () = assert!(std::mem::size_of::<BspInfo>() == 56);
+/// Lumina GI's state ([`Context::gi_info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GiInfo {
+    /// Probes of every level, and those not inside geometry.
+    pub probes: u32,
+    pub active_probes: u32,
+    /// Cascades in use.
+    pub levels: u32,
+    /// 0 low, 1 medium, 2 high, 3 epic.
+    pub quality: u32,
+    /// 1: rough reflections from the probes.
+    pub reflections: u32,
+    /// Triangles in the scene the probes trace.
+    pub triangles: u32,
+    /// Probe updates since the volume was made.
+    pub probe_updates: u64,
+    /// The last update's time (ms).
+    pub last_ms: f32,
+}
+/// GI scalability ([`Context::gi_set_quality`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiQuality {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Epic = 3,
+}
 /// A character controller's state ([`Context::character_info`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -723,7 +755,39 @@ impl Context<'_> {
     fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, brush_spawn) } }
     fn has_brush_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, character_add) } }
     fn has_character_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, material_graph_load) } }
-    fn has_material_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_material_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, gi_info) } }
+    fn has_gi_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    /// Lumina GI's state, or `None` without a GiVolume (or in a host that does not run GI).
+    pub fn gi_info(&self) -> Option<GiInfo> {
+        let h = self.host();
+        let f = h.gi_info.filter(|_| self.has_gi_api())?;
+        let mut out = GiInfo::default();
+        if unsafe { f(h.user, &mut out) } == 0 { None } else { Some(out) }
+    }
+    /// The bounced light arriving at `p` on a surface facing `n` (rgb, irradiance / pi times the volume's intensity) and how much the probes
+    /// cover `p` (0..1). `None` outside every level. Handy for "how lit is this spot": add the direct lights yourself if you need them.
+    pub fn gi_sample(&self, p: [f32; 3], n: [f32; 3]) -> Option<([f32; 3], f32)> {
+        let h = self.host();
+        let f = h.gi_sample.filter(|_| self.has_gi_api())?;
+        let mut out = [0.0f32; 4];
+        if unsafe { f(h.user, p.as_ptr(), n.as_ptr(), out.as_mut_ptr()) } == 0 { None } else { Some(([out[0], out[1], out[2]], out[3])) }
+    }
+    /// Sets the GI scalability (rays, probe updates, levels, rough reflections).
+    pub fn gi_set_quality(&mut self, quality: GiQuality) -> Result<(), Error> {
+        let h = self.host();
+        match h.gi_set_quality {
+            Some(f) if self.has_gi_api() => check(unsafe { f(h.user, quality as u32) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// Forgets the probes: they are traced again from scratch (after a teleport far away, say).
+    pub fn gi_reset(&mut self) -> Result<(), Error> {
+        let h = self.host();
+        match h.gi_reset {
+            Some(f) if self.has_gi_api() => check(unsafe { f(h.user) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {

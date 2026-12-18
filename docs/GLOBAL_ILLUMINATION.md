@@ -19,7 +19,7 @@ inside geometry (most of their rays hit back faces) are switched off. Updates ar
 | 2 | Renderers: the `GiVolume` component, scene gather, probe atlases sampled by mesh and particle shaders on Vulkan and Direct3D 12 | done |
 | 3 | Open worlds: cascades that follow the camera, terrain, update scheduling, probe relocation | done |
 | 4 | Rough reflections from the probes, quality settings | done |
-| 5 | Editor panel and probe view, script ABI, sample project | planned |
+| 5 | Editor panel and probe view, script ABI, sample project | done |
 
 ## Using it
 
@@ -59,6 +59,49 @@ Tests: `run_gi_vulkan` / `run_gi_d3d12` render the Cornell box; `run_gi_cascades
 levels following the camera over the terrain; `test_vulkan_scene` and `test_d3d12_scene` check on the GPU that a
 red carpet tints the wall behind it, that a wall in shadow gets bounced light, and that a rough metal block reflects the lit room
 through the probes (and does not at Low quality).
+
+## Editor
+
+*Create > GI volume* adds a `GiVolume` that covers the scene's meshes, with a spacing of about a sixth of the largest side. The
+**Lumina GI** panel (in the Lighting workspace) shows the volume's state: probes and levels, how many are in use, triangles traced,
+probe updates, relocated and scrolled-in probes and the last update's time. *Select volume* selects its entity for the inspector,
+*Rebuild probes* starts the probes again from scratch (after big changes), and the project's *Lumina GI* switch and *Quality* are the
+`rendering.gi` and `rendering.gi_quality` project settings.
+
+*Show probes* draws every probe of one level in the viewport as a dot coloured with the light it holds (the mean of six directions,
+tone mapped). A grey ring marks a probe not traced yet, a red ring one switched off inside geometry. *Level* picks the cascade level,
+*Dot size* the size of the dots.
+
+![The Lumina GI panel and the probe view](images/gi-editor.png)
+
+`ignis_editor --headless-ui OUT.png --gi-demo FILE.gltf` imports a model, adds a lamp and a volume and shows the probes; the test
+`editor_gi_vulkan` / `editor_gi_d3d12` runs it on the Cornell box.
+
+## Scripts
+
+Scripts (C plugins and Rust, see [SCRIPTING.md](SCRIPTING.md)) reach Lumina GI through `IgnisHost`:
+
+| C | Rust | What |
+|---|---|---|
+| `gi_info(user, &IgnisGiInfo)` | `gi_info() -> Option<GiInfo>` | Probes, probes in use, levels, quality (0 low .. 3 epic), reflections, triangles, probe updates, last update in ms. Fails while no volume is in use. |
+| `gi_sample(user, p, n, out)` | `gi_sample(p, n) -> Option<([f32; 3], f32)>` | The bounced light arriving at point `p` on a surface facing `n` (RGB, times the volume's intensity) and the volume's cover there (0 outside, 1 well inside). For gameplay: is this spot dark? Tint a sprite or a sound by the light. |
+| `gi_set_quality(user, q)` | `gi_set_quality(GiQuality)` | Switches the quality (as the project setting does) for this run. |
+| `gi_reset(user)` | `gi_reset()` | Starts the probes again from scratch. |
+
+The functions are at the end of `IgnisHost` (C: check `host->size` covers `offsetof(IgnisHost, gi_reset)`); in Rust they return `None`
+or do nothing on an engine without them. `test_gi_host` checks them on a small scene.
+
+## Sample project
+
+`samples/projects/lumina-room` is a room made only of visual scripts: each wall's graph gives it a box shape and a colour on Start,
+and the lamp's graph swings the lamp left and right (`X = 1.3 sin(Time)`), so the red and green bleed on the floor and ceiling follows
+it. The volume updates 72 of its 125 probes each frame.
+
+```bash
+ignis_run --project samples/projects/lumina-room/.ignisproject --cam 0,2,7.5 --look 0,1.9,0
+```
+
+![The Lumina Room sample](images/gi-room.png)
 
 ## Reflections
 

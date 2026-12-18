@@ -136,6 +136,8 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `material_graph_load(path)` compiles a [material graph](MATERIALS.md#scripts) (`.igmat`) once and returns its index; `material_set_graph(material, graph)` makes a material from `create_material` an instance of it; `material_set_param(material, name, value)` / `material_get_param` set and read one parameter of that material alone (no shader is rebuilt), and `material_set_texture(material, name, path)` points a texture parameter at an image (members exist only if `size` covers `offsetof(IgnisHost, material_set_texture)`). Rust: `ctx.material_graph_load`, `ctx.material_set_graph`, `ctx.material_set_param`, `ctx.material_param`, `ctx.material_set_texture`; example: `bindings/rust/examples/glow`.
 
+`gi_info`, `gi_sample(p, n, out)`, `gi_set_quality` and `gi_reset` read and steer [Lumina GI](GLOBAL_ILLUMINATION.md#scripts) (members exist only if `size` covers `offsetof(IgnisHost, gi_reset)`). Rust: `ctx.gi_info()`, `ctx.gi_sample(p, n)`, `ctx.gi_set_quality(..)`, `ctx.gi_reset()` (on an older engine they return `None` / do nothing).
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,
