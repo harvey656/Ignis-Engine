@@ -24,7 +24,11 @@ jobs:
           sudo apt-get install -y ninja-build glslang-tools libvulkan-dev \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev libudev-dev libegl-dev libgl-dev
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: DirectX Shader Compiler (shipped next to the executables)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIGNIS_DXC_DIR="$DXC_DIR"
       - run: cmake --build build
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
@@ -39,6 +43,7 @@ jobs:
           mkdir unpacked && tar -xzf dist/ignis-*-linux-x64.tar.gz -C unpacked
           unpacked/ignis_run --version
           unpacked/ignis_relay --version
+          test -f unpacked/libdxcompiler.so
           cat unpacked/ignis-install.json
       - uses: actions/upload-artifact@v4
         with: { name: engine-linux, path: "dist/*.tar.gz" }
@@ -55,7 +60,11 @@ jobs:
           if (-not $g) { throw "glslangValidator.exe not found" }
           "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
       # both backends: D3D12 is the default on Windows, Vulkan is there for --api vulkan (built and tested the same way by the windows-vulkan CI job)
-      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}"
+      - name: DirectX Shader Compiler (dxcompiler.dll + dxil.dll, shipped next to the executables)
+        shell: bash
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}" -DIGNIS_DXC_DIR="$DXC_DIR"
+        shell: bash
       - run: cmake --build build --config Release
       - name: Package
         shell: bash

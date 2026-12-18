@@ -11,9 +11,15 @@ jobs:
           sudo apt-get install -y ninja-build glslang-tools mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev libudev-dev libegl-dev libgl-dev
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: DirectX Shader Compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIGNIS_DXC_DIR="$DXC_DIR"
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+        env:
+          IGNIS_REQUIRE_DXC: "1"
       - name: Hardware check report (software Vulkan, with a window under Xvfb)
         run: |
           sudo apt-get install -y xvfb
@@ -138,13 +144,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF -DIGNIS_D3D12=OFF
+      - name: DirectX Shader Compiler
+        shell: bash
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=OFF -DIGNIS_D3D12=OFF -DIGNIS_DXC_DIR="$DXC_DIR"
+        shell: bash
       - name: Build (compiler errors become annotations on the check run)
         shell: bash
         run: |
           set -o pipefail
           cmake --build build --config Release 2>&1 | tee build.log || { grep -E "error C[0-9]|error LNK|fatal error" build.log | sort -u | head -20 | sed 's/^/::error::/'; exit 1; }
       - run: ctest --test-dir build -C Release --output-on-failure
+        env:
+          IGNIS_REQUIRE_DXC: "1"
   windows-d3d12:
     # Direct3D 12 backend + SDL3 window, MSVC. GitHub-hosted runners have no GPU, so the backend runs on the WARP
     # software adapter. That still runs real HLSL (d3dcompiler_47), the pipeline library and bindless (tier 3), which
@@ -154,7 +166,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON
+      - name: DirectX Shader Compiler
+        shell: bash
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -DIGNIS_VULKAN=OFF -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON -DIGNIS_DXC_DIR="$DXC_DIR"
+        shell: bash
       - run: cmake --build build --config Release
       - name: "Tests (d3d12, d3d12_window, d3d12_scene, and the core suites)"
         shell: bash

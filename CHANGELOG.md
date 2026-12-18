@@ -5,6 +5,12 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 
 ## Engine
 
+### Unreleased
+
+- Shader pipeline, stage 1: `ShaderCompiler` compiles HLSL with the DirectX Shader Compiler (DXC) to SPIR-V and DXIL, loaded at
+  run time and shipped next to the executables. The renderers move to shared HLSL in the next stages; see
+  [docs/SHADERS.md](docs/SHADERS.md).
+
 ### 0.1.4 (2026-12-18)
 
 Ready to start an **open-world game**. A `CharacterController` walks a capsule over terrain, meshes and brushes (slopes, steps, jumping, first-
