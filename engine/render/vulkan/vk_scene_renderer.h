@@ -230,6 +230,10 @@ private:
   GpuTexture cloud_tex_{}, cloud_detail_tex_{};
   uint32_t cloud_slot_ = ~0u, cloud_detail_slot_ = ~0u;
   void release_clouds();
+  uint64_t gi_id_ = 0;                        // Lumina GI probe atlases (GiFrame), uploaded when its id changes
+  GpuTexture gi_irr_tex_{}, gi_dist_tex_{};
+  uint32_t gi_irr_slot_ = ~0u, gi_dist_slot_ = ~0u;
+  void release_gi();
   // TAA history (RGBA16F, owned here, imported into the graph each frame)
   GpuTexture hist_{};
   uint32_t hist_w_ = 0, hist_h_ = 0;

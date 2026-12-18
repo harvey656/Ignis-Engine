@@ -55,6 +55,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   and a volume of irradiance probes that trace it, shade what they hit with the lights, the sky and their own previous values (light
   bounces on), and keep octahedral irradiance and distance maps; surfaces blend the probes around them with visibility weighting, so
   light does not leak through walls. The renderers use it from stage 2; see [docs/GLOBAL_ILLUMINATION.md](docs/GLOBAL_ILLUMINATION.md).
+- Lumina GI, stage 2: the renderers use it. A `GiVolume` component places a probe volume; `GiSystem` gathers meshes, materials,
+  lights and the sky, updates the probes on the job system and passes the atlases to Vulkan and Direct3D 12, whose mesh and particle
+  shaders take their diffuse ambient light from the probes. Runs in `ignis_run` (`--no-gi` to turn it off) and the editor viewport;
+  Cornell box sample in `samples/assets/gi`. Spot lights in the GI tracer now use the renderer's cone falloff.
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)

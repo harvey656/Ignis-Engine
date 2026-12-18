@@ -145,6 +145,19 @@ struct ParticleFrame;  // render/particle_view.h
 
 inline constexpr float kAutoExposureKey = 0.18f;  // the scene luminance auto exposure maps to exposure 1
 
+// Lumina GI (gi/gi.h, gi/gi_system.h): a volume of irradiance probes; four float4 in the scene block at sceneblock::kGi. Surfaces inside it take their diffuse
+// ambient light from the probes instead of the sky / environment (blending back to those at the volume's edge). [0] the first probe's position, flags (uint bits;
+// written by pack_scene_block: 1 = on) | [1] spacing xyz (m), intensity | [2] probe counts xyz (uint bits), irradiance atlas slot (uint bits; written by
+// pack_scene_block) | [3] normal bias (m), view bias (m), distance atlas slot (uint bits; written by pack_scene_block), 0. The atlases are RGBA16F images
+// (gi::ProbeVolume): irradiance 8 x 8 texels a probe (rgb, a = probe in use), distance 16 x 16 (r mean, g mean of squares); probe (x, y, z) is the tile
+// in column x + y * counts.x, row z.
+struct GiFrame {
+  uint64_t id = 0;                         // changes whenever the atlases are rewritten: renderers upload them again
+  const TextureData* irradiance = nullptr;
+  const TextureData* distance = nullptr;
+  float v[16] = {};
+};
+
 struct SceneRenderOptions {
   float clear_color[3] = {0.05f, 0.07f, 0.12f};
   bool draw_scene = true;  // false: only clear (no usable camera)
@@ -184,6 +197,7 @@ struct SceneRenderOptions {
   const WindFrame* wind = nullptr;
   float time = 0.f;   // seconds since start: material graphs' Time and Panner nodes (with a wind frame, its time is used)
   const SkyFrame* sky = nullptr;  // physical sky (needs env.draw_background for the background); null: the gradient / environment map
+  const GiFrame* gi = nullptr;    // Lumina GI probes (diffuse ambient light); null: none
   // Clustered submeshes (SubMesh::cluster_count > 0, see cluster/cluster.h): the renderer picks the cut of each hierarchy on the GPU so that no cluster is off by
   // more than `cluster_pixels` on screen (shadow views use the main camera's detail). Off: the full-detail level is drawn.
   bool clusters = true;
@@ -222,6 +236,7 @@ struct SceneRenderStats {
   bool bloom = false;          // bloom downsample passes ran
   bool taa = false;            // the temporal resolve ran
   bool dof = false;            // the depth-of-field pass ran
+  bool gi = false;             // Lumina GI probes lit the scene
   uint32_t post_passes = 0;    // fullscreen passes before tone mapping (ssao, blur, bloom levels)
   uint32_t particles = 0;      // particle instances drawn
   uint32_t occluded = 0;       // opaque draw items removed by SceneRenderOptions::occlusion
@@ -279,7 +294,8 @@ constexpr uint32_t kPost = 148;          // x previous-frame skin palette base (
 constexpr uint32_t kMotion = 149;         // 8 float4: unjittered view-projection of this frame (4), then of the previous frame (4)
 constexpr uint32_t kWind = 157;          // 4 float4: see WindFrame
 constexpr uint32_t kSky = 161;          // 14 float4: see SkyFrame
-constexpr uint32_t kMaterials = 175;
+constexpr uint32_t kGi = 175;           // 4 float4: see GiFrame
+constexpr uint32_t kMaterials = 179;
 constexpr uint32_t kMaterialStride = 7;  // [0] base colour | [1] emissive.rgb normal_scale | [2] metallic roughness cutoff occlusion
                                          // [3] uint tex base, mr, normal, occlusion | [4] uint tex emissive, flags, detail, splat | [5] detail_scale, detail_strength, wind_strength, layer table
                                          // [6] uint material-graph parameter block (float4 index), graph index (~0u: none), 0, 0
@@ -360,6 +376,8 @@ struct SceneBlockInputs {
   const WindFrame* wind = nullptr;       // may be null
   const SkyFrame* sky = nullptr;         // may be null
   uint32_t sky_view_slot = ~0u, sky_aerial_slot = ~0u, sky_noise_slot = ~0u, sky_detail_slot = ~0u;   // bindless slots of the sky's tables (only used when sky is set)
+  const GiFrame* gi = nullptr;           // may be null
+  uint32_t gi_irradiance_slot = ~0u, gi_distance_slot = ~0u;
   const Mat4* prev_vp = nullptr;   // TAA: previous frame's unjittered view-projection (null: same as unjit_vp, i.e. no camera motion)
   float time = 0.f;                // seconds (material graphs' Time node); a wind frame's own time wins
 };

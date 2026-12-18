@@ -1,5 +1,6 @@
 // Particle sprite: texture (or a soft dot) x particle colour, flipbook with frame blending, soft-particle fade against the scene depth.
 #include "ignis.hlsli"
+#include "gi.hlsli"
 struct ParticlePC {
   float3 right; float nearP;
   float3 up; float farP;
@@ -75,7 +76,10 @@ float3 shade(float3 albedo, float2 uv) {
     float nl = clamp((dot(N, L) + 0.5) / 1.5, 0.0, 1.0);  // wrapped diffuse: soft volumes do not go black on their far side
     Lo += l2.rgb * (att * nl);
   }
-  return albedo * (Lo / PI + ambientLight(N));
+  float giCover;
+  float3 amb = ambientLight(N);
+  float3 gi = giIrradiance(vWorld, N, -V, giCover);
+  return albedo * (Lo / PI + lerp(amb, gi, giCover));
 }
 float4 main(float4 fragCoord : SV_Position, IG_LOC(0) float2 iUV : TEXCOORD0, IG_LOC(1) float4 vColor : COLOR0,
             IG_LOC(2) nointerpolation float iFrame : TEXCOORD1, IG_LOC(3) float3 iWorld : TEXCOORD2) : SV_Target {

@@ -130,6 +130,10 @@ private:
   ComPtr<ID3D12Resource> sky_view_tex_, sky_aer_tex_;
   uint32_t sky_view_slot_ = ~0u, sky_aer_slot_ = ~0u;
   void release_sky();
+  uint64_t gi_id_ = 0;                        // Lumina GI probe atlases (GiFrame), uploaded when its id changes
+  ComPtr<ID3D12Resource> gi_irr_tex_, gi_dist_tex_;
+  uint32_t gi_irr_slot_ = ~0u, gi_dist_slot_ = ~0u;
+  void release_gi();
   uint64_t cloud_id_ = 0;                     // the cloud noise (SkyFrame::cloud_noise), uploaded once per id
   ComPtr<ID3D12Resource> cloud_tex_, cloud_detail_tex_;
   uint32_t cloud_slot_ = ~0u, cloud_detail_slot_ = ~0u;

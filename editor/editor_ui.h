@@ -34,6 +34,7 @@
 #include "plugin/plugin_manager.h"
 #include "editor/vfx_preview.h"
 #include "physics/physics.h"
+#include "gi/gi_system.h"
 #include "editor/picking.h"
 #include "file_browser.h"
 #include "render/scene_view.h"
@@ -303,6 +304,7 @@ public:
   const WindFrame* wind_frame() const { return wind_.frame(); }   // SceneRenderOptions::wind
   terrain::WindSystem& wind() { return wind_; }
   sky::SkySystem& sky() { return sky_; }
+  GiSystem& gi() { return gi_; }   // Lumina GI (GiVolume probes); the viewport traces a share of them every frame
   uint64_t create_terrain(uint32_t samples = 257);                       // a new terrain entity at the origin (selected); returns its uid
   Entity scene_sky() const;   // the first Sky (invalid: none)
   uint64_t add_sky();   // a Sky with Clouds and Weather (and a directional light if the scene has none), selected; returns its uid
@@ -616,6 +618,7 @@ private:
   void pvs_overlays(const brushview::Proj& pj, ImDrawList* dl);
   terrain::ScatterSystem scatter_;
   terrain::WindSystem wind_;
+  GiSystem gi_;
   sky::SkySystem sky_;      // time of day + atmosphere; the clock runs only while playing
   bool sky_preview_ = false;          // the Sky & Weather panel's time-lapse (the editor's sky only)
   float sky_preview_speed_ = 1.f;     // hours per second

@@ -45,6 +45,7 @@
 //   --max-fps N                             cap the frame rate at N frames per second (0: no cap); windowed only
 //   --settings FILE                         project settings to use (default: the project's config/settings.json; docs/PROJECTS.md); options given here override it
 //   --frame-stats                           time every frame and print the median, 99th percentile, worst frame and hitch count at exit (headless: also builds the sky on a worker, as a window does)
+//   --no-gi                                 no Lumina GI (GiVolume components are ignored: ambient light from the sky only)
 //   --no-pvs                                no BSP visibility culling (on by default when the scene has brushes: docs/BRUSHES.md#visibility-bsp-portals-pvs)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
@@ -98,6 +99,7 @@
 #include "brush/bsp.h"
 #include "terrain/scatter.h"
 #include "sky/sky.h"
+#include "gi/gi_system.h"
 #include "terrain/wind.h"
 #include "nav/nav_scene.h"
 #include "ai/ai_scene.h"
@@ -153,6 +155,7 @@ struct Options {
   ProjectSettings settings;       // the project's config/settings.json (defaults without one); explicit options override it
   std::set<std::string> given;    // the options on the command line ("--present", ...)
   bool pvs = true;
+  bool gi = true;   // Lumina GI for GiVolume components (--no-gi)
   bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
@@ -303,6 +306,7 @@ int run(const Options& opt) {
   terrain::register_wind_components(world, cpp_schema(cworld));
   sky::register_sky_components(world, cpp_schema(cworld));
   sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
+  GiSystem gi_sys;          // Lumina GI: bounced light from GiVolume probes
   sky_sys.set_async(!headless || opt.frame_stats);   // interactive: rebuild the sky images on a worker; headless captures stay exact
   terrain::WindSystem wind_sys;
   hs.vfx->system.wind = [&wind_sys](const float p[3], float out[3]) { wind_sys.sample(p[0], p[1], p[2], out); };
@@ -750,6 +754,10 @@ int run(const Options& opt) {
     ro.wind = wind_sys.frame();
     ro.time = float(game_time);
     sky_sys.apply(&ro);   // a Sky entity: the physical sky replaces the background and the ambient light
+    if (opt.gi) {   // after the sky: the probes see its light
+      gi_sys.update(world, assets, ro, &jobs);
+      gi_sys.apply(&ro);
+    }
     {   // project settings: effects switched off for the whole project
       const ProjectSettings::Rendering& rs = opt.settings.rendering;
       ro.shadows &= rs.shadows; ro.ssao &= rs.ssao; ro.bloom &= rs.bloom; ro.taa &= rs.taa; ro.dof &= rs.dof; ro.auto_exposure &= rs.auto_exposure;
@@ -796,6 +804,11 @@ int run(const Options& opt) {
     if (ss.weather_active)
       std::printf("weather: %s%s%s, %.0f%% of the way, wind %.1f m/s\n", ss.weather[0] ? ss.weather : "(unknown preset)", ss.weather_from[0] ? " from " : "",
                   ss.weather_from, double(ss.weather_progress) * 100.0, double(ss.weather_values.wind));
+  }
+  if (gi_sys.frame()) {
+    const GiSystem::Stats& gs = gi_sys.stats();
+    std::printf("gi: %u probes (%u in use), %llu probe updates, %zu triangles, %u scene builds, last update %.1f ms\n", gs.probes, gs.active_probes,
+                (unsigned long long)gs.probe_updates, gs.triangles, gs.scene_builds, double(gs.last_ms));
   }
   if (nav_sys.ready()) {
     const nav::Stats ns = nav_sys.mesh.stats();
@@ -955,6 +968,7 @@ int main(int argc, char** argv) {
     else if (!std::strncmp(argv[i], "--lod-scale=", 12)) opt.lod_scale = std::max(float(std::atof(argv[i] + 12)), 0.01f);
     else if (!std::strncmp(argv[i], "--force-lod=", 12)) opt.force_lod = std::clamp(std::atoi(argv[i] + 12), 0, 8);
     else if (!std::strcmp(argv[i], "--no-pvs")) opt.pvs = false;
+    else if (!std::strcmp(argv[i], "--no-gi")) opt.gi = false;
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;
     else if (!std::strcmp(argv[i], "--max-fps") && i + 1 < argc) opt.max_fps = std::max(float(std::atof(argv[++i])), 0.f);

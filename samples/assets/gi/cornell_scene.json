@@ -1,0 +1,75 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "entities": [
+  {
+   "components": {
+    "Name": {
+     "text": "lamp"
+    },
+    "Transform": {
+     "position": [
+      0,
+      3.5,
+      0.3
+     ]
+    },
+    "Light": {
+     "type": 1,
+     "color": [
+      1,
+      0.92,
+      0.8
+     ],
+     "intensity": 14,
+     "range": 0,
+     "cast_shadows": 1
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "gi"
+    },
+    "Transform": {
+     "position": [
+      0,
+      2,
+      0
+     ]
+    },
+    "GiVolume": {
+     "size": [
+      4,
+      4,
+      4
+     ],
+     "spacing": 0.8,
+     "rays": 192,
+     "probes_per_frame": 0
+    }
+   }
+  }
+ ],
+ "render": {
+  "shadows": true,
+  "ssao": false,
+  "bloom": false,
+  "sky_top": [
+   0.02,
+   0.02,
+   0.03
+  ],
+  "sky_horizon": [
+   0.02,
+   0.02,
+   0.03
+  ],
+  "ground": [
+   0.01,
+   0.01,
+   0.01
+  ]
+ }
+}

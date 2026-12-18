@@ -3,6 +3,7 @@
 #include "physics/character.h"
 #include "physics/physics.h"
 #include "script_graph/graph_component.h"
+#include "gi/gi_component.h"
 
 #include <algorithm>
 #include <vector>
@@ -345,6 +346,14 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                            {"enabled", FieldType::U32, offsetof(ScriptGraph, enabled)},
                            {"seed", FieldType::U32, offsetof(ScriptGraph, seed)},
                            {"status", FieldType::U32, offsetof(ScriptGraph, status)}});
+  schema.add<GiVolume>(world, "GiVolume",
+                       {{"size", FieldType::F32, offsetof(GiVolume, size), 3},
+                        {"spacing", FieldType::F32, offsetof(GiVolume, spacing)},
+                        {"rays", FieldType::U32, offsetof(GiVolume, rays)},
+                        {"probes_per_frame", FieldType::U32, offsetof(GiVolume, probes_per_frame)},
+                        {"intensity", FieldType::F32, offsetof(GiVolume, intensity)},
+                        {"hysteresis", FieldType::F32, offsetof(GiVolume, hysteresis)},
+                        {"enabled", FieldType::U32, offsetof(GiVolume, enabled)}});
   return c;
 }
 

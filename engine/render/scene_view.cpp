@@ -768,6 +768,12 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     else v4(kSky + 8)[0] = 0.f;   // no noise texture: no clouds
     put_u32(v4(kSky + 11) + 3, in.sky_detail_slot);   // ~0u: no 3D noise (the shaders skip the billows)
   }
+  if (in.gi && in.gi_irradiance_slot != ~0u && in.gi_distance_slot != ~0u) {
+    std::memcpy(v4(kGi), in.gi->v, sizeof in.gi->v);
+    put_u32(v4(kGi) + 3, 1u);
+    put_u32(v4(kGi + 2) + 3, in.gi_irradiance_slot);
+    put_u32(v4(kGi + 3) + 2, in.gi_distance_slot);
+  }
   if (in.wind) {
     std::memcpy(v4(kWind), in.wind->v, sizeof in.wind->v);
     if (map_f4) {

@@ -393,9 +393,9 @@ UpdateStats ProbeVolume::update(const TraceScene& scene, const Lights& lights, u
         const float win = std::clamp(1.f - q * q * q * q, 0.f, 1.f);
         att *= win * win;
       }
-      if (pl.outer_cone > 0) {
-        const float cd = dot(normalize(pl.direction), L * -1.f), co = std::cos(pl.outer_cone), ci = std::cos(std::min(pl.inner_cone, pl.outer_cone));
-        att *= std::clamp((cd - co) / std::max(ci - co, 1e-4f), 0.f, 1.f);
+      if (pl.spot_scale != 0 || pl.spot_offset != 1) {
+        const float sp = std::clamp(dot(normalize(pl.direction), L * -1.f) * pl.spot_scale + pl.spot_offset, 0.f, 1.f);
+        att *= sp * sp;
       }
       if (att <= 0) continue;
       if (pl.shadows && scene.occluded(Po, L, dist - eps)) continue;

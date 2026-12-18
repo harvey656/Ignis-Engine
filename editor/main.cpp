@@ -347,6 +347,8 @@ struct VulkanHost {
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
       ui.sky().apply(&ro);
+      ui.gi().update(doc.world, doc.assets, ro);   // after the sky: the probes see its light
+      ui.gi().apply(&ro);
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;
@@ -580,6 +582,8 @@ struct D3D12Host {
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
       ui.sky().apply(&ro);
+      ui.gi().update(doc.world, doc.assets, ro);   // after the sky: the probes see its light
+      ui.gi().apply(&ro);
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;

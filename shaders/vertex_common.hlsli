@@ -53,7 +53,7 @@ float3 skin(VIn v, uint base, out float3 n) {
 #endif
 
 #define kWindBase 157u
-#define kMat0 175u
+#define kMat0 179u
 // Vertex sway in the global wind (see WindFrame in render/scene_view.h; mirrored in terrain::wind_at): uv.y = stiffness,
 // uv.x inside its 8-texel palette block = per-instance phase. Only materials with the wind flag and wind_strength > 0 move.
 float3 windSway(float3 world, float2 uv, uint material) {

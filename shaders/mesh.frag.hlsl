@@ -1,6 +1,7 @@
 // Forward PBR fragment stage (metallic-roughness, GGX). Lights, materials and the procedural sky come from the scene block
 // (layout: render/scene_view.h, namespace sceneblock). Output is linear HDR; a later pass tone-maps it.
 #include "ignis.hlsli"
+#include "gi.hlsli"
 struct MeshPC { float4 model[3]; float4 nm01[2]; float nm8; uint material; uint pad0; uint aoSlot; };
 IG_PUSH(MeshPC, pc);
 static float3 vWorld;
@@ -9,7 +10,7 @@ static float2 vUV;
 static float4 fragCoord;
 
 static const uint kCamera = 4u, kCameraFwd = 5u, kEnvTop = 6u, kEnvHorizon = 7u, kEnvGround = 8u, kCounts = 9u, kShadowParams = 10u, kSplits = 11u,
-           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 175u,
+           kEnvParams = 12u, kEnvSH = 13u, kShadowVP = 24u, kTileParams = 64u, kTileRects = 74u, kLights = 84u, kLightStride = 4u, kPost = 148u, kMotion = 149u, kSky = 161u, kMaterials = 179u,
            kMaterialStride = 7u;
 // material graphs: the time (wind block word 1 .w) and where a material record keeps its parameter block offset
 static const uint kMatTime = 158u, kMaterialParams = 6u;
@@ -483,7 +484,11 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float3 iWorld : TEXCOORD0, IG_
   float4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
-  float3 ambient = diffuseColor * envDiffuse(N) * ao + envSpecular(vWorld, R, rough) * (f0 * AB.x + AB.y) * ao;
+  float3 diffAmb = envDiffuse(N);
+  float giCover;
+  float3 gi = giIrradiance(vWorld, N, -V, giCover);   // Lumina GI: bounced light from the probes where there is a volume
+  diffAmb = lerp(diffAmb, gi, giCover);
+  float3 ambient = diffuseColor * diffAmb * ao + envSpecular(vWorld, R, rough) * (f0 * AB.x + AB.y) * ao;
 
   return float4(aerial(Lo + ambient + emissive, vWorld), base.a);
 }

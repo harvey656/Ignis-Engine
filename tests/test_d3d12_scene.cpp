@@ -10,6 +10,7 @@
 #include "png_write.h"
 #include "render/d3d12/d3d12_scene_renderer.h"
 #include "lighting_checks.h"
+#include "gi_checks.h"
 #include "scene_checks.h"
 #ifdef IGNIS_WITH_ASSETS
 #include "asset/gltf.h"
@@ -119,6 +120,7 @@ int main() {
   }
 #endif
   check_lighting<D3D12Backend, D3D12SceneRenderer>(*be, "d3d12_");
+  check_gi<D3D12Backend, D3D12SceneRenderer>(*be, "d3d12_");
   CHECK(be->validation_messages() == 0);
   std::puts("d3d12_scene OK");
 }

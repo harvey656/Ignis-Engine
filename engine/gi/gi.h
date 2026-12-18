@@ -100,7 +100,8 @@ struct Lights {
     V3 color{1, 1, 1};        // colour * intensity
     float range = 10.f;       // 0: no limit (inverse square only)
     V3 direction{0, 0, -1};   // spot lights: where it points
-    float inner_cone = 0, outer_cone = 0;   // radians; outer 0: a point light
+    // Spot cone as the renderers have it (SceneLight): attenuation clamp(cos(angle to direction) * spot_scale + spot_offset, 0, 1)^2. 0, 1: a point light.
+    float spot_scale = 0, spot_offset = 1;
     bool shadows = true;
   };
   std::vector<Directional> directional;

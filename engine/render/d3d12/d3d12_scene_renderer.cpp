@@ -488,6 +488,18 @@ void D3D12SceneRenderer::release_sky() {
   sky_id_ = 0;
 }
 
+void D3D12SceneRenderer::release_gi() {
+  for (uint32_t* s : {&gi_irr_slot_, &gi_dist_slot_}) {
+    if (*s != ~0u) be_->bindless_remove_image(*s);
+    *s = ~0u;
+  }
+  if (gi_irr_tex_) be_->retire_resource(std::move(gi_irr_tex_));
+  if (gi_dist_tex_) be_->retire_resource(std::move(gi_dist_tex_));
+  gi_irr_tex_.Reset();
+  gi_dist_tex_.Reset();
+  gi_id_ = 0;
+}
+
 void D3D12SceneRenderer::release_env() {
   if (env_slot_ != ~0u) be_->bindless_remove_image(env_slot_);
   env_slot_ = ~0u;
@@ -565,6 +577,7 @@ D3D12SceneRenderer::~D3D12SceneRenderer() {
   release_content();
   release_env();
   release_sky();
+  release_gi();
   release_clouds();
   release_history();
   release_cloud_history();
@@ -899,6 +912,8 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     float time = 0.f;   // SceneRenderOptions::time
     SkyFrame sky;   // valid when has_sky (its table pointers are not used after the upload)
     bool has_sky = false;
+    GiFrame gi;     // valid when has_gi (its atlas pointers are cleared after the upload)
+    bool has_gi = false;
     std::vector<MaterialData> extra_materials;  // tinted copies of materials made for mesh particles (indices follow the assets')
     struct GpuJob {
       GpuEmitter* em;
@@ -1022,6 +1037,19 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     }
     cloud_id_ = opt.sky->cloud_noise_id;
   }
+  // Lumina GI: (re)upload the probe atlases when they changed
+  if (opt.gi && opt.gi->irradiance && opt.gi->distance && opt.gi->id != gi_id_) {
+    release_gi();
+    gi_irr_tex_ = upload_texture(*be_, *opt.gi->irradiance);
+    gi_irr_slot_ = be_->bindless_add_image(gi_irr_tex_.Get());
+    gi_dist_tex_ = upload_texture(*be_, *opt.gi->distance);
+    gi_dist_slot_ = be_->bindless_add_image(gi_dist_tex_.Get());
+    gi_id_ = opt.gi->id;
+  } else if (!opt.gi && gi_irr_tex_) {
+    release_gi();
+  }
+  st->has_gi = opt.gi && gi_irr_tex_;
+  if (st->has_gi) { st->gi = *opt.gi; st->gi.irradiance = st->gi.distance = nullptr; }
   st->has_sky = opt.sky && sky_view_tex_;
   if (st->has_sky) st->sky = *opt.sky;
   if (scene) {
@@ -1258,6 +1286,7 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
   stats.shadow = !st->shadow.empty();
   stats.shadow_tiles = uint32_t(st->shadow.tiles.size());
   stats.ibl = opt.env.map != nullptr;
+  stats.gi = opt.gi && gi_irr_tex_;
   for (const auto& tc : st->tile_casters) stats.shadow_draws += uint32_t(tc.size());
   for (const auto* list : {&st->dl.opaque, &st->dl.blend})
     for (const DrawItem& it : *list)
@@ -1343,6 +1372,9 @@ SceneRenderStats D3D12SceneRenderer::add_passes(RenderGraph& g, World& world, co
     in.sky_aerial_slot = sky_aer_slot_;
     in.sky_noise_slot = cloud_slot_;
     in.sky_detail_slot = cloud_detail_slot_;
+    in.gi = st->has_gi ? &st->gi : nullptr;
+    in.gi_irradiance_slot = gi_irr_slot_;
+    in.gi_distance_slot = gi_dist_slot_;
     in.unjit_vp = &st->unjit_vp;
     in.prev_vp = &st->prev_vp;
     in.time = st->time;
