@@ -24,13 +24,18 @@ void check_gi(Backend& be, const char* dump_prefix) {
   white.roughness = 1.f;
   red.base_color[0] = 0.85f; red.base_color[1] = 0.05f; red.base_color[2] = 0.05f;
   red.roughness = 1.f;
-  assets.materials = {white, red};
+  MaterialData metal;   // a rough metal: its ambient light is all specular
+  metal.base_color[0] = metal.base_color[1] = metal.base_color[2] = 0.9f;
+  metal.metallic = 1.f;
+  metal.roughness = 0.6f;
+  assets.materials = {white, red, metal};
   MeshData room = make_box_mesh(2.f, 1.5f, 2.f, 0);   // turned inside out: the faces look in
   for (size_t i = 0; i + 2 < room.indices.size(); i += 3) std::swap(room.indices[i + 1], room.indices[i + 2]);
   for (Vertex& v : room.vertices) for (float& n : v.normal) n = -n;
   assets.meshes.push_back(std::move(room));
   assets.meshes.push_back(make_box_mesh(0.4f, 0.8f, 0.4f, 1));
   assets.meshes.push_back(make_box_mesh(1.f, 0.02f, 0.8f, 1));   // a red carpet in the lamp's light
+  assets.meshes.push_back(make_box_mesh(0.25f, 0.25f, 0.25f, 2));   // a metal block in the middle
   World world;
   Transform rt; rt.position[1] = 1.5f;
   world.create(rt, MeshRenderer{0, kNoAsset});
@@ -38,6 +43,8 @@ void check_gi(Backend& be, const char* dump_prefix) {
   world.create(bt, MeshRenderer{1, kNoAsset});
   Transform carpet; carpet.position[0] = 0.8f; carpet.position[1] = 0.02f; carpet.position[2] = -0.6f;
   world.create(carpet, MeshRenderer{2, kNoAsset});
+  Transform mt; mt.position[1] = 0.25f; mt.position[2] = -0.9f;
+  world.create(mt, MeshRenderer{3, kNoAsset});
   Transform lt; lt.position[1] = 2.7f; lt.position[2] = 0.5f;
   Light lamp; lamp.type = uint32_t(LightType::Point); lamp.intensity = 5.f; lamp.range = 0.f;
   world.create(lt, lamp);
@@ -56,10 +63,14 @@ void check_gi(Backend& be, const char* dump_prefix) {
   for (int c = 0; c < 3; ++c) opt.env.sky_top[c] = opt.env.sky_horizon[c] = opt.env.ground[c] = 0.03f;   // a dim, grey ambient
   GiSystem gi;
   gi.update(world, assets, opt);
-  CHECK(gi.frame() && gi.stats().probes > 0 && gi.stats().triangles == 36);
-  auto frame = [&](bool with_gi, SceneRenderStats* st, const char* dump) {
+  CHECK(gi.frame() && gi.stats().probes > 0 && gi.stats().triangles == 48 && gi.stats().reflections);
+  GiSystem gi_low;   // Low quality: no rough reflections from the probes
+  gi_low.set_quality(GiQuality::Low);
+  gi_low.update(world, assets, opt);
+  CHECK(gi_low.frame() && !gi_low.stats().reflections && gi_low.stats().levels == 1);
+  auto frame = [&](bool with_gi, SceneRenderStats* st, const char* dump, GiSystem* sys = nullptr) {
     SceneRenderOptions o = opt;
-    if (with_gi) gi.apply(&o);
+    if (with_gi) (sys ? *sys : gi).apply(&o);
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     for (int i = 0; i < 3; ++i) {
@@ -96,6 +107,12 @@ void check_gi(Backend& be, const char* dump_prefix) {
               shade_off, shade_on);
   CHECK(on_r / std::max(on_g, 1.f) > off_r / std::max(off_g, 1.f) * 1.04f);   // the carpet tints the wall
   CHECK(shade_on > shade_off + 8.f);                                            // bounced light reaches the shadow
+  // the metal block's front face reflects the lit room through the probes; without them (Low quality) only the dim sky
+  const std::vector<uint8_t> low = frame(true, &on_st, "gi_low", &gi_low);
+  auto lum = [&](const std::vector<uint8_t>& px) { return at(px, 0.f, 0.3f, -0.64f, 0) + at(px, 0.f, 0.3f, -0.64f, 1) + at(px, 0.f, 0.3f, -0.64f, 2); };
+  const float metal_on = lum(on), metal_low = lum(low);
+  std::printf("%sgi: rough metal (r+g+b) %.0f with probe reflections, %.0f without\n", dump_prefix, metal_on, metal_low);
+  CHECK(metal_on > metal_low + 30.f);
 }
 
 }  // namespace ignis

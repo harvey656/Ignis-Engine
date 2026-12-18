@@ -18,7 +18,7 @@ inside geometry (most of their rays hit back faces) are switched off. Updates ar
 | 1 | Core: CPU ray tracer (BVH), probe volume, octahedral maps, visibility, multiple bounces, tests | done |
 | 2 | Renderers: the `GiVolume` component, scene gather, probe atlases sampled by mesh and particle shaders on Vulkan and Direct3D 12 | done |
 | 3 | Open worlds: cascades that follow the camera, terrain, update scheduling, probe relocation | done |
-| 4 | Rough reflections from the probes, quality settings | planned |
+| 4 | Rough reflections from the probes, quality settings | done |
 | 5 | Editor panel and probe view, script ABI, sample project | planned |
 
 ## Using it
@@ -38,6 +38,7 @@ Add a **`GiVolume`** component to an entity: the volume is a box of `size` metre
 | `cascades` | 1 | Levels of probes (1 to 4): level c has the counts of level 0 and 2^c times its spacing, so each covers twice the extent of the one inside it. |
 | `follow_camera` | 0 | 1: the levels centre on the camera and scroll with it (the entity's position is unused). For open worlds. |
 | `relocate` | 1 | Moves probes out of walls and away from surfaces, within 0.45 of their cell. |
+| `reflections` | 1 | Rough surfaces reflect the probes' light, and sky reflections dim where the probes see less light (see below). |
 | `budget_ms` | 0 | > 0: the probes traced each frame adapt to keep the update near this many milliseconds (`probes_per_frame` stays the cap). |
 
 `GiSystem` (`engine/gi/gi_system.h`) does the rest each frame, in `ignis_run` and the editor viewport: it gathers the scene's static
@@ -56,7 +57,37 @@ ignis_run --gltf samples/assets/gi/cornell.gltf --scene samples/assets/gi/cornel
 
 Tests: `run_gi_vulkan` / `run_gi_d3d12` render the Cornell box; `run_gi_cascades_vulkan` runs the open-world sample with three
 levels following the camera over the terrain; `test_vulkan_scene` and `test_d3d12_scene` check on the GPU that a
-red carpet tints the wall behind it and that a wall in shadow gets bounced light.
+red carpet tints the wall behind it, that a wall in shadow gets bounced light, and that a rough metal block reflects the lit room
+through the probes (and does not at Low quality).
+
+## Reflections
+
+Inside a volume the probes also feed the specular part of the ambient light (`giSpecular` in `shaders/gi.hlsli`):
+
+- **Specular occlusion.** Indoors the sky is not what a surface reflects, yet the environment map still shows it. Where the probes see
+  less light than the environment would give (the ratio of their diffuse light to the environment's), the environment's reflections
+  are dimmed by that ratio. They are never brightened.
+- **Rough reflections.** A probe's map holds, for each direction, a cosine-weighted average of the light arriving from it: just what a
+  wide specular lobe sees. Surfaces with roughness above about 0.15 read the probes along the reflection vector, taking over fully from
+  0.6 up, so a rough metal block in a lit room reflects the room and not the sky outside. Smooth surfaces keep the environment's
+  sharper reflections (dimmed as above): the probes are far too coarse for mirrors.
+
+`GiVolume::reflections` 0 turns both off. The CPU twin is `ProbeVolume::sample` / `ProbeCascades::sample` (a lookup direction other
+than the normal).
+
+## Quality
+
+`GiQuality` scales what the volumes ask for, without touching the scenes: the project setting **Effects > GI quality**
+(`rendering.gi_quality` in `config/settings.json`), `ignis_run --gi-quality=low|medium|high|epic`, or `GiSystem::set_quality`.
+
+| Quality | Rays | Probes per frame (and `budget_ms`) | Levels | Rough reflections |
+|---|---|---|---|---|
+| Low | x 0.5 | x 0.5 | at most 2 | off (specular occlusion stays) |
+| Medium | x 0.75 | x 0.75 | as authored | on |
+| High (default) | as authored | as authored | as authored | on |
+| Epic | x 1.5 | x 2 | as authored | on |
+
+**Effects > Lumina GI** (`rendering.gi`) turns GI off for the whole project, like `--no-gi`. The editor viewport follows both settings.
 
 ## Open worlds
 

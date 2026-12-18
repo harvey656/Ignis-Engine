@@ -163,7 +163,10 @@ public:
   // probes around P with visibility weighting. *coverage (optional): 1 inside the volume, falling to 0 outside it (blend with
   // another source of ambient light there).
   // *inner (optional): 1 at least one cell inside the outermost probes, falling to 0 at them (where a finer cascade hands over).
-  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr, float* inner = nullptr) const;
+  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr, float* inner = nullptr) const { return sample(P, N, N, view, coverage, inner); }
+  // As irradiance(), but reading the probes' maps in direction `dir` (unit) instead of N: with the reflection vector, the light a rough
+  // surface reflects (the maps hold cosine-weighted averages, which is what a wide specular lobe sees). Probe weights still use N.
+  V3 sample(V3 P, V3 N, V3 dir, V3 view = {}, float* coverage = nullptr, float* inner = nullptr) const;
   V3 probe_irradiance(uint32_t probe, V3 dir) const;   // one probe's value for direction dir (bilinear on its map)
   V3 probe_distance(uint32_t probe, V3 dir) const;     // (mean, mean of squares, 0)
 
@@ -222,7 +225,8 @@ public:
   UpdateStats update(const TraceScene& scene, const Lights& lights, uint32_t budget = 0, JobSystem* jobs = nullptr);
   uint32_t probe_count() const;
   // As ProbeVolume::irradiance, over the levels.
-  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr) const;
+  V3 irradiance(V3 P, V3 N, V3 view = {}, float* coverage = nullptr) const { return sample(P, N, N, view, coverage); }
+  V3 sample(V3 P, V3 N, V3 dir, V3 view = {}, float* coverage = nullptr) const;
   // The levels' atlases one above the other (level c's rows start at c x its height).
   void irradiance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const;
   void distance_atlas(std::vector<float>* out, uint32_t* w, uint32_t* h) const;

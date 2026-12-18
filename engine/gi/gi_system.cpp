@@ -60,6 +60,26 @@ void put_half_rgba_at(uint8_t* out, const float* src, size_t texels) {
 
 }  // namespace
 
+const char* gi_quality_name(GiQuality q) {
+  switch (q) {
+    case GiQuality::Low: return "low";
+    case GiQuality::Medium: return "medium";
+    case GiQuality::High: return "high";
+    case GiQuality::Epic: return "epic";
+  }
+  return "high";
+}
+
+bool parse_gi_quality(const char* s, GiQuality* out) {
+  static const char* const kNames[] = {"low", "medium", "high", "epic"};
+  for (uint32_t i = 0; i < 4; ++i)
+    if (std::strcmp(s, kNames[i]) == 0 || (s[0] == char('0' + i) && s[1] == 0)) {
+      *out = GiQuality(i);
+      return true;
+    }
+  return false;
+}
+
 void GiSystem::reset() {
   volume_.reset();
   scene_.clear();
@@ -196,7 +216,10 @@ void GiSystem::update(World& world, const SceneAssets& assets, const SceneRender
   gi::VolumeDesc d;
   // probes at the centres of the cells the box is cut into (never on its faces, where walls usually are)
   const float want = std::max(vol->spacing, 0.05f);
-  const uint32_t levels = std::clamp(vol->cascades, 1u, 4u);
+  // quality: rays and probes per frame scale, Low keeps at most two levels and no rough reflections
+  static constexpr float kWork[4] = {0.5f, 0.75f, 1.f, 2.f}, kRays[4] = {0.5f, 0.75f, 1.f, 1.5f};
+  const uint32_t qi = std::min(uint32_t(quality_), 3u);
+  const uint32_t levels = std::clamp(vol->cascades, 1u, quality_ == GiQuality::Low ? 2u : 4u);
   uint32_t counts[3];
   float size[3];
   for (int a = 0; a < 3; ++a) {
@@ -210,7 +233,7 @@ void GiSystem::update(World& world, const SceneAssets& assets, const SceneRender
   d.spacing = {size[0] / float(counts[0]), size[1] / float(counts[1]), size[2] / float(counts[2])};
   for (int a = 0; a < 3; ++a) d.counts[a] = counts[a];
   const float spacing = std::min(d.spacing.x, std::min(d.spacing.y, d.spacing.z));
-  d.rays = std::clamp(vol->rays, 16u, 1024u);
+  d.rays = std::clamp(uint32_t(float(vol->rays) * kRays[qi] + 0.5f), 16u, 1024u);
   d.hysteresis = std::clamp(vol->hysteresis, 0.f, 0.99f);
   d.relocate = vol->relocate != 0;
   uint64_t dh = 1469598103934665603ull;
@@ -333,10 +356,10 @@ void GiSystem::update(World& world, const SceneAssets& assets, const SceneRender
   // trace: a full update of a new volume, then the frame's share (new probes first)
   if (fresh_start)
     for (uint32_t k = 0; k < warm_; ++k) stats_.probe_updates += volume_->update(scene_, lights, 0, jobs).probes;
-  uint32_t budget = vol->probes_per_frame;
+  uint32_t budget = vol->probes_per_frame ? std::max(1u, uint32_t(float(vol->probes_per_frame) * kWork[qi])) : 0u;
   if (vol->budget_ms > 0.f) {   // as many as fit in the time budget, by the measured cost of a probe
     const uint32_t cap = budget ? budget : volume_->probe_count();
-    const uint32_t fit = ms_per_probe_ > 0.f ? uint32_t(vol->budget_ms / ms_per_probe_) : 16u;
+    const uint32_t fit = ms_per_probe_ > 0.f ? uint32_t(vol->budget_ms * kWork[qi] / ms_per_probe_) : 16u;
     budget = std::clamp(fit, std::min(8u, cap), cap);
   }
   const auto t1 = std::chrono::steady_clock::now();
@@ -352,9 +375,12 @@ void GiSystem::update(World& world, const SceneAssets& assets, const SceneRender
   stats_.probes = volume_->probe_count();
   stats_.active_probes = stats_.probes - us.inactive;
   stats_.levels = levels;
+  stats_.reflections = vol->reflections && quality_ != GiQuality::Low;
 
   // the frame (layout: GiFrame)
   std::memset(frame_.v, 0, sizeof frame_.v);
+  const uint32_t flags = 4u | (vol->reflections && quality_ != GiQuality::Low ? 2u : 0u);   // (bit 0, on, is pack_scene_block's)
+  std::memcpy(&frame_.v[0], &flags, 4);
   std::memcpy(&frame_.v[1], &levels, 4);
   for (int a = 0; a < 3; ++a) std::memcpy(&frame_.v[4 + a], &d.counts[a], 4);
   frame_.v[7] = std::max(vol->intensity, 0.f);

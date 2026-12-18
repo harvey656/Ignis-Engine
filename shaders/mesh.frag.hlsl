@@ -484,11 +484,12 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float3 iWorld : TEXCOORD0, IG_
   float4 r = rough * c0 + c1;
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
-  float3 diffAmb = envDiffuse(N);
+  float3 envDiff = envDiffuse(N);
   float giCover;
   float3 gi = giIrradiance(vWorld, N, -V, giCover);   // Lumina GI: bounced light from the probes where there is a volume
-  diffAmb = lerp(diffAmb, gi, giCover);
-  float3 ambient = diffuseColor * diffAmb * ao + envSpecular(vWorld, R, rough) * (f0 * AB.x + AB.y) * ao;
+  float3 diffAmb = lerp(envDiff, gi, giCover);
+  float3 specAmb = giSpecular(envSpecular(vWorld, R, rough), envDiff, gi, giCover, vWorld, N, R, -V, rough);
+  float3 ambient = diffuseColor * diffAmb * ao + specAmb * (f0 * AB.x + AB.y) * ao;
 
   return float4(aerial(Lo + ambient + emissive, vWorld), base.a);
 }

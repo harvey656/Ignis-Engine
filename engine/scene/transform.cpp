@@ -357,7 +357,8 @@ CoreComponents register_core_components(World& world, SceneSchema& schema) {
                         {"cascades", FieldType::U32, offsetof(GiVolume, cascades)},
                         {"follow_camera", FieldType::U32, offsetof(GiVolume, follow_camera)},
                         {"relocate", FieldType::U32, offsetof(GiVolume, relocate)},
-                        {"budget_ms", FieldType::F32, offsetof(GiVolume, budget_ms)}});
+                        {"budget_ms", FieldType::F32, offsetof(GiVolume, budget_ms)},
+                        {"reflections", FieldType::U32, offsetof(GiVolume, reflections)}});
   return c;
 }
 

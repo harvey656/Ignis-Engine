@@ -347,8 +347,12 @@ struct VulkanHost {
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
       ui.sky().apply(&ro);
-      { const ViewSpec gv = ui.view(); ui.gi().update(doc.world, doc.assets, ro, nullptr, gv.position); }   // after the sky: the probes see its light
-      ui.gi().apply(&ro);
+      if (ui.project_settings().rendering.gi) {   // after the sky: the probes see its light
+        ui.gi().set_quality(GiQuality(std::min(ui.project_settings().rendering.gi_quality, 3u)));
+        const ViewSpec gv = ui.view();
+        ui.gi().update(doc.world, doc.assets, ro, nullptr, gv.position);
+        ui.gi().apply(&ro);
+      }
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;
@@ -582,8 +586,12 @@ struct D3D12Host {
       ro.shadows = ui.shadows_enabled();
       ro.wind = ui.wind_frame();
       ui.sky().apply(&ro);
-      { const ViewSpec gv = ui.view(); ui.gi().update(doc.world, doc.assets, ro, nullptr, gv.position); }   // after the sky: the probes see its light
-      ui.gi().apply(&ro);
+      if (ui.project_settings().rendering.gi) {   // after the sky: the probes see its light
+        ui.gi().set_quality(GiQuality(std::min(ui.project_settings().rendering.gi_quality, 3u)));
+        const ViewSpec gv = ui.view();
+        ui.gi().update(doc.world, doc.assets, ro, nullptr, gv.position);
+        ui.gi().apply(&ro);
+      }
       {
         const auto& rs = ui.render_settings();
         ro.shadow_softness = rs.shadow_softness;

@@ -46,6 +46,7 @@
 //   --settings FILE                         project settings to use (default: the project's config/settings.json; docs/PROJECTS.md); options given here override it
 //   --frame-stats                           time every frame and print the median, 99th percentile, worst frame and hitch count at exit (headless: also builds the sky on a worker, as a window does)
 //   --no-gi                                 no Lumina GI (GiVolume components are ignored: ambient light from the sky only)
+//   --gi-quality=low|medium|high|epic       Lumina GI scalability (default: the project's, else high)
 //   --no-pvs                                no BSP visibility culling (on by default when the scene has brushes: docs/BRUSHES.md#visibility-bsp-portals-pvs)
 //   --occlusion                             CPU occlusion culling of opaque draws (render/occlusion.h, docs/OCCLUSION.md); the headless summary reports how many were hidden
 //   --stream-radius=M                       with --stream: voxel chunks and scatter cells farther than M metres from the camera are not meshed (default 400); terrain chunk meshes are
@@ -156,6 +157,7 @@ struct Options {
   std::set<std::string> given;    // the options on the command line ("--present", ...)
   bool pvs = true;
   bool gi = true;   // Lumina GI for GiVolume components (--no-gi)
+  GiQuality gi_quality = GiQuality::High;   // --gi-quality=
   bool clusters = false, occlusion_stats = false, occlusion = false, gpu_hiz = false, hiz_two_phase = false, stream = false;
   uint32_t stream_mb = 256;
   float stream_radius = 400.f;   // --stream-radius=M: voxel chunks / scatter cells farther than this are not meshed
@@ -307,6 +309,7 @@ int run(const Options& opt) {
   sky::register_sky_components(world, cpp_schema(cworld));
   sky::SkySystem sky_sys;   // time of day: moves the sun / moon light (Lumina)
   GiSystem gi_sys;          // Lumina GI: bounced light from GiVolume probes
+  gi_sys.set_quality(opt.gi_quality);
   gi_sys.set_ground([&](float x, float z, float* y, float rgb[3]) { return terrain_sys.surface_at(world, x, z, y, rgb); },   // terrains as a coarse grid
                     [&](Entity e) { return world.has<terrain::TerrainChunk>(e) || world.has<terrain::ScatterCell>(e); });   // (grass and the like: too many triangles)
   sky_sys.set_async(!headless || opt.frame_stats);   // interactive: rebuild the sky images on a worker; headless captures stay exact
@@ -973,6 +976,9 @@ int main(int argc, char** argv) {
     else if (!std::strncmp(argv[i], "--force-lod=", 12)) opt.force_lod = std::clamp(std::atoi(argv[i] + 12), 0, 8);
     else if (!std::strcmp(argv[i], "--no-pvs")) opt.pvs = false;
     else if (!std::strcmp(argv[i], "--no-gi")) opt.gi = false;
+    else if (!std::strncmp(argv[i], "--gi-quality=", 13)) {
+      if (!parse_gi_quality(argv[i] + 13, &opt.gi_quality)) { std::fprintf(stderr, "--gi-quality: low, medium, high or epic\n"); return 1; }
+    }
     else if (!std::strcmp(argv[i], "--occlusion-stats")) opt.occlusion_stats = true;
     else if (!std::strcmp(argv[i], "--frame-stats")) opt.frame_stats = true;
     else if (!std::strcmp(argv[i], "--max-fps") && i + 1 < argc) opt.max_fps = std::max(float(std::atof(argv[++i])), 0.f);
@@ -1042,6 +1048,8 @@ int main(int argc, char** argv) {
     if (unset("--clusters")) { opt.clusters = ps.rendering.clusters; opt.cluster_pixels = ps.rendering.cluster_pixels; }
     if (unset("--occlusion")) opt.occlusion = ps.rendering.occlusion;
     if (unset("--no-pvs")) opt.pvs = ps.rendering.pvs;
+    if (unset("--no-gi")) opt.gi = ps.rendering.gi;
+    if (unset("--gi-quality")) opt.gi_quality = GiQuality(std::min(ps.rendering.gi_quality, 3u));
     if (unset("--gpu-hiz") && unset("--hiz-two-phase")) { opt.gpu_hiz = ps.rendering.gpu_hiz || ps.rendering.hiz_two_phase; opt.hiz_two_phase = ps.rendering.hiz_two_phase; }
     if (unset("--stream")) { opt.stream = ps.engine.streaming; opt.stream_mb = ps.engine.stream_budget_mb; }
     if (unset("--stream-radius")) opt.stream_radius = ps.engine.stream_radius;

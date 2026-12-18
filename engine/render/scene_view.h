@@ -147,7 +147,7 @@ inline constexpr float kAutoExposureKey = 0.18f;  // the scene luminance auto ex
 
 // Lumina GI (gi/gi.h, gi/gi_system.h): up to four nested probe volumes (cascades); seven float4 in the scene block at sceneblock::kGi. Surfaces inside them take
 // their diffuse ambient light from the probes instead of the sky / environment (the finest level that covers them, blending into the next one near its edge
-// and back to the environment beyond the outermost). [0] flags (uint bits; 1 = on, written by pack_scene_block), levels (uint), irradiance atlas slot, distance
+// and back to the environment beyond the outermost). [0] flags (uint bits; 1 = on, written by pack_scene_block; 2 = rough reflections from the probes; 4 = specular occlusion), levels (uint), irradiance atlas slot, distance
 // atlas slot (uint bits; written by pack_scene_block) | [1] probe counts xyz of every level (uint bits), intensity | [2] level 0 spacing xyz (m; level c has 2^c
 // times it), sampling bias (x the level's smallest spacing) | [3 + c] level c's first probe position xyz, 0. The atlases are RGBA16F images
 // (gi::ProbeVolume), the levels one above the other: irradiance 8 x 8 texels a probe (rgb, a = 0: probe not used, else 2 + relocation offset y / spacing y),

@@ -15,11 +15,19 @@ namespace ignis {
 class JobSystem;
 struct SceneAssets;
 
+// Scalability: scales a volume's work as authored (High) down or up.
+//   Low: half the rays and probes per frame, at most 2 levels, no rough reflections (specular occlusion stays).
+//   Medium: three quarters of the rays and probes per frame.   High: as authored.   Epic: 1.5 x the rays, twice the probes per frame.
+enum class GiQuality : uint32_t { Low = 0, Medium = 1, High = 2, Epic = 3 };
+const char* gi_quality_name(GiQuality q);
+bool parse_gi_quality(const char* s, GiQuality* out);   // "low", "medium", "high", "epic" (or 0..3)
+
 class GiSystem {
 public:
   struct Stats {
     uint32_t probes = 0, active_probes = 0;   // of all levels
     uint32_t levels = 0;
+    bool reflections = false;                 // rough reflections from the probes in use
     uint32_t last_probes = 0;                 // traced in the last update
     uint32_t relocated = 0;                   // probes moved since the volume was made
     uint32_t scrolled = 0;                    // probes that came into range as the levels followed the camera
@@ -42,6 +50,8 @@ public:
   void reset();   // forget the volume and the scene (rebuilt on the next update)
   // Full updates of every probe when a volume is (re)made, so the first frames are already lit (2 by default; 0: build up over frames).
   void set_warm_updates(uint32_t n) { warm_ = n; }
+  void set_quality(GiQuality q) { quality_ = q; }
+  GiQuality quality() const { return quality_; }
 
 private:
   void build_scene(World& world, const SceneAssets& assets, const float lo[3], const float hi[3]);
@@ -62,6 +72,7 @@ private:
   TextureData irr_tex_, dist_tex_;
   Stats stats_;
   uint32_t warm_ = 2;
+  GiQuality quality_ = GiQuality::High;
 };
 
 }  // namespace ignis

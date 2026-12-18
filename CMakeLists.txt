@@ -819,6 +819,8 @@ if(IGNIS_BUILD_SAMPLES)
           set_tests_properties(run_vfx_vulkan PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
           add_test(NAME run_gi_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/gi/cornell.gltf --scene ${CMAKE_SOURCE_DIR}/samples/assets/gi/cornell_scene.json --cam 0,2,7.5 --look 0,1.9,0 --headless run_gi_vulkan.png --frames 5 --validation)
           set_tests_properties(run_gi_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "gi: 125 probes \\([0-9]+ in use\\).*validation messages: 0|validation messages: 0.*gi: 125 probes")
+          add_test(NAME run_gi_low_vulkan COMMAND ignis_run --api vulkan --gltf ${CMAKE_SOURCE_DIR}/samples/assets/gi/cornell.gltf --scene ${CMAKE_SOURCE_DIR}/samples/assets/gi/cornell_scene.json --cam 0,2,7.5 --look 0,1.9,0 --headless run_gi_low_vulkan.png --frames 3 --gi-quality=low --validation)
+          set_tests_properties(run_gi_low_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "gi: 125 probes \\([0-9]+ in use\\), 1 levels.*validation messages: 0")
           # open world: three levels of probes following the camera over the terrain (sampled as a coarse grid), within a time budget
           add_test(NAME run_gi_cascades_vulkan COMMAND ignis_run --api vulkan --project ${CMAKE_SOURCE_DIR}/samples/projects/open-world/.ignisproject --headless ${CMAKE_BINARY_DIR}/run_gi_cascades_vulkan.png --frames 10 --validation)
           set_tests_properties(run_gi_cascades_vulkan PROPERTIES PASS_REGULAR_EXPRESSION "gi: 2592 probes \\([0-9]+ in use\\), 3 levels.* [1-9][0-9]* triangles.*validation messages: 0")

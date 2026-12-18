@@ -601,7 +601,7 @@ V3 ProbeVolume::probe_distance(uint32_t i, V3 dir) const {
   return lerp3(lerp3(at(x0, y0), at(x0 + 1, y0), ax), lerp3(at(x0, y0 + 1), at(x0 + 1, y0 + 1), ax), ay);
 }
 
-V3 ProbeVolume::irradiance(V3 P, V3 N, V3 view, float* coverage, float* inner) const {
+V3 ProbeVolume::sample(V3 P, V3 N, V3 dir, V3 view, float* coverage, float* inner) const {
   const float smin = std::min(desc_.spacing.x, std::min(desc_.spacing.y, desc_.spacing.z));
   const V3 bias = (N * desc_.normal_bias - view * desc_.view_bias) * smin;
   const V3 Pb = P + bias;
@@ -648,7 +648,7 @@ V3 ProbeVolume::irradiance(V3 P, V3 N, V3 view, float* coverage, float* inner) c
     const float crush = 0.2f;
     if (w < crush) w *= w * w / (crush * crush);
     w *= tri;
-    sum = sum + probe_irradiance(pi, N) * w;
+    sum = sum + probe_irradiance(pi, dir) * w;
     ws += w;
   }
   if (coverage) *coverage = ws > 0 ? std::clamp(1.f - outside, 0.f, 1.f) : 0.f;
@@ -768,12 +768,12 @@ UpdateStats ProbeCascades::update(const TraceScene& scene, const Lights& lights,
   return st;
 }
 
-V3 ProbeCascades::irradiance(V3 P, V3 N, V3 view, float* coverage) const {
+V3 ProbeCascades::sample(V3 P, V3 N, V3 dir, V3 view, float* coverage) const {
   V3 sum{};
   float remain = 1.f;
   for (uint32_t c = 0; c < levels() && remain > 0.f; ++c) {
     float cov = 0, inner = 0;
-    const V3 e = vols_[c]->irradiance(P, N, view, &cov, &inner);
+    const V3 e = vols_[c]->sample(P, N, dir, view, &cov, &inner);
     const float use = c + 1 == levels() ? cov : inner;   // the outermost level fades out beyond its last probes
     sum = sum + e * (use * remain);
     remain *= 1.f - use;

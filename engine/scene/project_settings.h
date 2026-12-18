@@ -45,6 +45,8 @@ struct ProjectSettings {
     float cluster_pixels = 1.f;
     bool occlusion = false, gpu_hiz = false, hiz_two_phase = false;   // docs/OCCLUSION.md
     bool pvs = true;               // BSP visibility culling for scenes with brushes (docs/BRUSHES.md)
+    bool gi = true;                // Lumina GI for scenes with a GiVolume (docs/GLOBAL_ILLUMINATION.md)
+    uint32_t gi_quality = 2;       // gi/gi_system.h GiQuality: 0 low, 1 medium, 2 high, 3 epic
     RenderSettings scene_defaults; // what a scene without its own "render" keys gets
   } rendering;
 

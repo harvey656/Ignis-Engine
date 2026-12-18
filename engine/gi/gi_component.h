@@ -19,6 +19,7 @@ struct GiVolume {
   uint32_t cascades = 1;
   uint32_t follow_camera = 0;
   uint32_t relocate = 1;               // move probes out of walls and away from surfaces (within their cell)
+  uint32_t reflections = 1;            // rough surfaces reflect the probes' light, and sky reflections dim where the probes see less light
   float budget_ms = 0.f;               // > 0: probes per frame adapt to keep an update near this many milliseconds (probes_per_frame is the cap)
 };
 

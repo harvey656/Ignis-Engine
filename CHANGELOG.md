@@ -64,6 +64,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   and away from surfaces) and `budget_ms` (probes per frame adapt to a time budget). New and moved probes are traced first. Terrains are
   traced as a coarse height grid around the camera (`TerrainSystem::surface_at`), only meshes near the camera are gathered, and only the
   probes that changed are converted for upload. The open-world sample uses three levels.
+- Lumina GI, stage 4: reflections and quality. Rough surfaces inside a volume reflect the probes' light along the reflection vector,
+  and sky reflections dim where the probes see less light than the sky gives (no more sky reflected indoors); `GiVolume::reflections`
+  turns both off. GI quality (Low, Medium, High, Epic) scales rays, probes per frame and levels: project settings Effects > Lumina GI /
+  GI quality, `ignis_run --gi-quality=`, `GiSystem::set_quality`.
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)

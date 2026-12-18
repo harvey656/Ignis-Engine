@@ -324,6 +324,31 @@ int main() {
     CHECK(near(c.level(0).desc().origin.x, -1.5f, 1e-6f) && near(c.level(1).desc().origin.x, -3.f, 1e-6f));
   }
 
+  // ---- sampling in another direction (reflections): the maps are read along it, the weights still follow the normal ----
+  {
+    TraceScene s;
+    s.build();
+    Lights l;
+    l.sky = [](V3 d) { return d.x > 0 ? V3{1, 0, 0} : V3{0, 0, 1}; };   // red to +x, blue to -x
+    VolumeDesc d;
+    d.spacing = {1, 1, 1};
+    d.counts[0] = d.counts[1] = d.counts[2] = 2;
+    ProbeVolume v(d);
+    v.update(s, l);
+    const V3 P{0.5f, 0.5f, 0.5f}, up{0, 1, 0};
+    const V3 east = v.sample(P, up, {1, 0, 0}), west = v.sample(P, up, {-1, 0, 0}), plain = v.irradiance(P, up), same = v.sample(P, up, up);
+    std::printf("reflection lookup: +x (%.2f %.2f) -x (%.2f %.2f)\n", east.x, east.z, west.x, west.z);
+    CHECK(east.x > 0.8f && east.z < 0.2f && west.z > 0.8f && west.x < 0.2f);
+    CHECK(near(plain.x, same.x, 1e-6f) && near(plain.z, same.z, 1e-6f));
+    ProbeCascades c;
+    c.configure(d, 2);
+    c.place({0.5f, 0.5f, 0.5f});
+    c.update(s, l);
+    float cov = 0;
+    const V3 ce = c.sample(P, up, {1, 0, 0}, {}, &cov);
+    CHECK(cov == 1.f && ce.x > 0.8f && ce.z < 0.2f);
+  }
+
   std::printf("gi: ok\n");
   return 0;
 }

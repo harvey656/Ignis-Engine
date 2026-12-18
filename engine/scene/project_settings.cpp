@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 
 namespace {
 const char* const kPresentNames[] = {"vsync", "fast", "off", nullptr};
+const char* const kGiQualityNames[] = {"low", "medium", "high", "epic", nullptr};
 const char* const kWindowModes[] = {"windowed", "borderless", "fullscreen", nullptr};
 
 using T = SettingField::Type;
@@ -38,6 +39,11 @@ std::vector<SettingField> make_fields() {
       {"rendering", "bloom", "Effects", "Bloom", "Off turns bloom off in every scene; on lets scenes use it.", T::Bool, 0, 0, nullptr, IGNIS_FIELD(rendering.bloom)},
       {"rendering", "taa", "Effects", "Temporal anti-aliasing", "Off turns TAA off in every scene; on lets scenes use it.", T::Bool, 0, 0, nullptr, IGNIS_FIELD(rendering.taa)},
       {"rendering", "dof", "Effects", "Depth of field", "Off turns depth of field off in every scene; on lets scenes use it.", T::Bool, 0, 0, nullptr, IGNIS_FIELD(rendering.dof)},
+      {"rendering", "gi", "Effects", "Lumina GI", "Off turns global illumination off: scenes with GI probes get the sky's ambient light only.", T::Bool, 0, 0, nullptr,
+       IGNIS_FIELD(rendering.gi)},
+      {"rendering", "gi_quality", "Effects", "GI quality",
+       "Low: half the rays and probe updates, two levels at most, no rough reflections. Medium: three quarters. High: as authored. Epic: more rays, twice the updates.",
+       T::Enum, 0, 0, kGiQualityNames, IGNIS_FIELD(rendering.gi_quality)},
       {"rendering", "auto_exposure", "Effects", "Auto exposure", "Off keeps the exposure fixed even where a sky asks for eye adaptation.", T::Bool, 0, 0, nullptr,
        IGNIS_FIELD(rendering.auto_exposure)},
       {"rendering", "clusters", "Performance", "Cluster rendering", "Splits meshes of 2048+ triangles into clusters picked on the GPU by screen size.", T::Bool, 0, 0, nullptr,
