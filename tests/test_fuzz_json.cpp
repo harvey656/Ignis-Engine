@@ -178,6 +178,28 @@ std::vector<fs::path> sample_files(const std::vector<std::string>& exts) {
   return out;
 }
 
+// Big worlds (the Open World sample: a 1025^2 terrain, a quarter of a million scatter candidates) are shrunk before fuzzing: the mutations test the
+// parsing and the systems' handling of every field, not their speed on a full-size world (which would take hours under the sanitizers).
+json::Value* find_mut(json::Value* o, const char* key) {
+  return (o && o->is_object()) ? const_cast<json::Value*>(static_cast<const json::Value*>(o)->find(key)) : nullptr;
+}
+std::string shrink_scene(const std::string& text) {
+  json::Value doc = json::Value::parse(text);
+  json::Value* ents = find_mut(&doc, "entities");
+  if (!ents || !ents->is_array()) return text;
+  auto clamp = [](json::Value* o, const char* key, double most) {
+    if (json::Value* v = find_mut(o, key); v && v->is_number() && v->as_number() > most) *v = json::Value(most);
+  };
+  for (json::Value& e : ents->as_array()) {
+    json::Value* c = find_mut(&e, "components");
+    if (!c || !c->is_object()) continue;
+    json::Value* t = find_mut(c, "Terrain");
+    clamp(t, "samples_x", 257); clamp(t, "samples_z", 257); clamp(t, "texture_size", 1024);
+    clamp(find_mut(c, "Scatter"), "count", 6000);
+  }
+  return doc.dump();
+}
+
 // A scene loaded the way ignis_run loads it, then built by the systems for two frames.
 bool load_scene(const json::Value& doc, const std::string& base_dir) {
   World world;
@@ -252,8 +274,9 @@ int main() {
 
   // ---- scenes: loaded into a world with every component the runtime registers, then built by the systems ----
   for (auto& path : sample_files({".json"})) {
-    const std::string text = read_text(path);
+    std::string text = read_text(path);
     if (text.find("\"entities\"") == std::string::npos) continue;   // graph and net settings files are not scenes
+    text = shrink_scene(text);
     const std::string base_dir = path.parent_path().string();
     fuzz(fs::relative(path, IGNIS_SAMPLES).string(), text, [&](const json::Value& doc) { return load_scene(doc, base_dir); }, 11);
   }
