@@ -224,6 +224,9 @@ if(IGNIS_PLATFORM)
   endif()
 endif()
 
+if(IGNIS_VULKAN OR IGNIS_D3D12)
+  include(cmake/IgnisShaders.cmake)
+endif()
 if(IGNIS_VULKAN)
   include(cmake/IgnisVulkanDeps.cmake)
   if(TARGET ignis_platform)
@@ -231,13 +234,8 @@ if(IGNIS_VULKAN)
   endif()
 
   set(IGNIS_SHADER_HEADERS)
-  foreach(sh triangle.vert triangle.frag fullscreen.vert tonemap.frag post_tonemap.frag exposure_lum.frag exposure_adapt.frag prepass.vert prepass.frag taa.frag shafts.frag ssao.frag ssao_blur.frag bloom.frag dof.frag ops.comp bindless.comp morph.comp cluster_cull.comp hiz_build.comp particle_sim.comp particles.comp points.vert points.frag mesh.vert mesh.frag particle.vert particle.frag shadow.vert shadow.frag sky.vert sky.frag ui.vert ui.frag)
-    ignis_compile_shader(IGNIS_SHADER_HEADERS shaders/${sh})
-  endforeach()
-  foreach(sh mesh shadow prepass)
-    ignis_compile_shader_variant(IGNIS_SHADER_HEADERS shaders/${sh}.vert ${sh}_skin.vert SKINNED)
-  endforeach()
-  ignis_compile_shader_variant(IGNIS_SHADER_HEADERS shaders/sky.frag sky_clouds.frag CLOUD_PASS)
+  ignis_compile_shaders(IGNIS_SHADER_HEADERS SPIRV ${IGNIS_SCENE_SHADERS} triangle.vert triangle.frag tonemap.frag ops.comp bindless.comp
+                        particles.comp points.vert points.frag)
   add_custom_target(ignis_shaders DEPENDS ${IGNIS_SHADER_HEADERS})
 
   add_library(ignis_vulkan STATIC
@@ -257,7 +255,12 @@ endif()
 
 # ---- Direct3D 12 backend (Windows / mingw-w64) --------------------------------------------------
 if(IGNIS_D3D12)
+  set(IGNIS_DXIL_HEADERS)
+  ignis_compile_shaders(IGNIS_DXIL_HEADERS DXIL ${IGNIS_SCENE_SHADERS})
+  add_custom_target(ignis_dxil_shaders DEPENDS ${IGNIS_DXIL_HEADERS})
   add_library(ignis_d3d12 STATIC engine/render/d3d12/d3d12_backend.cpp engine/render/d3d12/d3d12_scene_renderer.cpp engine/render/d3d12/d3d12_ui_renderer.cpp)
+  target_include_directories(ignis_d3d12 PRIVATE ${CMAKE_BINARY_DIR}/shaders)
+  add_dependencies(ignis_d3d12 ignis_dxil_shaders)
   target_include_directories(ignis_d3d12 PUBLIC engine)
   target_link_libraries(ignis_d3d12 PUBLIC ignis_render ignis_ui d3d12 dxgi d3dcompiler dxguid)
   target_compile_definitions(ignis_d3d12 PUBLIC NOMINMAX)  # windows.h min/max macros break std::min/max

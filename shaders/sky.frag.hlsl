@@ -85,7 +85,7 @@ float3 skyBackground(float3 d, float discs) {
   uint vs = asuint(S(kSky + 4u).x);
   float2 uv = skyUV(d);
   uv.y = clamp(uv.y, 0.5 + 0.5 / 108.0, 1.0 - 0.5 / 108.0);  // below the horizon: the horizon colour, darkening towards the ground
-  float3 col = tex_level(vs, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
+  float3 col = tex_level_rep(vs, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
   float horizon = smoothstep(-0.01, 0.02, d.y);
   float sb = S(kSky + 5u).w;
   if (sb > 0.0 && discs > 0.0) col += skyNight(d) * (sb * horizon * discs);
@@ -108,7 +108,7 @@ float3 skyBackground(float3 d, float discs) {
 }
 // ---- clouds (sky/clouds.h; SkyFrame [8..13]) ----------------------------------------------------------------------------------------
 float4 cloudNoise(float2 xz, float lod) {
-  return tex_level(asuint(S(kSky + 8u).w), (xz + S(kSky + 10u).xy) * S(kSky + 9u).z, lod);
+  return tex_level_rep(asuint(S(kSky + 8u).w), (xz + S(kSky + 10u).xy) * S(kSky + 9u).z, lod);
 }
 float cloudShapeN(float4 n) {
   float cov = S(kSky + 8u).y;
@@ -343,6 +343,13 @@ float3 skyWithClouds(float3 d, float2 uv) {
   float discs = T * T * (1.0 - smoothstep(0.0, 0.35, cloudCoarse(ro, d)));
   return skyBackground(d, discs) * T + c.rgb;
 }
+// The cloud image is drawn by a fullscreen pass. Vulkan draws it in a positive-height viewport, so its rows run along clip y; D3D12's clip
+// space has y up, so they run against it. kImgY maps clip-space xy to the image's uv either way.
+#if IGNIS_DXIL
+static const float2 kImgY = float2(1.0, -1.0);
+#else
+static const float2 kImgY = float2(1.0, 1.0);
+#endif
 #ifdef CLOUD_PASS
 // The cloud pass: the clouds alone into their own image (full, half or quarter size), then the sky pass reads it. With a history it is a
 // temporal filter: each frame's rays start at another offset and sit at another point inside the pixel, and the result is blended with
@@ -352,7 +359,7 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float2 iNdc : TEXCOORD0) : SV_
   fragCoord = iFrag;
   float2 size = float2(float(PCU(pc, 4)), float(PCU(pc, 5)));
   float2 ndc = vNdc;
-  if ((PCU(pc, 2) & 2u) != 0u) ndc += (frac(float2(0.7548777, 0.5698403) * float(PCU(pc, 1) & 1023u) + 0.5) - 0.5) * 2.0 / size;   // R2 sequence
+  if ((PCU(pc, 2) & 2u) != 0u) ndc += (frac(float2(0.7548777, 0.5698403) * float(PCU(pc, 1) & 1023u) + 0.5) - 0.5) * 2.0 * kImgY / size;   // R2 sequence
   float4 w = mulc(S(20), S(21), S(22), S(23), float4(ndc, 1.0, 1.0));
   float3 ro = S(kCamera).xyz;
   float3 d = normalize(w.xyz / w.w - ro);
@@ -364,7 +371,7 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float2 iNdc : TEXCOORD0) : SV_
     float tm = cur.a < 0.999 ? cloudDist : 0.0;
     float4 hp = tm > 0.0 ? mulc(p0, p1, p2, p3, float4(ro + d * tm, 1.0)) : mulc(p0, p1, p2, p3, float4(d, 0.0));
     if (hp.w > 1e-6) {
-      float2 uv = hp.xy / hp.w * 0.5 + 0.5;
+      float2 uv = hp.xy / hp.w * kImgY * 0.5 + 0.5;
       if (all(uv >= 0.0) && all(uv <= 1.0)) {
         float4 h = tex_level(hs, uv, 0.0);
         if (all(h == h)) cur = lerp(h, cur, 0.1);
@@ -382,12 +389,12 @@ float4 main(float4 iFrag : SV_Position, IG_LOC(0) float2 iNdc : TEXCOORD0) : SV_
   uint4 ep = asuint(S(12));
   float3 col;
   if (skyOn()) {
-    col = skyWithClouds(d, vNdc * 0.5 + 0.5);
+    col = skyWithClouds(d, vNdc * kImgY * 0.5 + 0.5);
   } else if ((ep.w & 1u) != 0u) {
     float rot = S(12).z, c = cos(rot), s = sin(rot);
     float3 r = float3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
     float2 uv = float2(atan2(r.x, -r.z) / (2.0 * PI) + 0.5, acos(clamp(r.y, -1.0, 1.0)) / PI);
-    col = tex_level(ep.x, uv, 0.0).rgb * S(5).w;
+    col = tex_level_rep(ep.x, uv, 0.0).rgb * S(5).w;
   } else {
     float t = clamp(d.y, -1.0, 1.0);
     col = t >= 0.0 ? lerp(S(7).rgb, S(6).rgb, sqrt(t)) : lerp(S(7).rgb, S(8).rgb, sqrt(-t));

@@ -3,7 +3,7 @@
 IG_PUSH(PCWords, pc);
 float prm(uint i) { return PCF(pc, 8u + i); }
 float3 tap(float2 uv) { return tex_sample(PCU(pc, 0), uv).rgb; }
-float4 main(IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
+float4 main(float4 frag : SV_Position, IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
   float2 t = float2(prm(0u), prm(1u));
   float thr = prm(2u), knee = prm(3u);
   float3 a = tap(uv + t * float2(-2.0, -2.0)), b = tap(uv + t * float2(0.0, -2.0)), c = tap(uv + t * float2(2.0, -2.0));

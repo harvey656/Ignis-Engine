@@ -13,7 +13,7 @@ This is the "virtualized geometry" idea (Nanite) at engine scale: the data struc
 * **Selection (per cluster, no traversal).** A cluster is drawn when its screen-space error is within the threshold and its parent's is not.
   `projected_error = error / max(distance - radius, 1e-4) * (viewport height / (2 tan(fov/2)))` pixels. All clusters of a group share the group's sphere and error, so
   neighbours always agree and the chosen clusters form a crack-free cut of the hierarchy (the locked borders are identical on both sides).
-* **GPU.** `shaders/cluster_cull.comp` (HLSL twin in the D3D12 renderer) runs one thread per cluster of every *cull job* (one job per clustered draw and view). It applies the
+* **GPU.** `shaders/cluster_cull.comp.hlsl` (the same file on both backends) runs one thread per cluster of every *cull job* (one job per clustered draw and view). It applies the
   selection rule, tests the bounding sphere against the view's frustum, and appends a draw-indexed-indirect command; the per-job counter is the count for
   `vkCmdDrawIndexedIndirectCount` / `ExecuteIndirect`. Everything is one dispatch per frame. Main-view jobs are shared by the depth pre-pass and the forward pass; shadow tiles
   get their own jobs (the main camera's level of detail, no frustum test) so shadow silhouettes match the lit mesh.

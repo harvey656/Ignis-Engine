@@ -49,7 +49,7 @@ last pass of a frame, after tone mapping, into any colour target of the render g
   `render(backend, frame, atlas, clear)` does a whole frame into the backbuffer. The frame and atlas must outlive the graph's execution.
 * `add_texture(rgba, w, h)` uploads an image and returns the id for `Node::texture`; `remove_texture(id)` frees it.
 * One pipeline: straight-alpha blending, no depth, a dynamic scissor per batch. Vertices / indices go through a ring of host-visible buffers.
-  Shaders: `shaders/ui.vert.hlsl` + `ui.frag.hlsl` and `kUiHlsl` in the D3D12 file (HLSL twin, same maths).
+  Shaders: `shaders/ui.vert.hlsl` + `ui.frag.hlsl`, compiled for both backends.
 * Colours are authored in sRGB. When the target is an sRGB format (the backbuffer, headless readback) the shader converts colours and image texels to linear
   and the hardware encodes on write, so blending happens in linear light; on a UNORM target colours are written as authored.
 * Glyphs are fetched texel-for-texel (quads are pixel-aligned and 1:1 with the atlas), so no rasteriser can bleed a neighbouring texel in; WARP did by ~1/256 of a

@@ -4,7 +4,7 @@
 #include "ignis.hlsli"
 IG_PUSH(PCWords, pc);
 float prm(uint i) { return PCF(pc, 8u + i); }
-float4 main(IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
+float4 main(float4 frag : SV_Position, IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
   float sum = 0.0, wsum = 0.0;
   for (int y = 0; y < 64; ++y)
     for (int x = 0; x < 64; ++x) {

@@ -32,12 +32,12 @@ class OcclusionCuller {
 ## GPU cluster test
 
 Whole-item tests cannot hide parts of big meshes (terrain chunks, scatter cells). When the culler provides a depth pyramid, every main-view *cull job* of the cluster pass
-(docs/CLUSTERS.md) also tests each cluster's bounding box against it in `cluster_cull.comp` (HLSL twin on D3D12) before appending its draw. The pyramid is uploaded with the job
+(docs/CLUSTERS.md) also tests each cluster's bounding box against it in `cluster_cull.comp.hlsl` before appending its draw. The pyramid is uploaded with the job
 data, so this costs one extra buffer region and no extra pass. Shadow views are not occlusion culled (hidden objects still cast into the visible area).
 
 ## GPU-built Hi-Z (`SceneRenderOptions::gpu_hiz`)
 
-No CPU rasteriser needed: at the end of each frame a compute pass (`shaders/hiz_build.comp`, HLSL twin `kHizBuildHlsl`) reduces the frame's depth buffer to a max-depth pyramid
+No CPU rasteriser needed: at the end of each frame a compute pass (`shaders/hiz_build.comp.hlsl`, both backends) reduces the frame's depth buffer to a max-depth pyramid
 (power-of-two level 0 of at most 512x512, each level the max of 2x2; level 0 takes the max over its footprint in the depth image) in a persistent GPU buffer. The next frame's
 cluster cull pass tests every cluster of every main-view job against it, using the view-projection the depth was rendered with (jittered with TAA), so all opaque geometry occludes,
 not just the big meshes the CPU picks. Differences from `SoftwareOcclusion`:

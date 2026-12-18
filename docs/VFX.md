@@ -76,8 +76,7 @@ the glTF and a tumble axis chosen per particle (no velocity alignment). The D3D1
 
 ## GPU simulation
 
-`"simulation": "gpu"` (effect level) integrates the particles in compute shaders on both backends (`shaders/particle_sim.comp`, and its HLSL twin `kParticleSimHlsl`
-in the D3D12 scene renderer). The design keeps the CPU reference authoritative for everything random:
+`"simulation": "gpu"` (effect level) integrates the particles in compute shaders on both backends (`shaders/particle_sim.comp.hlsl`, one file for both). The design keeps the CPU reference authoritative for everything random:
 
 * The CPU still runs emission: the same RNG, rates, bursts, shapes and sub-frame spawn offsets as the CPU simulation. For every `update(dt)` it records a **step**
   (`dt`, clock, attractor positions) and the **spawns** of that step (slot, advance time, the complete initial particle). Nothing is read back.

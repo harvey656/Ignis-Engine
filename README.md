@@ -56,7 +56,7 @@ Download the **Ignis launcher** from the [releases](https://github.com/harvey656
 
 ## Build & test
 
-Needs CMake 3.24+, Ninja (recommended), a C++23 compiler, and network access at configure time (SDL3, volk, Vulkan headers and VMA are fetched and pinned). The Vulkan path also needs the DirectX Shader Compiler (`dxc`, from the Vulkan SDK or `-DIGNIS_DXC_DIR=<folder>`; `.github/scripts/fetch-dxc.sh` downloads the pinned one) and SDL3's Linux build dependencies (see `.github/workflows/ci.yml` for the exact apt list). Use `-DIGNIS_VULKAN=OFF` for a core-only build with no downloads.
+Needs CMake 3.24+, Ninja (recommended), a C++23 compiler, and network access at configure time (SDL3, volk, Vulkan headers and VMA are fetched and pinned). The Vulkan and Direct3D 12 paths also need the DirectX Shader Compiler (`dxc`, from the Vulkan SDK or `-DIGNIS_DXC_DIR=<folder>`; `.github/scripts/fetch-dxc.sh` downloads the pinned one) and SDL3's Linux build dependencies (see `.github/workflows/ci.yml` for the exact apt list). Use `-DIGNIS_VULKAN=OFF` for a core-only build with no downloads.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

@@ -24,9 +24,14 @@ VOut main(VIn v) {
   o.px = v.posUV.xy;
   o.box = v.box;
   o.params = v.params;
+#if IGNIS_DXIL
+  const float2 ys = float2(1.0, -1.0);   // D3D12 clip space has y up; device pixels have y down
+#else
+  const float2 ys = float2(1.0, 1.0);
+#endif
   if (v.proj.z > 0.0)
-    o.pos = float4((v.proj.xy / pc.screen * 2.0 - 1.0) * v.proj.z, 0.0, v.proj.z);   // perspective-correct varyings follow from w
+    o.pos = float4((v.proj.xy / pc.screen * 2.0 - 1.0) * ys * v.proj.z, 0.0, v.proj.z);   // perspective-correct varyings follow from w
   else
-    o.pos = float4(v.posUV.xy / pc.screen * 2.0 - 1.0, 0.0, 1.0);
+    o.pos = float4((v.posUV.xy / pc.screen * 2.0 - 1.0) * ys, 0.0, 1.0);
   return o;
 }

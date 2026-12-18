@@ -5,64 +5,12 @@
 #include <stdexcept>
 #include <string>
 
+#include "ui.vert.dxil.h"   // compiled from shaders/ui.*.hlsl at build time
+#include "ui.frag.dxil.h"
+
 namespace ignis {
 namespace {
 
-// Mirrors shaders/ui.vert + ui.frag. Root constants (4 dwords): screen width / height (float bits), bindless slot of the batch's texture, flags (bit 0: sRGB target).
-const char* kUiHlsl = R"(
-Texture2D<float4> gTextures[4096] : register(t0, space0);
-SamplerState sClamp : register(s0);
-cbuffer PC : register(b0) { uint4 c; };
-struct VIn { float4 pu : POSITION; float4 col : COLOR; float4 box : TEXCOORD0; float4 prm : TEXCOORD1; float4 proj : TEXCOORD2; };
-struct VOut {
-  float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 col : COLOR; float2 p : TEXCOORD1;
-  nointerpolation float4 box : TEXCOORD2; nointerpolation float4 prm : TEXCOORD3;
-};
-VOut UiVS(VIn i) {
-  float2 screen = float2(asfloat(c.x), asfloat(c.y));
-  VOut o;
-  o.uv = i.pu.zw; o.col = i.col; o.p = i.pu.xy; o.box = i.box; o.prm = i.prm;
-  if (i.proj.z > 0.0)
-    o.pos = float4((i.proj.x / screen.x * 2.0 - 1.0) * i.proj.z, (1.0 - i.proj.y / screen.y * 2.0) * i.proj.z, 0.0, i.proj.z);
-  else
-    o.pos = float4(i.pu.x / screen.x * 2.0 - 1.0, 1.0 - i.pu.y / screen.y * 2.0, 0.0, 1.0);
-  return o;
-}
-float sdBox(float2 p, float2 h, float r) {
-  r = min(r, min(h.x, h.y));
-  float2 q = abs(p) - h + r;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-float3 toLinear(float3 x) { return lerp(x / 12.92, pow((x + 0.055) / 1.055, 2.4), step(0.04045, x)); }
-float4 UiPS(VOut i) : SV_Target {
-  uint mode = uint(i.prm.z + 0.5);
-  float4 col = i.col;
-  bool srgb = (c.w & 1u) != 0u;
-  if (srgb) col.rgb = toLinear(col.rgb);
-  float cov = 1.0;
-  if (mode == 0u) {
-    cov = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));
-  } else if (mode == 1u) {
-    float4 t = gTextures[NonUniformResourceIndex(c.z)].Sample(sClamp, i.uv);
-    if (srgb) t.rgb = toLinear(t.rgb);
-    col *= t;
-    if (i.prm.x > 0.0) cov = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));
-  } else if (mode == 2u) {
-    // glyph quads are pixel-aligned and 1:1 with the atlas: load the texel (exact on every rasteriser; no filtering bleed from neighbours)
-    uint tw, th;
-    gTextures[NonUniformResourceIndex(c.z)].GetDimensions(tw, th);
-    cov = gTextures[NonUniformResourceIndex(c.z)].Load(int3(int2(floor(i.uv * float2(tw, th))), 0)).r;
-  } else if (mode == 4u) {
-    cov = gTextures[NonUniformResourceIndex(c.z)].Sample(sClamp, i.uv).r;
-  } else {
-    float b = i.prm.y;
-    float outer = saturate(0.5 - sdBox(i.p - i.box.xy, i.box.zw, i.prm.x));
-    float inner = saturate(0.5 - sdBox(i.p - i.box.xy, max(i.box.zw - b, 0.0), max(i.prm.x - b, 0.0)));
-    cov = outer * (1.0 - inner);
-  }
-  return float4(col.rgb, col.a * cov);
-}
-)";
 
 D3D12_RESOURCE_BARRIER transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
   D3D12_RESOURCE_BARRIER b{};
@@ -99,8 +47,8 @@ bool is_srgb(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f =
 
 D3D12UiRenderer::D3D12UiRenderer(D3D12Backend& be) : be_(&be) {
   be.bindless_root_signature();   // throws when bindless is unsupported
-  vs_ = D3D12Backend::compile_hlsl(kUiHlsl, "UiVS", "vs_5_1");
-  ps_ = D3D12Backend::compile_hlsl(kUiHlsl, "UiPS", "ps_5_1");
+  vs_ = D3D12Backend::shader_blob(dxil_ui_vert, sizeof(dxil_ui_vert));
+  ps_ = D3D12Backend::shader_blob(dxil_ui_frag, sizeof(dxil_ui_frag));
   vbufs_.resize(4);
   ibufs_.resize(4);
   pso(D3D12Backend::kBackbufferFormat);

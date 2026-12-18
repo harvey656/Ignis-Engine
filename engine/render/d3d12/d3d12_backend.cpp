@@ -437,6 +437,13 @@ ComPtr<ID3DBlob> D3D12Backend::compile_hlsl(const char* source, const char* entr
   return code;
 }
 
+ComPtr<ID3DBlob> D3D12Backend::shader_blob(const void* code, size_t size) {
+  ComPtr<ID3DBlob> b;
+  if (FAILED(D3DCreateBlob(size, &b))) throw std::runtime_error("D3DCreateBlob failed");
+  std::memcpy(b->GetBufferPointer(), code, size);
+  return b;
+}
+
 D3D12HostBuffer D3D12Backend::create_host_buffer(uint64_t size) {
   D3D12_HEAP_PROPERTIES rp{D3D12_HEAP_TYPE_READBACK};
   D3D12_RESOURCE_DESC bd{};

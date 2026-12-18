@@ -1,14 +1,13 @@
 # Shaders
 
 Ignis is moving to **one set of HLSL shaders for both backends**, compiled by the DirectX Shader Compiler (DXC): to SPIR-V for
-Vulkan and to DXIL (shader model 6) for Direct3D 12. The Vulkan renderer already uses the files in `shaders/`; the D3D12 renderer
-still uses its own inline HLSL (compiled by FXC) until stage 3.
+Vulkan and to DXIL (shader model 6) for Direct3D 12. Both scene renderers and both UI renderers use the files in `shaders/`.
 
 | Stage | What | State |
 |---|---|---|
 | 1 | DXC toolchain: `ShaderCompiler`, shipped DXC library, CI | done |
 | 2 | Vulkan renderer on the shared HLSL (SPIR-V) | done |
-| 3 | D3D12 renderer on the same files (DXIL) | planned |
+| 3 | D3D12 renderer on the same files (DXIL) | done |
 | 4 | Hot reload, variants, cache, project shader folders | planned |
 
 ## The shader files (`shaders/`)
@@ -33,6 +32,16 @@ Variants are extra compiles with a define: `SKINNED` for `mesh`, `shadow` and `p
   - `gmod` (GLSL-style `mod`) and `mulc(c0, c1, c2, c3, v)` (multiply by a column-major matrix given as four columns).
 - `vertex_common.hlsli` holds the mesh vertex layout (`VIn`), the per-draw push block, model/normal transforms, skinning, wind sway
   and alpha test, shared by the mesh, shadow and depth-prepass shaders.
+- For Direct3D 12 the same files are compiled with `-T {vs,ps,cs}_6_0 -D IGNIS_DXIL=1` into `build/shaders/<name>.<stage>.dxil.h`
+  (array `dxil_<name>_<stage>`); `dxc` signs them when `dxil.dll` sits next to it (the Windows package). The bindings map to the
+  bindless root signature: textures t0..t4095 space0, buffers u0..u4095 space1, the scene block a root SRV at t0 space1, push
+  constants 32 root constants at b0 (so a push block is at most 128 bytes), and three static samplers s0..s2 (clamp, repeat,
+  mirror). Vulkan picks a texture's addressing per slot and D3D12 per call, so the helpers say which they need: the plain ones
+  clamp on D3D12, `tex_level_rep` / `tex_grad_rep` repeat, and `tex_wrap(slot, uv, wrap)` follows a material's wrap mode.
+- The few real differences between the backends are `#if IGNIS_DXIL` blocks: fullscreen and UI vertex shaders flip y (D3D12 clip
+  space is y up in every pass), the cloud image's rows run the other way (`kImgY` in `sky.frag`), morph weights ride in root
+  constants, and the light shafts read depth with `Load`. A pixel shader takes the same inputs, in the same order, as its vertex
+  shader writes (D3D12 matches them by register).
 - Scene passes draw with a negative-height viewport (y up); fullscreen passes do not. Write stage inputs and outputs with explicit
   `IG_LOC(n)` locations so vertex and pixel stages match.
 

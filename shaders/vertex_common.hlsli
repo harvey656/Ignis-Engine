@@ -97,7 +97,7 @@ void alpha_test(uint material, float2 uv) {
   uint4 tex = Su(mb + 3u);
   uint flags = Su(mb + 4u).y;
   if ((flags & 1u) != 0u) {
-    float a = S(mb).a * tex_sample(tex.x, uv).a;
+    float a = S(mb).a * tex_wrap(tex.x, uv, (flags >> 4) & 3u).a;
     if (a < S(mb + 2u).z) discard;
   }
 }

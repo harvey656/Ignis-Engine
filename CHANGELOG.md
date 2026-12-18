@@ -13,6 +13,8 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Shader pipeline, stage 2: the Vulkan renderer's shaders are HLSL (`shaders/*.hlsl`, shared headers `ignis.hlsli` and
   `vertex_common.hlsli`) compiled by DXC to SPIR-V at build time. GLSL and glslang are gone; building the Vulkan path now needs
   `dxc` instead of `glslangValidator`. Pictures are unchanged.
+- Shader pipeline, stage 3: the Direct3D 12 renderer uses the same files, compiled to DXIL (shader model 6.0) at build time, instead
+  of its own copies compiled by FXC at start-up. One source for both backends; D3D12 builds now need `dxc` too.
 
 ### 0.1.4 (2026-12-18)
 

@@ -197,7 +197,7 @@ mip chain, averaged in linear light for sRGB; base-colour materials). `instantia
 `build_draw_list()` (backend-neutral) frustum-culls submeshes against their world AABBs and splits them into opaque
 (grouped by material, front to back) and blended (back to front) lists.
 
-Both renderers consume the same two blocks, so the Vulkan HLSL (`shaders/mesh.*`, `shadow.*`) and the D3D12 HLSL (embedded in
+Both renderers consume the same two blocks, so the shared HLSL (`shaders/mesh.*`, `shadow.*`, compiled for both; formerly also embedded in
 `d3d12_scene_renderer.cpp`) are line-for-line equivalents:
 
 * `DrawConstants` (96 bytes: 3x4 world matrix, 3x3 normal matrix, material index, shadow tile) as Vulkan push constants /

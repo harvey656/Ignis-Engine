@@ -18,7 +18,12 @@ float4 main(float4 frag : SV_Position, IG_LOC(0) float2 vUV : TEXCOORD0) : SV_Ta
   float3 acc = 0.0;
   float w = 1.0;
   for (int i = 0; i < N; ++i) {
+#if IGNIS_DXIL
+    const int2 dsz = tex_size(PCU(pc, 1));   // D3D12 reads the depth texel (the D32 copy is not filtered there)
+    if (tex_load(PCU(pc, 1), clamp(int2(uv * float2(dsz)), int2(0, 0), dsz - 1)).r >= 1.0) {
+#else
     if (tex_level(PCU(pc, 1), uv, 0.0).r >= 1.0) {
+#endif
       float2 o = (uv - sun) * float2(prm(4u), 1.0);
       acc += min(tex_level(PCU(pc, 0), uv, 0.0).rgb, cap) * (w * exp(-dot(o, o) * 8.0));
     }

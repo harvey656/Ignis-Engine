@@ -35,7 +35,7 @@ float3 envDiffuseMap(float3 n) { return hasMap() ? max(shIrradiance(envRotate(n)
 float3 envSpecularMap(float3 r, float rough) {
   if (!hasMap()) return gradient(r, rough);
   uint slot = asuint(S(kEnvParams)).x;
-  return tex_level(slot, equirect(envRotate(r)), rough * S(kEnvParams).y).rgb * S(kCameraFwd).w;
+  return tex_level_rep(slot, equirect(envRotate(r)), rough * S(kEnvParams).y).rgb * S(kCameraFwd).w;
 }
 
 // ---- physical sky (Lumina; render/scene_view.h SkyFrame) ---------------------------------------------------------------------------
@@ -111,7 +111,7 @@ float3 skyBackground(float3 d) {
   uint vs = asuint(S(kSky + 4u).x);
   float2 uv = skyUV(d);
   uv.y = clamp(uv.y, 0.5 + 0.5 / 108.0, 1.0 - 0.5 / 108.0);  // below the horizon: the horizon colour, darkening towards the ground
-  float3 col = tex_level(vs, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
+  float3 col = tex_level_rep(vs, uv, 0.0).rgb * (1.0 - 0.65 * smoothstep(0.0, 0.2, -d.y));
   float horizon = smoothstep(-0.01, 0.02, d.y);
   float sb = S(kSky + 5u).w;
   if (sb > 0.0) col += skyNight(d) * (sb * horizon);
@@ -137,7 +137,7 @@ float3 skyBackground(float3 d) {
 float linearDepth(float4 tp, float z) { return tp.z > 0.5 ? tp.x * tp.y / (tp.y - z * (tp.y - tp.x)) : tp.x + z * (tp.y - tp.x); }
 // ---- clouds (sky/clouds.h; SkyFrame [8..13]) ----------------------------------------------------------------------------------------
 float4 cloudNoise(float2 xz, float lod) {
-  return tex_level(asuint(S(kSky + 8u).w), (xz + S(kSky + 10u).xy) * S(kSky + 9u).z, lod);
+  return tex_level_rep(asuint(S(kSky + 8u).w), (xz + S(kSky + 10u).xy) * S(kSky + 9u).z, lod);
 }
 float cloudShapeN(float4 n) {
   float cov = S(kSky + 8u).y;
@@ -285,17 +285,17 @@ void layerSample(uint aslot, uint nslot, float sc, float nst, float3 an, float3 
   alb = ((float3)(1.0));
   if (aslot != 0xFFFFFFFFu) {
     alb = ((float3)(0.0));
-    if (an.y > 0.01) alb += tex_grad(aslot, uy, dp1.xz * sc, dp2.xz * sc).rgb * an.y;
-    if (an.x > 0.01) alb += tex_grad(aslot, ux, dp1.zy * sc, dp2.zy * sc).rgb * an.x;
-    if (an.z > 0.01) alb += tex_grad(aslot, uz, dp1.xy * sc, dp2.xy * sc).rgb * an.z;
+    if (an.y > 0.01) alb += tex_grad_rep(aslot, uy, dp1.xz * sc, dp2.xz * sc).rgb * an.y;
+    if (an.x > 0.01) alb += tex_grad_rep(aslot, ux, dp1.zy * sc, dp2.zy * sc).rgb * an.x;
+    if (an.z > 0.01) alb += tex_grad_rep(aslot, uz, dp1.xy * sc, dp2.xy * sc).rgb * an.z;
     alb /= max(an.x * float(an.x > 0.01) + an.y * float(an.y > 0.01) + an.z * float(an.z > 0.01), 1e-4);
   }
   nrm = n;
   if (nslot != 0xFFFFFFFFu) {
     float3 tx = float3(0.0, 0.0, 1.0), ty = tx, tz = tx;
-    if (an.y > 0.01) ty = tex_grad(nslot, uy, dp1.xz * sc, dp2.xz * sc).xyz * 2.0 - 1.0;
-    if (an.x > 0.01) tx = tex_grad(nslot, ux, dp1.zy * sc, dp2.zy * sc).xyz * 2.0 - 1.0;
-    if (an.z > 0.01) tz = tex_grad(nslot, uz, dp1.xy * sc, dp2.xy * sc).xyz * 2.0 - 1.0;
+    if (an.y > 0.01) ty = tex_grad_rep(nslot, uy, dp1.xz * sc, dp2.xz * sc).xyz * 2.0 - 1.0;
+    if (an.x > 0.01) tx = tex_grad_rep(nslot, ux, dp1.zy * sc, dp2.zy * sc).xyz * 2.0 - 1.0;
+    if (an.z > 0.01) tz = tex_grad_rep(nslot, uz, dp1.xy * sc, dp2.xy * sc).xyz * 2.0 - 1.0;
     tx.xy *= nst; ty.xy *= nst; tz.xy *= nst;
     tx = float3(tx.xy + n.zy, abs(tx.z) * n.x);
     ty = float3(ty.xy + n.xz, abs(ty.z) * n.y);
@@ -317,20 +317,21 @@ float4 main(float4 iFrag : SV_Position, bool frontFacing : SV_IsFrontFace, IG_LO
   uint4 tex = asuint(S(mb + 3u));
   uint4 tex2 = asuint(S(mb + 4u));
   uint flags = tex2.y;
+  uint wrap = (flags >> 4) & 3u;   // D3D12 picks the sampler from it (Vulkan: each slot has its own)
 
   // derivatives first: they are undefined once neighbouring lanes have discarded
   float3 dp1 = ddx(vWorld), dp2 = ddy(vWorld);
   float2 du1 = ddx(vUV), du2 = ddy(vUV);
-  float4 base = baseF * tex_sample(tex.x, vUV);
+  float4 base = baseF * tex_wrap(tex.x, vUV, wrap);
   if ((flags & 8u) != 0u) {  // detail layer: four tiling patterns, triplanar by world position, weighted by the splat map
     float4 dp = S(mb + 5u);
     float3 an = pow(abs(normalize(vNormal)), ((float3)(4.0)));
     an /= max(an.x + an.y + an.z, 1e-4);
     float2 pxz = vWorld.xz * dp.x, pxy = vWorld.xy * dp.x, pzy = vWorld.zy * dp.x;
     uint ds = asuint(S(mb + 4u)).z;
-    float4 pat = tex_grad(ds, pxz, dp1.xz * dp.x, dp2.xz * dp.x) * an.y +
-               tex_grad(ds, pxy, dp1.xy * dp.x, dp2.xy * dp.x) * an.z +
-               tex_grad(ds, pzy, dp1.zy * dp.x, dp2.zy * dp.x) * an.x;
+    float4 pat = tex_grad_rep(ds, pxz, dp1.xz * dp.x, dp2.xz * dp.x) * an.y +
+               tex_grad_rep(ds, pxy, dp1.xy * dp.x, dp2.xy * dp.x) * an.z +
+               tex_grad_rep(ds, pzy, dp1.zy * dp.x, dp2.zy * dp.x) * an.x;
     float4 w = tex_sample(asuint(S(mb + 4u)).w, vUV);
     base.rgb *= max(1.0 + dp.y * (dot(pat, w) * 2.0 - 1.0), 0.0);
   }
@@ -371,7 +372,7 @@ float4 main(float4 iFrag : SV_Position, bool frontFacing : SV_IsFrontFace, IG_LO
       float3 T = (dp1 * du2.y - dp2 * du1.y) / det;
       T = normalize(T - N * dot(N, T));
       float3 B = cross(N, T);
-      float3 tn = tex_sample(tex.z, vUV).xyz * 2.0 - 1.0;
+      float3 tn = tex_wrap(tex.z, vUV, wrap).xyz * 2.0 - 1.0;
       if (tn.z < -0.99) tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));  // BC5 (two channels, blue reads 0): rebuild z
       tn.xy *= emisN.w;
       N = normalize(T * tn.x + B * tn.y + N * tn.z);
@@ -379,12 +380,12 @@ float4 main(float4 iFrag : SV_Position, bool frontFacing : SV_IsFrontFace, IG_LO
   }
   if ((flags & 128u) != 0u && dot(layerN, layerN) > 1e-8) N = normalize(frontFacing ? layerN : -layerN);
 
-  float3 mr = tex_sample(tex.y, vUV).rgb;
+  float3 mr = tex_wrap(tex.y, vUV, wrap).rgb;
   float metallic = clamp(mrc.x * mr.b, 0.0, 1.0);
   float rough = clamp(mrc.y * mr.g, 0.045, 1.0);
-  float ao = 1.0 + mrc.w * (tex_sample(tex.w, vUV).r - 1.0);
+  float ao = 1.0 + mrc.w * (tex_wrap(tex.w, vUV, wrap).r - 1.0);
   if (pc.aoSlot != 0xFFFFFFFFu) ao *= lerp(1.0, tex_load(pc.aoSlot, ((int2)(fragCoord.xy)), 0).r, S(kPost).y);
-  float3 emissive = emisN.rgb * tex_sample(tex2.x, vUV).rgb;
+  float3 emissive = emisN.rgb * tex_wrap(tex2.x, vUV, wrap).rgb;
 
   float3 V = normalize(S(kCamera).xyz - vWorld);
   float nv = max(dot(N, V), 1e-4);

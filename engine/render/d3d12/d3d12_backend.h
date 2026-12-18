@@ -184,6 +184,8 @@ public:
 
   // Compile HLSL at runtime (d3dcompiler_47). Throws std::runtime_error with the compiler log on failure.
   static ComPtr<ID3DBlob> compile_hlsl(const char* source, const char* entry, const char* target);
+  // a precompiled shader (DXIL built from shaders/*.hlsl, docs/SHADERS.md) as a blob
+  static ComPtr<ID3DBlob> shader_blob(const void* code, size_t size);
 
   // Records into a temporary DIRECT command list, submits it and waits for the GPU to go idle. For load-time uploads
   // (staging copies), never per frame. The caller owns resource states: leave copied-to resources in their final state.

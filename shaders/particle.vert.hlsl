@@ -12,8 +12,8 @@ IG_PUSH(ParticlePC, pc);
 struct VIn {
   IG_LOC(0) float4 posSize : POSITION;   // xyz position, w size
   IG_LOC(1) float4 color : COLOR0;
-  IG_LOC(2) float4 velRot : TEXCOORD0;   // xyz velocity, w rotation
-  IG_LOC(3) float4 frame : TEXCOORD1;    // x flipbook frame
+  IG_LOC(2) float4 velRot : TEXCOORD1;   // xyz velocity, w rotation
+  IG_LOC(3) float4 frame : TEXCOORD2;    // x flipbook frame
 };
 struct VOut {
   float4 pos : SV_Position;

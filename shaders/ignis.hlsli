@@ -13,6 +13,7 @@
 
 static const float PI = 3.14159265359;
 #define IG_MAX_TEXTURES 4096   // the bindless capacity of both backends (vk_backend.cpp, d3d12_backend.cpp)
+#define IG_MAX_BUFFERS 4096
 
 // ---- textures: set 0 binding 0 (Vulkan: combined image samplers, each with its slot's sampler; D3D12: t0..t4095 space0 + s0..s2) ----
 #if IGNIS_SPIRV
@@ -23,16 +24,29 @@ float4 tex_sample(uint i, float2 uv) { return IG_TEX(i).Sample(uv); }
 float4 tex_level(uint i, float2 uv, float lod) { return IG_TEX(i).SampleLevel(uv, lod); }
 float4 tex_grad(uint i, float2 uv, float2 dx, float2 dy) { return IG_TEX(i).SampleGrad(uv, dx, dy); }
 float4 tex_bias(uint i, float2 uv, float bias) { return IG_TEX(i).SampleBias(uv, bias); }
+// Vulkan: the slot's own sampler already has the right addressing; these exist for D3D12, which picks the sampler per call.
+float4 tex_wrap(uint i, float2 uv, uint wrap) { return tex_sample(i, uv); }
+float4 tex_level_rep(uint i, float2 uv, float lod) { return tex_level(i, uv, lod); }
+float4 tex_grad_rep(uint i, float2 uv, float2 dx, float2 dy) { return tex_grad(i, uv, dx, dy); }
 #else
 Texture2D<float4> gTextures[IG_MAX_TEXTURES] : register(t0, space0);
 SamplerState sClamp : register(s0);
 SamplerState sRepeat : register(s1);
 SamplerState sMirror : register(s2);
 #define IG_TEX(i) gTextures[NonUniformResourceIndex(i)]
-float4 tex_sample(uint i, float2 uv) { return IG_TEX(i).Sample(sRepeat, uv); }
-float4 tex_level(uint i, float2 uv, float lod) { return IG_TEX(i).SampleLevel(sRepeat, uv, lod); }
-float4 tex_grad(uint i, float2 uv, float2 dx, float2 dy) { return IG_TEX(i).SampleGrad(sRepeat, uv, dx, dy); }
-float4 tex_bias(uint i, float2 uv, float bias) { return IG_TEX(i).SampleBias(sRepeat, uv, bias); }
+// D3D12 has three static samplers, chosen per call: the plain helpers clamp (render targets, LUTs, UI, sprites), the _rep ones repeat
+// (environment maps, tiling layers), and tex_wrap follows a material's wrap mode (0 repeat, 1 clamp, 2 mirror).
+float4 tex_sample(uint i, float2 uv) { return IG_TEX(i).Sample(sClamp, uv); }
+float4 tex_level(uint i, float2 uv, float lod) { return IG_TEX(i).SampleLevel(sClamp, uv, lod); }
+float4 tex_grad(uint i, float2 uv, float2 dx, float2 dy) { return IG_TEX(i).SampleGrad(sClamp, uv, dx, dy); }
+float4 tex_bias(uint i, float2 uv, float bias) { return IG_TEX(i).SampleBias(sClamp, uv, bias); }
+float4 tex_wrap(uint i, float2 uv, uint wrap) {
+  if (wrap == 1u) return IG_TEX(i).Sample(sClamp, uv);
+  if (wrap == 2u) return IG_TEX(i).Sample(sMirror, uv);
+  return IG_TEX(i).Sample(sRepeat, uv);
+}
+float4 tex_level_rep(uint i, float2 uv, float lod) { return IG_TEX(i).SampleLevel(sRepeat, uv, lod); }
+float4 tex_grad_rep(uint i, float2 uv, float2 dx, float2 dy) { return IG_TEX(i).SampleGrad(sRepeat, uv, dx, dy); }
 #endif
 float4 tex_load(uint i, int2 p, int lod = 0) { return IG_TEX(i).Load(int3(p, lod)); }
 int2 tex_size(uint i, uint lod = 0) {
@@ -47,7 +61,11 @@ int tex_levels(uint i) {
 }
 
 // ---- storage buffers: set 0 binding 1 (D3D12: u0..u4095 space1) ----
-IG_BIND(1, 0) RWByteAddressBuffer gBuf[] : register(u0, space1);
+#if IGNIS_SPIRV
+IG_BIND(1, 0) RWByteAddressBuffer gBuf[];
+#else
+RWByteAddressBuffer gBuf[IG_MAX_BUFFERS] : register(u0, space1);   // sized: the root signature's table is (an unbounded array would not fit it)
+#endif
 #define IG_BUF(i) gBuf[NonUniformResourceIndex(i)]
 uint buf_u(uint b, uint i) { return IG_BUF(b).Load(i * 4); }
 float buf_f(uint b, uint i) { return asfloat(IG_BUF(b).Load(i * 4)); }

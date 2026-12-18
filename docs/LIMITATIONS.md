@@ -20,7 +20,7 @@ Kept honest on purpose; update it when something changes. Each area's own docume
 * Cluster geometry ([docs/CLUSTERS.md](CLUSTERS.md)) is for static, unskinned, unmorphed meshes; seam vertices are never moved, which limits how far heavily split meshes reduce.
 * Occlusion culling ([docs/OCCLUSION.md](OCCLUSION.md)) is conservative and one frame late for items without history; whole-item tests cannot hide parts of big meshes (clusters can).
 * Streaming ([docs/STREAMING.md](STREAMING.md)) swaps whole mip chains and whole mesh buffers; there are no sparse or partially resident GPU resources.
-* Vulkan shaders are HLSL files in `shaders/` (DXC to SPIR-V); D3D12 still uses its own embedded HLSL twins until shader stage 3, so they are maintained by hand in two places for now.
+* The renderers' shaders are one set of HLSL files in `shaders/` (DXC to SPIR-V and DXIL), but the D3D12 path is verified only on WARP in CI. The D3D12 demo and test shaders (`samples/common/demo_d3d12.h`) are still compiled at run time by FXC. D3D12 needs a driver with shader model 6.0.
 * Morph targets: tangents are ignored, at most 32 targets per mesh (24 on D3D12, where the weights ride in the 32 root constants; larger meshes fall back to the CPU path). The GPU path widens culling bounds conservatively.
 * Editor animation preview: preview only (no clip authoring or timeline). Morph weights are per mesh, not per entity, for imported models, and clips are re-read from the glTF file on disk (a moved or missing file hides its clips).
 * `PoseBlender` and the animation graph ignore morph weights channels; play such clips with an `Animator` or set weights from a script.

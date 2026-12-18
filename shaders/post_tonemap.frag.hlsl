@@ -4,7 +4,7 @@
 IG_PUSH(PCWords, pc);
 // ACES filmic (Narkowicz fit). Output is linear; the sRGB target applies the OETF.
 float3 aces(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
-float4 main(IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
+float4 main(float4 frag : SV_Position, IG_LOC(0) float2 uv : TEXCOORD0) : SV_Target {
   float3 col = tex_sample(PCU(pc, 0), uv).rgb;
   if (PCU(pc, 1) != 0xFFFFFFFFu) {
     float3 b = 0.0;
