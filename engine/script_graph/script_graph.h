@@ -113,11 +113,30 @@ struct Variable {
   Value value;   // starting value
 };
 
+// A function of a graph: a chain that starts at its FunctionEntry node (whose outputs are the parameters) and ends at a FunctionReturn
+// (whose inputs are the results); CallFunction nodes run it and give the results. Their pins follow the signature.
+struct Function {
+  std::string name;
+  std::vector<PinDef> inputs, outputs;   // parameters and results (data types only)
+};
+
 struct Graph {
   std::vector<Node> nodes;
   std::vector<Link> links;
   std::vector<Variable> variables;
+  std::vector<Function> functions;
   uint32_t next_id = 1;
+
+  // A node's definition: the library's, or for FunctionEntry / FunctionReturn / CallFunction naming one of `functions`, one built from its
+  // signature (valid until that signature changes). Use it (not find_def) for a graph's nodes.
+  const NodeDef* def(const Node& n) const;
+  std::shared_ptr<const NodeDef> def_shared(const Node& n) const;   // the built ones (null for library nodes)
+  Function* function(const std::string& name);
+  const Function* function(const std::string& name) const;
+  // After changing a function's signature (or a node's function): every node gets the inputs its definition has, links to pins that
+  // went away or no longer fit are dropped.
+  void fit_pins();
+  void fit(Node& n);
 
   uint32_t add(const std::string& type, float x = 0, float y = 0);   // 0 for an unknown type
   Node* find(uint32_t id);
@@ -137,6 +156,8 @@ struct Graph {
   const Link* link_into(uint32_t to, uint32_t to_pin) const;      // a data input's link
   Variable* variable(const std::string& name);
   const Variable* variable(const std::string& name) const;
+
+  mutable std::map<std::string, std::shared_ptr<NodeDef>> sig_defs_;   // the built definitions (a cache)
 };
 
 json::Value to_json(const Graph& g);
@@ -173,6 +194,8 @@ struct Program {
   };
   std::vector<CNode> nodes;
   std::map<std::string, std::vector<uint32_t>> events;   // event name -> nodes
+  std::map<std::string, uint32_t> functions;              // function name -> its FunctionEntry node
+  std::vector<std::shared_ptr<const NodeDef>> owned;      // the function nodes' definitions
   std::vector<Variable> variables;
   bool ok = false;
   std::vector<Diagnostic> errors, warnings;
@@ -191,6 +214,9 @@ class Instance {
   // returns. False if the program has errors or no such event.
   bool fire(const std::string& name, const std::vector<Value>& args = {});
   void start() { fire("Start"); }
+  // Runs function `name` with `args` (its parameters) and writes its results (as many as it has) to *results. False if there is none.
+  bool call(const std::string& name, const std::vector<Value>& args, std::vector<Value>* results);
+  void return_from(uint32_t node);   // FunctionReturn: the results of the innermost call, and that call ends
   // Advances the clock (Time, Delay) by dt, resumes Delays that are due, then fires Update(dt).
   void update(float dt);
 
@@ -244,6 +270,8 @@ class Instance {
   LogFn log_;
   std::vector<std::string> rt_errors_;
   std::vector<float> ran_;
+  std::vector<std::vector<Value>*> ret_stack_;
+  bool returning_ = false;
 };
 
 }  // namespace ignis::sg

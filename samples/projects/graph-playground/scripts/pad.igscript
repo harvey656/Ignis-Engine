@@ -1,0 +1,219 @@
+{
+ "format": "ignis-script-graph",
+ "version": 1,
+ "variables": [
+  {
+   "name": "Launched",
+   "type": "Int",
+   "value": 0
+  }
+ ],
+ "functions": [
+  {
+   "name": "Launch",
+   "inputs": [
+    {
+     "name": "Target",
+     "type": "Entity"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "Count",
+     "type": "Int"
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": 1,
+   "type": "FunctionEntry",
+   "x": 0,
+   "y": 300,
+   "props": {
+    "Name": "Launch"
+   }
+  },
+  {
+   "id": 2,
+   "type": "AddImpulse",
+   "x": 240,
+   "y": 300,
+   "inputs": {
+    "Impulse": [
+     0,
+     7,
+     0
+    ]
+   }
+  },
+  {
+   "id": 3,
+   "type": "GetVariable",
+   "x": 240,
+   "y": 460,
+   "props": {
+    "Name": "Launched"
+   }
+  },
+  {
+   "id": 4,
+   "type": "Add",
+   "x": 440,
+   "y": 460,
+   "inputs": {
+    "B": 1
+   }
+  },
+  {
+   "id": 5,
+   "type": "SetVariable",
+   "x": 520,
+   "y": 300,
+   "props": {
+    "Name": "Launched"
+   }
+  },
+  {
+   "id": 6,
+   "type": "FunctionReturn",
+   "x": 780,
+   "y": 300,
+   "props": {
+    "Name": "Launch"
+   }
+  },
+  {
+   "id": 7,
+   "type": "Start",
+   "x": 0,
+   "y": 0
+  },
+  {
+   "id": 8,
+   "type": "AddShape",
+   "x": 240,
+   "y": 0,
+   "inputs": {
+    "Shape": 0,
+    "Color": [
+     1.0,
+     0.55,
+     0.15
+    ]
+   }
+  },
+  {
+   "id": 9,
+   "type": "TriggerEnter",
+   "x": 0,
+   "y": 140
+  },
+  {
+   "id": 10,
+   "type": "CallFunction",
+   "x": 240,
+   "y": 140,
+   "props": {
+    "Name": "Launch"
+   }
+  },
+  {
+   "id": 11,
+   "type": "Append",
+   "x": 480,
+   "y": 220,
+   "inputs": {
+    "A": "pad: launched "
+   }
+  },
+  {
+   "id": 12,
+   "type": "Print",
+   "x": 720,
+   "y": 140
+  }
+ ],
+ "links": [
+  {
+   "from": 1,
+   "out": "Out",
+   "to": 2,
+   "in": "In"
+  },
+  {
+   "from": 1,
+   "out": "Target",
+   "to": 2,
+   "in": "Target"
+  },
+  {
+   "from": 2,
+   "out": "Out",
+   "to": 5,
+   "in": "In"
+  },
+  {
+   "from": 3,
+   "out": "Value",
+   "to": 4,
+   "in": "A"
+  },
+  {
+   "from": 4,
+   "out": "Result",
+   "to": 5,
+   "in": "Value"
+  },
+  {
+   "from": 5,
+   "out": "Out",
+   "to": 6,
+   "in": "In"
+  },
+  {
+   "from": 5,
+   "out": "Value",
+   "to": 6,
+   "in": "Count"
+  },
+  {
+   "from": 7,
+   "out": "Out",
+   "to": 8,
+   "in": "In"
+  },
+  {
+   "from": 9,
+   "out": "Out",
+   "to": 10,
+   "in": "In"
+  },
+  {
+   "from": 9,
+   "out": "Other",
+   "to": 10,
+   "in": "Target"
+  },
+  {
+   "from": 10,
+   "out": "Out",
+   "to": 12,
+   "in": "In"
+  },
+  {
+   "from": 10,
+   "out": "Count",
+   "to": 11,
+   "in": "B"
+  },
+  {
+   "from": 11,
+   "out": "Result",
+   "to": 12,
+   "in": "Text"
+  }
+ ],
+ "next_id": 13
+}

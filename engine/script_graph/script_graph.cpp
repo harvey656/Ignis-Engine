@@ -372,6 +372,44 @@ std::vector<NodeDef>& library() {
            return 0;
          }});
 
+    // functions (their pins follow the function's signature: Graph::def)
+    add({"FunctionEntry", "Functions", "Where a function starts; its outputs are the function's parameters.", {}, {ex("Out")}, {st("Name", "MyFunction")}, false,
+         [](Ctx&) { return 0; }});
+    add({"FunctionReturn", "Functions", "Ends the function; its inputs are the function's results.", {ex("In")}, {}, {st("Name", "MyFunction")}, false,
+         [](Ctx& c) {
+           c.inst.return_from(c.node);
+           return -1;
+         }});
+    add({"CallFunction", "Functions", "Runs a function of this graph, then continues with its results.", {ex("In")}, {ex("Out")}, {st("Name", "MyFunction")}, false,
+         [](Ctx& c) {
+           const Program::CNode& cn = c.inst.program().nodes[c.node];
+           std::vector<Value> args, res;
+           for (size_t i = 1; i < cn.def->inputs.size(); ++i) args.push_back(c.in(int(i)));
+           for (size_t o = 1; o < cn.def->outputs.size(); ++o) res.push_back(Value::zero(cn.out_types[o]));
+           if (!c.inst.call(c.prop(0).s, args, &res)) c.error("there is no function \"" + c.prop(0).s + "\"");
+           for (size_t o = 0; o < res.size(); ++o) c.out(int(o + 1), res[o]);
+           return 0;
+         }});
+
+    // more math
+    add({"MapRange", "Math", "Value moved from the range In Min..In Max to Out Min..Out Max (Clamped: kept inside)",
+         {fl("Value"), fl("InMin", 0.f), fl("InMax", 1.f), fl("OutMin", 0.f), fl("OutMax", 1.f), bo("Clamped")}, {fl("Result")}, {}, false, [](Ctx& c) {
+           const float v = c.in(0).to_float(), a = c.in(1).to_float(), b = c.in(2).to_float(), x = c.in(3).to_float(), y = c.in(4).to_float();
+           float t = b != a ? (v - a) / (b - a) : 0.f;
+           if (c.in(5).to_bool()) t = std::clamp(t, 0.f, 1.f);
+           c.out(0, Value::number(x + (y - x) * t));
+           return 0;
+         }});
+    add({"Sign", "Math", "-1, 0 or 1", {fl("X")}, {fl("Result")}, {}, false,
+         [](Ctx& c) { const float x = c.in(0).to_float(); c.out(0, Value::number(x > 0 ? 1.f : x < 0 ? -1.f : 0.f)); return 0; }});
+    add({"Ceil", "Math", "The smallest whole number not below X", {fl("X")}, {pin("Result", T::Int)}, {}, false,
+         [](Ctx& c) { c.out(0, Value::integer(int64_t(std::ceil(c.in(0).to_float())))); return 0; }});
+    add({"Tan", "Math", "tan(X), X in radians", {fl("X")}, {fl("Result")}, {}, false, [](Ctx& c) { c.out(0, Value::number(std::tan(c.in(0).to_float()))); return 0; }});
+    add({"Atan2", "Math", "The angle of the point (X, Y) in radians", {fl("Y"), fl("X", 1.f)}, {fl("Result")}, {}, false,
+         [](Ctx& c) { c.out(0, Value::number(std::atan2(c.in(0).to_float(), c.in(1).to_float()))); return 0; }});
+    add({"RandomBool", "Math", "True or false, each half the time (a new one each time it is read)", {}, {bo("Value")}, {}, false,
+         [](Ctx& c) { c.out(0, Value::boolean(c.inst.random01() < 0.5f)); return 0; }});
+
     // text
     add({"Append", "Text", "A followed by B", {st("A"), st("B")}, {st("Result")}, {}, false,
          [](Ctx& c) { c.out(0, Value::string(c.in(0).to_string() + c.in(1).to_string())); return 0; }});
@@ -398,6 +436,67 @@ void register_node(NodeDef def) {
 }
 
 // ---- graphs ---------------------------------------------------------------------------------------------------------------------------
+namespace {
+bool is_function_node(const std::string& t) { return t == "FunctionEntry" || t == "FunctionReturn" || t == "CallFunction"; }
+bool same_pins(const std::vector<PinDef>& a, const std::vector<PinDef>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) if (a[i].name != b[i].name || a[i].type != b[i].type) return false;
+  return true;
+}
+}  // namespace
+
+Function* Graph::function(const std::string& name) {
+  for (Function& f : functions) if (f.name == name) return &f;
+  return nullptr;
+}
+const Function* Graph::function(const std::string& name) const {
+  for (const Function& f : functions) if (f.name == name) return &f;
+  return nullptr;
+}
+
+std::shared_ptr<const NodeDef> Graph::def_shared(const Node& n) const {
+  if (!is_function_node(n.type) || n.props.empty()) return nullptr;
+  const Function* f = function(n.props[0].s);
+  const NodeDef* base = find_def(n.type);
+  if (!f || !base) return nullptr;
+  NodeDef d = *base;
+  auto data = [](std::vector<PinDef> pins) {
+    for (PinDef& p : pins) { if (p.type == Type::Exec || p.type == Type::Any) p.type = Type::Float; if (p.def.type != p.type) p.def = Value::zero(p.type); }
+    return pins;
+  };
+  if (n.type == "FunctionEntry") for (PinDef& p : data(f->inputs)) d.outputs.push_back(p);
+  if (n.type == "FunctionReturn") for (PinDef& p : data(f->outputs)) d.inputs.push_back(p);
+  if (n.type == "CallFunction") {
+    for (PinDef& p : data(f->inputs)) d.inputs.push_back(p);
+    for (PinDef& p : data(f->outputs)) d.outputs.push_back(p);
+  }
+  std::shared_ptr<NodeDef>& slot = sig_defs_[n.type + "|" + f->name];
+  if (!slot || !same_pins(slot->inputs, d.inputs) || !same_pins(slot->outputs, d.outputs)) slot = std::make_shared<NodeDef>(std::move(d));
+  return slot;
+}
+
+const NodeDef* Graph::def(const Node& n) const {
+  if (auto s = def_shared(n)) return s.get();
+  return find_def(n.type);
+}
+
+void Graph::fit(Node& n) {
+  const NodeDef* d = def(n);
+  if (!d) return;
+  while (n.inputs.size() > d->inputs.size()) n.inputs.pop_back();
+  for (size_t i = 0; i < d->inputs.size(); ++i) {
+    if (i >= n.inputs.size()) n.inputs.push_back(d->inputs[i].def);
+    else if (d->inputs[i].type != Type::Any && d->inputs[i].type != Type::Exec && n.inputs[i].type != d->inputs[i].type) n.inputs[i] = n.inputs[i].as(d->inputs[i].type);
+  }
+}
+
+void Graph::fit_pins() {
+  for (Node& n : nodes) fit(n);
+  std::vector<Link> keep = std::move(links);
+  links.clear();
+  for (const Link& l : keep) connect(l.from, l.from_pin, l.to, l.to_pin);   // re-checks pins and types
+}
+
 uint32_t Graph::add(const std::string& type, float x, float y) {
   const NodeDef* d = find_def(type);
   if (!d) return 0;
@@ -409,6 +508,7 @@ uint32_t Graph::add(const std::string& type, float x, float y) {
   for (const PinDef& p : d->inputs) n.inputs.push_back(p.def);
   for (const PinDef& p : d->props) n.props.push_back(p.def);
   nodes.push_back(std::move(n));
+  fit(nodes.back());   // function nodes of an existing function
   return nodes.back().id;
 }
 
@@ -429,7 +529,7 @@ void Graph::remove(uint32_t id) {
 namespace {
 const NodeDef* def_of(const Graph& g, uint32_t id) {
   const Node* n = g.find(id);
-  return n ? find_def(n->type) : nullptr;
+  return n ? g.def(*n) : nullptr;
 }
 // Is `target` reachable from `start` going upstream through data links of pure nodes?
 bool pure_reaches(const Graph& g, uint32_t start, uint32_t target, std::set<uint32_t>& seen) {
@@ -503,6 +603,7 @@ bool Graph::set_prop(uint32_t node, const std::string& name, Value v) {
   Node* n = find(node);
   if (i < 0 || !n || size_t(i) >= n->props.size()) return false;
   n->props[size_t(i)] = v.as(def_of(*this, node)->props[size_t(i)].type);
+  if (is_function_node(n->type)) fit(*n);   // a function node's pins follow its function
   return true;
 }
 const Link* Graph::link_into(uint32_t to, uint32_t to_pin) const {
@@ -559,9 +660,25 @@ json::Value to_json(const Graph& g) {
     vars.push(std::move(o));
   }
   root.set("variables", std::move(vars));
+  if (!g.functions.empty()) {
+    json::Value fns = json::Value::array();
+    for (const Function& f : g.functions) {
+      json::Value o = json::Value::object();
+      o.set("name", f.name);
+      auto pins = [](const std::vector<PinDef>& v) {
+        json::Value a = json::Value::array();
+        for (const PinDef& p : v) { json::Value po = json::Value::object(); po.set("name", p.name); po.set("type", type_name(p.type)); a.push(std::move(po)); }
+        return a;
+      };
+      o.set("inputs", pins(f.inputs));
+      o.set("outputs", pins(f.outputs));
+      fns.push(std::move(o));
+    }
+    root.set("functions", std::move(fns));
+  }
   json::Value arr = json::Value::array();
   for (const Node& n : g.nodes) {
-    const NodeDef* d = find_def(n.type);
+    const NodeDef* d = g.def(n);
     if (!d) continue;
     json::Value o = json::Value::object();
     o.set("id", double(n.id));
@@ -617,6 +734,24 @@ bool from_json(const json::Value& v, Graph* out, std::string* err, std::string* 
       if (const json::Value* val = vo.find("value"); val && !json_value(*val, var.type, &var.value)) warn("variable " + var.name + ": its value does not fit its type");
       g.variables.push_back(std::move(var));
     }
+  if (const json::Value* fns = v.find("functions"); fns && fns->is_array())
+    for (const json::Value& fo : fns->as_array()) {
+      const json::Value* n = fo.is_object() ? fo.find("name") : nullptr;
+      if (!n || !n->is_string() || n->as_string().empty()) return fail("a function without a name");
+      if (g.function(n->as_string())) return fail("function \"" + n->as_string() + "\" is declared twice");
+      Function f;
+      f.name = n->as_string();
+      for (const char* key : {"inputs", "outputs"})
+        if (const json::Value* a = fo.find(key); a && a->is_array())
+          for (const json::Value& po : a->as_array()) {
+            const json::Value* pn = po.is_object() ? po.find("name") : nullptr;
+            const json::Value* pt = po.is_object() ? po.find("type") : nullptr;
+            Type t;
+            if (!pn || !pn->is_string() || !pt || !pt->is_string() || !type_from_name(pt->as_string(), &t)) return fail("function " + f.name + ": a pin without a name or a known type");
+            (key[0] == 'i' ? f.inputs : f.outputs).push_back({pn->as_string(), t, Value::zero(t)});
+          }
+      g.functions.push_back(std::move(f));
+    }
   uint32_t max_id = 0;
   for (const json::Value& nv : nodes->as_array()) {
     if (!nv.is_object()) return fail("a node is not an object");
@@ -633,17 +768,19 @@ bool from_json(const json::Value& v, Graph* out, std::string* err, std::string* 
     max_id = std::max(max_id, nid);
     if (const json::Value* x = nv.find("x"); x && x->is_number()) n.x = float(x->as_number());
     if (const json::Value* y = nv.find("y"); y && y->is_number()) n.y = float(y->as_number());
-    if (const json::Value* ins = nv.find("inputs"); ins && ins->is_object())
-      for (const auto& [name, iv] : ins->as_object()) {
-        const int i = g.input_index(nid, name);
-        if (i < 0 || d->inputs[size_t(i)].type == Type::Exec) { warn(n.type + ": unknown input \"" + name + "\" dropped"); continue; }
-        if (!json_value(iv, d->inputs[size_t(i)].type, &n.inputs[size_t(i)])) warn(n.type + ": the value of \"" + name + "\" does not fit its type");
-      }
     if (const json::Value* props = nv.find("props"); props && props->is_object())
       for (const auto& [name, pv] : props->as_object()) {
         const int i = g.prop_index(nid, name);
         if (i < 0) { warn(n.type + ": unknown property \"" + name + "\" dropped"); continue; }
         if (!json_value(pv, d->props[size_t(i)].type, &n.props[size_t(i)])) warn(n.type + ": the value of \"" + name + "\" does not fit its type");
+      }
+    g.fit(n);   // function nodes: the pins of their function
+    if (const json::Value* ins = nv.find("inputs"); ins && ins->is_object())
+      for (const auto& [name, iv] : ins->as_object()) {
+        const NodeDef* nd = g.def(n);
+        const int i = g.input_index(nid, name);
+        if (i < 0 || nd->inputs[size_t(i)].type == Type::Exec) { warn(n.type + ": unknown input \"" + name + "\" dropped"); continue; }
+        if (!json_value(iv, nd->inputs[size_t(i)].type, &n.inputs[size_t(i)])) warn(n.type + ": the value of \"" + name + "\" does not fit its type");
       }
   }
   g.next_id = max_id + 1;
@@ -752,8 +889,13 @@ std::shared_ptr<const Program> compile(const Graph& g) {
   p.variables = g.variables;
   for (Variable& v : p.variables) v.value = v.value.as(v.type);
   for (const Node& n : g.nodes) {
-    const NodeDef* d = find_def(n.type);
+    const NodeDef* d = g.def(n);
     if (!d) { C.error(n.id, "unknown node type \"" + n.type + "\""); continue; }
+    if (auto own = g.def_shared(n)) p.owned.push_back(own);
+    else if (n.type == "FunctionEntry" || n.type == "FunctionReturn" || n.type == "CallFunction") {
+      const std::string fname = n.props.empty() ? "" : n.props[0].s;
+      C.error(n.id, fname.empty() ? "no function chosen" : "there is no function \"" + fname + "\"");
+    }
     Program::CNode c;
     c.id = n.id;
     c.def = d;
@@ -817,6 +959,17 @@ std::shared_ptr<const Program> compile(const Graph& g) {
   for (const Program::CNode& c : p.nodes)
     if (c.def->type == "CallEvent" && !c.props.empty() && !p.events.count(c.props[0].s))
       C.warning(c.id, "there is no custom event \"" + c.props[0].s + "\" (nothing runs)");
+  // functions
+  for (uint32_t k = 0; k < p.nodes.size(); ++k) {
+    const Program::CNode& c = p.nodes[k];
+    if (c.def->type != "FunctionEntry" || c.props.empty() || !g.function(c.props[0].s)) continue;
+    if (!p.functions.emplace(c.props[0].s, k).second) C.error(c.id, "function \"" + c.props[0].s + "\" has two entry nodes");
+  }
+  for (const Program::CNode& c : p.nodes)
+    if (c.def->type == "CallFunction" && !c.props.empty() && g.function(c.props[0].s) && !p.functions.count(c.props[0].s))
+      C.error(c.id, "function \"" + c.props[0].s + "\" has no entry node");
+  for (const Function& f : g.functions)
+    if (!p.functions.count(f.name)) C.warning(0, "function \"" + f.name + "\" has no entry node");
   p.ok = p.errors.empty();
   return prog;
 }
@@ -951,6 +1104,7 @@ void Instance::run(uint32_t start, int entry) {
     }
     const int out = exec_node(uint32_t(cur), entry, resume);
     resume = false;
+    if (returning_) break;   // FunctionReturn: the function's chain ends here
     const auto& next = prog_->nodes[size_t(cur)].next;
     if (out < 0 || size_t(out) >= next.size()) { cur = -1; continue; }
     cur = next[size_t(out)].node;
@@ -982,6 +1136,38 @@ bool Instance::fire(const std::string& name, const std::vector<Value>& args) {
     if (n.node >= 0 && !abort_) { ++steps_total_; run(uint32_t(n.node), int(n.pin)); }
   }
   return true;
+}
+
+bool Instance::call(const std::string& name, const std::vector<Value>& args, std::vector<Value>* results) {
+  if (!prog_->ok) return false;
+  auto it = prog_->functions.find(name);
+  if (it == prog_->functions.end()) return false;
+  const bool top = depth_ == 0;
+  if (top) { steps_ = 0; abort_ = false; }
+  if (depth_ >= 32) { runtime_error(it->second, "functions call each other too deeply"); abort_ = true; return true; }
+  Depth guard(depth_);
+  const uint32_t ev = it->second;
+  const std::vector<Value> saved = outs_[ev];   // the caller's parameters, back after the call (so a function can call itself)
+  auto& outs = outs_[ev];
+  for (size_t i = 0; i < args.size() && i + 1 < outs.size(); ++i) outs[i + 1] = args[i].as(prog_->nodes[ev].out_types[i + 1]);
+  ran_[ev] = time_;
+  std::vector<Value> scratch;
+  ret_stack_.push_back(results ? results : &scratch);
+  const Program::Next& n = prog_->nodes[ev].next[0];
+  if (n.node >= 0 && !abort_) { ++steps_total_; run(uint32_t(n.node), int(n.pin)); }
+  ret_stack_.pop_back();
+  returning_ = false;
+  outs_[ev] = saved;
+  return true;
+}
+
+void Instance::return_from(uint32_t node) {
+  if (ret_stack_.empty()) return;   // reached outside a call (after a Delay): nothing waits for the results
+  std::vector<Value>& res = *ret_stack_.back();
+  const Program::CNode& c = prog_->nodes[node];
+  res.resize(c.def->inputs.size() - 1);
+  for (size_t i = 1; i < c.def->inputs.size(); ++i) res[i - 1] = eval(node, int(i));
+  returning_ = true;
 }
 
 void Instance::update(float dt) {

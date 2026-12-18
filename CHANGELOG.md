@@ -47,6 +47,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   checked as you drag, undo), edit variables and node values, see compile errors on their nodes, and give the selection a ScriptGraph with
   one click. During Play the nodes an entity's graph runs light up and its variables show live values; saving reloads the running game.
   See [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md#the-editor).
+- Visual scripting, stage 4: functions (FunctionEntry / FunctionReturn / CallFunction, with parameters and results, recursion,
+  `Instance::call`) with a Functions list in the editor; new nodes MapRange, Sign, Ceil, Tan, Atan2, RandomBool, SpawnShape and
+  AddShape; and the Graph Playground sample project, made of graphs only. See
+  [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md#functions).
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)

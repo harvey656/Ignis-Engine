@@ -1,0 +1,124 @@
+{
+ "format": "ignis-scene",
+ "version": 1,
+ "entities": [
+  {
+   "components": {
+    "Name": {
+     "text": "ground"
+    },
+    "Transform": {
+     "position": [
+      0,
+      -0.5,
+      0
+     ],
+     "scale": [
+      20,
+      1,
+      20
+     ]
+    },
+    "Collider": {
+     "shape": 0,
+     "size": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/ground.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "pad"
+    },
+    "Transform": {
+     "position": [
+      0,
+      0.2,
+      0
+     ],
+     "scale": [
+      3.5,
+      0.4,
+      3.5
+     ]
+    },
+    "Collider": {
+     "shape": 0,
+     "size": [
+      0.5,
+      0.5,
+      0.5
+     ],
+     "trigger": 1
+    },
+    "ScriptGraph": {
+     "file": "scripts/pad.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "arena"
+    },
+    "Transform": {
+     "position": [
+      0,
+      0,
+      0
+     ]
+    },
+    "ScriptGraph": {
+     "file": "scripts/arena.igscript"
+    }
+   }
+  },
+  {
+   "components": {
+    "Name": {
+     "text": "sun"
+    },
+    "Transform": {
+     "position": [
+      0,
+      10,
+      0
+     ],
+     "rotation": [
+      -0.42,
+      0.2,
+      0.1,
+      0.88
+     ]
+    },
+    "Light": {
+     "type": 0,
+     "color": [
+      1.0,
+      0.95,
+      0.85
+     ],
+     "intensity": 3.2,
+     "cast_shadows": 1
+    }
+   }
+  }
+ ],
+ "render": {
+  "shadows": true,
+  "ssao": true,
+  "bloom": true,
+  "sky_top": [
+   0.1,
+   0.15,
+   0.4
+  ]
+ }
+}

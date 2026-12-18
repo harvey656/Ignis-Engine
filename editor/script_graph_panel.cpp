@@ -44,6 +44,7 @@ struct EditorUi::ScriptEditor {
   std::string status;
   uint64_t debug_key = 0;    // GraphSystem::pack of the entity being debugged (0: the selection's, else the first)
   int var_sel = -1;
+  int fn_sel = -1;   // the function open in the Functions list
   File* cur() { return index >= 0 && index < int(files.size()) ? &files[size_t(index)] : nullptr; }
   bool is_selected(uint32_t id) const { return std::find(selection.begin(), selection.end(), id) != selection.end(); }
 };
@@ -453,7 +454,7 @@ void EditorUi::script_graph_panel() {
     PinHit h;
     float best = pin_hit * pin_hit;
     for (const sg::Node& n : f->g.nodes) {
-      const sg::NodeDef* d = sg::find_def(n.type);
+      const sg::NodeDef* d = f->g.def(n);
       if (!d) continue;
       for (size_t i = 0; i < d->inputs.size(); ++i) {
         const ImVec2 q = in_pin(n, i);
@@ -471,7 +472,7 @@ void EditorUi::script_graph_panel() {
   auto node_at = [&](ImVec2 p) -> uint32_t {
     for (size_t k = f->g.nodes.size(); k-- > 0;) {
       const sg::Node& n = f->g.nodes[k];
-      const sg::NodeDef* d = sg::find_def(n.type);
+      const sg::NodeDef* d = f->g.def(n);
       if (!d) continue;
       const ImVec2 a = to_screen(n.x, n.y), b = to_screen(n.x + kNodeW, n.y + node_h(*d));
       if (p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y) return n.id;
@@ -495,7 +496,7 @@ void EditorUi::script_graph_panel() {
   if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     const PinHit ph = pin_at(io.MousePos);
     const sg::Node* pn = ph.node ? f->g.find(ph.node) : nullptr;
-    const sg::NodeDef* pd = pn ? sg::find_def(pn->type) : nullptr;
+    const sg::NodeDef* pd = pn ? f->g.def(*pn) : nullptr;
     if (ph.node && io.KeyAlt) {   // Alt+click: break the pin's links
       begin_change(*f);
       ph.output ? f->g.disconnect_output(ph.node, ph.pin) : f->g.disconnect(ph.node, ph.pin);
@@ -541,7 +542,7 @@ void EditorUi::script_graph_panel() {
   }
   if (e.linking) {
     if (const sg::Node* n = f->g.find(e.link_node)) {
-      const sg::NodeDef* d = sg::find_def(n->type);
+      const sg::NodeDef* d = f->g.def(*n);
       const sg::Type t = d ? (e.link_from_output ? d->outputs[e.link_pin].type : d->inputs[e.link_pin].type) : sg::Type::Any;
       const ImVec2 a = e.link_from_output ? out_pin(*n, e.link_pin) : io.MousePos, b = e.link_from_output ? io.MousePos : in_pin(*n, e.link_pin);
       link_curve(a, b, type_color(t), 2.4f);
@@ -616,6 +617,11 @@ void EditorUi::script_graph_panel() {
       }
       ImGui::EndMenu();
     }
+    if (!f->g.functions.empty() && q.empty() && ImGui::BeginMenu("Call")) {   // a call per function
+      for (const sg::Function& fn : f->g.functions)
+        if (ImGui::MenuItem(fn.name.c_str())) { add_node("CallFunction", e.menu_at, fn.name.c_str()); ImGui::CloseCurrentPopup(); }
+      ImGui::EndMenu();
+    }
     // categories in library order (engine nodes come after the core ones)
     std::vector<std::string> cats;
     for (const sg::NodeDef& d : sg::node_library()) if (std::find(cats.begin(), cats.end(), d.category) == cats.end()) cats.push_back(d.category);
@@ -658,7 +664,7 @@ void EditorUi::script_graph_panel() {
     e.frame_next = false;
     float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
     for (const sg::Node& n : f->g.nodes) {
-      const sg::NodeDef* d = sg::find_def(n.type);
+      const sg::NodeDef* d = f->g.def(n);
       x0 = std::min(x0, n.x); y0 = std::min(y0, n.y); x1 = std::max(x1, n.x + kNodeW); y1 = std::max(y1, n.y + (d ? node_h(*d) : 60.f));
     }
     e.zoom = std::clamp(std::min(csz.x / ((x1 - x0 + 60.f) * scale), csz.y / ((y1 - y0 + 90.f) * scale)), 0.6f, 1.2f);
@@ -670,7 +676,7 @@ void EditorUi::script_graph_panel() {
   for (const sg::Link& l : f->g.links) {
     const sg::Node* a = f->g.find(l.from);
     const sg::Node* b = f->g.find(l.to);
-    const sg::NodeDef* ad = a ? sg::find_def(a->type) : nullptr;
+    const sg::NodeDef* ad = a ? f->g.def(*a) : nullptr;
     if (!a || !b || !ad || l.from_pin >= ad->outputs.size()) continue;
     const sg::Type t = ad->outputs[l.from_pin].type;
     const bool hot = t == sg::Type::Exec && active(l.from) && active(l.to);
@@ -680,7 +686,7 @@ void EditorUi::script_graph_panel() {
   const bool text = fs >= 6.f;
   uint32_t hover_node = 0;
   for (const sg::Node& n : f->g.nodes) {
-    const sg::NodeDef* d = sg::find_def(n.type);
+    const sg::NodeDef* d = f->g.def(n);
     if (!d) continue;
     const ImVec2 a = to_screen(n.x, n.y), b = to_screen(n.x + kNodeW, n.y + node_h(*d));
     const bool err = node_err.count(n.id) > 0, warn = node_warn.count(n.id) > 0, sel = e.is_selected(n.id), hot = active(n.id);
@@ -720,7 +726,7 @@ void EditorUi::script_graph_panel() {
   dl->PopClipRect();
   if (hover_node && !e.linking && !e.moving) {
     const sg::Node* n = f->g.find(hover_node);
-    const sg::NodeDef* d = n ? sg::find_def(n->type) : nullptr;
+    const sg::NodeDef* d = n ? f->g.def(*n) : nullptr;
     if (d && ImGui::BeginTooltip()) {
       ImGui::TextUnformatted(d->type.c_str());
       ImGui::PushTextWrapPos(320.f * scale);
@@ -830,9 +836,105 @@ void EditorUi::script_graph_panel() {
   if (f->g.variables.empty()) ImGui::TextDisabled("None. Each entity running the graph has its own copy.");
   ImGui::Separator();
 
+  // functions
+  ImGui::PushFont(theme::bold(), 0.f);
+  ImGui::TextUnformatted("Functions");
+  ImGui::PopFont();
+  ImGui::SameLine();
+  const ImVec2 mid = to_canvas(ImVec2(c0.x + csz.x * 0.4f, c0.y + csz.y * 0.4f));
+  if (ImGui::SmallButton(ICON_PLUS "##addfn")) {
+    begin_change(*f);
+    int k = 1;
+    std::string nm;
+    do { nm = "Function" + std::to_string(k++); } while (f->g.function(nm));
+    f->g.functions.push_back({nm, {}, {}});
+    const uint32_t en = f->g.add("FunctionEntry", std::round(mid.x), std::round(mid.y));
+    f->g.set_prop(en, "Name", sg::Value::string(nm));
+    const uint32_t re = f->g.add("FunctionReturn", std::round(mid.x) + 360.f, std::round(mid.y));
+    f->g.set_prop(re, "Name", sg::Value::string(nm));
+    f->g.connect(en, "Out", re, "In");
+    e.fn_sel = int(f->g.functions.size() - 1);
+    changed(*f);
+  }
+  for (size_t i = 0; i < f->g.functions.size(); ++i) {
+    sg::Function& fn = f->g.functions[i];
+    ImGui::PushID(int(2000 + i));
+    std::string label = fn.name + "(";
+    for (size_t k = 0; k < fn.inputs.size(); ++k) label += (k ? ", " : "") + fn.inputs[k].name;
+    label += ")";
+    if (!fn.outputs.empty()) label += " -> " + std::to_string(fn.outputs.size());
+    if (ImGui::Selectable(label.c_str(), e.fn_sel == int(i))) e.fn_sel = e.fn_sel == int(i) ? -1 : int(i);
+    if (e.fn_sel == int(i)) {
+      ImGui::Indent();
+      bool sig = false;
+      char buf[64];
+      std::snprintf(buf, sizeof buf, "%s", fn.name.c_str());
+      if (ImGui::InputText("Name", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue) && buf[0] && !f->g.function(buf)) {
+        begin_change(*f);
+        const std::string old = fn.name;
+        for (sg::Node& n : f->g.nodes)   // its nodes follow the rename
+          if ((n.type == "FunctionEntry" || n.type == "FunctionReturn" || n.type == "CallFunction") && !n.props.empty() && n.props[0].s == old) n.props[0].s = buf;
+        fn.name = buf;
+        sig = true;
+      }
+      static const sg::Type kTypes[] = {sg::Type::Bool, sg::Type::Int, sg::Type::Float, sg::Type::Vec3, sg::Type::Entity, sg::Type::String};
+      auto pins = [&](std::vector<sg::PinDef>& list, const char* what, int base) {
+        ImGui::TextDisabled("%s", what);
+        ImGui::SameLine();
+        ImGui::PushID(base);
+        if (ImGui::SmallButton(ICON_PLUS)) {
+          begin_change(*f);
+          list.push_back({(base == 0 ? "In" : "Out") + std::to_string(list.size() + 1), sg::Type::Float, sg::Value::number(0)});
+          sig = true;
+        }
+        for (size_t k = 0; k < list.size(); ++k) {
+          ImGui::PushID(int(k));
+          char pb[48];
+          std::snprintf(pb, sizeof pb, "%s", list[k].name.c_str());
+          ImGui::SetNextItemWidth(110.f * scale);
+          if (ImGui::InputText("##n", pb, sizeof pb, ImGuiInputTextFlags_EnterReturnsTrue) && pb[0]) { begin_change(*f); list[k].name = pb; sig = true; }
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(80.f * scale);
+          if (ImGui::BeginCombo("##t", sg::type_name(list[k].type))) {
+            for (sg::Type t : kTypes)
+              if (ImGui::Selectable(sg::type_name(t), t == list[k].type) && t != list[k].type) { begin_change(*f); list[k].type = t; list[k].def = sg::Value::zero(t); sig = true; }
+            ImGui::EndCombo();
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton(ICON_X)) { begin_change(*f); list.erase(list.begin() + std::ptrdiff_t(k)); sig = true; ImGui::PopID(); break; }
+          ImGui::PopID();
+        }
+        ImGui::PopID();
+      };
+      pins(fn.inputs, "Parameters", 0);
+      pins(fn.outputs, "Results", 1);
+      if (ImGui::SmallButton("Entry")) add_node("FunctionEntry", mid, fn.name.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Return")) add_node("FunctionReturn", mid, fn.name.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Call")) add_node("CallFunction", mid, fn.name.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton(ICON_X " Delete")) {
+        begin_change(*f);
+        f->g.functions.erase(f->g.functions.begin() + std::ptrdiff_t(i));
+        f->g.fit_pins();
+        e.fn_sel = -1;
+        changed(*f);
+        ImGui::Unindent();
+        ImGui::PopID();
+        break;
+      }
+      if (sig) { f->g.fit_pins(); changed(*f); }
+      ImGui::Unindent();
+    }
+    ImGui::PopID();
+  }
+  if (f->g.functions.empty()) ImGui::TextDisabled("None. A function is a chain you can call from many places.");
+  ImGui::Separator();
+
   // the selected node
   sg::Node* sn = e.selection.size() == 1 ? f->g.find(e.selection[0]) : nullptr;
-  const sg::NodeDef* sd = sn ? sg::find_def(sn->type) : nullptr;
+  const sg::NodeDef* sd = sn ? f->g.def(*sn) : nullptr;
   if (sn && sd) {
     ImGui::PushFont(theme::bold(), 0.f);
     ImGui::TextUnformatted(title_of(*sn, *sd).c_str());
@@ -843,7 +945,20 @@ void EditorUi::script_graph_panel() {
     for (size_t i = 0; i < sd->props.size() && i < sn->props.size(); ++i) {
       ImGui::PushID(int(i));
       const bool var_name = (sn->type == "GetVariable" || sn->type == "SetVariable") && sd->props[i].name == "Name";
-      if (var_name) {   // pick from the graph's variables
+      const bool fn_name = (sn->type == "FunctionEntry" || sn->type == "FunctionReturn" || sn->type == "CallFunction") && sd->props[i].name == "Name";
+      if (fn_name) {   // pick from the graph's functions
+        if (ImGui::BeginCombo("Function", sn->props[i].s.c_str())) {
+          for (const sg::Function& fn : f->g.functions)
+            if (ImGui::Selectable(fn.name.c_str(), fn.name == sn->props[i].s)) {
+              begin_change(*f);
+              f->g.set_prop(sn->id, "Name", sg::Value::string(fn.name));
+              f->g.fit_pins();
+              sd = f->g.def(*sn);   // its pins changed
+              edited = true;
+            }
+          ImGui::EndCombo();
+        }
+      } else if (var_name) {   // pick from the graph's variables
         if (ImGui::BeginCombo("Variable", sn->props[i].s.empty() ? "(choose)" : sn->props[i].s.c_str())) {
           for (const sg::Variable& v : f->g.variables)
             if (ImGui::Selectable(v.name.c_str(), v.name == sn->props[i].s)) { begin_change(*f); sn->props[i].s = v.name; edited = true; }

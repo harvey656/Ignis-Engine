@@ -1,0 +1,169 @@
+{
+ "format": "ignis-script-graph",
+ "version": 1,
+ "variables": [],
+ "functions": [
+  {
+   "name": "SpawnBall",
+   "inputs": [
+    {
+     "name": "X",
+     "type": "Float"
+    }
+   ],
+   "outputs": []
+  }
+ ],
+ "nodes": [
+  {
+   "id": 1,
+   "type": "FunctionEntry",
+   "x": 0,
+   "y": 300,
+   "props": {
+    "Name": "SpawnBall"
+   }
+  },
+  {
+   "id": 2,
+   "type": "MakeVec3",
+   "x": 240,
+   "y": 420,
+   "inputs": {
+    "Y": 5
+   }
+  },
+  {
+   "id": 3,
+   "type": "SpawnShape",
+   "x": 480,
+   "y": 300,
+   "inputs": {
+    "Shape": 1,
+    "Scale": [
+     0.6,
+     0.6,
+     0.6
+    ],
+    "Color": [
+     0.2,
+     0.55,
+     1.0
+    ],
+    "Physics": 2
+   }
+  },
+  {
+   "id": 4,
+   "type": "FunctionReturn",
+   "x": 760,
+   "y": 300,
+   "props": {
+    "Name": "SpawnBall"
+   }
+  },
+  {
+   "id": 5,
+   "type": "Start",
+   "x": 0,
+   "y": 0
+  },
+  {
+   "id": 6,
+   "type": "ForLoop",
+   "x": 220,
+   "y": 0,
+   "inputs": {
+    "First": 0,
+    "Last": 2
+   }
+  },
+  {
+   "id": 7,
+   "type": "MapRange",
+   "x": 220,
+   "y": 140,
+   "inputs": {
+    "InMin": 0,
+    "InMax": 2,
+    "OutMin": -1.2,
+    "OutMax": 1.2
+   }
+  },
+  {
+   "id": 8,
+   "type": "CallFunction",
+   "x": 480,
+   "y": 0,
+   "props": {
+    "Name": "SpawnBall"
+   }
+  },
+  {
+   "id": 9,
+   "type": "Print",
+   "x": 480,
+   "y": 140,
+   "inputs": {
+    "Text": "arena: 3 balls spawned"
+   }
+  }
+ ],
+ "links": [
+  {
+   "from": 1,
+   "out": "Out",
+   "to": 3,
+   "in": "In"
+  },
+  {
+   "from": 1,
+   "out": "X",
+   "to": 2,
+   "in": "X"
+  },
+  {
+   "from": 2,
+   "out": "Vector",
+   "to": 3,
+   "in": "Position"
+  },
+  {
+   "from": 3,
+   "out": "Out",
+   "to": 4,
+   "in": "In"
+  },
+  {
+   "from": 5,
+   "out": "Out",
+   "to": 6,
+   "in": "In"
+  },
+  {
+   "from": 6,
+   "out": "Loop Body",
+   "to": 8,
+   "in": "In"
+  },
+  {
+   "from": 6,
+   "out": "Index",
+   "to": 7,
+   "in": "Value"
+  },
+  {
+   "from": 7,
+   "out": "Result",
+   "to": 8,
+   "in": "X"
+  },
+  {
+   "from": 6,
+   "out": "Completed",
+   "to": 9,
+   "in": "In"
+  }
+ ],
+ "next_id": 10
+}

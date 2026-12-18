@@ -1,5 +1,6 @@
 // Visual scripting core (script_graph/script_graph.h): editing rules, the .igscript round trip, compile errors, and the interpreter
 // (events, flow nodes, variables, delays, custom events, the step limit, vector math, deterministic random, host-registered nodes).
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -329,6 +330,108 @@ int main() {
     r.inst->set_host(&h);
     r.inst->start();
     CHECK(h.hits == 5 && r.inst->steps() >= 1);
+  }
+
+  // ---- functions ----
+  {
+    Graph g;
+    g.functions.push_back({"Double", {{"X", Type::Float, Value::number(0)}}, {{"Y", Type::Float, Value::number(0)}}});
+    const uint32_t en = g.add("FunctionEntry"), re = g.add("FunctionReturn"), mul = g.add("Multiply");
+    g.set_prop(en, "Name", Value::string("Double"));
+    g.set_prop(re, "Name", Value::string("Double"));
+    CHECK(g.def(*g.find(en))->outputs.size() == 2 && g.def(*g.find(re))->inputs.size() == 2);
+    CHECK(g.connect(en, "Out", re, "In"));
+    CHECK(g.connect(en, "X", mul, "A"));
+    g.set_input(mul, "B", Value::number(2));
+    CHECK(g.connect(mul, "Result", re, "Y"));
+    const uint32_t s = g.add("Start"), call = g.add("CallFunction"), p = g.add("Print");
+    CHECK(!g.connect(call, "Y", p, "Text"));   // still "MyFunction": no such pin
+    g.set_prop(call, "Name", Value::string("Double"));
+    CHECK(g.find(call)->inputs.size() == 2);
+    g.set_input(call, "X", Value::number(21));
+    CHECK(g.connect(s, "Out", call, "In"));
+    CHECK(g.connect(call, "Out", p, "In"));
+    CHECK(g.connect(call, "Y", p, "Text"));
+    {
+      Run r(g);
+      r.inst->start();
+      CHECK(r.lines.size() == 1 && r.lines[0] == "42");
+      std::vector<Value> res;
+      CHECK(r.inst->call("Double", {Value::number(4)}, &res) && res.size() == 1 && res[0].to_float() == 8.f);
+      CHECK(!r.inst->call("Nope", {}, &res));
+    }
+    // JSON keeps functions and the function nodes' pins and links
+    const std::string text = to_json(g).dump();
+    Graph h;
+    std::string err, warn;
+    CHECK(from_json(json::Value::parse(text), &h, &err, &warn));
+    CHECK(warn.empty() && h.functions.size() == 1 && h.links.size() == g.links.size());
+    CHECK(to_json(h).dump() == text);
+    {
+      Run r(h);
+      r.inst->start();
+      CHECK(r.lines.size() == 1 && r.lines[0] == "42");
+    }
+    // a signature change: the result pin goes, so do its links
+    h.functions[0].outputs.clear();
+    h.fit_pins();
+    CHECK(h.find(re)->inputs.size() == 1 && !h.link_into(re, 1) && !h.link_into(p, 1));
+    CHECK(compile(h)->ok);
+    // errors: no entry, two entries, unknown function
+    Graph b = g;
+    b.nodes.erase(std::find_if(b.nodes.begin(), b.nodes.end(), [&](const Node& n) { return n.id == en; }));
+    CHECK(has_error(*compile(b), call, "no entry"));
+    b = g;
+    b.set_prop(b.add("FunctionEntry"), "Name", Value::string("Double"));
+    CHECK(has_error(*compile(b), 0, "two entry"));
+    b = g;
+    b.set_prop(b.add("CallFunction"), "Name", Value::string("Missing"));
+    CHECK(has_error(*compile(b), 0, "no function \"Missing\""));
+  }
+  // a function that calls itself: Fact(N) = N <= 1 ? 1 : N * Fact(N - 1)
+  {
+    Graph g;
+    g.functions.push_back({"Fact", {{"N", Type::Int, Value::integer(0)}}, {{"R", Type::Int, Value::integer(0)}}});
+    auto fnode = [&](const char* type) { const uint32_t id = g.add(type); g.set_prop(id, "Name", Value::string("Fact")); return id; };
+    const uint32_t en = fnode("FunctionEntry"), br = g.add("Branch"), le = g.add("LessEqual"), one = fnode("FunctionReturn");
+    const uint32_t sub = g.add("Subtract"), rec = fnode("CallFunction"), mul = g.add("Multiply"), ret = fnode("FunctionReturn");
+    CHECK(g.connect(en, "Out", br, "In"));
+    CHECK(g.connect(en, "N", le, "A"));
+    g.set_input(le, "B", Value::number(1));
+    CHECK(g.connect(le, "Result", br, "Condition"));
+    CHECK(g.connect(br, "True", one, "In"));
+    g.set_input(one, "R", Value::integer(1));
+    CHECK(g.connect(br, "False", rec, "In"));
+    CHECK(g.connect(en, "N", sub, "A"));
+    g.set_input(sub, "B", Value::number(1));
+    CHECK(g.connect(sub, "Result", rec, "N"));
+    CHECK(g.connect(rec, "Out", ret, "In"));
+    CHECK(g.connect(en, "N", mul, "A"));
+    CHECK(g.connect(rec, "R", mul, "B"));
+    CHECK(g.connect(mul, "Result", ret, "R"));
+    Run r(g);
+    std::vector<Value> res;
+    CHECK(r.inst->call("Fact", {Value::integer(5)}, &res) && res.size() == 1 && res[0].to_int() == 120);
+    CHECK(r.inst->call("Fact", {Value::integer(40)}, &res) && !r.inst->runtime_errors().empty());   // deeper than 32 calls: stopped
+  }
+  // the newer math nodes
+  {
+    Graph g;
+    const uint32_t s = g.add("Start"), p = g.add("Print"), mr = g.add("MapRange"), ap = g.add("Append"), sg = g.add("Sign"), ce = g.add("Ceil");
+    g.set_input(mr, "Value", Value::number(5));
+    g.set_input(mr, "InMax", Value::number(10));
+    g.set_input(mr, "OutMin", Value::number(100));
+    g.set_input(mr, "OutMax", Value::number(200));
+    g.set_input(sg, "X", Value::number(-3));
+    g.set_input(ce, "X", Value::number(1.2f));
+    CHECK(g.connect(s, "Out", p, "In"));
+    CHECK(g.connect(mr, "Result", ap, "A"));
+    CHECK(g.connect(sg, "Result", ap, "B"));
+    CHECK(g.connect(ap, "Result", p, "Text"));
+    Run r(g);
+    r.inst->start();
+    CHECK(r.lines.size() == 1 && r.lines[0] == "150-1");
+    (void)ce;
   }
 
   std::printf("script graph: ok\n");

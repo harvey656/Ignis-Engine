@@ -1,6 +1,9 @@
 #include "script/graph_system.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -21,6 +24,9 @@ using sg::Value;
 struct GraphSystem::Host {
   IgnisScriptContext* ctx = nullptr;
   GraphSystem* sys = nullptr;
+  // SpawnShape / AddShape materials, one per colour (and host), so spawning many shapes makes no new materials
+  void* materials_user = nullptr;
+  std::map<std::array<int, 4>, uint32_t> materials;
 };
 
 uint64_t GraphSystem::pack(IgnisEntity e) {
@@ -106,6 +112,50 @@ uint32_t action_flags(Ctx& c, const std::string& name) {
   uint32_t f = 0;
   if (!HOST_HAS(HO(c), input_action) || !HO(c)->input_action(HO(c)->user, name.c_str(), &f)) return 0;
   return f;
+}
+
+// SpawnShape / AddShape: a primitive mesh with a material of colour `col`, and a body (physics 1 static, 2 dynamic), on entity e
+bool add_shape(Ctx& c, IgnisEntity e, int shape, const Value& col, int physics, bool trigger) {
+  IgnisScriptContext& x = X(c);
+  const IgnisHost* h = HO(c);
+  if (!x.api || !x.api->entity_alive(x.world, e) || !HOST_HAS(h, mesh_primitive)) return false;
+  shape = std::clamp(shape, 0, 4);
+  IgnisMeshRenderer mr{h->mesh_primitive(h->user, uint32_t(shape)), IGNIS_NO_ASSET};
+  if (mr.mesh == IGNIS_NO_ASSET) return false;
+  if (HOST_HAS(h, create_material)) {
+    GraphSystem::Host& hs = H(c);
+    if (hs.materials_user != h->user) { hs.materials.clear(); hs.materials_user = h->user; }
+    float rgb[3];
+    put(rgb, col);
+    std::array<int, 4> key{};
+    for (int k = 0; k < 3; ++k) key[size_t(k)] = int(std::lround(std::clamp(rgb[k], 0.f, 1.f) * 255.f));
+    auto it = hs.materials.find(key);
+    if (it == hs.materials.end()) {
+      IgnisMaterialDesc md{};
+      for (int k = 0; k < 3; ++k) md.base_color[k] = float(key[size_t(k)]) / 255.f;
+      md.base_color[3] = 1.f;
+      md.roughness = 0.6f;
+      it = hs.materials.emplace(key, h->create_material(h->user, &md)).first;
+    }
+    mr.material = it->second;
+  }
+  x.api->component_add(x.world, e, x.core.mesh_renderer, &mr);
+  if (physics == 1 || physics == 2) {
+    if (!HOST_HAS(h, physics_add_body)) return false;
+    IgnisBodyDesc b{};
+    b.type = physics == 2 ? IGNIS_BODY_DYNAMIC : IGNIS_BODY_STATIC;
+    b.mass = 1.f;
+    b.restitution = 0.2f;
+    b.friction = 0.6f;
+    b.shape = shape == 1 ? IGNIS_SHAPE_SPHERE : shape == 3 ? IGNIS_SHAPE_CAPSULE : IGNIS_SHAPE_BOX;
+    if (shape == 1) b.size[0] = 0.5f;
+    else if (shape == 3) { b.size[0] = 0.5f; b.size[1] = 0.5f; }
+    else if (shape == 2) { b.size[0] = 0.5f; b.size[1] = 0.01f; b.size[2] = 0.5f; }
+    else { b.size[0] = b.size[1] = b.size[2] = 0.5f; }
+    if (h->physics_add_body(h->user, e, &b) != IGNIS_OK) return false;
+    if (trigger && HOST_HAS(h, physics_set_trigger)) h->physics_set_trigger(h->user, e, 1);
+  }
+  return true;
 }
 
 PinDef ex(const char* n) { return {n, Type::Exec, {}}; }
@@ -227,6 +277,27 @@ void register_all() {
         }
         if (!n) c.error("cannot spawn prefab \"" + c.in(1).s + "\"");
         c.out(1, Value::entity(n ? GraphSystem::pack(out[0]) : 0));
+        return 0;
+      });
+  add("SpawnShape", "Entity",
+      "Creates a primitive (Shape 0 cube, 1 sphere, 2 plane, 3 capsule, 4 prism) at Position with Scale and Color; Physics 0 none, 1 static, "
+      "2 dynamic (Mass 1); Trigger: a sensor that reports TriggerEnter / TriggerExit instead of colliding.",
+      {ex("In"), in_("Shape"), v3("Position"), v3("Scale", 1, 1, 1), v3("Color", 0.8f, 0.8f, 0.8f), in_("Physics"), bo("Trigger")}, {ex("Out"), ent("Entity")},
+      [](Ctx& c) {
+        IgnisScriptContext& x = X(c);
+        IgnisEntity e{IGNIS_NO_ENTITY, 0};
+        if (!x.api || x.api->entity_create(x.world, &e) != IGNIS_OK) { c.error("cannot create an entity"); c.out(1, Value::entity(0)); return 0; }
+        IgnisTransform t{{0, 0, 0}, {0, 0, 0, 1}, {1, 1, 1}};
+        put(t.position, c.in(2));
+        put(t.scale, c.in(3));
+        x.api->component_add(x.world, e, x.core.transform, &t);
+        if (!add_shape(c, e, int(c.in(1).to_int()), c.in(4), int(c.in(5).to_int()), c.in(6).to_bool())) c.error("cannot make the shape");
+        c.out(1, Value::entity(GraphSystem::pack(e)));
+        return 0;
+      });
+  add("AddShape", "Entity", "Gives an entity (Target: none = this entity) a primitive mesh, Color and optionally a body (like SpawnShape).",
+      {ex("In"), ent("Target"), in_("Shape"), v3("Color", 0.8f, 0.8f, 0.8f), in_("Physics"), bo("Trigger")}, {ex("Out")}, [](Ctx& c) {
+        if (!add_shape(c, target(c, 1), int(c.in(2).to_int()), c.in(3), int(c.in(4).to_int()), c.in(5).to_bool())) c.error("cannot make the shape");
         return 0;
       });
   add("SendEvent", "Entity", "Runs the custom event Name in Target's graph (Target: none = this entity).", {ex("In"), ent("Target"), st("Event", "MyEvent")},

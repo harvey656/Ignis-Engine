@@ -11,7 +11,7 @@ The code is `engine/script_graph/script_graph.h/.cpp` (namespace `ignis::sg`); t
 | 1 | Core: graph model, `.igscript` files, node library, compiler and interpreter, tests | done |
 | 2 | Runtime: the `ScriptGraph` component, engine nodes, `ignis_run` and editor Play, hot reload | done |
 | 3 | Editor: the Scripting workspace (node canvas, variables, errors on nodes, live debugging) | done |
-| 4 | Functions and macros, more nodes, a sample project | planned |
+| 4 | Functions, more nodes, the Graph Playground sample project | done |
 
 ## Running graphs on entities
 
@@ -92,10 +92,11 @@ A graph with errors does not run.
 | Flow | Branch, Sequence, ForLoop, WhileLoop, DoOnce, FlipFlop, Gate, Delay, CallEvent, Print |
 | Variables | GetVariable, SetVariable |
 | Constants and context | Float, Integer, Boolean, Text, Self, Time |
-| Math | Add, Subtract, Multiply, Divide, Modulo, Min, Max, Negate, Abs, Clamp, Lerp, Sin, Cos, Sqrt, Power, Floor, Round, RandomFloat, RandomInteger |
+| Math | Add, Subtract, Multiply, Divide, Modulo, Min, Max, Negate, Abs, Sign, Clamp, Lerp, MapRange, Sin, Cos, Tan, Atan2, Sqrt, Power, Floor, Ceil, Round, RandomFloat, RandomInteger, RandomBool |
 | Logic | Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual, And, Or, Not, Select |
 | Vector | MakeVec3, BreakVec3, Length, Normalize, Dot, Cross, Distance |
 | Text | Append, ToText |
+| Functions | FunctionEntry, FunctionReturn, CallFunction (see [Functions](#functions)) |
 
 Random numbers come from the instance's seed, so a run can be repeated exactly.
 
@@ -108,13 +109,44 @@ space for entities without a parent); rotations are in degrees (X pitch, Y yaw, 
 |---|---|
 | Events | TriggerEnter, TriggerExit (Other: what entered or left this entity's trigger collider) |
 | Transform | GetPosition, SetPosition, Translate (world or local axes), GetRotation, SetRotation, Rotate, LookAt, GetScale, SetScale, GetForward, GetRight, GetUp |
-| Entity | FindEntity (by name), GetName, IsValid, DestroyEntity, SpawnPrefab, SendEvent (runs a custom event in another entity's graph), BroadcastEvent |
+| Entity | FindEntity (by name), GetName, IsValid, DestroyEntity, SpawnPrefab, SpawnShape and AddShape (a primitive with a colour and optionally a static or dynamic body or a trigger), SendEvent (runs a custom event in another entity's graph), BroadcastEvent |
 | Input | InputAction and InputKey (Held, Pressed, Released; actions from Project Settings > Input), InputAxis (two actions as -1..1), MouseDelta |
 | Physics | AddImpulse, SetVelocity, GetVelocity, Raycast, MoveCharacter and CharacterInfo (CharacterController) |
 | Audio, effects, UI, world | PlaySound, SpawnEffect, SetUIText, SetTimeOfDay, Quit, DeltaTime |
 
 They call the engine through the script ABI (`include/ignis/script.h`), the same functions Rust and C scripts use. Tools that build graphs
 with engine nodes call `register_engine_nodes()` first (`script/graph_system.h`).
+
+## Functions
+
+A function is a chain you call from many places. A graph declares its functions (name, **parameters** and **results**, each with a name
+and a type); the chain starts at the function's **FunctionEntry** node, whose outputs are the parameters, and ends at a
+**FunctionReturn**, whose inputs are the results. A **CallFunction** node runs it: its inputs are the parameters, its outputs the results,
+and execution continues from its Out once the function returns. A function can return from several places (each needs a FunctionReturn),
+can use the graph's variables and can call itself (at most 32 calls deep). If the chain ends without a FunctionReturn, the results are
+their defaults. The three nodes' pins follow the function's signature: change the signature and links to pins that went away are dropped.
+
+In the editor, the details pane's **Functions** list adds a function (with its entry and return already linked), edits its name,
+parameters and results, and places Entry / Return / Call nodes; the canvas menu's *Call* submenu calls one. From C++,
+`Instance::call(name, args, &results)` runs a function of a running graph.
+
+```json
+"functions": [{"name": "Launch", "inputs": [{"name": "Target", "type": "Entity"}], "outputs": [{"name": "Count", "type": "Int"}]}]
+```
+
+Compile errors: a function node naming no declared function, a function with two FunctionEntry nodes, a call to a function that has
+no entry (a function without one is a warning).
+
+## The sample project
+
+`samples/projects/graph-playground` is made of graphs only (no Rust or C): `arena.igscript` spawns three balls with a `SpawnBall(X)`
+function called from a ForLoop, `pad.igscript` gives the pad its look and launches whatever enters its trigger through a
+`Launch(Target) -> Count` function that counts launches in a variable, and `ground.igscript` gives the ground its look. Open it in the
+editor's Scripting workspace to see and change them, or run it:
+
+```bash
+ignis_run --project samples/projects/graph-playground/.ignisproject
+```
 
 ### Adding nodes
 
