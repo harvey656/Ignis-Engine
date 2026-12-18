@@ -47,6 +47,9 @@ jobs:
           IGNIS_GLTF=samples/assets/wave_column.gltf IGNIS_GRAPH=samples/assets/wave_column.graph.json build/ignis_run --api vulkan --script bindings/rust/examples/spinner/target/release/libspinner.so --headless spinner_graph.png --frames 30 --validation
           cargo build --release --manifest-path bindings/rust/examples/toss/Cargo.toml
           build/ignis_run --api vulkan --script bindings/rust/examples/toss/target/release/libtoss.so --headless toss.png --frames 90 --validation
+          cargo build --release --manifest-path bindings/rust/examples/glow/Cargo.toml
+          build/ignis_run --api vulkan --script bindings/rust/examples/glow/target/release/libglow.so --headless glow.png --frames 40 --validation | tee glow.log
+          grep -q "glow started: 5 instances .* Some(" glow.log
           cargo build --release --manifest-path bindings/rust/examples/picker/Cargo.toml
           build/ignis_run --api vulkan --script bindings/rust/examples/picker/target/release/libpicker.so --headless picker.png --frames 90 --validation | tee picker.log
           grep -q "kicked crate_" picker.log

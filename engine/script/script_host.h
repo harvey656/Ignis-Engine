@@ -93,6 +93,8 @@ struct HostState {
   ai::AISystem* ai = nullptr;                 // not owned: the runtime's AISystem, for the ai_* blackboard / perception functions of the script ABI (null = none)
   sky::SkySystem* sky = nullptr;              // not owned: the runtime's SkySystem, for the sky_* / weather_* functions of the script ABI (null = none)
   terrain::TerrainSystem* terrain = nullptr;  // not owned: the runtime's TerrainSystem, for the terrain_* queries of the script ABI (null = none)
+  GraphTextures graph_textures;                // material graphs' texture parameters (loaded into `assets`)
+  std::map<std::string, uint32_t> graph_files; // .igmat path -> graph index (material_graph_load)
   InputActionMap* input = nullptr;            // not owned: the project's input actions and key states, for input_action / input_key (null = every key up)
   // The BSP tree of the world's brushes for the bsp_* queries: built on first use, again when brushes_signature() changes.
   struct Bsp {

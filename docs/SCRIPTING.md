@@ -132,6 +132,10 @@ target out of reach straightens the chain toward it. Rust: `ctx.ik_two_bone(root
 
 `p2p_stats`, `p2p_input`, `p2p_peer`, `p2p_world_checksum`, `p2p_leave` and `p2p_start` work when the process runs a peer-to-peer lockstep match (`ignis_run --p2p-host` / `--p2p-join`, the editor's lockstep test; members exist only if `size` covers `offsetof(IgnisHost, p2p_start)`); the plugin may export `ignis_script_p2p_step`, `ignis_script_p2p_checksum`, `ignis_script_p2p_save`, `ignis_script_p2p_load` and `ignis_script_p2p_event` (Rust: `Script::p2p_step`, `p2p_checksum`, `p2p_save`, `p2p_load`, `p2p_event`, and `DetRng`). See [NETWORKING.md](NETWORKING.md#lockstep-and-peer-to-peer); the Lockstep Demo sample is a Rust script using all of them.
 
+## Material graphs
+
+`material_graph_load(path)` compiles a [material graph](MATERIALS.md#scripts) (`.igmat`) once and returns its index; `material_set_graph(material, graph)` makes a material from `create_material` an instance of it; `material_set_param(material, name, value)` / `material_get_param` set and read one parameter of that material alone (no shader is rebuilt), and `material_set_texture(material, name, path)` points a texture parameter at an image (members exist only if `size` covers `offsetof(IgnisHost, material_set_texture)`). Rust: `ctx.material_graph_load`, `ctx.material_set_graph`, `ctx.material_set_param`, `ctx.material_param`, `ctx.material_set_texture`; example: `bindings/rust/examples/glow`.
+
 ## Audio
 
 Members `audio_play`, `audio_stop`, `audio_is_playing`, `audio_set_voice` and `audio_set_bus` (present when `host->size` covers `audio_set_bus`) play `.sound` assets or clip files,

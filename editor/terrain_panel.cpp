@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 
+#include "asset/image.h"
 #include "editor_ui.h"
 #include "scene/transform.h"
 #include "terrain/voxel.h"
@@ -44,6 +45,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
     terrain_epoch_ = doc_.world_epoch();
     if (doc_.assets_revision() != terrain_assets_rev_) {
       terrain_.reset();
+      graph_tex_.reset();
       voxel_.reset();
       water_.reset();
       brushes_.reset();
@@ -54,6 +56,7 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
       scatter_.detach(doc_.world, doc_.assets);
       water_.detach(doc_.world, doc_.assets);
       brushes_.detach(doc_.world, doc_.assets);
+      graph_tex_.detach(doc_.assets);
       doc_.assets_changed();
       bumped = true;
     }
@@ -75,6 +78,13 @@ bool EditorUi::update_terrain(uint64_t renderer_assets_revision, float in_dt) {
   appended |= brushes_.update(doc_.world, doc_.assets, sim_ ? &sim_->physics() : nullptr);   // colliders only while simulating
   update_pvs(brushes_.stats().rebuilt > 0);
   appended |= scatter_.update(doc_.world, doc_.assets, &terrain_, in_dt);
+  {   // material graphs' texture parameters (docs/MATERIALS.md#instances)
+    graph_tex_.set_loader(load_image_rgba);
+    graph_tex_.set_base_dir(dir.empty() ? fs::current_path().generic_string() : dir);
+    std::vector<std::string> problems;
+    appended |= graph_tex_.resolve(doc_.assets, &problems) > 0;
+    for (const std::string& p : problems) log("material graph texture: " + p);
+  }
   wind_.update(doc_.world, &terrain_, in_dt);
   { float w[2]; terrain::mean_wind(doc_.world, w); sky_.set_wind(w[0], w[1]); }   // the clouds drift with the wind
   const bool playing = sim_ && !sim_paused_;

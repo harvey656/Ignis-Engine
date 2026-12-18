@@ -10,7 +10,7 @@ material.
 | 1 | Graph core: data model, node library, `.igmat` files, type checking, HLSL code generation, the mesh-shader hook | done |
 | 2 | Renderer: graph materials on both backends (pipelines per graph, parameter blocks, cut-out graphs in the depth passes) | done |
 | 3 | Editor: node graph editor with live preview and error display, hot recompile | done |
-| 4 | Material instances (parameter overrides), scripts setting parameters, packaging, sample, docs | planned |
+| 4 | Material instances (parameter overrides), texture parameters, scripts setting parameters, packaging, sample, docs | done |
 
 ## Graphs (`render/material_graph.h`)
 
@@ -123,6 +123,56 @@ left, the viewport as the live preview on the right and the Console below.
 `ignis_editor --headless-ui out.png --select Sphere --material-graph-demo good|broken` builds a graph through the editor's edit paths
 (noise blending a vector parameter and a colour into Base Color), assigns it to the selection's material and reports what compiled and
 how many graph pipelines the renderer built (`editor_material_graph_*` ctests); `broken` also wires a type error.
+
+## Instances
+
+Every material that uses a graph is an **instance** of it: the graph decides the shader, the material keeps its own parameter values.
+`MaterialData::graph_params` holds the material's parameter block (one float4 per parameter in slot order; empty: every value is the
+graph's default) and `MaterialData::graph_textures` its texture overrides (parameter name to image file). Set them with
+`set_graph_param()` / `set_graph_texture()` (`render/scene_assets.h`), which fill in the defaults for everything else, and read them
+with `get_graph_param()`. Changing a value only refills the parameter block: nothing is recompiled, so a thousand instances of one graph
+share one set of pipelines.
+
+**Texture parameters.** A TextureSample node's *Texture* property is the parameter's default image (a path relative to the project
+folder); an instance can name another. `GraphTextures` (same header) loads each image once per colour space (normal maps and non-colour
+textures load linear), appends it to `SceneAssets::textures` and writes the indices: `MaterialGraphAsset::textures` for the defaults and
+the texture slots of instances' blocks. A parameter with no image samples white. `resolve()` is cheap when nothing changed, so hosts call
+it every frame; its textures sit at the end of the list like other generated assets, and `detach()` takes them away before an import.
+
+**In the editor.** The Materials panel shows, for a material that uses a graph, the graph's parameters with this material's values:
+colours, numbers and texture files (type a path, or *...* to browse; *x* goes back to the default). Edits are undoable (a drag is one
+step), and *Reset to graph* drops them all. They are saved in the project with the material's other overrides, by parameter name:
+
+```json
+{"index": 4, "graph": 0, "params": {"Tint": [0.2, 0.6, 1, 1], "Rough": [0.3, 0, 0, 0]}, "textures": {"Albedo": "textures/moss.png"}}
+```
+
+A saved value whose parameter the graph no longer has is dropped with a warning; parameters added to the graph later start at their
+defaults.
+
+## Scripts
+
+The script ABI (`include/ignis/script.h`, docs/SCRIPTING.md) loads graphs and drives instances at run time:
+
+| C (`IgnisHost`) | Rust (`Context`) | |
+|---|---|---|
+| `material_graph_load(path)` | `material_graph_load(path) -> Option<u32>` | compiles a `.igmat` once (same file: same index) |
+| `material_set_graph(material, graph)` | `material_set_graph(m, Some(g))` | makes a `create_material` material an instance (`IGNIS_NO_ASSET` / `None`: no graph) |
+| `material_set_param(material, name, value[4])` | `material_set_param(m, name, [f32; 4])` | one scalar (`value[0]`) or vector parameter |
+| `material_get_param(material, name, out[4])` | `material_param(m, name) -> Option<[f32; 4]>` | what the material draws with |
+| `material_set_texture(material, name, path)` | `material_set_texture(m, name, Option<&str>)` | an image for a texture parameter (`NULL` / `None`: the default) |
+
+Relative paths start at the working directory, which `ignis_run --project` sets to the project folder. `bindings/rust/examples/glow`
+loads `samples/assets/materials/glow.igmat` (noise-tinted colour with a fresnel rim that glows; parameters Tint, Glow and Rough), makes
+five instances with their own tint and roughness and pulses each one's Glow every frame:
+
+![Five instances of one material graph](images/material-glow.png)
+
+## Packaging
+
+`ignis_package` copies the project folder, so `.igmat` files and the images they name travel with the game; keep them inside the
+project (graphs in `materials/`, which is where the editor puts new ones). Graphs compile at run time on the player's machine (the
+packaged game ships DXC next to the executable, like every shader).
 
 ## The shader side
 

@@ -29,6 +29,11 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Material graphs, stage 3: the editor's Material Graph workspace is a node editor: add nodes by category or search, link pins, edit
   properties and input values, errors shown on their nodes, its own undo history. Edits recompile at once and the viewport shows the
   result live. Graphs are saved as `.igmat` files listed in the project, and assigned to materials from the panel (undoable).
+- Material graphs, stage 4: material instances. Every material that uses a graph keeps its own parameter values and texture files
+  (`set_graph_param`, `set_graph_texture`), edited in the Materials panel (undoable, saved by name in the project) and changed without
+  recompiling. Texture parameters load their images (`GraphTextures`). Scripts load graphs and drive instances (`material_graph_load`,
+  `material_set_graph`, `material_set_param`, `material_get_param`, `material_set_texture`; Rust `ctx.material_*`); new example
+  `bindings/rust/examples/glow`. See [docs/MATERIALS.md](docs/MATERIALS.md#instances).
 
 ### 0.1.4 (2026-12-18)
 

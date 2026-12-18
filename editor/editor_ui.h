@@ -450,6 +450,7 @@ private:
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
   std::string ai_document_path(const std::string& file) const;
   void material_panel();
+  void instance_params(uint32_t idx);
   // ---- Material Graph workspace (editor/material_graph_panel.cpp, docs/MATERIALS.md) ----
   std::shared_ptr<GraphEditor> graph_ed_;   // made on first use
   GraphEditor& graph_editor();
@@ -568,6 +569,7 @@ private:
   std::string thumb_cache_path(const std::string& path) const;
   FlyCamera fly_;
   terrain::TerrainSystem terrain_;
+  GraphTextures graph_tex_;   // material graphs' texture parameters, loaded into doc_.assets (generated: detached like terrain)
   terrain::VoxelSystem voxel_;
   terrain::WaterSystem water_;
   ::ignis::brush::BrushSystem brushes_;   // CSG of the scene's Brush entities: generated surfaces (never saved)

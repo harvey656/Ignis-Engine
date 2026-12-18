@@ -103,7 +103,7 @@ MaterialLook look_of(const MaterialData& m);
 void apply_look(const MaterialLook& l, MaterialData* m);
 
 struct Op {
-  enum class Kind { Create, Destroy, Set, Add, Remove, Material } kind = Kind::Set;   // Material: `uid` is the material index, before / after a MaterialLook
+  enum class Kind { Create, Destroy, Set, Add, Remove, Material } kind = Kind::Set;   // Material: `uid` is the material index, before / after its state (encode_material())
   std::vector<EntitySnapshot> snaps;  // Create / Destroy
   uint64_t uid = 0;                   // Set / Add / Remove
   ComponentId comp = kInvalidComponent;
@@ -247,6 +247,12 @@ public:
   bool set_component(uint64_t uid, ComponentId comp, const void* live_bytes);
   // Material editing (undoable, saved in the project as overrides of what the imported files / built-ins say). The renderers read the factors every frame, so no sync is needed.
   bool set_material_look(uint32_t index, const MaterialLook& look);   // false for a bad index or no change
+  // Material instances (docs/MATERIALS.md#instances): one parameter of the graph a material uses, for that material only (undoable, a drag
+  // in an edit session is one step; saved in the project by parameter name). False for a bad material / name, a material without a graph,
+  // or no change. A texture parameter takes an image path ("" = the graph's default); the editor's GraphTextures loads it.
+  bool set_material_param(uint32_t index, const std::string& name, const float v[4]);
+  bool set_material_texture(uint32_t index, const std::string& name, const std::string& path);
+  bool reset_material_params(uint32_t index);   // every parameter back to the graph's defaults
   std::vector<CameraBookmark> bookmarks;   // saved with the project ("bookmarks"); edit through add_bookmark / remove_bookmark so the project counts as modified
   void add_bookmark(const CameraBookmark& b) { bookmarks.push_back(b); env_dirty_ = true; }
   void remove_bookmark(size_t i) { if (i < bookmarks.size()) { bookmarks.erase(bookmarks.begin() + std::ptrdiff_t(i)); env_dirty_ = true; } }
@@ -363,6 +369,7 @@ private:
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
   bool env_dirty_ = false;
   std::vector<GraphFile> graphs_;   // parallel to assets.material_graphs
+  void material_op(uint32_t index, std::vector<std::byte> before, std::vector<std::byte> after);
   std::map<uint32_t, MaterialLook> material_baseline_;   // material index -> its look before the first edit (what the files say)
   uint64_t world_epoch_ = 0;
   std::shared_ptr<EnvironmentMap> env_map_;

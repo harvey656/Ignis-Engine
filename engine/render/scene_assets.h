@@ -2,6 +2,8 @@
 // (Vulkan, D3D12) upload exactly this, so content from glTF files and procedural content take the same path.
 #pragma once
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -184,8 +186,11 @@ struct MaterialData {
   // Material graph (docs/MATERIALS.md): an index into SceneAssets::material_graphs (-1: none). The graph replaces what its Output node wires;
   // everything above still supplies the rest. `graph_params` overrides the graph's parameter block: one float4 per parameter in slot order
   // (texture parameters: x = index into SceneAssets::textures, -1 = white); missing values are the graph's defaults.
+  // A material that uses a graph is one of its instances: `graph_params` (and `graph_textures`) hold this material's own values; set them
+  // through set_graph_param() / set_graph_texture(), which fill in the defaults for everything else.
   int graph = -1;
   std::vector<float> graph_params;
+  std::map<std::string, std::string> graph_textures;   // texture parameter name -> image file replacing the graph's default (GraphTextures loads it)
 };
 
 // A compiled material graph that materials refer to (MaterialData::graph). Renderers build pipelines for it and rebuild them when
@@ -193,6 +198,7 @@ struct MaterialData {
 struct MaterialGraphAsset {
   std::string name;              // usually the .igmat path
   matgraph::Compiled compiled;
+  std::vector<int> textures;     // per parameter (compiled.params order): the default texture's index in SceneAssets::textures, -1 = white (GraphTextures fills it)
 };
 
 // One instantiated skin: the joint entities (their world matrices pose the mesh) and the inverse bind matrices.
@@ -208,6 +214,43 @@ struct SceneAssets {
   std::vector<TextureData> textures;
   std::vector<MaterialData> materials;
   std::vector<MaterialGraphAsset> material_graphs;
+};
+
+// ---- material graph parameters (docs/MATERIALS.md#instances) -------------------------------------------------------------------------
+// The parameter of material `material`'s graph called `name`, or null (no such material, graph or parameter).
+const matgraph::Param* find_graph_param(const SceneAssets& a, uint32_t material, const std::string& name);
+// The material's full parameter block with every value it does not set at the graph's default (textures: the default's index).
+std::vector<float> graph_param_block(const SceneAssets& a, uint32_t material);
+// Sets a scalar / vector parameter of one material (scalars use v[0]). False for a bad material, a material without a valid graph, an unknown
+// name or a texture parameter.
+bool set_graph_param(SceneAssets& a, uint32_t material, const std::string& name, const float v[4]);
+bool get_graph_param(const SceneAssets& a, uint32_t material, const std::string& name, float out[4]);   // the value the material draws with
+// Points a texture parameter of one material at an image file ("": back to the graph's default); GraphTextures::resolve() loads it.
+bool set_graph_texture(SceneAssets& a, uint32_t material, const std::string& name, const std::string& path);
+
+// Loads the images material graphs name (texture parameters' defaults, materials' graph_textures) and appends them to SceneAssets::textures,
+// once per file and colour space; writes MaterialGraphAsset::textures and the texture slots of materials' parameter blocks. resolve() is cheap
+// when nothing changed, so hosts call it every frame. Its textures are appended at the end of the list: detach() takes them away (when other
+// code must append in their place, like an import), and the next resolve() loads them again.
+class GraphTextures {
+ public:
+  using Loader = std::function<bool(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* w, uint32_t* h)>;
+  void set_loader(Loader l) { loader_ = std::move(l); }
+  void set_base_dir(const std::string& dir) { base_ = dir; }   // relative image paths start here
+  // Returns how many images it loaded now; problems (files that cannot be read) are appended once each to *problems.
+  size_t resolve(SceneAssets& a, std::vector<std::string>* problems = nullptr);
+  int load(SceneAssets& a, const std::string& path, bool srgb, std::string* error = nullptr);   // index, -1 on failure (or no loader)
+  void detach(SceneAssets& a);
+  void reset() { loaded_.clear(); failed_.clear(); first_ = ~size_t(0); }   // forget everything (the asset lists were rebuilt)
+  size_t loaded() const { return loaded_.size(); }
+
+ private:
+  Loader loader_;
+  std::string base_;
+  std::map<std::string, int> loaded_;   // resolved path + colour space -> texture index
+  std::map<std::string, bool> failed_;
+  size_t first_ = ~size_t(0);           // index of the first texture appended
+  std::string key(const std::string& path, bool srgb, std::string* full) const;
 };
 
 // Procedural content for samples and tests.

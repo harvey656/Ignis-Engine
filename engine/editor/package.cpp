@@ -408,6 +408,8 @@ bool package_project(const PackageOptions& opt, PackageReport* report, std::stri
     if (exe.extension() == ".exe")   // the libraries it was built with (SDL3, compiler runtimes ...)
       for (const auto& e : fs::directory_iterator(rt, ec))
         if (e.is_regular_file() && lower(e.path().extension().string()) == ".dll" && !copy_one(e.path(), pkg / e.path().filename(), error)) return false;
+    for (const char* lib : {"libdxcompiler.so", "libdxil.so", "libdxcompiler.dylib"})   // DXC: material graphs and shader overrides compile at run time
+      if (fs::exists(rt / lib, ec) && !copy_one(rt / lib, pkg / lib, error)) return false;
 
     // fonts: an installed engine has assets/fonts; a build tree takes them from the source tree's samples
     fs::path fonts = rt / "assets" / "fonts";

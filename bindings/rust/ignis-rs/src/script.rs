@@ -200,6 +200,11 @@ struct RawHost {
     character_add: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, f32, f32, u32) -> i32>,
     character_move: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *const f32, u32, u32) -> i32>,
     character_info: Option<unsafe extern "C" fn(*mut c_void, ffi::IgnisEntity, *mut CharacterInfo) -> u32>,
+    material_graph_load: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> u32>,
+    material_set_graph: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> i32>,
+    material_set_param: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const f32) -> i32>,
+    material_get_param: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *mut f32) -> u32>,
+    material_set_texture: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const c_char) -> i32>,
 }
 #[repr(C)]
 struct SkyInfoRaw {
@@ -717,7 +722,8 @@ impl Context<'_> {
     fn has_input_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, clouds_get) } }
     fn has_cloud_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, brush_spawn) } }
     fn has_brush_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, character_add) } }
-    fn has_character_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
+    fn has_character_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::offset_of!(RawHost, material_graph_load) } }
+    fn has_material_graph_api(&self) -> bool { unsafe { (*self.raw.host).size as usize >= std::mem::size_of::<RawHost>() } }
     /// The path from `start` to `end` over the navigation mesh (corner points, funnelled). `None` if the scene has no baked NavMesh volume or no polygon is near `start`. A goal the agent
     /// cannot reach gives a path to the nearest point with `complete == false`. `filter` chooses the areas it may use and what they cost (`None`: every area, with the volume's costs).
     pub fn nav_path(&self, start: [f32; 3], end: [f32; 3], filter: Option<&NavFilter>) -> Option<NavPath> {
@@ -1365,6 +1371,51 @@ impl Context<'_> {
         let h = self.host();
         match h.character_move {
             Some(f) if self.has_character_api() => check(unsafe { f(h.user, e.into(), dir.as_ptr(), run as u32, jump as u32) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// Loads a material graph (`.igmat`, docs/MATERIALS.md) once and returns its index; the same file again gives the same index. `None` if the
+    /// file cannot be read (the host logs why) or the host is older. A graph with errors loads but draws as the plain material.
+    pub fn material_graph_load(&mut self, path: &str) -> Option<u32> {
+        let h = self.host();
+        let f = h.material_graph_load.filter(|_| self.has_material_graph_api())?;
+        let p = CString::new(path).ok()?;
+        let g = unsafe { f(h.user, p.as_ptr()) };
+        if g == NO_ASSET { None } else { Some(g) }
+    }
+    /// Makes `material` (from [`Context::create_material`]) an instance of `graph` (`None`: no graph). Its parameters start at the graph's defaults
+    /// and belong to this material alone.
+    pub fn material_set_graph(&mut self, material: u32, graph: Option<u32>) -> Result<(), Error> {
+        let h = self.host();
+        match h.material_set_graph {
+            Some(f) if self.has_material_graph_api() => check(unsafe { f(h.user, material, graph.unwrap_or(NO_ASSET)) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// Sets a scalar (`value[0]`) or vector parameter of one material by name. No recompiling: it shows next frame.
+    pub fn material_set_param(&mut self, material: u32, name: &str, value: [f32; 4]) -> Result<(), Error> {
+        let h = self.host();
+        let n = CString::new(name).map_err(|_| Error::InvalidArg)?;
+        match h.material_set_param {
+            Some(f) if self.has_material_graph_api() => check(unsafe { f(h.user, material, n.as_ptr(), value.as_ptr()) }),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+    /// The value a material draws a parameter with (a texture parameter gives the texture's index in `[0]`, -1 = white).
+    pub fn material_param(&self, material: u32, name: &str) -> Option<[f32; 4]> {
+        let h = self.host();
+        let f = h.material_get_param.filter(|_| self.has_material_graph_api())?;
+        let n = CString::new(name).ok()?;
+        let mut v = [0.0f32; 4];
+        if unsafe { f(h.user, material, n.as_ptr(), v.as_mut_ptr()) } == 0 { None } else { Some(v) }
+    }
+    /// Points a texture parameter of one material at an image file (`None`: back to the graph's default); loaded on first use.
+    pub fn material_set_texture(&mut self, material: u32, name: &str, path: Option<&str>) -> Result<(), Error> {
+        let h = self.host();
+        let n = CString::new(name).map_err(|_| Error::InvalidArg)?;
+        let p = CString::new(path.unwrap_or("")).map_err(|_| Error::InvalidArg)?;
+        match h.material_set_texture {
+            Some(f) if self.has_material_graph_api() => check(unsafe { f(h.user, material, n.as_ptr(), p.as_ptr()) }),
             _ => Err(Error::InvalidArg),
         }
     }

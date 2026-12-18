@@ -1,0 +1,11 @@
+{"version": 1, "nodes": [
+  {"id": 1, "type": "Output", "x": 520, "y": 0, "inputs": {"BaseColor": {"node": 5, "pin": 0}, "Roughness": {"node": 8, "pin": 0}, "Emissive": {"node": 7, "pin": 0}}},
+  {"id": 2, "type": "VectorParameter", "x": 0, "y": 0, "props": {"Name": "Tint", "Value": [1, 0.4, 0.1, 1]}},
+  {"id": 3, "type": "ScalarParameter", "x": 0, "y": 280, "props": {"Name": "Glow", "Value": [1, 0, 0, 0]}},
+  {"id": 4, "type": "Noise", "x": 0, "y": 120, "inputs": {"Scale": {"value": [3, 0, 0, 0]}}, "props": {"Octaves": [3, 0, 0, 0]}},
+  {"id": 5, "type": "Multiply", "x": 200, "y": 40, "inputs": {"A": {"node": 2, "pin": 0}, "B": {"node": 4, "pin": 0}}},
+  {"id": 6, "type": "Fresnel", "x": 0, "y": 380, "inputs": {"Exponent": {"value": [3, 0, 0, 0]}}},
+  {"id": 9, "type": "Multiply", "x": 200, "y": 330, "inputs": {"A": {"node": 6, "pin": 0}, "B": {"node": 3, "pin": 0}}},
+  {"id": 7, "type": "Multiply", "x": 360, "y": 200, "inputs": {"A": {"node": 2, "pin": 0}, "B": {"node": 9, "pin": 0}}},
+  {"id": 8, "type": "ScalarParameter", "x": 200, "y": 470, "props": {"Name": "Rough", "Value": [0.4, 0, 0, 0]}}
+], "next_id": 10}

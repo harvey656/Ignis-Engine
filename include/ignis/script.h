@@ -562,6 +562,19 @@ typedef struct IgnisHost {
   IgnisResult (*character_add)(void* user, IgnisEntity e, float radius, float height, uint32_t player);
   IgnisResult (*character_move)(void* user, IgnisEntity e, const float move[3], uint32_t run, uint32_t jump);
   uint32_t (*character_info)(void* user, IgnisEntity e, IgnisCharacterInfo* out);
+  /* Material graphs (docs/MATERIALS.md#scripts); members below exist only if `size` covers them (check against offsetof(IgnisHost,
+   * material_set_texture) + sizeof(void*)). material_graph_load compiles a .igmat file once (a relative path starts at the working directory)
+   * and returns its graph index (the same file again: the same index), or IGNIS_NO_ASSET when it cannot be read (the host logs why); a graph
+   * with errors loads but draws as the plain material. material_set_graph makes a material (create_material) an instance of a graph
+   * (IGNIS_NO_ASSET: none again); its parameters start at the graph's defaults and belong to that material alone. material_set_param sets
+   * one scalar / vector parameter by name (`value`: 4 floats, a scalar uses value[0]); material_get_param fills `out` with the value the
+   * material draws with (1) or returns 0. material_set_texture points a texture parameter at an image file (NULL or "": the graph's default),
+   * loaded on first use. Changing parameters needs no recompiling. Errors: IGNIS_ERR_INVALID_ARG (bad material, graph, name or kind). */
+  uint32_t (*material_graph_load)(void* user, const char* path);
+  IgnisResult (*material_set_graph)(void* user, uint32_t material, uint32_t graph);
+  IgnisResult (*material_set_param)(void* user, uint32_t material, const char* name, const float value[4]);
+  uint32_t (*material_get_param)(void* user, uint32_t material, const char* name, float out[4]);
+  IgnisResult (*material_set_texture)(void* user, uint32_t material, const char* name, const char* path);
 } IgnisHost;
 
 typedef struct IgnisScriptContext {

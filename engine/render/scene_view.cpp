@@ -804,12 +804,14 @@ void pack_scene_block(const SceneBlockInputs& in, const std::function<uint32_t(c
     if (const matgraph::Compiled* c = graph_of(m)) {   // the parameter block: the graph's defaults, then the material's overrides
       put_u32(p + 24, uint32_t(param_base));
       put_u32(p + 25, uint32_t(m.graph));
-      for (const matgraph::Param& gp : c->params) {
+      const std::vector<int>* deftex = size_t(m.graph) < in.assets->material_graphs.size() ? &in.assets->material_graphs[size_t(m.graph)].textures : nullptr;
+      for (size_t pi = 0; pi < c->params.size(); ++pi) {
+        const matgraph::Param& gp = c->params[pi];
         float* d = v4(uint32_t(param_base + gp.slot));
         const size_t o = size_t(gp.slot) * 4;
         const bool given = m.graph_params.size() >= o + 4;
         if (gp.kind == matgraph::ParamKind::Texture) {
-          const int t = given ? int(std::lround(m.graph_params[o])) : -1;
+          const int t = given ? int(std::lround(m.graph_params[o])) : (deftex && pi < deftex->size() ? (*deftex)[pi] : -1);
           put_u32(d, slot(m, t >= 0 && size_t(t) < in.assets->textures.size() ? t : -1));
         } else {
           for (int k = 0; k < 4; ++k) d[k] = given ? m.graph_params[o + size_t(k)] : gp.value[size_t(k)];

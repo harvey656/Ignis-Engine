@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
 
 namespace ignis {
 
@@ -336,6 +338,135 @@ TextureData make_checker_texture(uint32_t size, uint32_t cells, const uint8_t a[
       for (int k = 0; k < 4; ++k) px[(size_t(y) * size + x) * 4 + size_t(k)] = c[k];
     }
   return make_texture(px.data(), size, size, true);
+}
+
+// ---- material graph parameters ----------------------------------------------------------------------------------------------------------
+namespace {
+const MaterialGraphAsset* graph_asset(const SceneAssets& a, uint32_t material) {
+  if (material >= a.materials.size()) return nullptr;
+  const int g = a.materials[material].graph;
+  return g >= 0 && size_t(g) < a.material_graphs.size() ? &a.material_graphs[size_t(g)] : nullptr;
+}
+}  // namespace
+
+const matgraph::Param* find_graph_param(const SceneAssets& a, uint32_t material, const std::string& name) {
+  const MaterialGraphAsset* g = graph_asset(a, material);
+  if (!g) return nullptr;
+  for (const matgraph::Param& p : g->compiled.params)
+    if (p.name == name) return &p;
+  return nullptr;
+}
+
+std::vector<float> graph_param_block(const SceneAssets& a, uint32_t material) {
+  const MaterialGraphAsset* g = graph_asset(a, material);
+  if (!g) return {};
+  const MaterialData& m = a.materials[material];
+  std::vector<float> b(size_t(g->compiled.param_vec4s) * 4, 0.f);
+  for (size_t i = 0; i < g->compiled.params.size(); ++i) {
+    const matgraph::Param& p = g->compiled.params[i];
+    const size_t o = size_t(p.slot) * 4;
+    if (o + 4 > b.size()) continue;
+    if (m.graph_params.size() >= o + 4) { std::memcpy(&b[o], &m.graph_params[o], 16); continue; }
+    if (p.kind == matgraph::ParamKind::Texture) b[o] = float(i < g->textures.size() ? g->textures[i] : -1);
+    else for (int k = 0; k < 4; ++k) b[o + size_t(k)] = p.value[size_t(k)];
+  }
+  return b;
+}
+
+bool set_graph_param(SceneAssets& a, uint32_t material, const std::string& name, const float v[4]) {
+  const matgraph::Param* p = find_graph_param(a, material, name);
+  if (!p || p->kind == matgraph::ParamKind::Texture || !v) return false;
+  for (int k = 0; k < 4; ++k) if (!std::isfinite(v[k])) return false;
+  std::vector<float> b = graph_param_block(a, material);
+  std::memcpy(&b[size_t(p->slot) * 4], v, 16);
+  a.materials[material].graph_params = std::move(b);
+  return true;
+}
+
+bool get_graph_param(const SceneAssets& a, uint32_t material, const std::string& name, float out[4]) {
+  const matgraph::Param* p = find_graph_param(a, material, name);
+  if (!p || !out) return false;
+  const std::vector<float> b = graph_param_block(a, material);
+  std::memcpy(out, &b[size_t(p->slot) * 4], 16);
+  return true;
+}
+
+bool set_graph_texture(SceneAssets& a, uint32_t material, const std::string& name, const std::string& path) {
+  const matgraph::Param* p = find_graph_param(a, material, name);
+  if (!p || p->kind != matgraph::ParamKind::Texture) return false;
+  MaterialData& m = a.materials[material];
+  if (path.empty()) m.graph_textures.erase(name);
+  else m.graph_textures[name] = path;
+  return true;
+}
+
+std::string GraphTextures::key(const std::string& path, bool srgb, std::string* full) const {
+  namespace fs = std::filesystem;
+  fs::path p(path);
+  if (p.is_relative() && !base_.empty()) p = fs::path(base_) / p;
+  *full = p.lexically_normal().generic_string();
+  return *full + (srgb ? "|srgb" : "|linear");
+}
+
+int GraphTextures::load(SceneAssets& a, const std::string& path, bool srgb, std::string* error) {
+  std::string full;
+  const std::string k = key(path, srgb, &full);
+  if (auto it = loaded_.find(k); it != loaded_.end()) return it->second;
+  if (failed_.count(k)) { if (error) *error = "cannot read " + full; return -1; }
+  std::vector<uint8_t> px;
+  uint32_t w = 0, h = 0;
+  if (!loader_ || !loader_(full, &px, &w, &h) || w == 0 || h == 0 || px.size() < size_t(w) * h * 4) {
+    failed_[k] = true;
+    if (error) *error = loader_ ? "cannot read " + full : "no image loader";
+    return -1;
+  }
+  if (first_ == ~size_t(0) || first_ > a.textures.size()) first_ = a.textures.size();
+  a.textures.push_back(make_texture(px.data(), w, h, srgb));
+  const int idx = int(a.textures.size() - 1);
+  loaded_[k] = idx;
+  return idx;
+}
+
+size_t GraphTextures::resolve(SceneAssets& a, std::vector<std::string>* problems) {
+  if (first_ != ~size_t(0) && first_ >= a.textures.size() && !loaded_.empty()) reset();   // somebody took them away
+  const size_t before = loaded_.size();
+  auto get = [&](const std::string& path, bool srgb) {
+    std::string err;
+    const bool known_bad = [&] { std::string f; return failed_.count(key(path, srgb, &f)) > 0; }();
+    const int t = load(a, path, srgb, &err);
+    if (t < 0 && !known_bad && problems) problems->push_back(err);
+    return t;
+  };
+  for (MaterialGraphAsset& g : a.material_graphs) {
+    g.textures.assign(g.compiled.params.size(), -1);
+    for (size_t i = 0; i < g.compiled.params.size(); ++i) {
+      const matgraph::Param& p = g.compiled.params[i];
+      if (p.kind == matgraph::ParamKind::Texture && !p.texture.empty()) g.textures[i] = get(p.texture, p.srgb && !p.normal_map);
+    }
+  }
+  for (uint32_t mi = 0; mi < a.materials.size(); ++mi) {
+    MaterialData& m = a.materials[mi];
+    const MaterialGraphAsset* g = graph_asset(a, mi);
+    if (!g || (m.graph_textures.empty() && m.graph_params.empty())) continue;
+    bool any = false;
+    for (const matgraph::Param& p : g->compiled.params) any |= p.kind == matgraph::ParamKind::Texture;
+    if (!any) continue;
+    std::vector<float> b = graph_param_block(a, mi);
+    for (size_t i = 0; i < g->compiled.params.size(); ++i) {
+      const matgraph::Param& p = g->compiled.params[i];
+      if (p.kind != matgraph::ParamKind::Texture) continue;
+      auto it = m.graph_textures.find(p.name);
+      const int t = it != m.graph_textures.end() ? get(it->second, p.srgb && !p.normal_map) : (i < g->textures.size() ? g->textures[i] : -1);
+      b[size_t(p.slot) * 4] = float(t);
+    }
+    if (b != m.graph_params) m.graph_params = std::move(b);
+  }
+  return loaded_.size() - before;
+}
+
+void GraphTextures::detach(SceneAssets& a) {
+  if (first_ != ~size_t(0) && first_ <= a.textures.size() && !loaded_.empty()) a.textures.resize(first_);
+  reset();
 }
 
 }  // namespace ignis

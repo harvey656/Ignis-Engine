@@ -37,6 +37,7 @@ void EditorUi::detach_generated() {
   water_.detach(doc_.world, doc_.assets);
   brushes_.detach(doc_.world, doc_.assets);
   terrain_.detach(doc_.world, doc_.assets);  // generated assets sit at the end of the lists; take them away so the import's indices stay what a reload gives
+  graph_tex_.detach(doc_.assets);   // (last: it may sit below the others; they were taken away already)
   doc_.mesh_names.resize(doc_.assets.meshes.size());
 }
 

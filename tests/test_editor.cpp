@@ -1052,6 +1052,72 @@ int main() {
     CHECK(gm.material_graph_files().empty() && gm.assets.material_graphs.empty());
   }
 
+  // ---- material instances: per-material parameter values and texture overrides (undoable, saved by name) -------------------------------
+  {
+    Document id;
+    std::string ierr;
+    matgraph::Graph g = matgraph::default_graph();
+    const uint32_t out = g.output_node();
+    const uint32_t sp = g.add("ScalarParameter"), vp = g.add("VectorParameter"), tx = g.add("TextureSample");
+    g.prop(sp, "Name")->s = "Gloss";
+    g.prop(sp, "Value")->v = {0.25f, 0, 0, 0};
+    g.prop(vp, "Name")->s = "Tint";
+    g.prop(tx, "Name")->s = "Albedo";
+    CHECK(g.connect(sp, 0, out, uint32_t(g.input_index(*g.find(out), "Roughness"))));
+    CHECK(g.connect(vp, 0, out, uint32_t(g.input_index(*g.find(out), "Emissive"))));
+    CHECK(g.connect(tx, 0, out, uint32_t(g.input_index(*g.find(out), "BaseColor"))));
+    const uint32_t gi = id.add_material_graph((tmp / "inst" / "inst.igmat").generic_string(), g);
+    CHECK(id.assets.material_graphs[gi].compiled.ok && id.assets.material_graphs[gi].compiled.params.size() == 3);
+    for (uint32_t mi : {0u, 1u}) { MaterialLook l = look_of(id.assets.materials[mi]); l.graph = int32_t(gi); CHECK(id.set_material_look(mi, l)); }
+    float v[4] = {0.9f, 0, 0, 0}, got[4];
+    CHECK(!id.set_material_param(0, "Nope", v) && !id.set_material_param(0, "Albedo", v));
+    CHECK(id.set_material_param(0, "Gloss", v));
+    CHECK(get_graph_param(id.assets, 0, "Gloss", got) && got[0] == 0.9f);
+    CHECK(get_graph_param(id.assets, 1, "Gloss", got) && got[0] == 0.25f);   // the other instance keeps the default
+    CHECK(!id.set_material_param(0, "Gloss", v));                            // no change
+    id.undo();
+    CHECK(get_graph_param(id.assets, 0, "Gloss", got) && got[0] == 0.25f && id.assets.materials[0].graph_params.empty());
+    id.redo();
+    CHECK(get_graph_param(id.assets, 0, "Gloss", got) && got[0] == 0.9f);
+    // a drag is one step
+    const size_t depth = id.undo_depth();
+    id.begin_edit("drag");
+    for (int i = 1; i <= 4; ++i) { float t[4] = {0.1f * float(i), 0.2f, 0.3f, 1.f}; id.set_material_param(1, "Tint", t); }
+    id.end_edit();
+    CHECK(id.undo_depth() == depth + 1 && get_graph_param(id.assets, 1, "Tint", got) && std::fabs(got[0] - 0.4f) < 1e-6f);
+    CHECK(id.set_material_texture(1, "Albedo", (tmp / "inst" / "rock.png").generic_string()) && !id.set_material_texture(1, "Gloss", "x.png"));
+    // GraphTextures loads the override (a fake loader here) and writes its index into the block
+    GraphTextures gt;
+    int loads = 0;
+    gt.set_loader([&](const std::string&, std::vector<uint8_t>* px, uint32_t* w, uint32_t* h) { ++loads; *w = *h = 2; px->assign(16, 200); return true; });
+    const size_t tex0 = id.assets.textures.size();
+    CHECK(gt.resolve(id.assets) == 1 && loads == 1 && id.assets.textures.size() == tex0 + 1);
+    CHECK(get_graph_param(id.assets, 1, "Albedo", got) && int(got[0]) == int(tex0));
+    CHECK(get_graph_param(id.assets, 0, "Albedo", got) && int(got[0]) == -1);   // no override, no default: white
+    CHECK(gt.resolve(id.assets) == 0 && loads == 1);                            // nothing new
+    gt.detach(id.assets);
+    CHECK(id.assets.textures.size() == tex0);
+    CHECK(gt.resolve(id.assets) == 1 && loads == 2);                            // loaded again after a detach
+    gt.detach(id.assets);
+    // saved by name, loaded back
+    const std::string iproj = (tmp / "inst.ignis").string();
+    CHECK(id.save_project(iproj, &ierr));
+    Document il;
+    CHECK(il.load_project(iproj, &ierr));
+    CHECK(il.warnings().empty());
+    CHECK(get_graph_param(il.assets, 0, "Gloss", got) && got[0] == 0.9f);
+    CHECK(get_graph_param(il.assets, 1, "Gloss", got) && got[0] == 0.25f);
+    CHECK(get_graph_param(il.assets, 1, "Tint", got) && std::fabs(got[0] - 0.4f) < 1e-6f);
+    CHECK(il.assets.materials[1].graph_textures.count("Albedo") && il.assets.materials[1].graph_textures.at("Albedo") == (tmp / "inst" / "rock.png").lexically_normal().generic_string());
+    CHECK(il.reset_material_params(1) && il.assets.materials[1].graph_params.empty() && il.assets.materials[1].graph_textures.empty());
+    il.undo();
+    CHECK(!il.assets.materials[1].graph_textures.empty());
+    // another graph drops the instance values
+    MaterialLook nl = look_of(il.assets.materials[0]);
+    nl.graph = -1;
+    CHECK(il.set_material_look(0, nl) && il.assets.materials[0].graph_params.empty());
+  }
+
   // ---- prefabs spawned at run time (the script ABI's spawn_prefab) -------------------------------------------------------------------
   {
     Document pd;

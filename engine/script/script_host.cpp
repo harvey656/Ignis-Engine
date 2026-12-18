@@ -1,4 +1,6 @@
 #include "script/script_host.h"
+
+#include <filesystem>
 #include "physics/character.h"
 #include "ai/ai_scene.h"
 #include "net/determinism.h"
@@ -691,6 +693,66 @@ uint32_t host_bsp_box_visible(void* user, const float from[3], const float mn[3]
 }
 
 // ---- character controllers ----
+// ---- material graphs ----------------------------------------------------------------------------------------------------------------
+void graph_resolve(HostState& hs) {
+#ifdef IGNIS_WITH_ASSETS
+  hs.graph_textures.set_loader(load_image_rgba);
+#endif
+  std::vector<std::string> problems;
+  hs.graph_textures.resolve(*hs.assets, &problems);
+  for (const std::string& p : problems) std::fprintf(stderr, "material graph: %s\n", p.c_str());
+}
+
+uint32_t host_graph_load(void* user, const char* path) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.assets || !path || !*path) return kNoAsset;
+  std::error_code ec;
+  const std::string key = std::filesystem::weakly_canonical(std::filesystem::path(path), ec).generic_string();
+  if (auto it = hs.graph_files.find(key); it != hs.graph_files.end()) return it->second;
+  matgraph::Graph g;
+  std::string err;
+  if (!matgraph::load(path, &g, &err)) { std::fprintf(stderr, "material graph %s: %s\n", path, err.c_str()); return kNoAsset; }
+  MaterialGraphAsset a;
+  a.name = path;
+  a.compiled = matgraph::compile(g);
+  for (const matgraph::Diagnostic& d : a.compiled.errors) std::fprintf(stderr, "material graph %s: node %u: %s\n", path, d.node, d.message.c_str());
+  hs.assets->material_graphs.push_back(std::move(a));
+  const uint32_t idx = uint32_t(hs.assets->material_graphs.size() - 1);
+  hs.graph_files[key] = idx;
+  graph_resolve(hs);
+  return idx;
+}
+
+IgnisResult host_material_set_graph(void* user, uint32_t material, uint32_t graph) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.assets || material >= hs.assets->materials.size() || (graph != kNoAsset && graph >= hs.assets->material_graphs.size())) return IGNIS_ERR_INVALID_ARG;
+  MaterialData& m = hs.assets->materials[material];
+  m.graph = graph == kNoAsset ? -1 : int(graph);
+  m.graph_params.clear();
+  m.graph_textures.clear();
+  return IGNIS_OK;
+}
+
+IgnisResult host_material_set_param(void* user, uint32_t material, const char* name, const float value[4]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.assets || !name || !value) return IGNIS_ERR_INVALID_ARG;
+  return set_graph_param(*hs.assets, material, name, value) ? IGNIS_OK : IGNIS_ERR_INVALID_ARG;
+}
+
+uint32_t host_material_get_param(void* user, uint32_t material, const char* name, float out[4]) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.assets || !name || !out) return 0;
+  return get_graph_param(*hs.assets, material, name, out) ? 1u : 0u;
+}
+
+IgnisResult host_material_set_texture(void* user, uint32_t material, const char* name, const char* path) {
+  auto& hs = *static_cast<HostState*>(user);
+  if (!hs.assets || !name) return IGNIS_ERR_INVALID_ARG;
+  if (!set_graph_texture(*hs.assets, material, name, path ? path : "")) return IGNIS_ERR_INVALID_ARG;
+  graph_resolve(hs);
+  return IGNIS_OK;
+}
+
 IgnisResult host_character_add(void* user, IgnisEntity ie, float radius, float height, uint32_t player) {
   auto& hs = *static_cast<HostState*>(user);
   if (!hs.cworld) return IGNIS_ERR_INVALID_ARG;
@@ -1703,6 +1765,11 @@ void fill_host(IgnisHost& host, HostState& hs) {
   host.character_add = host_character_add;
   host.character_move = host_character_move;
   host.character_info = host_character_info;
+  host.material_graph_load = host_graph_load;
+  host.material_set_graph = host_material_set_graph;
+  host.material_set_param = host_material_set_param;
+  host.material_get_param = host_material_get_param;
+  host.material_set_texture = host_material_set_texture;
   host.audio_stop = host_audio_stop;
   host.audio_is_playing = host_audio_is_playing;
   host.audio_set_voice = host_audio_set_voice;

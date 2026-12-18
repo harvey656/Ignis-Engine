@@ -564,7 +564,7 @@ int run(const Options& opt) {
       if (!used && ui_is_escape_press(ev)) hs.quit = true;
     });
   }
-  size_t synced_meshes = assets.meshes.size(), synced_materials = assets.materials.size();
+  size_t synced_meshes = assets.meshes.size(), synced_materials = assets.materials.size(), synced_textures = assets.textures.size();
 
   auto last = std::chrono::steady_clock::now();
   std::vector<double> frame_ms;   // --frame-stats
@@ -720,10 +720,12 @@ int run(const Options& opt) {
       }
     }
     const uint32_t morphed = update_morphs(world, assets, std::getenv("IGNIS_CPU_MORPH") ? 0u : app.gpu_morph_targets());
-    if (morphed || water_moved || streamed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials) {
+    if (morphed || water_moved || streamed || assets.meshes.size() != synced_meshes || assets.materials.size() != synced_materials ||
+        assets.textures.size() != synced_textures) {   // (material graphs' textures arrive on their own)
       app.sync();
       synced_meshes = assets.meshes.size();
       synced_materials = assets.materials.size();
+      synced_textures = assets.textures.size();
     }
     if (!app.acquire()) continue;
     if (hs.ui) {

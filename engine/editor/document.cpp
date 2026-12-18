@@ -17,6 +17,44 @@
 #include "asset/import_settings.h"
 
 namespace ignis::editor {
+
+namespace {
+// A material's undoable state: its look, then its graph instance values (parameter block, texture overrides).
+std::vector<std::byte> encode_material(const MaterialLook& l, const MaterialData& m) {
+  std::vector<std::byte> b(sizeof l);
+  std::memcpy(b.data(), &l, sizeof l);
+  auto put = [&](const void* p, size_t n) { const size_t o = b.size(); b.resize(o + n); std::memcpy(b.data() + o, p, n); };
+  const uint32_t np = uint32_t(m.graph_params.size()), nt = uint32_t(m.graph_textures.size());
+  put(&np, 4);
+  if (np) put(m.graph_params.data(), np * 4);
+  put(&nt, 4);
+  for (const auto& [k, v] : m.graph_textures) { const uint32_t a = uint32_t(k.size()), c = uint32_t(v.size()); put(&a, 4); put(k.data(), a); put(&c, 4); put(v.data(), c); }
+  return b;
+}
+bool decode_material(const std::vector<std::byte>& b, MaterialLook* l, std::vector<float>* params, std::map<std::string, std::string>* tex) {
+  if (b.size() < sizeof *l) return false;
+  std::memcpy(l, b.data(), sizeof *l);
+  size_t o = sizeof *l;
+  auto u32 = [&](uint32_t* v) { if (o + 4 > b.size()) return false; std::memcpy(v, b.data() + o, 4); o += 4; return true; };
+  params->clear(); tex->clear();
+  uint32_t np = 0, nt = 0;
+  if (o == b.size()) return true;   // a look alone
+  if (!u32(&np) || o + size_t(np) * 4 > b.size()) return false;
+  params->resize(np);
+  if (np) std::memcpy(params->data(), b.data() + o, size_t(np) * 4);
+  o += size_t(np) * 4;
+  if (!u32(&nt)) return false;
+  for (uint32_t i = 0; i < nt; ++i) {
+    uint32_t a = 0, c = 0;
+    if (!u32(&a) || o + a > b.size()) return false;
+    std::string k(reinterpret_cast<const char*>(b.data() + o), a); o += a;
+    if (!u32(&c) || o + c > b.size()) return false;
+    (*tex)[k] = std::string(reinterpret_cast<const char*>(b.data() + o), c); o += c;
+  }
+  return true;
+}
+}  // namespace
+
 namespace fs = std::filesystem;
 
 static_assert(sizeof(Entity) == 8, "portable snapshots store a uid in the bytes of an Entity");
@@ -383,10 +421,14 @@ void Document::apply(const Op& op) {
       break;
     }
     case Op::Kind::Material: {
-      if (op.uid >= assets.materials.size() || op.after.size() != sizeof(MaterialLook)) break;
       MaterialLook l;
-      std::memcpy(&l, op.after.data(), sizeof l);
-      apply_look(l, &assets.materials[size_t(op.uid)]);
+      std::vector<float> params;
+      std::map<std::string, std::string> tex;
+      if (op.uid >= assets.materials.size() || !decode_material(op.after, &l, &params, &tex)) break;
+      MaterialData& m = assets.materials[size_t(op.uid)];
+      apply_look(l, &m);
+      m.graph_params = std::move(params);
+      m.graph_textures = std::move(tex);
       break;
     }
   }
@@ -1073,22 +1115,71 @@ bool Document::set_material_look(uint32_t index, const MaterialLook& look) {
   if (after.graph < 0 || size_t(after.graph) >= graphs_.size()) after.graph = -1;
   if (before == after) return false;
   material_baseline_.emplace(index, before);   // the first edit remembers what the files said
+  const MaterialData& m = assets.materials[index];
+  MaterialData next = m;
+  if (after.graph != before.graph) { next.graph_params.clear(); next.graph_textures.clear(); }   // another graph: its own defaults
+  material_op(index, encode_material(before, m), encode_material(after, next));
+  return true;
+}
+
+void Document::material_op(uint32_t index, std::vector<std::byte> before, std::vector<std::byte> after) {
   Transaction tx;
   tx.label = "Edit material " + std::to_string(index);
   Op op;
   op.kind = Op::Kind::Material;
   op.uid = index;
-  op.before.resize(sizeof before); std::memcpy(op.before.data(), &before, sizeof before);
-  op.after.resize(sizeof after); std::memcpy(op.after.data(), &after, sizeof after);
+  op.before = std::move(before);
+  op.after = std::move(after);
   tx.ops.push_back(std::move(op));
   exec(std::move(tx));
+}
+
+bool Document::set_material_param(uint32_t index, const std::string& name, const float v[4]) {
+  if (sim_active_ || index >= assets.materials.size()) return false;
+  float cur[4];
+  if (!get_graph_param(assets, index, name, cur) || std::memcmp(cur, v, 16) == 0) return false;
+  const MaterialData was = assets.materials[index];
+  if (!set_graph_param(assets, index, name, v)) return false;
+  const MaterialData next = assets.materials[index];
+  assets.materials[index] = was;   // exec() applies it
+  const MaterialLook l = look_of(was);
+  material_baseline_.emplace(index, l);
+  material_op(index, encode_material(l, was), encode_material(l, next));
+  return true;
+}
+
+bool Document::set_material_texture(uint32_t index, const std::string& name, const std::string& path) {
+  if (sim_active_ || index >= assets.materials.size()) return false;
+  const matgraph::Param* p = find_graph_param(assets, index, name);
+  if (!p || p->kind != matgraph::ParamKind::Texture) return false;
+  MaterialData next = assets.materials[index];
+  auto it = next.graph_textures.find(name);
+  if ((it == next.graph_textures.end() && path.empty()) || (it != next.graph_textures.end() && it->second == path)) return false;
+  if (path.empty()) next.graph_textures.erase(name);
+  else next.graph_textures[name] = path;
+  const MaterialLook l = look_of(assets.materials[index]);
+  material_baseline_.emplace(index, l);
+  material_op(index, encode_material(l, assets.materials[index]), encode_material(l, next));
+  return true;
+}
+
+bool Document::reset_material_params(uint32_t index) {
+  if (sim_active_ || index >= assets.materials.size()) return false;
+  const MaterialData& m = assets.materials[index];
+  if (m.graph_params.empty() && m.graph_textures.empty()) return false;
+  MaterialData next = m;
+  next.graph_params.clear();
+  next.graph_textures.clear();
+  const MaterialLook l = look_of(m);
+  material_op(index, encode_material(l, m), encode_material(l, next));
   return true;
 }
 
 size_t Document::material_overrides() const {
   size_t n = 0;
   for (const auto& [index, base] : material_baseline_)
-    if (index < assets.materials.size() && !(look_of(assets.materials[index]) == base)) ++n;
+    if (index < assets.materials.size() && (!(look_of(assets.materials[index]) == base) || !assets.materials[index].graph_params.empty() ||
+                                            !assets.materials[index].graph_textures.empty())) ++n;
   return n;
 }
 
@@ -1314,6 +1405,21 @@ bool Document::load_project(const std::string& path, std::string* error) {
           else staged_warnings.push_back("a material refers to a material graph that does not exist; it draws without one");
         }
         apply_look(l, &staged_assets.materials[idx]);
+        if (const json::Value* pv = o.find("params"); pv && pv->is_object())
+          for (const auto& [name, val] : pv->as_object()) {
+            float v[4] = {0, 0, 0, 0};
+            if (!val.is_array()) continue;
+            for (size_t k = 0; k < 4 && k < val.as_array().size(); ++k) if (val.as_array()[k].is_number()) v[k] = float(val.as_array()[k].as_number());
+            if (!set_graph_param(staged_assets, idx, name, v)) staged_warnings.push_back("material " + std::to_string(idx) + ": its graph has no parameter \"" + name + "\"");
+          }
+        if (const json::Value* tv = o.find("textures"); tv && tv->is_object())
+          for (const auto& [name, val] : tv->as_object()) {
+            if (!val.is_string()) continue;
+            fs::path tp(val.as_string());
+            if (tp.is_relative()) tp = fs::absolute(fs::path(path)).parent_path() / tp;
+            if (!set_graph_texture(staged_assets, idx, name, tp.lexically_normal().generic_string()))
+              staged_warnings.push_back("material " + std::to_string(idx) + ": its graph has no texture parameter \"" + name + "\"");
+          }
       }
     }
     if (const json::Value* bv = doc.find("bookmarks"); bv && bv->is_array()) {
@@ -1472,21 +1578,52 @@ bool Document::save_project(const std::string& path, std::string* error) {
     }
     {
       json::Value mats = json::Value::array();
-      for (const auto& [index, base] : material_baseline_) {
+      std::set<uint32_t> listed;
+      for (const auto& [index, base] : material_baseline_) listed.insert(index);
+      for (uint32_t index = 0; index < assets.materials.size(); ++index)
+        if (!assets.materials[index].graph_params.empty() || !assets.materials[index].graph_textures.empty()) listed.insert(index);
+      for (uint32_t index : listed) {
         if (index >= assets.materials.size()) continue;
-        const MaterialLook cur = look_of(assets.materials[index]);
-        if (cur == base) continue;
+        const MaterialData& md = assets.materials[index];
+        const MaterialLook cur = look_of(md);
+        auto bit = material_baseline_.find(index);
+        const bool look_changed = bit != material_baseline_.end() && !(cur == bit->second);
+        json::Value params = json::Value::object(), texs = json::Value::object();
+        if (cur.graph >= 0 && size_t(cur.graph) < assets.material_graphs.size()) {
+          if (!md.graph_params.empty())
+            for (const matgraph::Param& gp : assets.material_graphs[size_t(cur.graph)].compiled.params) {
+              float v[4];
+              if (gp.kind == matgraph::ParamKind::Texture || !get_graph_param(assets, index, gp.name, v)) continue;
+              json::Value a = json::Value::array();
+              for (float f : v) a.push(double(f));
+              params.set(gp.name, std::move(a));
+            }
+          for (const auto& [name, tp] : md.graph_textures) {
+            std::string pth = fs::path(tp).generic_string();
+            try {
+              if (fs::path(tp).is_absolute()) { const fs::path rel = fs::relative(fs::path(tp), dir); if (!rel.empty()) pth = rel.generic_string(); }
+            } catch (...) {
+            }
+            texs.set(name, pth);
+          }
+        }
+        const bool has_params = !params.as_object().empty() || !texs.as_object().empty();
+        if (!look_changed && !has_params) continue;
         json::Value o = json::Value::object();
         o.set("index", double(index));
-        json::Value bc = json::Value::array(), em = json::Value::array();
-        for (int i = 0; i < 4; ++i) bc.push(double(cur.base_color[i]));
-        for (int i = 0; i < 3; ++i) em.push(double(cur.emissive[i]));
-        o.set("base_color", std::move(bc));
-        o.set("emissive", std::move(em));
-        o.set("metallic", double(cur.metallic)); o.set("roughness", double(cur.roughness));
-        o.set("normal_scale", double(cur.normal_scale)); o.set("occlusion_strength", double(cur.occlusion_strength)); o.set("alpha_cutoff", double(cur.alpha_cutoff));
-        o.set("alpha", double(cur.alpha)); o.set("unlit", cur.unlit != 0); o.set("double_sided", cur.double_sided != 0);
-        if (cur.graph >= 0) o.set("graph", double(cur.graph));
+        if (look_changed) {
+          json::Value bc = json::Value::array(), em = json::Value::array();
+          for (int i = 0; i < 4; ++i) bc.push(double(cur.base_color[i]));
+          for (int i = 0; i < 3; ++i) em.push(double(cur.emissive[i]));
+          o.set("base_color", std::move(bc));
+          o.set("emissive", std::move(em));
+          o.set("metallic", double(cur.metallic)); o.set("roughness", double(cur.roughness));
+          o.set("normal_scale", double(cur.normal_scale)); o.set("occlusion_strength", double(cur.occlusion_strength)); o.set("alpha_cutoff", double(cur.alpha_cutoff));
+          o.set("alpha", double(cur.alpha)); o.set("unlit", cur.unlit != 0); o.set("double_sided", cur.double_sided != 0);
+          if (cur.graph >= 0) o.set("graph", double(cur.graph));
+        }
+        if (!params.as_object().empty()) o.set("params", std::move(params));
+        if (!texs.as_object().empty()) o.set("textures", std::move(texs));
         mats.push(std::move(o));
       }
       if (!mats.as_array().empty()) doc.set("materials", std::move(mats));
