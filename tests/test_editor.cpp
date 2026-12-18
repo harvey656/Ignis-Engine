@@ -1005,6 +1005,53 @@ int main() {
     mb.end_simulation();
   }
 
+  // ---- material graphs: library, assignment (undoable), project round trip with the .igmat files ------------------------------------------
+  {
+    Document gd;
+    std::string gerr;
+    matgraph::Graph g = matgraph::default_graph();
+    const uint32_t c = g.add("Color", -200, 0);
+    g.prop(c, "Value")->v = {0.f, 1.f, 0.f, 1.f};
+    CHECK(g.connect(c, 0, g.output_node(), uint32_t(g.input_index(*g.find(g.output_node()), "BaseColor"))));
+    const std::string gpath = (tmp / "graphs" / "green.igmat").generic_string();
+    const uint32_t gi = gd.add_material_graph(gpath, g);
+    CHECK(gi == 0 && gd.material_graph_files().size() == 1 && gd.assets.material_graphs.size() == 1 && gd.assets.material_graphs[0].compiled.ok);
+    CHECK(gd.material_graph_files()[0].modified && gd.dirty());
+    MaterialLook gl = look_of(gd.assets.materials[1]);
+    gl.graph = 0;
+    CHECK(gd.set_material_look(1, gl) && gd.assets.materials[1].graph == 0);
+    gd.undo();
+    CHECK(gd.assets.materials[1].graph == -1);
+    gd.redo();
+    CHECK(gd.assets.materials[1].graph == 0);
+    gl.graph = 5;   // no such graph: none
+    CHECK(gd.set_material_look(1, gl) && gd.assets.materials[1].graph == -1);
+    gd.undo();
+    // an edit recompiles (a new hash), and a broken graph keeps its errors
+    const uint64_t h0 = gd.assets.material_graphs[0].compiled.hash;
+    g.prop(c, "Value")->v = {1.f, 0.f, 0.f, 1.f};
+    CHECK(gd.set_material_graph(0, g) && gd.assets.material_graphs[0].compiled.hash != h0);
+    CHECK(!gd.set_material_graph(3, g));
+    // saved with the project: the graph file first, then the list and the assignment
+    const std::string gproj = (tmp / "graphs.ignis").string();
+    CHECK(gd.save_project(gproj, &gerr));
+    CHECK(std::filesystem::exists(gpath) && !gd.material_graph_files()[0].modified);
+    Document gl2;
+    CHECK(gl2.load_project(gproj, &gerr));
+    CHECK(gl2.material_graph_files().size() == 1 && gl2.assets.material_graphs.size() == 1 && gl2.assets.materials[1].graph == 0);
+    CHECK(gl2.assets.material_graphs[0].compiled.hash == gd.assets.material_graphs[0].compiled.hash && gl2.warnings().empty() && !gl2.dirty());
+    uint32_t again = 9;
+    CHECK(gl2.open_material_graph(gpath, &again) && again == 0 && gl2.material_graph_files().size() == 1);   // already open
+    CHECK(!gl2.open_material_graph((tmp / "nope.igmat").string(), &again, &gerr) && !gerr.empty());
+    // a missing graph file: the slot stays (indices hold), with a warning
+    std::filesystem::remove(gpath);
+    Document gm;
+    CHECK(gm.load_project(gproj, &gerr));
+    CHECK(gm.material_graph_files().size() == 1 && !gm.warnings().empty());
+    gm.new_project();
+    CHECK(gm.material_graph_files().empty() && gm.assets.material_graphs.empty());
+  }
+
   // ---- prefabs spawned at run time (the script ABI's spawn_prefab) -------------------------------------------------------------------
   {
     Document pd;

@@ -9,9 +9,9 @@ namespace {
 const Workspace kWorkspaces[kWorkspaceCount] = {
   {"level_design", "Level Design", ICON_MAP, false, "Build the scene: place, transform and edit entities",
    {"Hierarchy"}, {"Inspector", "Layers"}, {"Assets", "Meshes", "Materials", "Console"}, {"Viewport"}, 0.19f, 0.25f, 0.27f},
-  {"material_graph", "Material Graph", ICON_WORKFLOW, true,
-   "Node-based material editing arrives in a later version. Until then the Materials panel edits every material's parameters.",
-   {"Materials"}, {"Viewport"}, {"Console"}, {"*"}, 0.30f, 0.30f, 0.20f},
+  {"material_graph", "Material Graph", ICON_WORKFLOW, false,
+   "Build materials from nodes (.igmat): links, parameters and errors per node; the viewport previews them live",
+   {"Materials"}, {"Viewport"}, {"Console"}, {"Material Graph"}, 0.22f, 0.32f, 0.22f},
   {"particles", "IgnisFX Particle", ICON_SPARKLES, false, "Design particle effects (.vfx) and preview them in the scene",
    {"Hierarchy"}, {"Particles", "Inspector"}, {"Console", "Assets"}, {"Viewport"}, 0.17f, 0.36f, 0.22f},
   {"sequencer", "Sequencer", ICON_CLAPPERBOARD, true,

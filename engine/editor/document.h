@@ -95,9 +95,10 @@ struct MaterialLook {
   float metallic = 0.f, roughness = 0.8f, normal_scale = 1.f, occlusion_strength = 1.f, alpha_cutoff = 0.5f;
   uint32_t alpha = 0;   // MaterialAlpha: 0 opaque, 1 mask, 2 blend
   uint32_t unlit = 0, double_sided = 0;
+  int32_t graph = -1;   // material graph (Document::material_graph_files() / SceneAssets::material_graphs), -1: none
   bool operator==(const MaterialLook& o) const;
 };
-static_assert(sizeof(MaterialLook) == 15 * 4, "MaterialLook must stay free of padding: operator== compares its bytes");
+static_assert(sizeof(MaterialLook) == 16 * 4, "MaterialLook must stay free of padding: operator== compares its bytes");
 MaterialLook look_of(const MaterialData& m);
 void apply_look(const MaterialLook& l, MaterialData* m);
 
@@ -250,6 +251,18 @@ public:
   void add_bookmark(const CameraBookmark& b) { bookmarks.push_back(b); env_dirty_ = true; }
   void remove_bookmark(size_t i) { if (i < bookmarks.size()) { bookmarks.erase(bookmarks.begin() + std::ptrdiff_t(i)); env_dirty_ = true; } }
   size_t material_overrides() const;                                   // materials that differ from what loading produced
+  // ---- material graphs (docs/MATERIALS.md) ----------------------------------------------------------------------------------------
+  // Node graphs kept in .igmat files; assets.material_graphs holds their compiled forms in the same order, and materials point at them by
+  // index (MaterialLook::graph, undoable like every material edit). Graph edits themselves are not undoable here (the graph editor keeps
+  // its own history) but mark the project modified; save_project() also writes every graph changed since it was last saved. The project
+  // file lists the graphs ("material_graphs", paths relative to it); a graph that fails to load stays in the list (empty) with a warning.
+  struct GraphFile { std::string path; matgraph::Graph graph; bool modified = false; };
+  const std::vector<GraphFile>& material_graph_files() const { return graphs_; }
+  uint32_t add_material_graph(const std::string& path, const matgraph::Graph& g);   // a new (unsaved) graph; returns its index
+  // Loads a .igmat file; a file already open returns its index. False (and *error) when it cannot be read.
+  bool open_material_graph(const std::string& path, uint32_t* index, std::string* error = nullptr);
+  bool set_material_graph(uint32_t index, const matgraph::Graph& g);   // recompiles it; false for a bad index or while simulating
+  bool save_material_graph(uint32_t index, const std::string& path = "", std::string* error = nullptr);   // path "": its own
   bool add_component(uint64_t uid, ComponentId comp);  // zeroed, except Entity fields which become invalid
   bool remove_component(uint64_t uid, ComponentId comp);
   // Group the edits made between begin_edit and end_edit into one undo step (e.g. while dragging a slider).
@@ -349,6 +362,7 @@ private:
   bool session_active_ = false;
   uint64_t next_tx_id_ = 1, saved_tx_id_ = 0;
   bool env_dirty_ = false;
+  std::vector<GraphFile> graphs_;   // parallel to assets.material_graphs
   std::map<uint32_t, MaterialLook> material_baseline_;   // material index -> its look before the first edit (what the files say)
   uint64_t world_epoch_ = 0;
   std::shared_ptr<EnvironmentMap> env_map_;

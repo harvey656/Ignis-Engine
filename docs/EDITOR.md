@@ -19,7 +19,7 @@ arrangement, and remembers how you rearranged it. View > Reset layout puts the c
 | Workspace | Panels |
 |---|---|
 | Level Design | Viewport, Hierarchy, Inspector, Layers, Assets, Meshes, Materials, Console |
-| Material Graph *(preview)* | Materials, Viewport, Console; the node editor comes in a later version |
+| Material Graph | Material Graph (node canvas), Materials, Viewport (live preview), Console; see [MATERIALS.md](MATERIALS.md#the-editor) |
 | IgnisFX Particle | Viewport, Hierarchy, Particles, Inspector, Console, Assets |
 | Sequencer *(preview)* | Viewport, Hierarchy, Inspector, Animation; timelines come in a later version |
 | UI Designer | UI Designer, Viewport (live preview), Assets, Console |
@@ -280,6 +280,8 @@ Edits are saved in the project as `"materials"` overrides (`index` plus the chan
 flows through for everything you did not touch. Material indices are positions in the project's asset table (built-ins first, then each imported file in order), so keep the import order when
 editing the project by hand; an override that names a missing material is ignored with a warning. Edits are refused while simulating.
 `ignis_editor --headless-ui out.png --import FILE.gltf --material-edit INDEX,R,G,B,ROUGHNESS` (index -1 = the last material) makes one edit before the first frame (the `editor_material_*` ctest).
+
+Node-based materials are edited in the **Material Graph** workspace: see [MATERIALS.md](MATERIALS.md#the-editor).
 
 ## Animation preview
 

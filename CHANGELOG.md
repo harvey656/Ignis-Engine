@@ -26,6 +26,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Material graphs, stage 2: both renderers draw graph materials (`SceneAssets::material_graphs`, `MaterialData::graph` and
   `graph_params`): pipelines per graph, built on first use and when the graph changes; per-material parameter blocks that change without
   rebuilding; cut-out graphs also in shadows and the depth pre-pass. `SceneRenderOptions::time` feeds the Time node.
+- Material graphs, stage 3: the editor's Material Graph workspace is a node editor: add nodes by category or search, link pins, edit
+  properties and input values, errors shown on their nodes, its own undo history. Edits recompile at once and the viewport shows the
+  result live. Graphs are saved as `.igmat` files listed in the project, and assigned to materials from the panel (undoable).
 
 ### 0.1.4 (2026-12-18)
 

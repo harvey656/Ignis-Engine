@@ -124,6 +124,10 @@ public:
   void set_window_state(const WindowState& s) { win_state_ = s; }
   WindowCommand take_window_command() { const WindowCommand c = win_cmd_; win_cmd_ = WindowCommand::None; return c; }
   // Edit > Reload Shaders: main.cpp recompiles changed shader sources (docs/SHADERS.md) and reports with shader_report().
+  // Material Graph editor, scripted (headless tests): makes a graph, wires it through the same edits the canvas makes, assigns it to
+  // `material` (~0u: the selection's) and returns a report. `broken`: also wires an error the panel must show on its node.
+  std::string material_graph_demo(uint32_t material, bool broken);
+  struct GraphEditor;   // the Material Graph panel's state (editor/material_graph_panel.cpp)
   bool take_shader_reload() { const bool r = shader_reload_; shader_reload_ = false; return r; }
   void request_shader_reload() { shader_reload_ = true; }
   void shader_report(const std::string& summary, const std::string& errors, bool popup);   // popup: errors in a dialog, else in the console
@@ -446,6 +450,13 @@ private:
   void ai_node_ui(const ai::Tree& tree, uint32_t id, const ai::Runner* runner);
   std::string ai_document_path(const std::string& file) const;
   void material_panel();
+  // ---- Material Graph workspace (editor/material_graph_panel.cpp, docs/MATERIALS.md) ----
+  std::shared_ptr<GraphEditor> graph_ed_;   // made on first use
+  GraphEditor& graph_editor();
+  bool graph_focused_ = false;              // the graph canvas has focus: Undo / Redo / Delete act on the graph
+  void material_graph_panel();
+  void graph_undo();
+  void graph_redo();
   uint32_t selected_material() const;
   uint32_t material_sel_ = 0;
   void terrain_viewport(ImDrawList* dl, const ViewSpec& v);

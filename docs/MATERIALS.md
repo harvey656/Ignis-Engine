@@ -9,7 +9,7 @@ material.
 |---|---|---|
 | 1 | Graph core: data model, node library, `.igmat` files, type checking, HLSL code generation, the mesh-shader hook | done |
 | 2 | Renderer: graph materials on both backends (pipelines per graph, parameter blocks, cut-out graphs in the depth passes) | done |
-| 3 | Editor: node graph editor with live preview and error display, hot recompile | planned |
+| 3 | Editor: node graph editor with live preview and error display, hot recompile | done |
 | 4 | Material instances (parameter overrides), scripts setting parameters, packaging, sample, docs | planned |
 
 ## Graphs (`render/material_graph.h`)
@@ -93,6 +93,36 @@ m.graph_params = {...};   // optional: one float4 per parameter in slot order (t
   shadow and depth passes. The depth passes only know the uv, so an Opacity that depends on the world position, normal or view direction
   is evaluated with those at zero there (its shadow may not match).
 - Time: `SceneRenderOptions::time` (seconds) drives the Time and Panner nodes (a wind frame's own time wins when there is one).
+
+## The editor
+
+The editor's **Material Graph** workspace (menu row: *Material Graph*) edits graphs on a node canvas, with the Materials panel on the
+left, the viewport as the live preview on the right and the Console below.
+
+- **Graphs.** The combo at the top picks one of the project's graphs; the buttons make a new one (`materials/materialN.igmat` next to
+  the project), open a `.igmat` file, save it, or save it under another name. *Save Project* writes every changed graph too and lists
+  them in the project file (`"material_graphs"`, paths relative to it). A graph that fails to load keeps its slot (empty) with a warning.
+- **Assigning.** Pick a material in the second combo (*Pick* takes the selected entity's) and press *Assign*: the material draws with
+  the graph (an undoable material edit, saved with the material's other overrides as `"graph"`). *Unassign* takes it off.
+- **Canvas.** Right-click the empty canvas for the add-node menu (by category, or type to search); drag from a pin to a pin to link
+  (either direction); drag a linked input away to unlink or move the link; drag nodes to move them (Ctrl+click adds to the selection);
+  middle- or right-drag pans, the wheel zooms, F frames the graph, Delete removes the selection (the Output node stays), Ctrl+D
+  duplicates. Right-click a node for Duplicate / Disconnect inputs / Delete. Links that would make a loop are refused. Pins are
+  coloured by type (float grey, float2 green, float3 yellow, float4 pink, any blue).
+- **Details.** The panel on the right edits the selected node: its properties (parameter names, constant values, colours, the mask's
+  channels, texture paths) and the values of unconnected inputs. Below it are the graph's errors and warnings (click one to jump to its
+  node) and the parameters the graph exposes.
+- **Errors per node.** Every edit recompiles the graph at once on the CPU: a node with an error gets a red outline and a warning icon,
+  and hovering it shows the message. A graph with errors draws as the plain material.
+- **Hot recompile.** Once an edit settles (no slider held, a fifth of a second passed) the graph goes to the document; the renderers
+  see the new hash and rebuild that graph's pipelines, so the viewport shows the change. Parameter value changes only refill the
+  parameter block. The editor's clock drives the Time node.
+- **Undo.** While the canvas (or the details) has focus, Undo / Redo step through the graph's own history (200 steps); elsewhere they
+  undo document edits as usual, assignments included.
+
+`ignis_editor --headless-ui out.png --select Sphere --material-graph-demo good|broken` builds a graph through the editor's edit paths
+(noise blending a vector parameter and a colour into Base Color), assigns it to the selection's material and reports what compiled and
+how many graph pipelines the renderer built (`editor_material_graph_*` ctests); `broken` also wires a type error.
 
 ## The shader side
 

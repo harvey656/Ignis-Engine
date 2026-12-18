@@ -940,7 +940,7 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
   include(cmake/IgnisEditorDeps.cmake)
   include(cmake/IgnisEditorFonts.cmake)
   add_library(ignis_editor_fonts STATIC ${IGNIS_EDITOR_FONT_SOURCES})
-  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/bsp_view.cpp editor/import_view.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/package_panel.cpp editor/file_browser.cpp)
+  add_executable(ignis_editor_app editor/main.cpp editor/editor_ui.cpp editor/chrome.cpp editor/workspaces.cpp editor/outliner.cpp editor/viewport_header.cpp editor/content_browser.cpp editor/layers_panel.cpp editor/tools.cpp editor/brush_tools.cpp editor/brush_edit.cpp editor/bsp_view.cpp editor/import_view.cpp editor/thumbnails.cpp editor/theme.cpp editor/terrain_panel.cpp editor/sky_panel.cpp editor/nav_panel.cpp editor/ai_panel.cpp editor/net_panel.cpp editor/lockstep_panel.cpp editor/material_panel.cpp editor/material_graph_panel.cpp editor/vfx_panel.cpp editor/ui_designer_panel.cpp editor/project_settings_panel.cpp editor/plugins_panel.cpp editor/package_panel.cpp editor/file_browser.cpp)
   set_target_properties(ignis_editor_app PROPERTIES OUTPUT_NAME ignis_editor)
   target_include_directories(ignis_editor_app PRIVATE editor samples/common engine)
   target_compile_definitions(ignis_editor_app PRIVATE IGNIS_SAMPLE_ASSETS="${CMAKE_SOURCE_DIR}/samples/assets")
@@ -996,6 +996,14 @@ if(IGNIS_EDITOR AND IGNIS_ASSETS AND TARGET ignis_platform AND (IGNIS_VULKAN OR 
         add_test(NAME editor_workspaces_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_workspaces_${api}.png
                  --workspace-tour --frames 37 --validation)
         set_tests_properties(editor_workspaces_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 PASS_REGULAR_EXPRESSION "workspaces: 12 / 12 ok")
+        add_test(NAME editor_material_graph_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_material_graph_${api}.png
+                 --size 1400x850 --frames 8 --select Sphere --material-graph-demo good --validation)
+        set_tests_properties(editor_material_graph_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "links=ok cycle_refused=1 compiled=ok params=1 errors=0.*material 0 uses it.*validation messages: 0")
+        add_test(NAME editor_material_graph_broken_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_material_graph_broken_${api}.png
+                 --size 1400x850 --frames 8 --select Sphere --material-graph-demo broken --validation)
+        set_tests_properties(editor_material_graph_broken_${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                             PASS_REGULAR_EXPRESSION "compiled=errors params=0 errors=1.*error on Cross [0-9]+: input A needs a float3.*pipelines=0")
         add_test(NAME editor_outliner_${api} COMMAND ignis_editor_app --api ${api} --headless-ui ${CMAKE_BINARY_DIR}/editor_outliner_${api}.png
                  --import ${CMAKE_SOURCE_DIR}/samples/assets/checker_cubes.gltf --hide parent_cube --lock Sphere --focus Layers
                  --assets-dir ${CMAKE_SOURCE_DIR}/samples/assets --frames 12 --validation)

@@ -752,8 +752,11 @@ void EditorUi::shortcuts() {
   if (action("sim.step")) step_simulation();
   const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && (selected_terrain().valid() || selected_voxel().valid() || selected_scatter().valid());  // sculpt strokes have their own history
   const bool vx = selected_voxel().valid(), sx = selected_scatter().valid();
-  if (action("edit.undo")) { if (terrain_keys) (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo()); else doc_.undo(); }
-  if (action("edit.redo") || action("edit.redo_alt")) { if (terrain_keys) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else doc_.redo(); }
+  if (graph_focused_) {   // the Material Graph panel keeps its own history (editor/material_graph_panel.cpp)
+    if (action("edit.undo")) graph_undo();
+    if (action("edit.redo") || action("edit.redo_alt")) graph_redo();
+  } else if (action("edit.undo")) { if (terrain_keys) (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo()); else doc_.undo(); }
+  if (!graph_focused_ && (action("edit.redo") || action("edit.redo_alt"))) { if (terrain_keys) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else doc_.redo(); }
   if (action("file.save")) save_project();
   if (action("file.save_as"))
     dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });
@@ -764,6 +767,7 @@ void EditorUi::shortcuts() {
     for (int i = 0; i < 9; ++i)
       if (ImGui::IsKeyPressed(ImGuiKey(int(ImGuiKey_1) + i), false)) { if (io.KeyShift) save_bookmark(size_t(i) < doc_.bookmarks.size() ? size_t(i) : ~size_t(0)); else recall_bookmark(size_t(i)); }
   }
+  if (graph_focused_) return;   // Delete, Duplicate, ... act on graph nodes there
   if (action("view.align_view")) align_view_to_selection();
   if (action("view.align_selection")) align_selection_to_view();
   if (action("edit.duplicate")) duplicate_selection();

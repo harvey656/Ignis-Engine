@@ -17,6 +17,7 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#include "render/shader_compiler.h"
 #include "render/shader_reload.h"
 #ifdef IGNIS_WITH_VULKAN_BACKEND
 #include <imgui_impl_vulkan.h>
@@ -43,6 +44,9 @@ using namespace ignis;
 using namespace ignis::editor;
 
 namespace {
+// Seconds the editor has run (fixed steps in headless runs): what material graphs' Time node reads.
+float g_graph_time = 0.f;
+
 struct Options {
   std::string api, project, headless_png, import_gltf, select_name, filter, view, focus;
   bool audio_demo = false, vfx_demo = false, no_audio = false, terrain_demo = false, voxel_demo = false, scatter_demo = false;
@@ -82,6 +86,7 @@ struct Options {
   std::string tool;          // --tool ID: the viewport tool to start with (select, move, ..., eyedropper); prints the tool's last result
   int place_kind = 1;        // --place-kind K: what the Place tool puts down (0 empty .. 7 spot light, -1 the selected prefab)
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
+  int material_graph_demo = -1;   // --material-graph-demo good|broken: builds a graph through the Material Graph editor and assigns it to the selection's material (1 = broken)
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
   float vfx_scroll = -1.f;
@@ -113,6 +118,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--view-tools")) o->view_tools = true;
+    else if (!std::strcmp(argv[i], "--material-graph-demo")) { const char* v = next(); if (!v) return false; o->material_graph_demo = !std::strcmp(v, "broken") ? 1 : 0; }
     else if (!std::strcmp(argv[i], "--material-edit")) { const char* v = next(); if (!v) return false; o->material_edit = v; }
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
     else if (!std::strcmp(argv[i], "--audio-demo")) o->audio_demo = true;
@@ -358,6 +364,7 @@ struct VulkanHost {
         ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
       }
       ro.particles = ui.particle_frame();
+      ro.time = g_graph_time;   // material graphs' Time node
       ro.occlusion = ui.occlusion_culler();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
@@ -590,6 +597,7 @@ struct D3D12Host {
         ro.shadows &= ps.shadows; ro.ssao &= ps.ssao; ro.bloom &= ps.bloom; ro.taa &= ps.taa; ro.dof &= ps.dof; ro.auto_exposure &= ps.auto_exposure;
       }
       ro.particles = ui.particle_frame();
+      ro.time = g_graph_time;   // material graphs' Time node
       ro.occlusion = ui.occlusion_culler();
       stats = renderer->add_passes(g, doc.world, ui.view(), vp, vw, vh, ro);
       }
@@ -801,6 +809,10 @@ int run(const Options& opt) {
     doc.set_material_look(idx, look);
     std::printf("material-edit: material %u base=(%.2f,%.2f,%.2f) roughness=%.2f overrides=%zu dirty=%d\n", idx, r, g, b, rough, doc.material_overrides(), doc.dirty() ? 1 : 0);
     ui.focus_panel("Materials");
+  }
+  if (opt.material_graph_demo >= 0) {
+    std::printf("%s\n", ui.material_graph_demo(~0u, opt.material_graph_demo == 1).c_str());
+    ui.set_workspace("material_graph");
   }
   if (opt.view_tools) {
     FlyCamera& cam = ui.camera();
@@ -1301,6 +1313,7 @@ int run(const Options& opt) {
     last = now;
     if (headless) dt = 1.f / 60.f;
     dt = std::min(dt, 0.1f);
+    g_graph_time += dt;
     fps = fps * 0.9f + 0.1f / std::max(dt, 1e-4f);
 
     if (!host.begin_frame()) {
@@ -1688,6 +1701,12 @@ int run(const Options& opt) {
         if (!opt.hide.empty() && (!h || stats.draws >= draws_before_hide)) rc = 7;
       }
       if (opt.thumb_report) std::printf("%s\n", ui.thumbnail_report().c_str());
+      if (opt.material_graph_demo >= 0) {
+        std::printf("material-graph: pipelines=%u graphs=%zu%s%s\n", host.renderer->material_graph_pipelines(), doc.assets.material_graphs.size(),
+                    host.renderer->material_graph_log().empty() ? "" : " log: ", host.renderer->material_graph_log().c_str());
+        const uint32_t want = opt.material_graph_demo == 1 ? 0u : 1u;   // a broken graph draws as the plain material
+        if (host.renderer->material_graph_pipelines() != want && ShaderCompiler::get().available()) rc = 8;
+      }
       if (!opt.tool.empty()) std::printf("tool: %s, %s\n", EditorUi::tool_id(ui.tool()), ui.tool_report().empty() ? "no result" : ui.tool_report().c_str());
       if (opt.workspace_tour) {
         std::printf("workspaces: %d / %zu ok%s%s\n", tour_ok, kWorkspaceCount, tour_bad.empty() ? "" : " - ", tour_bad.c_str());

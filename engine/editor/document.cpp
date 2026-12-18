@@ -1048,6 +1048,7 @@ MaterialLook look_of(const MaterialData& m) {
   for (int i = 0; i < 3; ++i) l.emissive[i] = m.emissive[i];
   l.metallic = m.metallic; l.roughness = m.roughness; l.normal_scale = m.normal_scale; l.occlusion_strength = m.occlusion_strength; l.alpha_cutoff = m.alpha_cutoff;
   l.alpha = uint32_t(m.alpha); l.unlit = m.unlit ? 1u : 0u; l.double_sided = m.double_sided ? 1u : 0u;
+  l.graph = m.graph < 0 ? -1 : int32_t(m.graph);
   return l;
 }
 void apply_look(const MaterialLook& l, MaterialData* m) {
@@ -1056,6 +1057,8 @@ void apply_look(const MaterialLook& l, MaterialData* m) {
   m->metallic = l.metallic; m->roughness = l.roughness; m->normal_scale = l.normal_scale; m->occlusion_strength = l.occlusion_strength; m->alpha_cutoff = l.alpha_cutoff;
   m->alpha = l.alpha > 2 ? MaterialAlpha::Opaque : MaterialAlpha(l.alpha);
   m->unlit = l.unlit != 0; m->double_sided = l.double_sided != 0;
+  if (m->graph != int(l.graph)) m->graph_params.clear();   // another graph: its own defaults
+  m->graph = l.graph < 0 ? -1 : int(l.graph);
 }
 
 bool Document::set_material_look(uint32_t index, const MaterialLook& look) {
@@ -1067,6 +1070,7 @@ bool Document::set_material_look(uint32_t index, const MaterialLook& look) {
   for (float& c : after.base_color) c = std::clamp(c, 0.f, 1.f);
   after.metallic = std::clamp(after.metallic, 0.f, 1.f); after.roughness = std::clamp(after.roughness, 0.f, 1.f);
   for (float& c : after.emissive) c = std::max(c, 0.f);
+  if (after.graph < 0 || size_t(after.graph) >= graphs_.size()) after.graph = -1;
   if (before == after) return false;
   material_baseline_.emplace(index, before);   // the first edit remembers what the files said
   Transaction tx;
@@ -1088,7 +1092,62 @@ size_t Document::material_overrides() const {
   return n;
 }
 
+uint32_t Document::add_material_graph(const std::string& path, const matgraph::Graph& g) {
+  GraphFile f;
+  f.path = path;
+  f.graph = g;
+  f.modified = true;
+  MaterialGraphAsset a;
+  a.name = path;
+  a.compiled = matgraph::compile(g);
+  graphs_.push_back(std::move(f));
+  assets.material_graphs.push_back(std::move(a));
+  env_dirty_ = true;
+  return uint32_t(graphs_.size() - 1);
+}
+
+bool Document::open_material_graph(const std::string& path, uint32_t* index, std::string* error) {
+  std::error_code ec;
+  const fs::path want = fs::weakly_canonical(fs::path(path), ec);
+  for (size_t i = 0; i < graphs_.size(); ++i) {
+    std::error_code e2;
+    if (fs::weakly_canonical(fs::path(graphs_[i].path), e2) == want) { if (index) *index = uint32_t(i); return true; }
+  }
+  matgraph::Graph g;
+  if (!matgraph::load(path, &g, error)) return false;
+  const uint32_t i = add_material_graph(fs::absolute(fs::path(path)).generic_string(), g);
+  graphs_[i].modified = false;
+  if (index) *index = i;
+  return true;
+}
+
+bool Document::set_material_graph(uint32_t index, const matgraph::Graph& g) {
+  if (sim_active_ || index >= graphs_.size() || index >= assets.material_graphs.size()) return false;
+  graphs_[index].graph = g;
+  graphs_[index].modified = true;
+  matgraph::Compiled c = matgraph::compile(g);
+  if (c.param_vec4s != assets.material_graphs[index].compiled.param_vec4s)   // the block changed shape: the materials fall back to the defaults
+    for (MaterialData& m : assets.materials) if (m.graph == int(index)) m.graph_params.clear();
+  assets.material_graphs[index].compiled = std::move(c);
+  env_dirty_ = true;
+  return true;
+}
+
+bool Document::save_material_graph(uint32_t index, const std::string& path, std::string* error) {
+  if (index >= graphs_.size()) { if (error) *error = "no such material graph"; return false; }
+  GraphFile& f = graphs_[index];
+  const std::string target = path.empty() ? f.path : fs::absolute(fs::path(path)).generic_string();
+  std::error_code ec;
+  if (const fs::path dir = fs::path(target).parent_path(); !dir.empty()) fs::create_directories(dir, ec);
+  if (!matgraph::save(target, f.graph, error)) return false;
+  f.path = target;
+  f.modified = false;
+  assets.material_graphs[index].name = target;
+  return true;
+}
+
 void Document::new_project() {
+  graphs_.clear();
   material_baseline_.clear();
   bookmarks.clear();
   sim_active_ = false;
@@ -1152,6 +1211,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   };
   SceneAssets staged_assets;
   std::map<uint32_t, MaterialLook> staged_material_baseline;
+  std::vector<GraphFile> staged_graphs;
   std::vector<CameraBookmark> staged_bookmarks;
   std::vector<std::string> staged_names, staged_warnings;
   Environment staged_env;
@@ -1213,6 +1273,23 @@ bool Document::load_project(const std::string& path, std::string* error) {
         staged_imported.push_back(std::move(rec));
       }
     }
+    if (const json::Value* gv = doc.find("material_graphs"); gv && gv->is_array()) {
+      const fs::path pdir = fs::absolute(fs::path(path)).parent_path();
+      for (const json::Value& o : gv->as_array()) {
+        if (!o.is_string()) continue;
+        fs::path gp(o.as_string());
+        if (gp.is_relative()) gp = pdir / gp;
+        GraphFile f;
+        f.path = gp.lexically_normal().generic_string();
+        std::string gerr;
+        if (!matgraph::load(f.path, &f.graph, &gerr)) staged_warnings.push_back("material graph " + o.as_string() + ": " + gerr);
+        MaterialGraphAsset a;
+        a.name = f.path;
+        a.compiled = matgraph::compile(f.graph);
+        staged_graphs.push_back(std::move(f));
+        staged_assets.material_graphs.push_back(std::move(a));
+      }
+    }
     if (const json::Value* mv = doc.find("materials"); mv && mv->is_array()) {
       for (const json::Value& o : mv->as_array()) {
         const json::Value* iv = o.is_object() ? o.find("index") : nullptr;
@@ -1231,6 +1308,11 @@ bool Document::load_project(const std::string& path, std::string* error) {
         if (const json::Value* v = o.find("alpha"); v && v->is_number()) l.alpha = uint32_t(std::clamp(v->as_number(), 0.0, 2.0));
         if (const json::Value* v = o.find("unlit"); v && v->is_bool()) l.unlit = v->as_bool() ? 1u : 0u;
         if (const json::Value* v = o.find("double_sided"); v && v->is_bool()) l.double_sided = v->as_bool() ? 1u : 0u;
+        if (const json::Value* v = o.find("graph"); v && v->is_number()) {
+          const double gi = v->as_number();
+          if (gi >= 0 && size_t(gi) < staged_graphs.size()) l.graph = int32_t(gi);
+          else staged_warnings.push_back("a material refers to a material graph that does not exist; it draws without one");
+        }
         apply_look(l, &staged_assets.materials[idx]);
       }
     }
@@ -1306,6 +1388,7 @@ bool Document::load_project(const std::string& path, std::string* error) {
   for (Entity e : olds) world.destroy(e);
   assets = std::move(staged_assets);
   material_baseline_ = std::move(staged_material_baseline);
+  graphs_ = std::move(staged_graphs);
   bookmarks = std::move(staged_bookmarks);
   mesh_names = std::move(staged_names);
   imported_ = std::move(staged_imported);
@@ -1356,6 +1439,23 @@ bool Document::save_project(const std::string& path, std::string* error) {
       arr.push(std::move(o));
     }
     doc.set("assets", std::move(arr));
+    if (!graphs_.empty()) {
+      json::Value ga = json::Value::array();
+      for (uint32_t i = 0; i < graphs_.size(); ++i) {
+        if (graphs_[i].modified) {
+          std::string gerr;
+          if (!save_material_graph(i, "", &gerr)) return fail("material graph " + graphs_[i].path + ": " + gerr);
+        }
+        std::string p = graphs_[i].path;
+        try {
+          const fs::path rel = fs::relative(fs::path(p), dir);
+          if (!rel.empty()) p = rel.generic_string();
+        } catch (...) {
+        }
+        ga.push(p);
+      }
+      doc.set("material_graphs", std::move(ga));
+    }
     if (!bookmarks.empty()) {
       json::Value bm = json::Value::array();
       for (const CameraBookmark& b : bookmarks) {
@@ -1386,6 +1486,7 @@ bool Document::save_project(const std::string& path, std::string* error) {
         o.set("metallic", double(cur.metallic)); o.set("roughness", double(cur.roughness));
         o.set("normal_scale", double(cur.normal_scale)); o.set("occlusion_strength", double(cur.occlusion_strength)); o.set("alpha_cutoff", double(cur.alpha_cutoff));
         o.set("alpha", double(cur.alpha)); o.set("unlit", cur.unlit != 0); o.set("double_sided", cur.double_sided != 0);
+        if (cur.graph >= 0) o.set("graph", double(cur.graph));
         mats.push(std::move(o));
       }
       if (!mats.as_array().empty()) doc.set("materials", std::move(mats));
