@@ -128,6 +128,13 @@ public:
   // `material` (~0u: the selection's) and returns a report. `broken`: also wires an error the panel must show on its node.
   std::string material_graph_demo(uint32_t material, bool broken);
   struct GraphEditor;   // the Material Graph panel's state (editor/material_graph_panel.cpp)
+  // Script Graph editor, scripted (headless tests): builds a graph through the canvas's edits, saves it to scripts/<name>.igscript next to
+  // the project, gives the selection a ScriptGraph that runs it, and returns a report. `broken`: also wires an error shown on its node.
+  std::string script_graph_demo(bool broken);
+  std::string script_graph_report();   // after a simulation: how many entities run the open graph and which of its nodes ran
+  struct ScriptEditor;  // the Script Graph panel's state (editor/script_graph_panel.cpp)
+  // Saves every script graph edited since it was last saved (Play and Save Project do it first). False if one could not be written.
+  bool save_script_graphs();
   bool take_shader_reload() { const bool r = shader_reload_; shader_reload_ = false; return r; }
   void request_shader_reload() { shader_reload_ = true; }
   void shader_report(const std::string& summary, const std::string& errors, bool popup);   // popup: errors in a dialog, else in the console
@@ -458,6 +465,13 @@ private:
   void material_graph_panel();
   void graph_undo();
   void graph_redo();
+  // ---- Scripting workspace: visual scripts (editor/script_graph_panel.cpp, docs/VISUAL_SCRIPTING.md) ----
+  std::shared_ptr<ScriptEditor> script_ed_;
+  ScriptEditor& script_editor();
+  bool script_focused_ = false;             // the script canvas has focus: Undo / Redo / Delete act on the graph
+  void script_graph_panel();
+  void script_undo();
+  void script_redo();
   uint32_t selected_material() const;
   uint32_t material_sel_ = 0;
   void terrain_viewport(ImDrawList* dl, const ViewSpec& v);

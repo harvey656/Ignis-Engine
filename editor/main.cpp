@@ -1,7 +1,7 @@
 // ignis_editor: scene editor. Docking ImGui UI around a viewport that renders the live World through the forward
 // renderer into a texture. Runs on Vulkan or D3D12 (`--api`).
 //   ignis_editor [--api vulkan|d3d12] [--project FILE.ignis] [--validation]
-//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--package-demo OUT_DIR] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
+//   --headless-ui OUT.png [--size WxH] [--frames N] [--import FILE.gltf] [--select NAME[,NAME...]] [--filter TEXT] [--view top|front|right] [--copy-paste] [--prefab-demo] [--physics-demo] [--nav-demo] [--sky-demo] [--ai-demo] [--net-demo] [--lockstep-demo] [--simulate STEPS] [--script PLUGIN] [--animate CLIP,TIME[,TARGET:W]] [--click X,Y] [--drag X0,Y0,X1,Y1] [--focus PANEL] [--audio-demo] [--vfx-demo] [--material-edit INDEX,R,G,B,ROUGHNESS] [--script-graph-demo good|broken] [--terrain-demo [--terrain-save OUT.ignis]] [--brush-demo [--brush-save OUT.ignis]] [--brush-scene] [--brush-mode faces|vertices|edges|clip] [--pvs] [--show-portals] [--drop FILE[@X,Y]]... [--reimport-demo SCALE] [--watch-demo SCALE] [--package-demo OUT_DIR] [--ui FILE.ui [--ui-select NAME] [--ui-zoom Z]] [--settings FILE] [--preferences] [--workspace ID] [--cam X,Y,Z] [--look X,Y,Z] [--workspace-tour] [--hide NAME] [--lock NAME] [--assets-dir DIR] [--tool ID [--place-kind K]] [--thumb-dir DIR|none]
 //        render the editor offscreen (no window) and save the last frame; used to check the UI automatically.
 #include <array>
 #include <chrono>
@@ -86,6 +86,7 @@ struct Options {
   std::string tool;          // --tool ID: the viewport tool to start with (select, move, ..., eyedropper); prints the tool's last result
   int place_kind = 1;        // --place-kind K: what the Place tool puts down (0 empty .. 7 spot light, -1 the selected prefab)
   bool view_tools = false;     // --view-tools: store / recall a camera bookmark and align the selection to the view and back, then print what happened
+  int script_graph_demo = -1;     // --script-graph-demo good|broken: builds a visual script in the Script Graph editor, saves it and gives the selection a ScriptGraph (1 = broken)
   int material_graph_demo = -1;   // --material-graph-demo good|broken: builds a graph through the Material Graph editor and assigns it to the selection's material (1 = broken)
   std::string material_edit;  // --material-edit INDEX,R,G,B,ROUGHNESS (INDEX -1 = the last material): edit it through the document before the first frame
   float ui_zoom = 1.f;
@@ -118,6 +119,7 @@ bool parse_args(int argc, char** argv, Options* o) {
     else if (!std::strcmp(argv[i], "--view")) { const char* v = next(); if (!v) return false; o->view = v; }
     else if (!std::strcmp(argv[i], "--copy-paste")) o->copy_paste = true;
     else if (!std::strcmp(argv[i], "--view-tools")) o->view_tools = true;
+    else if (!std::strcmp(argv[i], "--script-graph-demo")) { const char* v = next(); if (!v) return false; o->script_graph_demo = !std::strcmp(v, "broken") ? 1 : 0; }
     else if (!std::strcmp(argv[i], "--material-graph-demo")) { const char* v = next(); if (!v) return false; o->material_graph_demo = !std::strcmp(v, "broken") ? 1 : 0; }
     else if (!std::strcmp(argv[i], "--material-edit")) { const char* v = next(); if (!v) return false; o->material_edit = v; }
     else if (!std::strcmp(argv[i], "--focus")) { const char* v = next(); if (!v) return false; o->focus = v; }
@@ -810,6 +812,10 @@ int run(const Options& opt) {
     std::printf("material-edit: material %u base=(%.2f,%.2f,%.2f) roughness=%.2f overrides=%zu dirty=%d\n", idx, r, g, b, rough, doc.material_overrides(), doc.dirty() ? 1 : 0);
     ui.focus_panel("Materials");
   }
+  if (opt.script_graph_demo >= 0) {
+    std::printf("%s\n", ui.script_graph_demo(opt.script_graph_demo == 1).c_str());
+    ui.set_workspace("scripting");
+  }
   if (opt.material_graph_demo >= 0) {
     std::printf("%s\n", ui.material_graph_demo(~0u, opt.material_graph_demo == 1).c_str());
     ui.set_workspace("material_graph");
@@ -1060,6 +1066,7 @@ int run(const Options& opt) {
   if (opt.copy_paste) ui.copy_paste();
   if (!opt.script.empty()) ui.choose_script(opt.script);
   if (opt.simulate > 0) ui.simulate_steps(opt.simulate);
+  if (opt.script_graph_demo >= 0 && opt.simulate > 0) std::printf("%s\n", ui.script_graph_report().c_str());
   if (opt.ai_demo) {
     const Entity g = doc.find(doc.primary());
     const ai::Blackboard* bb = ui.ai().blackboard(g);

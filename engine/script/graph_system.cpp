@@ -372,6 +372,17 @@ sg::Instance* GraphSystem::instance(IgnisEntity e) {
   return it == instances_.end() ? nullptr : it->second.inst.get();
 }
 
+std::vector<IgnisEntity> GraphSystem::running(const std::string& path) const {
+  std::vector<IgnisEntity> out;
+  for (const auto& [key, r] : instances_) {
+    auto f = files_.find(r.file);
+    if (f == files_.end()) continue;
+    std::error_code ec;
+    if (f->second.path == path || std::filesystem::equivalent(f->second.path, path, ec)) out.push_back(unpack(key));
+  }
+  return out;
+}
+
 void GraphSystem::add_log(IgnisScriptContext& ctx, const std::string& line) {
   if (log_.size() >= 256) log_.erase(log_.begin());
   log_.push_back(line);

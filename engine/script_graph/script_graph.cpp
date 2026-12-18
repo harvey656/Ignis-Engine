@@ -846,6 +846,7 @@ Instance::Instance(std::shared_ptr<const Program> p, uint64_t self, uint64_t see
   for (size_t k = 0; k < prog_->nodes.size(); ++k)
     for (Type t : prog_->nodes[k].out_types) outs_[k].push_back(Value::zero(t));
   state_.resize(prog_->nodes.size());
+  ran_.assign(prog_->nodes.size(), -1.f);
 }
 
 float Instance::random01() {
@@ -882,6 +883,7 @@ bool Instance::set(const std::string& name, const Value& v) {
 
 Value Instance::pull(uint32_t node, uint32_t pin) {
   const Program::CNode& c = prog_->nodes[node];
+  ran_[node] = time_;
   if (c.var >= 0 && c.def->pure()) return vars_[size_t(c.var)];   // GetVariable
   if (c.def->pure()) {
     if (++pull_depth_ > 256) { --pull_depth_; runtime_error(node, "values nested too deeply"); abort_ = true; return Value::zero(c.out_types[pin]); }
@@ -906,6 +908,7 @@ Value Instance::eval(uint32_t node, int input) {
 int Instance::exec_node(uint32_t node, int entry, bool resume) {
   const Program::CNode& c = prog_->nodes[node];
   ++steps_total_;
+  ran_[node] = time_;
   if (c.def->type == "SetVariable") {   // built in: it writes the instance's variables
     if (c.var < 0) return -1;
     const Value v = eval(node, 1).as(prog_->variables[size_t(c.var)].type);
@@ -975,6 +978,7 @@ bool Instance::fire(const std::string& name, const std::vector<Value>& args) {
     auto& outs = outs_[ev];
     for (size_t i = 0; i < args.size() && i + 1 < outs.size(); ++i) outs[i + 1] = args[i].as(prog_->nodes[ev].out_types[i + 1]);
     const Program::Next& n = prog_->nodes[ev].next[0];
+    ran_[ev] = time_;
     if (n.node >= 0 && !abort_) { ++steps_total_; run(uint32_t(n.node), int(n.pin)); }
   }
   return true;

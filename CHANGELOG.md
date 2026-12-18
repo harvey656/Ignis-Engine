@@ -43,6 +43,10 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
   script plugin (`GraphSystem`, `ScriptRuntime::graphs()`). Engine nodes for transforms, entities (find, spawn prefabs, destroy, events
   between entities), input actions and keys, physics (impulses, velocity, raycasts, characters), triggers (TriggerEnter / TriggerExit),
   sound, effects, UI text and the sky. Graphs hot reload; a version with errors keeps the last good one running.
+- Visual scripting, stage 3: the Scripting workspace's Script Graph panel. Build graphs on a node canvas (searchable node menu, links
+  checked as you drag, undo), edit variables and node values, see compile errors on their nodes, and give the selection a ScriptGraph with
+  one click. During Play the nodes an entity's graph runs light up and its variables show live values; saving reloads the running game.
+  See [docs/VISUAL_SCRIPTING.md](docs/VISUAL_SCRIPTING.md#the-editor).
 - Physics: a frame without a physics step no longer reports the previous step's trigger events again (scripts saw them twice).
 
 ### 0.1.4 (2026-12-18)

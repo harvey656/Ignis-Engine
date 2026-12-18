@@ -39,6 +39,8 @@ public:
   uint32_t reload_count() const { return reloads_; }
   // The instance running on `e` (null if none), for tests and the editor's debugger.
   sg::Instance* instance(IgnisEntity e);
+  // The entities running the graph file `path` (compared as files, so relative and absolute spellings match), for the editor's debugger.
+  std::vector<IgnisEntity> running(const std::string& path) const;
   // Every line the graphs logged (Print, runtime and compile errors), oldest first; the last 256.
   const std::vector<std::string>& log() const { return log_; }
 

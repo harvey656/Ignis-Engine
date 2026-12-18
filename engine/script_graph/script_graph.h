@@ -209,6 +209,10 @@ class Instance {
   uint64_t steps() const { return steps_total_; }   // nodes run so far
   static constexpr uint32_t kMaxSteps = 100000;      // per fire / resumed delay: more is a runaway loop
   float random01();
+  // Debugging: the instance time at which program node `k` last ran (impure) or was evaluated (pure); negative if never. And the
+  // variables' current values, in Program::variables order.
+  float last_run(uint32_t k) const { return k < ran_.size() ? ran_[k] : -1.f; }
+  const std::vector<Value>& variable_values() const { return vars_; }
 
  private:
   friend struct Ctx;
@@ -239,6 +243,7 @@ class Instance {
   float delay_for_ = 0.f;
   LogFn log_;
   std::vector<std::string> rt_errors_;
+  std::vector<float> ran_;
 };
 
 }  // namespace ignis::sg

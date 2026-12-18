@@ -10,7 +10,7 @@ The code is `engine/script_graph/script_graph.h/.cpp` (namespace `ignis::sg`); t
 |---|---|---|
 | 1 | Core: graph model, `.igscript` files, node library, compiler and interpreter, tests | done |
 | 2 | Runtime: the `ScriptGraph` component, engine nodes, `ignis_run` and editor Play, hot reload | done |
-| 3 | Editor: the Scripting workspace (node canvas, variables, compile errors on nodes, live debug highlighting) | planned |
+| 3 | Editor: the Scripting workspace (node canvas, variables, errors on nodes, live debugging) | done |
 | 4 | Functions and macros, more nodes, a sample project | planned |
 
 ## Running graphs on entities
@@ -32,6 +32,29 @@ variables. Graph files are compiled once and shared by every entity that uses th
 **Hot reload**: save a graph while the game runs and, within half a second, every entity using it restarts with the new version
 (`Start` runs again). A version with errors is reported in the log and the last good version keeps running. The code is
 `engine/script/graph_system.h/.cpp` (`GraphSystem`, `ScriptRuntime::graphs()`).
+
+## The editor
+
+![The Script Graph panel during Play: the nodes that just ran are outlined, the variable shows its live value](images/script-graph.png)
+
+The **Scripting** workspace holds the **Script Graph** panel, next to the Hierarchy and the Inspector.
+
+- **Files**: + makes a new graph in `scripts/` next to the project (with Start and Update), the folder button opens a `.igscript`, the combo
+  switches between open graphs (`*` = unsaved). Save writes the file; Save Project and Play save every edited graph first.
+- **Use on selection** gives the selected entities a ScriptGraph component that runs the graph (undoable; the path is stored relative to
+  the project).
+- **Canvas**: right-click for the node menu (searchable; Variables lists a getter and setter per variable), drag from a pin to link
+  (exec to exec, values of types that convert), drag a linked value input to move its link, Alt+click a pin to break its links. Middle or
+  right drag pans, the wheel zooms, F frames the graph, Delete and Ctrl+D delete and duplicate. Undo / Redo act on the graph while it has focus.
+- **Details**: the graph's variables (name, type, default; renaming updates its getters and setters), the selected node's settings and
+  unlinked input values, and the problems: every compile error is on its node (red) and in the list (click to go to the node).
+- **Debugging**: while the simulation plays, pick an entity running the graph (the selected one by default). Nodes that ran in the
+  last quarter second are outlined and the exec links between them light up; the variables show their live values, hovering a node says
+  when it last ran, and runtime errors (a runaway loop, a division by zero) are listed. Saving an edited graph during Play reloads it in
+  the running game.
+
+`ignis_editor --headless-ui OUT.png --select Sphere --script-graph-demo good|broken [--simulate N]` builds a graph through the same edits,
+saves it, assigns it and reports; CTest runs it (`editor_script_graph_*`).
 
 ## How a graph runs
 

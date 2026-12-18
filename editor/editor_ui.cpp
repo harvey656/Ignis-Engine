@@ -347,6 +347,7 @@ bool EditorUi::save_project(const std::string& path) {
     return false;
   }
   if (!save_terrains(target)) return false;  // edited height / splat maps first, so the project never points at stale files
+  save_script_graphs();                      // visual scripts are files of their own
   std::string err;
   if (!doc_.save_project(target, &err)) {
     error(err);
@@ -411,6 +412,7 @@ void EditorUi::play_simulation() {
     if (unsaved_terrain) { error("save the project first: unsaved terrain edits would be lost when the simulation restores the scene"); return; }
     anim_->stop();  // a preview holds the document lock
     vfxp_->stop();
+    save_script_graphs();   // the simulation runs the files: edited graphs first
     sim_ = std::make_unique<Simulation>(doc_, &audio_->engine(), &audio_->bank());
     sim_->set_timing(simulation_timing());   // Project Settings > Engine
     sim_->set_input(&input_map_);            // Project Settings > Input: actions for the script
@@ -753,11 +755,14 @@ void EditorUi::shortcuts() {
   if (action("sim.step")) step_simulation();
   const bool terrain_keys = sculpting() && (vp_hovered_ || vp_focused_) && (selected_terrain().valid() || selected_voxel().valid() || selected_scatter().valid());  // sculpt strokes have their own history
   const bool vx = selected_voxel().valid(), sx = selected_scatter().valid();
-  if (graph_focused_) {   // the Material Graph panel keeps its own history (editor/material_graph_panel.cpp)
+  if (script_focused_) {   // the Script Graph panel keeps its own history (editor/script_graph_panel.cpp)
+    if (action("edit.undo")) script_undo();
+    if (action("edit.redo") || action("edit.redo_alt")) script_redo();
+  } else if (graph_focused_) {   // the Material Graph panel keeps its own history (editor/material_graph_panel.cpp)
     if (action("edit.undo")) graph_undo();
     if (action("edit.redo") || action("edit.redo_alt")) graph_redo();
   } else if (action("edit.undo")) { if (terrain_keys) (vx ? voxel_undo() : sx ? scatter_undo() : terrain_undo()); else doc_.undo(); }
-  if (!graph_focused_ && (action("edit.redo") || action("edit.redo_alt"))) { if (terrain_keys) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else doc_.redo(); }
+  if (!graph_focused_ && !script_focused_ && (action("edit.redo") || action("edit.redo_alt"))) { if (terrain_keys) (vx ? voxel_redo() : sx ? scatter_redo() : terrain_redo()); else doc_.redo(); }
   if (action("file.save")) save_project();
   if (action("file.save_as"))
     dialog_.open(FileDialog::Mode::Save, "Save Project As", fs::current_path(), {kProjectExt}, "scene.ignis", [this](const std::string& p) { save_project(p); });

@@ -24,7 +24,7 @@ arrangement, and remembers how you rearranged it. View > Reset layout puts the c
 | Sequencer *(preview)* | Viewport, Hierarchy, Inspector, Animation; timelines come in a later version |
 | UI Designer | UI Designer, Viewport (live preview), Assets, Console |
 | Lighting | Viewport, Hierarchy, Sky & Weather, Inspector, Layers, Console |
-| Scripting *(preview)* | Assets, Console; an in-editor script editor comes in a later version |
+| Scripting | Script Graph (visual scripts, see [VISUAL_SCRIPTING.md](VISUAL_SCRIPTING.md#the-editor)), Hierarchy, Inspector, Console, Assets |
 | Terrain | Viewport, Hierarchy, Terrain, Inspector, Assets, Console |
 | Nav & AI | Viewport, Hierarchy, Navigation, AI, Inspector, Console |
 | Networking | Viewport, Hierarchy, Network, Lockstep, Inspector, Console |
