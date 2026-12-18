@@ -8,7 +8,7 @@ Status: **in progress.** This page documents what exists today; everything below
 | CPU reference simulation (`engine/vfx/sim.h`) | done |
 | `ParticleEmitter` component, `VfxLibrary`, `VfxSystem`, physics collisions (`engine/vfx/vfx_scene.h`) | done |
 | Rendering (Vulkan, D3D12), lights, ribbons, mesh particles | done |
-| GPU compute simulation (Vulkan GLSL, D3D12 HLSL) | done |
+| GPU compute simulation (Vulkan and D3D12, HLSL) | done |
 | Audio hooks (`sounds`), script ABI (C / Rust), editor preview + curve editing | done |
 
 ## Model

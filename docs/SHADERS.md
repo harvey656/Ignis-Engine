@@ -1,15 +1,40 @@
 # Shaders
 
 Ignis is moving to **one set of HLSL shaders for both backends**, compiled by the DirectX Shader Compiler (DXC): to SPIR-V for
-Vulkan and to DXIL (shader model 6) for Direct3D 12. Until that move is finished, the renderers still use their own shaders (GLSL
-compiled by glslang for Vulkan, inline HLSL compiled by FXC for D3D12).
+Vulkan and to DXIL (shader model 6) for Direct3D 12. The Vulkan renderer already uses the files in `shaders/`; the D3D12 renderer
+still uses its own inline HLSL (compiled by FXC) until stage 3.
 
 | Stage | What | State |
 |---|---|---|
 | 1 | DXC toolchain: `ShaderCompiler`, shipped DXC library, CI | done |
-| 2 | Vulkan renderer on the shared HLSL (SPIR-V) | planned |
+| 2 | Vulkan renderer on the shared HLSL (SPIR-V) | done |
 | 3 | D3D12 renderer on the same files (DXIL) | planned |
 | 4 | Hot reload, variants, cache, project shader folders | planned |
+
+## The shader files (`shaders/`)
+
+Every shader is `shaders/<name>.<stage>.hlsl` (`vert`, `frag` or `comp`) with entry point `main`. At build time CMake runs
+`dxc -spirv -fspv-target-env=vulkan1.3 -fspv-preserve-interface -HV 2021 -O3 -T {vs,ps,cs}_6_6 -D IGNIS_SPIRV=1` on each and turns the result into a header
+(`build/shaders/<name>.<stage>.h`, array `spv_<name>_<stage>`) that the renderer embeds, so nothing is read from disk at run time.
+Variants are extra compiles with a define: `SKINNED` for `mesh`, `shadow` and `prepass` vertex shaders, `CLOUD_PASS` for
+`sky.frag` (built as `sky_clouds.frag`). Changing any `.hlsli` rebuilds every shader. The build needs the `dxc` executable: from
+`IGNIS_DXC_DIR` (or `../bin` next to it), the Vulkan SDK, or `PATH`.
+
+- `ignis.hlsli` holds the binding model, shared by every shader:
+  - set 0, binding 0: the bindless texture table `gTextures` (combined image samplers; the sampler is chosen per slot by the
+    engine). Read it with `tex_sample(i, uv)`, `tex_level`, `tex_grad`, `tex_bias`, `tex_load`, `tex_size`, `tex_levels`. It is a
+    sized array of 4096 (`IG_MAX_TEXTURES`): DXC 1.10 writes invalid SPIR-V for an unbounded `vk::SampledTexture2D` array, so the
+    Vulkan backend caps the table at `min(device limit, 4096)`.
+  - set 0, binding 1: bindless storage buffers `gBuf[]` (`RWByteAddressBuffer`), read with `buf_u` / `buf_f`, written with
+    `buf_set_u` / `buf_set_f`.
+  - set 1, binding 0: the per-frame scene block `gScene`, read as float4 records with `S(i)` / `Su(i)`.
+  - push constants: `IG_PUSH(Type, name)`. Pack arrays as `float4`/`uint4` (DXC gives push-constant arrays a 16-byte stride); the
+    common 96-byte block is `PCWords`, read with `PCU(pc, i)` / `PCF(pc, i)`.
+  - `gmod` (GLSL-style `mod`) and `mulc(c0, c1, c2, c3, v)` (multiply by a column-major matrix given as four columns).
+- `vertex_common.hlsli` holds the mesh vertex layout (`VIn`), the per-draw push block, model/normal transforms, skinning, wind sway
+  and alpha test, shared by the mesh, shadow and depth-prepass shaders.
+- Scene passes draw with a negative-height viewport (y up); fullscreen passes do not. Write stage inputs and outputs with explicit
+  `IG_LOC(n)` locations so vertex and pixel stages match.
 
 ## The compiler (`render/shader_compiler.h`, library `ignis_shaderc`)
 

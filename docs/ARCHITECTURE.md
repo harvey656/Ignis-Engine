@@ -8,7 +8,7 @@ engine/core/            jobs.{h,cpp}  ecs.{h,cpp}
 engine/render/          render_graph, backend interface, null backend
 engine/render/vulkan/   Vulkan 1.3 backend (context, swapchain, backend)
 engine/platform/        SDL3 window layer
-shaders/                GLSL, compiled to embedded SPIR-V at build time
+shaders/                HLSL, compiled by DXC to embedded SPIR-V at build time
 samples/                hello (headless), vk_triangle (Vulkan), common/
 engine/abi/             C ABI implementation (exceptions never cross it)
 bindings/rust/ignis-rs  Rust wrapper over the ABI
@@ -57,7 +57,7 @@ Known gaps: no read-only sharing analysis, no mips/arrays/MSAA/subresource state
 
 The compute queue maps to hardware as: **dedicated** compute-only family (resources used by both queues are created `CONCURRENT`, so no ownership transfers), **separate** second queue in the graphics family, or **shared** single queue (still separate batches and semaphores, so the logic is identical). Cross-queue barriers use an `ALL_COMMANDS` source scope since the producing stage may not exist on the consuming family.
 
-Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes one queue), so real concurrency, `CONCURRENT` sharing and the dedicated family are implemented but **untested on hardware**; the shaders are GLSL (Slang is the long-term plan); tested on Mesa llvmpipe (software) and, for the D3D12 twin, WARP in CI, **not on real GPU hardware**. Bindless descriptors and the pipeline cache came later: see below. Full list: [LIMITATIONS.md](LIMITATIONS.md).
+Limitations: only the *shared* mode has been exercised (Mesa llvmpipe exposes one queue), so real concurrency, `CONCURRENT` sharing and the dedicated family are implemented but **untested on hardware**; the shaders are HLSL compiled by DXC (see SHADERS.md); tested on Mesa llvmpipe (software) and, for the D3D12 twin, WARP in CI, **not on real GPU hardware**. Bindless descriptors and the pipeline cache came later: see below. Full list: [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Roadmap
 
@@ -197,7 +197,7 @@ mip chain, averaged in linear light for sRGB; base-colour materials). `instantia
 `build_draw_list()` (backend-neutral) frustum-culls submeshes against their world AABBs and splits them into opaque
 (grouped by material, front to back) and blended (back to front) lists.
 
-Both renderers consume the same two blocks, so the GLSL (`shaders/mesh.*`, `shadow.*`) and HLSL (embedded in
+Both renderers consume the same two blocks, so the Vulkan HLSL (`shaders/mesh.*`, `shadow.*`) and the D3D12 HLSL (embedded in
 `d3d12_scene_renderer.cpp`) are line-for-line equivalents:
 
 * `DrawConstants` (96 bytes: 3x4 world matrix, 3x3 normal matrix, material index, shadow tile) as Vulkan push constants /

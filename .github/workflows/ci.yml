@@ -5,10 +5,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Dependencies (SDL3 build deps, software Vulkan, validation layers, glslang)
+      - name: Dependencies (SDL3 build deps, software Vulkan, validation layers)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev \
+          sudo apt-get install -y ninja-build mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev libudev-dev libegl-dev libgl-dev
       - name: DirectX Shader Compiler
@@ -247,15 +247,11 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: glslangValidator (from vcpkg, which the runner carries)
-        shell: pwsh
-        run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "glslang[tools]:x64-windows"
-          $g = Get-ChildItem -Recurse "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools" -Filter glslangValidator.exe | Select-Object -First 1
-          if (-not $g) { throw "glslangValidator.exe not found" }
-          & $g.FullName --version
-          "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
-      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}"
+      - name: DirectX Shader Compiler (compiles the Vulkan shaders)
+        shell: bash
+        run: .github/scripts/fetch-dxc.sh
+      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON -DIGNIS_DXC_DIR="$DXC_DIR"
+        shell: bash
       - name: Build (compiler errors become annotations on the check run)
         shell: bash
         run: |

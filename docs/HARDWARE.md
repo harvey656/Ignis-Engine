@@ -13,8 +13,8 @@ cmake --build build --target ignis_hwcheck
 ./build/ignis_hwcheck --api vulkan --quick --report-only          # fast pass; image differences never fail
 ```
 
-On Windows use `build\Release\ignis_hwcheck.exe`. A Windows build has D3D12, and Vulkan too when `glslangValidator` is found (the Vulkan SDK, or `-DIGNIS_GLSLANG=path`; CI and
-the engine download use the one from vcpkg); `ignis_run` and the editor start on D3D12 there unless given `--api vulkan`. The Windows Vulkan path has been compiled and its CPU tests run in CI,
+On Windows use `build\Release\ignis_hwcheck.exe`. A Windows build has D3D12, and Vulkan too when `dxc` is found (the Vulkan SDK, or `-DIGNIS_DXC_DIR=folder`; CI and
+the engine download use the pinned DXC release); `ignis_run` and the editor start on D3D12 there unless given `--api vulkan`. The Windows Vulkan path has been compiled and its CPU tests run in CI,
 but it has never drawn a frame: please run `--api vulkan` too on Windows hardware. The report lands in the file
 given by `--report`; paste its contents (and the output of `vulkaninfo --summary` / your GPU and driver version) back.
 

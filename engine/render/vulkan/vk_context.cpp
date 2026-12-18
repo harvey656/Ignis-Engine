@@ -234,6 +234,7 @@ std::unique_ptr<Context> Context::create(const ContextDesc& desc) {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
+    f13.shaderDemoteToHelperInvocation = VK_TRUE;  // required by Vulkan 1.3; DXC turns discard into demote
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
     f2.features.multiDrawIndirect = ctx->indirect_count_supported ? VK_TRUE : VK_FALSE;
     f2.features.textureCompressionBC = ctx->bc_supported ? VK_TRUE : VK_FALSE;

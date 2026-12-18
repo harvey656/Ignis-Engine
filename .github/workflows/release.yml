@@ -21,7 +21,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools libvulkan-dev \
+          sudo apt-get install -y ninja-build libvulkan-dev \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxfixes-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev libudev-dev libegl-dev libgl-dev
       - name: DirectX Shader Compiler (shipped next to the executables)
@@ -52,18 +52,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: "${{ inputs.tag || github.ref }}" }
-      - name: glslangValidator (from vcpkg, which the runner carries)
-        shell: pwsh
-        run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "glslang[tools]:x64-windows"
-          $g = Get-ChildItem -Recurse "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools" -Filter glslangValidator.exe | Select-Object -First 1
-          if (-not $g) { throw "glslangValidator.exe not found" }
-          "GLSLANG=$($g.FullName)" >> $env:GITHUB_ENV
-      # both backends: D3D12 is the default on Windows, Vulkan is there for --api vulkan (built and tested the same way by the windows-vulkan CI job)
       - name: DirectX Shader Compiler (dxcompiler.dll + dxil.dll, shipped next to the executables)
         shell: bash
         run: .github/scripts/fetch-dxc.sh
-      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON "-DIGNIS_GLSLANG=${{ env.GLSLANG }}" -DIGNIS_DXC_DIR="$DXC_DIR"
+      - run: cmake -S . -B build -DIGNIS_VULKAN=ON -DIGNIS_PLATFORM=ON -DIGNIS_D3D12=ON -DIGNIS_DXC_DIR="$DXC_DIR"
         shell: bash
       - run: cmake --build build --config Release
       - name: Package

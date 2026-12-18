@@ -1,0 +1,10 @@
+# cmake -DIN=<file.spv> -DOUT=<file.h> -DNAME=<array name> -P spv_header.cmake: SPIR-V words as `const uint32_t NAME[]`, like glslangValidator --vn
+file(READ "${IN}" hex HEX)
+string(LENGTH "${hex}" n)
+math(EXPR rem "${n} % 8")
+if(n EQUAL 0 OR NOT rem EQUAL 0)
+  message(FATAL_ERROR "${IN} is not SPIR-V (${n} hex digits)")
+endif()
+string(REGEX REPLACE "(..)(..)(..)(..)" "0x\\4\\3\\2\\1," words "${hex}")
+string(REGEX REPLACE "((0x[0-9a-f]+,){8})" "\\1\n\t" words "${words}")
+file(WRITE "${OUT}" "#pragma once\n#include <cstdint>\nconst uint32_t ${NAME}[] = {\n\t${words}\n};\n")

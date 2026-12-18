@@ -10,6 +10,9 @@ Every version so far is verified on software rasterisers only (Mesa lavapipe, WA
 - Shader pipeline, stage 1: `ShaderCompiler` compiles HLSL with the DirectX Shader Compiler (DXC) to SPIR-V and DXIL, loaded at
   run time and shipped next to the executables. The renderers move to shared HLSL in the next stages; see
   [docs/SHADERS.md](docs/SHADERS.md).
+- Shader pipeline, stage 2: the Vulkan renderer's shaders are HLSL (`shaders/*.hlsl`, shared headers `ignis.hlsli` and
+  `vertex_common.hlsli`) compiled by DXC to SPIR-V at build time. GLSL and glslang are gone; building the Vulkan path now needs
+  `dxc` instead of `glslangValidator`. Pictures are unchanged.
 
 ### 0.1.4 (2026-12-18)
 

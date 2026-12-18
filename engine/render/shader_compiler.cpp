@@ -181,7 +181,7 @@ std::vector<std::string> dxc_arguments(const ShaderDesc& d) {
   if (!d.path.empty()) a.push_back(d.path);   // the source's name: errors and #include "x" relative to it
   a.insert(a.end(), {"-E", d.entry, "-T", shader_profile(d.stage, d.shader_model), "-HV", "2021"});
   if (d.target == ShaderTarget::Spirv) {
-    a.insert(a.end(), {"-spirv", "-fspv-target-env=vulkan1.3"});
+    a.insert(a.end(), {"-spirv", "-fspv-target-env=vulkan1.3", "-fspv-preserve-interface"});
     a.push_back("-D");
     a.push_back("IGNIS_SPIRV=1");
   } else {
