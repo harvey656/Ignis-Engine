@@ -65,6 +65,7 @@ struct Options {
   std::string ui_file, ui_select;
   std::string settings;   // --settings FILE: editor preferences file (default: the per-user one; headless runs use none unless given)
   bool preferences = false;  // --preferences: open the Preferences window
+  std::string project_name;  // the .ignisproject's name (title bar)
   std::string project_root;  // the .ignisproject's folder (Project Settings live in its config/settings.json); --project-root DIR for scripted runs
   std::string project_settings;   // --project-settings CATEGORY: open the Project Settings window on that page; prints a report at the end
   std::string ps_search;          // --settings-search TEXT: what the window's search box holds
@@ -796,6 +797,7 @@ int run(const Options& opt) {
     }
   }
   if (!opt.project_root.empty()) ui.set_project_root(opt.project_root);
+  if (!opt.project_name.empty()) ui.set_project_name(opt.project_name);
   if (!opt.project.empty()) {
     if (!ui.open_project(opt.project)) std::fprintf(stderr, "cannot open %s\n", opt.project.c_str());
   } else {
@@ -1826,6 +1828,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "warning: project %s was made for Ignis %s, this is %s\n", pm.name.c_str(), pm.engine.c_str(), IGNIS_VERSION);
     std::filesystem::current_path(manifest.parent_path(), ec);
     opt.project_root = manifest.parent_path().string();
+    opt.project_name = pm.name;
     if (ec) { std::fprintf(stderr, "cannot enter the project folder: %s\n", ec.message().c_str()); return 1; }
     const std::string ep = pm.editor_project.empty() ? "project.ignis" : pm.editor_project;
     // no editor project yet: open the manifest's main scene (as an unsaved project), else start empty

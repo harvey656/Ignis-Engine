@@ -15,6 +15,8 @@ levels, an editor panel with a probe view and script calls. Projects from 0.1.4 
 
 ![the Lumina Room sample: a lamp lights red and green walls whose colour bounces onto the floor and ceiling](docs/images/gi-room.png)
 
+* Editor: the title bar shows the project's name; a project not saved yet no longer also says "Saved"; sky, wind, player and GI
+  entities have their own icons in the hierarchy; the Lumina GI panel's stats wrap instead of running off the panel.
 * Samples: every sample project now asks for engine 0.3.0. New samples: Graph Playground (visual scripts only) and Lumina Room
   (global illumination).
 

@@ -133,7 +133,7 @@ void EditorUi::error(const std::string& msg) {
 }
 
 std::string EditorUi::window_title() const {
-  std::string name = doc_.project_path().empty() ? "Untitled" : fs::path(doc_.project_path()).filename().string();
+  std::string name = !project_name_.empty() ? project_name_ : doc_.project_path().empty() ? "Untitled" : fs::path(doc_.project_path()).filename().string();
   return name + (doc_.dirty() ? "*" : "") + (doc_.simulating() ? (sim_paused_ ? " [paused]" : " [simulating]") : "") + " - Ignis Editor";
 }
 

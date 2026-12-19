@@ -5,6 +5,11 @@
 #include <imgui_internal.h>
 
 #include "ai/ai_scene.h"
+#include "gi/gi_component.h"
+#include "physics/character.h"
+#include "sky/sky.h"
+#include "sky/weather.h"
+#include "terrain/wind.h"
 #include "audio/audio_scene.h"
 #include "editor_icons.h"
 #include "nav/nav_scene.h"
@@ -31,6 +36,10 @@ const char* EditorUi::entity_icon(uint64_t uid) {
   if (w.has<vfx::ParticleEmitter>(e)) return ICON_SPARKLES;
   if (w.has<audio::AudioSource>(e) || w.has<audio::ReverbZone>(e)) return ICON_VOLUME_2;
   if (w.has<ai::AIAgent>(e) || w.has<nav::NavAgent>(e)) return ICON_USER;
+  if (w.has<CharacterController>(e)) return ICON_PERSON_STANDING;
+  if (w.has<sky::Sky>(e) || w.has<sky::Weather>(e)) return ICON_CLOUD_SUN;
+  if (w.has<terrain::Wind>(e)) return ICON_WIND;
+  if (w.has<GiVolume>(e)) return ICON_SPARKLES;
   if (w.has<SkinRef>(e)) return ICON_BONE;
   if (w.has<MeshRenderer>(e)) return ICON_BOX;
   if (w.has<brush::Brush>(e)) return ICON_HAMMER;

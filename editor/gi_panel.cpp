@@ -2,6 +2,7 @@
 // a rebuild button and the probe view in the viewport. The volume's own settings are edited in the Inspector.
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 
 #include "editor_icons.h"
@@ -10,6 +11,21 @@
 #include "theme.h"
 
 namespace ignis::editor {
+
+namespace {
+// a dim line that wraps at the panel's edge instead of running past it
+void gi_text_dim(const char* fmt, ...) IM_FMTARGS(1);
+void gi_text_dim(const char* fmt, ...) {
+  char buf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  ImGui::TextWrapped("%s", buf);
+  ImGui::PopStyleColor();
+}
+}  // namespace
 
 Entity EditorUi::scene_gi_volume() const {
   Entity found;
@@ -83,8 +99,8 @@ void EditorUi::gi_panel() {
     ImGui::TextColored(ImVec4(0.95f, 0.7f, 0.3f, 1.f), "The volume is disabled (enabled = 0).");
   } else if (gi_.frame()) {
     ImGui::Text("%u probes in %u level%s, %u in use", st.probes, st.levels, st.levels == 1 ? "" : "s", st.active_probes);
-    ImGui::TextDisabled("%zu triangles traced, %u scene builds; %u probes last frame in %.1f ms", st.triangles, st.scene_builds, st.last_probes, double(st.last_ms));
-    ImGui::TextDisabled("%llu probe updates, %u relocated, %u scrolled in; reflections %s", (unsigned long long)st.probe_updates, st.relocated, st.scrolled,
+    gi_text_dim("%zu triangles traced, %u scene builds; %u probes last frame in %.1f ms", st.triangles, st.scene_builds, st.last_probes, double(st.last_ms));
+    gi_text_dim("%llu probe updates, %u relocated, %u scrolled in; reflections %s", (unsigned long long)st.probe_updates, st.relocated, st.scrolled,
                         st.reflections ? "on" : "off");
   }
   ImGui::SeparatorText("Project");
@@ -107,7 +123,7 @@ void EditorUi::gi_panel() {
   const int levels = std::max(1, int(st.levels));
   if (levels > 1) ImGui::SliderInt("Level", &gi_probe_level_, 0, levels - 1);
   ImGui::SliderFloat("Dot size", &gi_probe_size_, 2.f, 12.f, "%.0f px");
-  if (show_gi_probes_) ImGui::TextDisabled("%zu probes in view: colour = light held, red ring = inside geometry, grey = not traced yet", gi_probes_drawn_);
+  if (show_gi_probes_) gi_text_dim("%zu probes in view: colour = light held, red ring = inside geometry, grey = not traced yet", gi_probes_drawn_);
   ImGui::End();
 }
 

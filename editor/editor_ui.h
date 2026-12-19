@@ -210,6 +210,8 @@ public:
   void set_render_stats(const SceneRenderStats& s, float fps) { stats_ = s; fps_ = fps; }
   void set_backend_name(const std::string& n) { backend_ = n; }
   std::string window_title() const;
+  void set_project_name(const std::string& name) { project_name_ = name; }   // the .ignisproject's name, for the title bar
+  const std::string& project_name() const { return project_name_; }
 
   // ---- actions (also used by scripted runs) ---------------------------------------------------------------------------
   void log(const std::string& msg);
@@ -637,6 +639,7 @@ private:
   void nav_update_test();
   ai::AISystem ai_{doc_.ai};
   bool show_ai_gizmos_ = true, show_ai_labels_ = true;
+  std::string project_name_;
   bool show_gi_probes_ = false;
   int gi_probe_level_ = 0;
   float gi_probe_size_ = 5.f;

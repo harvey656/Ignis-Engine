@@ -88,7 +88,7 @@ void EditorUi::title_bar() {
     ImGui::PopFont();
     // the project, centred
     const std::string& path = doc_.project_path();
-    std::string project = path.empty() ? "Untitled" : fs::path(path).filename().string();
+    std::string project = !project_name_.empty() ? project_name_ : path.empty() ? "Untitled" : fs::path(path).filename().string();
     if (doc_.dirty()) project += "  \xe2\x80\xa2";   // a bullet: unsaved changes
     const float pw = ImGui::CalcTextSize(project.c_str()).x;
     const float buttons_w = std::round(h * 1.4f) * 3.f;
@@ -238,9 +238,9 @@ void EditorUi::status_bar() {
     char sel[48] = "";
     if (const size_t n = doc_.selection().size()) std::snprintf(sel, sizeof sel, "%zu selected", n);
     const std::string file = path.empty() ? std::string("not saved yet") : fs::path(path).filename().string();
-    const std::string saved = dirty ? std::string(ICON_CIRCLE_ALERT " Unsaved changes") : std::string(ICON_CIRCLE_CHECK " Saved");
+    const std::string saved = dirty ? std::string(ICON_CIRCLE_ALERT " Unsaved changes") : path.empty() ? std::string() : std::string(ICON_CIRCLE_CHECK " Saved");
     const float gap = st.ItemSpacing.x * 3;
-    const float right_w = (sel[0] ? ImGui::CalcTextSize(sel).x + gap : 0.f) + ImGui::CalcTextSize(saved.c_str()).x + gap + ImGui::CalcTextSize((ICON_FILE " " + file).c_str()).x;
+    const float right_w = (sel[0] ? ImGui::CalcTextSize(sel).x + gap : 0.f) + (saved.empty() ? 0.f : ImGui::CalcTextSize(saved.c_str()).x + gap) + ImGui::CalcTextSize((ICON_FILE " " + file).c_str()).x;
     const float x1 = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
 
     // the last console line; a click opens the console
@@ -269,9 +269,11 @@ void EditorUi::status_bar() {
       ImGui::SameLine(0, gap);
     }
     ImGui::PushStyleColor(ImGuiCol_Text, dirty ? theme::accent() : theme::text_dim());
-    ImGui::TextUnformatted(saved.c_str());
+    if (!saved.empty()) {
+      ImGui::TextUnformatted(saved.c_str());
+      ImGui::SameLine(0, gap);
+    }
     ImGui::PopStyleColor();
-    ImGui::SameLine(0, gap);
     ImGui::TextDisabled("%s %s", ICON_FILE, file.c_str());
     if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
   }
